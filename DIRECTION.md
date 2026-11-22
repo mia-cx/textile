@@ -46,14 +46,18 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   to the bot host that owns the bot by rendezvous hashing over `BOT_HOSTS`. It holds no tokens.
 - **Bot hosts** (trusted) own bots: the encrypted stored token, the bot's single REST rate
   limiter, voice, the capability broker, and workflow dispatch. Gateway shards spread across bot
-  hosts under Postgres leases. Each shard's resume state is stored, so another host resumes it
-  after failover, with missed events replayed.
+  hosts under leases. Each shard's resume state is stored, so another host resumes it after
+  failover, with missed events replayed.
 - **Runners** execute agent code in self-hosted workerd: one workerd process per active bot, under
   a supervisor that enforces a wall-clock deadline and kills the process on overrun. workerd has
   no per-isolate limits of its own. `globalOutbound` points at the broker, so isolates reach
   nothing else and never hold a real token.
-- **Storage** is Postgres through Drizzle: stored tokens, shard sessions and leases, workflows,
-  KV, schedules, routes, run records, voice opt-outs, and the audit log.
+- **Storage** is moving from Postgres (Drizzle, CloudNativePG on olympus) to Cloudflare, pinned to
+  eastern North America next to the bot hosts: Durable Objects for shard leases and resume state,
+  where one writer per lease matters, and D1 for the rest: stored tokens (still encrypted, the key
+  only on bot hosts), voice opt-outs, the audit log, workflows, KV, schedules, routes and run
+  records. Production runs no database of its own. Staging moves to the same backend with its own
+  instances, and olympus's CNPG retires once nothing reads it.
 
 ## Bots, workflows, and voice
 
@@ -110,12 +114,11 @@ site and the auth server are Workers, and Workers for Platforms (bought) is plan
 code as user Workers, with an outbound Worker as the broker and central as the dispatch Worker.
 Bot hosts hold long-lived Gateway connections and voice over UDP, which Workers can't, so they run
 on Google Cloud in `us-east1`, next to Discord: GKE Autopilot for the pods, scaled by replica
-count with no nodes to manage, and Postgres on CloudNativePG in the cluster, as on staging, backed
-up to Cloud Storage. GKE won over EKS on cost at launch (no $73 control-plane fee) and sits on
-Discord's own cloud; only plain Kubernetes and Postgres are used, so moving stays a GitOps change.
-The dispatch Worker reaches bot hosts through Cloudflare Tunnel, so nothing on GCP takes inbound
-traffic. Cloudflare for SaaS (custom hostnames) needs an
-enterprise sales contact and is deferred.
+count with no nodes to manage. Their state lives on Cloudflare (see Storage), so the cluster holds
+no database. GKE won over EKS on cost at launch (no $73 control-plane fee) and sits on Discord's
+own cloud; only plain Kubernetes is used, so moving stays a GitOps change. The dispatch Worker
+reaches bot hosts through Cloudflare Tunnel, so nothing on GCP takes inbound traffic. Cloudflare
+for SaaS (custom hostnames) needs an enterprise sales contact and is deferred.
 
 Today's public relay on olympus is the earlier stateless relay, still serving real users from
 namespace `discord-mcp`: a single-replica Deployment pinned to a tested image, its encryption key
