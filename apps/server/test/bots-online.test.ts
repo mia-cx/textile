@@ -2,10 +2,10 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { request } from 'node:http'
 import { fileURLToPath } from 'node:url'
-import { createBotRuntimes, createTokenVault } from '@textile/bot-host'
-import { fakeGateway, manualClock } from '@textile/bot-host/testing'
-import { DiscordRest } from '@textile/discord-api'
-import { inMemoryStorage } from '@textile/storage/testing'
+import { createBotRuntimes, createTokenVault } from '@discord-mcp/bot-host'
+import { fakeGateway, manualClock } from '@discord-mcp/bot-host/testing'
+import { DiscordRest } from '@discord-mcp/discord-api'
+import { inMemoryStorage } from '@discord-mcp/storage/testing'
 import { Effect, Layer } from 'effect'
 import { describe, expect, it, vi } from 'vitest'
 import { createRelay } from '../src/relay.ts'
@@ -109,7 +109,7 @@ describe('bot hosting', () => {
 
 /** The built binary: `pnpm check` builds before testing, and transpiling at startup is slow under load. */
 const BIN = fileURLToPath(new URL('../dist/bin.js', import.meta.url))
-const UNREACHABLE_DATABASE = 'postgres://textile@127.0.0.1:1/unreachable'
+const UNREACHABLE_STORAGE = 'http://127.0.0.1:1'
 
 /** Start the real HTTP server and resolve with its stderr once it listens or exits. */
 const startServer = (env: Record<string, string>) =>
@@ -125,7 +125,8 @@ const startServer = (env: Record<string, string>) =>
         DISCORD_OAUTH_CLIENT_ID: '123456789012345678',
         DISCORD_OAUTH_CLIENT_SECRET: 'test-client-secret',
         OAUTH_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
-        DATABASE_URL: UNREACHABLE_DATABASE,
+        STORAGE_URL: UNREACHABLE_STORAGE,
+        STORAGE_SECRET: 'test-storage-secret',
         TOKEN_VAULT_KEY: Buffer.alloc(32, 1).toString('base64'),
         ...env,
       },
@@ -159,10 +160,10 @@ describe('the allowlist gate', () => {
     }
   }, 20_000)
 
-  it('starts bot hosting, and so needs the database, once the allowlist names users', async () => {
+  it('starts bot hosting, and so needs the storage Worker, once the allowlist names users', async () => {
     const server = await startServer({ DISCORD_OAUTH_ALLOWED_USER_IDS: '234567890123456789' })
     server.stop()
     expect(server.port).toBeUndefined()
-    expect(server.stderr).toContain('DATABASE_URL')
+    expect(server.stderr).toContain('STORAGE_URL')
   }, 20_000)
 })

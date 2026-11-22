@@ -103,7 +103,7 @@ const startTier = (
   stops: Array<() => void>,
 ) =>
   new Promise<{ readonly url: string }>((resolve, reject) => {
-    const { DISCORD_OAUTH_ALLOWED_USER_IDS: _, DATABASE_URL: __, ...inherited } = process.env
+    const { DISCORD_OAUTH_ALLOWED_USER_IDS: _, STORAGE_URL: __, ...inherited } = process.env
     const child = spawn(process.execPath, ['--import', NETWORK, BIN], {
       env: {
         ...inherited,

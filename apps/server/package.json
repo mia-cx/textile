@@ -26,8 +26,6 @@
     "@textile/login": "workspace:*"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "0.5.13",
-    "@electric-sql/pglite-socket": "0.2.16",
     "@modelcontextprotocol/client": "2.3.1",
     "@types/ws": "8.18.2"
   }

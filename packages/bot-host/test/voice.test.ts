@@ -63,7 +63,7 @@ const start = async ({
   )
   const clock = manualClock()
   const vault = createTokenVault(Buffer.alloc(32, 1), storage)
-  // The opt-out feed from Postgres, which a test can cut and restore, and opt-out lookups, which
+  // The opt-out feed from storage, which a test can cut and restore, and opt-out lookups, which
   // it can hold.
   let feed: OptOutWatcher | undefined
   let cut = false
@@ -141,7 +141,7 @@ const start = async ({
     },
   }
   const leases = {
-    /** Postgres stops answering lease renewals. */
+    /** Storage stops answering lease renewals. */
     cut: () => {
       renewing = false
     },
@@ -369,7 +369,7 @@ describe('voice', () => {
   it('restarts such a shard afresh when it takes the shard back before the end is saved', async () => {
     const { voice, gateway, clock, leases } = await start({ leaseTtlMs: 15_000 })
     await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID)
-    // Postgres holds a session write, then stops renewing leases.
+    // Storage holds a session write, then stops renewing leases.
     const saved = leases.holdSessions()
     gateway.connections[0]?.send({ op: 0, t: 'MESSAGE_CREATE', s: 20, d: {} })
     leases.cut()
@@ -379,7 +379,7 @@ describe('voice', () => {
     await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(4000))
     clock.advance(500)
 
-    // Postgres recovers, the host takes its shard back, and then the held writes land, but for
+    // Storage recovers, the host takes its shard back, and then the held writes land, but for
     // the session's end, which fails once.
     leases.restore()
     clock.advance(5_000)
@@ -400,7 +400,7 @@ describe('voice', () => {
     clock.advance(4_500)
     gateway.connections[0]?.send({ op: 9, d: true })
     await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(4000))
-    // Postgres drops the write that ends the session; the shard's lease outlives it.
+    // Storage drops the write that ends the session; the shard's lease outlives it.
     leases.failSession()
     leases.lose(`bot:${BOT_ID}`)
     clock.advance(500)
@@ -962,7 +962,7 @@ describe('receiving voice', () => {
     const receiving = voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true).catch(() => undefined)
     await vi.waitFor(() => expect(asked).toContain('/api/v10/applications/@me'))
 
-    // This host loses Postgres, its REST lease expires, and another host takes the bot.
+    // This host loses storage, its REST lease expires, and another host takes the bot.
     leases.cut()
     clock.advance(15_000)
     const successor = await storage.claimLease(`bot:${BOT_ID}`, 'host-b', clock.date(), 15_000)

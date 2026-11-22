@@ -3,11 +3,10 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { fileURLToPath } from 'node:url'
-import { PGlite } from '@electric-sql/pglite'
-import { PGLiteSocketServer } from '@electric-sql/pglite-socket'
-import { createTokenVault, shardOwner } from '@textile/bot-host'
-import { type FakeConnection, fakeGateway } from '@textile/bot-host/testing'
-import { connectStorage, type Storage } from '@textile/storage'
+import { createTokenVault, shardOwner } from '@discord-mcp/bot-host'
+import { type FakeConnection, fakeGateway } from '@discord-mcp/bot-host/testing'
+import type { Storage } from '@discord-mcp/storage'
+import { storageServer } from '@discord-mcp/storage/testing'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { ownerOf } from '../src/router.ts'
 import { botToken } from './login-fixture.ts'
@@ -24,7 +23,7 @@ let TOKEN = ''
 const SHARDS = 4
 /** A dead host's leases expire within 15 seconds; its shards resume on the next pass after. */
 const FAILOVER_MS = 30_000
-/** Three processes' session writes queue at PGlite's one connection. */
+/** Three processes' session writes queue at the storage Worker's one Durable Object. */
 const STORED_MS = 10_000
 
 /** Discord's REST API, for checking the bot's token and saying how to shard it. */
@@ -70,7 +69,7 @@ const botSpreadOver = (hosts: ReadonlyArray<string>) => {
 /** Start the real binary as a bot host and resolve once it listens. */
 const startHost = (env: Record<string, string>) =>
   new Promise<{ readonly kill: () => void; readonly stop: () => void }>((resolve, reject) => {
-    const { DISCORD_OAUTH_ALLOWED_USER_IDS: _, DATABASE_URL: __, ...inherited } = process.env
+    const { DISCORD_OAUTH_ALLOWED_USER_IDS: _, STORAGE_URL: __, ...inherited } = process.env
     // Node itself, not a wrapper, so a SIGKILL kills the host. Node strips the preload's types.
     const child = spawn(process.execPath, ['--import', NETWORK, BIN], {
       env: {
@@ -127,38 +126,35 @@ const sequenceOf = (shardId: number) => 100 * (shardId + 1)
 
 describe('shard failover across bot host processes', () => {
   const children: Array<{ readonly kill: () => void; readonly stop: () => void }> = []
-  let db: PGlite
-  let postgres: PGLiteSocketServer
+  let server: Awaited<ReturnType<typeof storageServer>>
   let storage: Storage
   let gateway: Awaited<ReturnType<typeof fakeGateway>>
   let rest: Awaited<ReturnType<typeof fakeRest>>
   let hosts: string[]
 
   beforeAll(async () => {
-    db = await PGlite.create()
-    postgres = new PGLiteSocketServer({ db, host: '127.0.0.1', port: 0, maxConnections: 100 })
-    await postgres.start()
-    const databaseUrl = `postgres://postgres@${postgres.getServerConn()}/postgres`
+    server = await storageServer()
     gateway = await fakeGateway()
     rest = await fakeRest(gateway.url)
     const ports = [await reservedPort(), await reservedPort(), await reservedPort()]
     hosts = ports.map((port) => `http://127.0.0.1:${port}`)
     BOT_ID = botSpreadOver(hosts)
     TOKEN = botToken(BOT_ID)
-    // One at a time, so only the first applies migrations.
+    // One at a time, so each finds the last one's shards.
     for (const [index, host] of hosts.entries()) {
       children.push(
         await startHost({
           BOT_HOSTS: hosts.join(','),
           BOT_HOST_URL: host,
           MCP_HTTP_PORT: String(ports[index]),
-          DATABASE_URL: databaseUrl,
+          STORAGE_URL: server.connection.url,
+          STORAGE_SECRET: server.connection.secret,
           FAKE_DISCORD_URL: rest.url,
           TEST_CALLER: host,
         }),
       )
     }
-    storage = await connectStorage(databaseUrl, () => {})
+    storage = await server.connect()
   }, 60_000)
 
   afterAll(async () => {
@@ -166,8 +162,7 @@ describe('shard failover across bot host processes', () => {
     await storage?.close()
     await gateway?.close()
     await rest?.close()
-    await postgres?.stop()
-    await db?.close()
+    await server?.close()
   })
 
   it("runs a bot's shards on several hosts, and resumes a killed host's shards on the others", async () => {
