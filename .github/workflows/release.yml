@@ -116,17 +116,20 @@ jobs:
       # changesets/action versions the run's own commit, whatever is checked out, so a run behind
       # `main` would roll the release pull request back. It hands off to a fresh run on `main`
       # instead, which also covers a head run that this one displaced from the queue. The release
-      # branch is one commit on top of the `main` it versioned, so when that is already main's head
-      # the pull request is current, and re-versioning it would only reset its checks.
+      # branch is one commit on top of the `main` it versioned. When that is already main's head
+      # and its pull request is open, the release is current, and re-versioning it would only reset
+      # its checks. The action pushes the branch before it opens the pull request, so a branch
+      # alone proves nothing.
       - name: Check this run is main's head
         id: fresh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
-          # No release branch yet, or GitHub can't say: version, which is safe.
+          # No release branch or pull request yet, or GitHub can't say: version, which is safe.
           based="$(gh api "repos/$GITHUB_REPOSITORY/commits/changeset-release/main" --jq '.parents[0].sha')" || based=''
-          if [ "$based" = "$head" ]; then
+          open="$(gh pr list --repo "$GITHUB_REPOSITORY" --head changeset-release/main --base main --state open --json number --jq 'length > 0')" || open=''
+          if [ "$based" = "$head" ] && [ "$open" = true ]; then
             echo "::notice::The release pull request already versions main's head, $head."
             exit 0
           fi

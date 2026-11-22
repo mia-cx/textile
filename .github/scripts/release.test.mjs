@@ -152,6 +152,7 @@ const runStep = (stepText, directory, env) => {
 /**
  * A stand-in `gh` that logs its arguments. `gh api` answers the release branch's parent with
  * $RELEASE_BASE, failing like a 404 when it is unset, and anything else with $MAIN_HEAD.
+ * `gh pr list` answers whether the release PR is open with $RELEASE_PR_OPEN, failing when unset.
  */
 const fakeGh = (directory) =>
   writeFileSync(
@@ -159,6 +160,7 @@ const fakeGh = (directory) =>
     `#!/bin/sh
 echo "$*" >> "$GH_LOG"
 case "$*" in
+  "pr list"*) [ -n "$RELEASE_PR_OPEN" ] || exit 1; printf '%s\\n' "$RELEASE_PR_OPEN" ;;
   api*changeset-release*) [ -n "$RELEASE_BASE" ] || exit 1; printf '%s\\n' "$RELEASE_BASE" ;;
   api*) printf '%s\\n' "$MAIN_HEAD" ;;
 esac
@@ -391,7 +393,7 @@ test("only a run on main's head versions the release PR, and a stale one hands o
   const fresh = step(releasePrJob, "Check this run is main's head")
   const head = 'b'.repeat(40)
   const old = 'a'.repeat(40)
-  const run = (sha, releaseBase) => {
+  const run = (sha, releaseBase, prOpen = 'true') => {
     const log = join(directory, 'gh-log')
     writeFileSync(log, '')
     const result = runStep(fresh, directory, {
@@ -399,6 +401,7 @@ test("only a run on main's head versions the release PR, and a stale one hands o
       MAIN_HEAD: head,
       GITHUB_SHA: sha,
       RELEASE_BASE: releaseBase ?? '',
+      RELEASE_PR_OPEN: prOpen ?? '',
     })
     return { ...result, dispatched: /^workflow run /m.test(readFileSync(log, 'utf8')) }
   }
@@ -427,6 +430,23 @@ test("only a run on main's head versions the release PR, and a stale one hands o
     assert.equal(settled.output, '')
     assert.equal(settled.dispatched, false)
     assert.match(settled.stdout, /::notice::The release pull request already versions main's head/)
+  }
+  assert.match(
+    fresh,
+    /gh pr list --repo "\$GITHUB_REPOSITORY" --head changeset-release\/main --base main --state open/,
+  )
+  // A current branch with no open PR, as when the action pushed it but failed to open the PR, or a
+  // lookup that fails (null): version as usual so the action opens the PR, and a stale run hands
+  // off.
+  for (const prOpen of ['false', null]) {
+    const opens = run(head, head, prOpen)
+    assert.equal(opens.status, 0)
+    assert.equal(opens.output, 'current=true\n', String(prOpen))
+    assert.equal(opens.dispatched, false)
+    const handsOff = run(old, head, prOpen)
+    assert.equal(handsOff.status, 0)
+    assert.equal(handsOff.output, '')
+    assert.equal(handsOff.dispatched, true, String(prOpen))
   }
   assert.match(releasePrJob, /actions: write/)
   // Every step after the check, the changesets action above all, needs a current run.
