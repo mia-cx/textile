@@ -13,10 +13,18 @@ vi.mock('node:crypto', async (original) => {
   }
 })
 
-const { reservedPort } = await import('./support/ports.ts')
+/**
+ * A `reservedPort` of the test's own, with nothing handed out yet. The OS can give a later test a
+ * port an earlier one was handed, which a shared `reservedPort` would rightly refuse.
+ */
+const fresh = async () => {
+  vi.resetModules()
+  return (await import('./support/ports.ts')).reservedPort
+}
 
 const listening: Server[] = []
 afterEach(() => {
+  draws.length = 0
   for (const server of listening.splice(0)) server.close()
 })
 
@@ -38,6 +46,7 @@ const free = async (count: number) => {
 }
 
 it('skips a port something else holds', async () => {
+  const reservedPort = await fresh()
   const taken = await held()
   const [open = 0] = await free(1)
   draws.push(taken, open)
@@ -45,6 +54,7 @@ it('skips a port something else holds', async () => {
 })
 
 it('never hands out one port twice', async () => {
+  const reservedPort = await fresh()
   const [first = 0, second = 0] = await free(2)
   draws.push(first, first, second)
   expect(await reservedPort()).toBe(first)
