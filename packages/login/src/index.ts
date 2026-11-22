@@ -568,8 +568,10 @@ export const createDiscordLogin = (
       throw new Error('Invalid authorization request')
     const nonce = random()
     const discordVerifier = random()
+    // Sealed as `prompt`, not the `flow` that earlier versions sealed only after consent, so an
+    // older version can't open this pre-consent state and issue a code without asking.
     const flow = await seal(
-      'flow',
+      'prompt',
       {
         clientId,
         clientName: text(client.name),
@@ -638,7 +640,7 @@ export const createDiscordLogin = (
 
   const discordCallback = async (request: Request) => {
     const url = new URL(request.url)
-    const flow = await open('flow', text(url.searchParams.get('state')))
+    const flow = await open('prompt', text(url.searchParams.get('state')))
     checkBrowser(request, flow)
     if (url.searchParams.get('iss') !== 'https://discord.com') throw new Error('Wrong issuer')
     if (url.searchParams.has('error')) return toClient(flow, { error: 'access_denied' })

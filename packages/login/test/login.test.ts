@@ -1,5 +1,6 @@
 import { ConfigurationError } from '@discord-mcp/core'
 import { ConfigProvider, Effect } from 'effect'
+import { decodeProtectedHeader } from 'jose'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   communityConfig,
@@ -275,6 +276,11 @@ describe('Discord login', () => {
   it('issues a third-party client no code until the person connects it, after Discord', async () => {
     const server = signIn(discordOAuth())
     const started = await beginLogin(server)
+    // Earlier versions opened only `flow` state, which they sealed after consent; a rollback must
+    // refuse this pre-consent state rather than issue a code.
+    expect(decodeProtectedHeader(started.discordUrl.searchParams.get('state') ?? '').typ).toBe(
+      'discord-mcp-prompt+jwt',
+    )
     const { response } = await returnFromDiscord(server, started)
     expect(response.status).toBe(200)
     expect(response.headers.get('location')).toBeNull()
