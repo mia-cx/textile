@@ -14,8 +14,12 @@ import type { RequestHandler } from './$types'
 export const GET: RequestHandler = async ({ url, cookies, locals }) => {
   if (locals.session) redirect(303, '/access')
   const { issuer, sessionKey } = signInConfig(locals.env)
-  // An auth server that can't register the sign-in leaves nothing to send the person to.
-  const flow = await startFlow(locals.env, issuer, url.origin).catch(() => undefined)
+  // An auth server that can't register the sign-in leaves nothing to send the person to. The log names the stage only:
+  // never the URL, cookies, or the error, which may quote the request.
+  const flow = await startFlow(locals.env, issuer, url.origin).catch(() => {
+    // biome-ignore lint/suspicious/noConsole: Workers Logs is where an operator sees the auth server failing.
+    console.error('Sign-in failed: the auth server did not register the client.')
+  })
   if (flow === undefined) redirect(303, FAILED)
   cookies.set(FLOW_COOKIE, await seal(sessionKey, FLOW_COOKIE, flow, FLOW_SECONDS), {
     ...cookieOptions(url),

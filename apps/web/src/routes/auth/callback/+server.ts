@@ -24,7 +24,11 @@ export const GET: RequestHandler = async ({ url, cookies, locals }) => {
   if (error !== null) redirect(303, FAILED)
   const code = params.get('code')
   if (!code) redirect(303, '/access')
-  const redeemed = await redeem(locals.env, issuer, url.origin, flow, code).catch(() => undefined)
+  // As at /login, the log names the stage only.
+  const redeemed = await redeem(locals.env, issuer, url.origin, flow, code).catch(() => {
+    // biome-ignore lint/suspicious/noConsole: Workers Logs is where an operator sees the auth server failing.
+    console.error('Sign-in failed: the auth server did not redeem the code.')
+  })
   if (redeemed === undefined) redirect(303, FAILED)
   await writeSession(cookies, url, sessionKey, { token: redeemed.token }, redeemed.seconds)
   redirect(303, '/access')
