@@ -26,12 +26,11 @@ CREATE TABLE workflows (
   UNIQUE (bot_id, name)
 );
 
--- Immutable revisions. `bundle` is null for revisions stored before bundles were.
+-- Immutable revisions.
 CREATE TABLE workflow_revisions (
   workflow_id TEXT NOT NULL REFERENCES workflows (id) ON DELETE CASCADE,
   revision INTEGER NOT NULL,
   source TEXT NOT NULL,
-  bundle TEXT,
   packages TEXT NOT NULL,
   grants TEXT NOT NULL,
   events TEXT NOT NULL,
@@ -41,6 +40,17 @@ CREATE TABLE workflow_revisions (
   published_by TEXT NOT NULL,
   published_at INTEGER NOT NULL,
   PRIMARY KEY (workflow_id, revision)
+);
+
+-- A revision's bundle in order, in parts because a D1 row holds at most 2 MB. No parts, no bundle.
+CREATE TABLE workflow_bundle_parts (
+  workflow_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  part INTEGER NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (workflow_id, revision, part),
+  FOREIGN KEY (workflow_id, revision)
+    REFERENCES workflow_revisions (workflow_id, revision) ON DELETE CASCADE
 );
 
 -- Every workflow change and who made it. No foreign key, so a deleted workflow's history stays.

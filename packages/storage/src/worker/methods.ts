@@ -78,8 +78,8 @@ const online = (row: BotRow): BotOnline | undefined =>
     ? undefined
     : { shardCount: row.shard_count, gatewayUrl: row.gateway_url, until: row.online_until }
 
-const REVISION_COLUMNS = `w.id AS workflow_id, w.bot_id, w.name, r.revision, r.source, r.bundle,
-  r.packages, r.grants, r.events, r.intents, r.route, r.schedules, r.published_by, r.published_at`
+const REVISION_COLUMNS = `w.id AS workflow_id, w.bot_id, w.name, r.revision, r.source, r.packages,
+  r.grants, r.events, r.intents, r.route, r.schedules, r.published_by, r.published_at`
 
 interface RevisionRow {
   workflow_id: string
@@ -87,7 +87,6 @@ interface RevisionRow {
   name: string
   revision: number
   source: string
-  bundle: string | null
   packages: string
   grants: string
   events: string
@@ -98,13 +97,13 @@ interface RevisionRow {
   published_at: number
 }
 
-const revision = (row: RevisionRow): WorkflowRevision => ({
+const revision = (row: RevisionRow, bundle: string | null): WorkflowRevision => ({
   workflowId: row.workflow_id,
   botId: row.bot_id,
   name: row.name,
   revision: row.revision,
   source: row.source,
-  bundle: row.bundle,
+  bundle,
   packages: JSON.parse(row.packages),
   grants: JSON.parse(row.grants),
   events: JSON.parse(row.events),
@@ -114,6 +113,23 @@ const revision = (row: RevisionRow): WorkflowRevision => ({
   publishedBy: row.published_by,
   publishedAt: new Date(row.published_at),
 })
+
+/** A D1 row holds at most 2 MB, and a JavaScript character is at most 3 UTF-8 bytes. */
+const BUNDLE_PART_CHARS = 600_000
+
+/** A bundle in pieces that each fit a D1 row, never splitting a surrogate pair. */
+const bundleParts = (bundle: string): ReadonlyArray<string> => {
+  const parts: string[] = []
+  let start = 0
+  do {
+    let end = Math.min(start + BUNDLE_PART_CHARS, bundle.length)
+    const last = bundle.charCodeAt(end - 1)
+    if (end < bundle.length && last >= 0xd800 && last <= 0xdbff) end -= 1
+    parts.push(bundle.slice(start, end))
+    start = end
+  } while (start < bundle.length)
+  return parts
+}
 
 const bytes = (text: string) => new TextEncoder().encode(text).length
 
@@ -137,6 +153,27 @@ export const methods = (env: Env) => {
          SELECT ?, ?, ?, ?, ?, ? WHERE changes() > 0`,
       )
       .bind(botId, workflowName, action, revision, actorId, Date.now())
+  /** Revisions with their bundles put back together; a revision with no parts has none. */
+  const withBundles = async (rows: ReadonlyArray<RevisionRow>) => {
+    if (rows.length === 0) return []
+    const { results } = await db
+      .prepare(
+        `SELECT p.workflow_id, p.revision, p.data FROM workflow_bundle_parts p
+         JOIN json_each(?) k ON p.workflow_id = json_extract(k.value, '$[0]')
+           AND p.revision = json_extract(k.value, '$[1]')
+         ORDER BY p.workflow_id, p.revision, p.part`,
+      )
+      .bind(JSON.stringify(rows.map((row) => [row.workflow_id, row.revision])))
+      .all<{ workflow_id: string; revision: number; data: string }>()
+    const bundles = new Map<string, string>()
+    for (const { workflow_id, revision, data } of results) {
+      const key = `${workflow_id}:${revision}`
+      bundles.set(key, (bundles.get(key) ?? '') + data)
+    }
+    return rows.map((row) =>
+      revision(row, bundles.get(`${row.workflow_id}:${row.revision}`) ?? null),
+    )
+  }
 
   return {
     storeSealedToken: async (botId: string, sealedToken: string) => {
@@ -296,13 +333,12 @@ export const methods = (env: Env) => {
           .bind(crypto.randomUUID(), botId, name),
         db
           .prepare(
-            `INSERT INTO workflow_revisions (workflow_id, revision, source, bundle, packages,
-             grants, events, intents, route, schedules, published_by, published_at)
-             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
+            `INSERT INTO workflow_revisions (workflow_id, revision, source, packages, grants,
+             events, intents, route, schedules, published_by, published_at)
+             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
           )
           .bind(
             published.source,
-            published.bundle ?? null,
             JSON.stringify(published.packages ?? []),
             JSON.stringify(published.grants),
             JSON.stringify(published.events),
@@ -320,6 +356,15 @@ export const methods = (env: Env) => {
              SELECT bot_id, name, 'publish', latest_revision, ?, ? ${workflow}`,
           )
           .bind(actorId, publishedAt, botId, name),
+        ...(typeof published.bundle === 'string' ? bundleParts(published.bundle) : []).map(
+          (data, part) =>
+            db
+              .prepare(
+                `INSERT INTO workflow_bundle_parts (workflow_id, revision, part, data)
+               SELECT id, latest_revision, ?, ? ${workflow}`,
+              )
+              .bind(part, data, botId, name),
+        ),
       ])
       const stored = upserted?.results[0]
       if (stored === undefined) throw new Error(`Publishing workflow ${name} stored nothing.`)
@@ -356,7 +401,7 @@ export const methods = (env: Env) => {
         )
         .bind(botId, name, number ?? null)
         .first<RevisionRow>()
-      return row === null ? undefined : revision(row)
+      return row === null ? undefined : (await withBundles([row]))[0]
     },
     setEnabledRevision: async (
       botId: string,
@@ -397,7 +442,7 @@ export const methods = (env: Env) => {
         )
         .bind(botId ?? null)
         .all<RevisionRow>()
-      return results.map(revision)
+      return withBundles(results)
     },
     workflowChanges: async (
       botId: string,
@@ -595,9 +640,12 @@ export const methods = (env: Env) => {
                   : 'DELETE FROM voice_opt_outs WHERE bot_id = ? AND guild_id = ? AND user_id = ?',
               )
               .bind(scope.botId, scope.guildId, userId)
-      await statement.run()
+      // Hosts hear an opt-out before it is stored and an opt-in after, so a failure in between
+      // leaves them relaying fewer people, never more.
       const announced: VoiceOptOutChange = { scope, userId, optedOut }
-      await inState('announceVoiceOptOut', announced)
+      if (optedOut) await inState('announceVoiceOptOut', announced)
+      await statement.run()
+      if (!optedOut) await inState('announceVoiceOptOut', announced)
     },
     voiceOptedOut: async (botId: string, guildId: string, userId: string) =>
       (await db
