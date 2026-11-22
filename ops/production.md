@@ -97,10 +97,12 @@ open on `main`. The workflows are `.github/workflows/ci.yml` (images and staging
    ([`.changeset/README.md`](../.changeset/README.md)).
 2. Merge it. CI publishes `ghcr.io/mia-cx/textile/server` and `ghcr.io/mia-cx/textile/web`
    tagged `sha-<commit>`, then moves staging's digest pins on the `textile-staging` pull request
-   in `mia-cx/yggdrasil-spec`. Merge that pull request, and ArgoCD rolls staging on olympus. Only
-   the newest commit on `main` moves the pins, so re-running an older CI run leaves them alone.
+   in `mia-cx/yggdrasil-spec`. Merge that pull request, and ArgoCD rolls staging on olympus. The
+   pins always move to the images of `main`'s newest commit, so re-running an older CI run never
+   moves staging back.
 3. The Release workflow opens or updates `chore(release): version apps`, which bumps each app's
-   version and writes its `CHANGELOG.md`.
+   version and writes its `CHANGELOG.md`. Only a run on `main`'s newest commit touches it. A
+   re-run of an older Release run starts a fresh run on `main` instead.
 4. To release, open that pull request and select Approve workflows to run on its pending CI run,
    then merge it after CI passes. GitHub holds CI for approval because Actions itself pushed the
    pull request.
@@ -127,9 +129,9 @@ commit live.
 
 The server image has no production deploy yet. Its `server-v<version>` tag names the release
 commit, whose image is `sha-<commit>`. The tag job tags the Workers first, then waits for CI to
-publish each server image. A missing image fails only the server tag. A newer push to `main` can
-replace CI's queued run for the release commit. If that happens, re-run the cancelled CI run, then
-re-run the tag job. Bot hosts on GKE will deploy from `deploy.yml` after the Workers.
+publish each server image. A missing image fails only the server tag. CI builds every commit on
+`main` in its own run, so if one failed, re-run that commit's CI run, then re-run the tag job. Bot
+hosts on GKE will deploy from `deploy.yml` after the Workers.
 
 ## Staging and the old relay on olympus
 

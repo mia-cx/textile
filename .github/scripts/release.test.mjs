@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   copyFileSync,
   mkdirSync,
@@ -113,6 +114,46 @@ const releasePr = (sha, merged_at, repository = 'mia-cx/textile') => ({
   head: { ref: 'changeset-release/main', repo: { full_name: repository } },
 })
 
+/**
+ * Runs a workflow step's `run: |` script the way Actions does (`bash -e`), from `directory`, with
+ * the stand-in commands written there first on PATH. Returns its exit status and stdout, and what
+ * it wrote to $GITHUB_OUTPUT and $GITHUB_ENV.
+ */
+const runStep = (stepText, directory, env) => {
+  const [, body] = stepText.match(/run: \|\n([\s\S]*)$/)
+  const output = join(directory, 'output')
+  const environment = join(directory, 'environment')
+  writeFileSync(output, '')
+  writeFileSync(environment, '')
+  const result = spawnSync('bash', ['-e', '-c', body.replaceAll(/^ {10}/gm, '')], {
+    cwd: directory,
+    encoding: 'utf8',
+    env: {
+      PATH: `${directory}:${process.env.PATH}`,
+      GITHUB_OUTPUT: output,
+      GITHUB_ENV: environment,
+      GITHUB_REPOSITORY: 'mia-cx/textile',
+      GITHUB_REPOSITORY_OWNER: 'mia-cx',
+      REGISTRY: 'ghcr.io',
+      ...env,
+    },
+  })
+  return {
+    status: result.status,
+    stdout: result.stdout,
+    output: readFileSync(output, 'utf8'),
+    environment: readFileSync(environment, 'utf8'),
+  }
+}
+
+/** A stand-in `gh` that logs its arguments and answers `gh api` with $MAIN_HEAD. */
+const fakeGh = (directory) =>
+  writeFileSync(
+    join(directory, 'gh'),
+    '#!/bin/sh\necho "$*" >> "$GH_LOG"\n[ "$1" != api ] || printf \'%s\\n\' "$MAIN_HEAD"\n',
+    { mode: 0o755 },
+  )
+
 test('one lock covers the whole deploy, which ships the newest release unless a retry names one', () => {
   const deployCall = job(workflow('release'), 'deploy')
   assert.match(
@@ -162,36 +203,16 @@ test('every attempt resolves the newest release and reuses checks only for the t
     `#!/bin/sh\n[ -n "$NEWEST_PAGES" ] || exit 1\nprintf '%s' "$NEWEST_PAGES"\n`,
     { mode: 0o755 },
   )
-  const [, body] = step(
-    job(workflow('deploy'), 'cloudflare'),
-    'Resolve the release to deploy',
-  ).match(/run: \|\n([\s\S]*)$/)
+  const resolveStep = step(job(workflow('deploy'), 'cloudflare'), 'Resolve the release to deploy')
   const resolve = (env, newest) => {
-    const output = join(directory, 'output')
-    const environment = join(directory, 'environment')
-    writeFileSync(output, '')
-    writeFileSync(environment, '')
-    const result = spawnSync('bash', ['-e', '-c', body.replaceAll(/^ {10}/gm, '')], {
-      cwd: directory,
-      encoding: 'utf8',
-      env: {
-        PATH: `${directory}:${process.env.PATH}`,
-        GITHUB_OUTPUT: output,
-        GITHUB_ENV: environment,
-        GITHUB_REPOSITORY: 'mia-cx/textile',
-        GITHUB_REPOSITORY_OWNER: 'mia-cx',
-        REQUESTED_SHA: requested,
-        RETRY: 'false',
-        CHECKS_VALIDATED: 'true',
-        NEWEST_PAGES: newest ? JSON.stringify([[releasePr(newest, '2026-02-01T00:00:00Z')]]) : '',
-        ...env,
-      },
+    const { status, output, environment } = runStep(resolveStep, directory, {
+      REQUESTED_SHA: requested,
+      RETRY: 'false',
+      CHECKS_VALIDATED: 'true',
+      NEWEST_PAGES: newest ? JSON.stringify([[releasePr(newest, '2026-02-01T00:00:00Z')]]) : '',
+      ...env,
     })
-    return {
-      status: result.status,
-      output: readFileSync(output, 'utf8'),
-      environment: readFileSync(environment, 'utf8'),
-    }
+    return { status, output, environment }
   }
 
   // Still the newest: the release PR's checks stand.
@@ -350,21 +371,101 @@ test('Worker tags follow their deploy, and only server tags wait for an image', 
   assert.match(tag, /packages: read/)
 })
 
-test("staging only moves to a commit that is still main's head", () => {
-  const staging = job(workflow('ci'), 'staging')
-  const fresh = step(staging, "Check this commit is still main's head")
-  assert.match(fresh, /id: fresh/)
-  assert.match(fresh, /gh api "repos\/\$GITHUB_REPOSITORY\/commits\/main" --jq .sha/)
-  assert.match(fresh, /if \[ "\$head" = "\$GITHUB_SHA" \]/)
-  assert.match(fresh, /::notice::/)
-  assert.ok(
-    staging.indexOf("- name: Check this commit is still main's head\n") <
-      staging.indexOf('- name: Open or update the staging pull request\n'),
-  )
+test("only a run on main's head versions the release PR, and a stale one hands off to main", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'textile-release-pr-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  fakeGh(directory)
+  const releasePrJob = job(workflow('release'), 'release-pr')
+  const fresh = step(releasePrJob, "Check this run is main's head")
+  const head = 'b'.repeat(40)
+  const run = (sha) => {
+    const log = join(directory, `gh-${sha}`)
+    writeFileSync(log, '')
+    const result = runStep(fresh, directory, { GH_LOG: log, MAIN_HEAD: head, GITHUB_SHA: sha })
+    return { ...result, gh: readFileSync(log, 'utf8') }
+  }
+
+  const current = run(head)
+  assert.equal(current.status, 0)
+  assert.equal(current.output, 'current=true\n')
+  assert.doesNotMatch(current.gh, /workflow run/)
+  // A re-run of an older push leaves the PR alone and starts a fresh run on main, which also
+  // covers a head run this one displaced from the `release-pr` queue.
+  const stale = run('a'.repeat(40))
+  assert.equal(stale.status, 0)
+  assert.equal(stale.output, '')
+  assert.match(stale.stdout, new RegExp(`::notice::main is now at ${head}`))
+  assert.match(stale.gh, /^workflow run release.yml --repo mia-cx\/textile --ref main$/m)
+  assert.match(releasePrJob, /actions: write/)
+  // Every step after the check, the changesets action above all, needs a current run.
+  const later = releasePrJob.slice(releasePrJob.indexOf("- name: Check this run is main's head\n"))
+  const steps = later.split('\n      - name: ').slice(1)
+  assert.ok(steps.some((body) => body.startsWith('Open or update the release pull request\n')))
+  for (const body of steps)
+    assert.match(body, /\n {8}if: steps.fresh.outputs.current == 'true'\n/, body.split('\n')[0])
+})
+
+test("each main commit builds on its own, and staging always moves to main's head", (t) => {
+  const ci = workflow('ci')
+  // A re-run of an old push gets its own group, so it never displaces the head's queued build.
   assert.match(
-    step(staging, 'Open or update the staging pull request'),
-    /if: steps.fresh.outputs.current == 'true'/,
+    ci,
+    /concurrency:\n {2}group: ci-\$\{\{ github.ref == 'refs\/heads\/main' && github.sha \|\| github.ref \}\}\n/,
   )
+  const staging = job(ci, 'staging')
+  assert.match(staging, /concurrency:\n\s+group: staging-pins\n\s+cancel-in-progress: false/)
+
+  const directory = mkdtempSync(join(tmpdir(), 'textile-staging-head-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  fakeGh(directory)
+  // A stand-in registry: `docker buildx imagetools inspect <ref>` knows only $PUBLISHED refs.
+  writeFileSync(
+    join(directory, 'docker'),
+    `#!/bin/sh
+case " $PUBLISHED " in
+  *" $4 "*) printf '{"digest":"sha256:%s"}\\n' "$(printf %s "$4" | sha256sum | cut -c1-64)" ;;
+  *) echo "not found: $4" >&2; exit 1 ;;
+esac
+`,
+    { mode: 0o755 },
+  )
+  const image = (name, sha) => `ghcr.io/mia-cx/textile/${name}:sha-${sha}`
+  const pin = (name, sha) =>
+    `ghcr.io/mia-cx/textile/${name}@sha256:${createHash('sha256').update(image(name, sha)).digest('hex')}`
+  const head = 'b'.repeat(40)
+  const old = 'a'.repeat(40)
+  const resolve = (sha, published) =>
+    runStep(step(staging, "Resolve main's image digests"), directory, {
+      GH_LOG: join(directory, 'gh-log'),
+      MAIN_HEAD: head,
+      GITHUB_SHA: sha,
+      PUBLISHED: published.join(' '),
+    })
+  const headImages = [image('server', head), image('web', head)]
+  const headPins = `head=${head}\npins=${pin('server', head)} ${pin('web', head)}\n`
+
+  const current = resolve(head, headImages)
+  assert.equal(current.status, 0)
+  assert.equal(current.output, headPins)
+  // A re-run of an old push, or one that displaced the head's staging job, proposes the head.
+  const stale = resolve(old, [...headImages, image('server', old), image('web', old)])
+  assert.equal(stale.status, 0)
+  assert.equal(stale.output, headPins)
+  // Until the head's images exist, its own CI run proposes them.
+  const early = resolve(old, [image('server', head)])
+  assert.equal(early.status, 0)
+  assert.equal(early.output, '')
+  assert.match(
+    early.stdout,
+    new RegExp(`::notice::main is at ${head}, whose images aren't published yet`),
+  )
+  // This run's own images just published, so their absence is a failure.
+  assert.notEqual(resolve(head, []).status, 0)
+
+  const update = step(staging, 'Open or update the staging pull request')
+  assert.match(update, /if: steps.digests.outputs.pins != ''/)
+  assert.match(update, /HEAD_SHA: \$\{\{ steps.digests.outputs.head \}\}/)
+  assert.doesNotMatch(update, /GITHUB_SHA/)
 })
 
 test('every third-party action is pinned to a full commit SHA', () => {
