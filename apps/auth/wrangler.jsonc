@@ -1,0 +1,82 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  // The auth server. workers.dev and preview URLs are off; only `env.production` has routes, on textile.cx beside the
+  // site (apps/web), which owns every other path there. A route runs before the site's custom domain, so these paths
+  // reach this Worker first.
+  "name": "textile-auth",
+  // Not later than the workerd bundled with the pinned wrangler, as apps/web's.
+  "compatibility_date": "2026-10-01",
+  // node:crypto, node:async_hooks, and Buffer, which the sign-in (packages/login) uses.
+  "compatibility_flags": ["nodejs_compat"],
+  "main": "src/index.ts",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "dev": { "port": 8788 },
+  // The waitlist: everyone who signs in, with their email, to tell them when they get access. Locally it's a
+  // file under .wrangler; set it up with `pnpm exec wrangler d1 migrations apply textile-waitlist --local`.
+  "d1_databases": [
+    {
+      "binding": "WAITLIST",
+      "database_name": "textile-waitlist",
+      "database_id": "local",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Locally, every setting comes from .dev.vars (see .dev.vars.example); on Cloudflare, secrets come from
+  // `wrangler secret put`.
+  "secrets": {
+    "required": [
+      "OAUTH_ENCRYPTION_KEY",
+      "DISCORD_OAUTH_CLIENT_SECRET",
+      "DISCORD_OAUTH_ALLOWED_USER_IDS",
+      "DISCORD_COMMUNITY_BOT_TOKEN"
+    ]
+  },
+  "env": {
+    "production": {
+      "workers_dev": false,
+      "preview_urls": false,
+      // Route patterns match the query string too, so the paths that carry one end in `*`.
+      "routes": [
+        { "pattern": "textile.cx/register", "zone_name": "textile.cx" },
+        { "pattern": "textile.cx/token", "zone_name": "textile.cx" },
+        { "pattern": "textile.cx/authorize*", "zone_name": "textile.cx" },
+        { "pattern": "textile.cx/auth/discord/callback*", "zone_name": "textile.cx" },
+        {
+          "pattern": "textile.cx/.well-known/oauth-authorization-server*",
+          "zone_name": "textile.cx"
+        }
+      ],
+      "vars": {
+        // The issuer, and the origin of the Discord redirect, `https://textile.cx/auth/discord/callback`.
+        "PUBLIC_BASE_URL": "https://textile.cx",
+        // The Discord application people sign in with. Its bot is the waitlist's bot token.
+        "DISCORD_OAUTH_CLIENT_ID": "1162037890742759424",
+        // The Textile Discord server that everyone who signs in joins.
+        "DISCORD_COMMUNITY_GUILD_ID": "1354453764391702748",
+        // The role they join it with.
+        "DISCORD_COMMUNITY_WAITLIST_ROLE_ID": "1569097252096446476"
+      },
+      // Environments don't inherit bindings either.
+      "d1_databases": [
+        {
+          "binding": "WAITLIST",
+          "database_name": "textile-waitlist",
+          // PLACEHOLDER: replace with the ID `wrangler d1 create textile-waitlist` prints (docs/operating.md).
+          "database_id": "REPLACE-WITH-TEXTILE-WAITLIST-DATABASE-ID",
+          "migrations_dir": "migrations"
+        }
+      ],
+      // Environments don't inherit secrets, so they repeat here.
+      "secrets": {
+        "required": [
+          "OAUTH_ENCRYPTION_KEY",
+          "DISCORD_OAUTH_CLIENT_SECRET",
+          "DISCORD_OAUTH_ALLOWED_USER_IDS",
+          "DISCORD_COMMUNITY_BOT_TOKEN"
+        ]
+      }
+    }
+  }
+}

@@ -102,6 +102,88 @@ membership details and this restriction remain operator-side, outside Git.
 See Discord's [application](https://docs.discord.com/developers/resources/application#get-current-application)
 and [Team](https://docs.discord.com/developers/topics/teams#data-models) documentation.
 
+## Community server and waitlist
+
+The relay can add everyone who signs in to a Discord server and give them a Waitlist role.
+The role's members are the waitlist. Granting access still goes through the allowlist above.
+Set all three settings to turn this on. Partial settings or malformed IDs stop startup.
+
+| Setting | Value |
+| --- | --- |
+| `DISCORD_COMMUNITY_GUILD_ID` | The server's ID. |
+| `DISCORD_COMMUNITY_BOT_TOKEN` | The bot token of the relay's own Discord application. Keep it in a Secret. |
+| `DISCORD_COMMUNITY_WAITLIST_ROLE_ID` | The Waitlist role's ID. |
+
+Discord adds a person to a server only through the bot of the application they signed in to,
+so the bot must belong to the application named by `DISCORD_OAUTH_CLIENT_ID`. Set it up once:
+
+1. Add the application's bot to the server with the Create Instant Invite and Manage Roles
+   permissions.
+2. In the server's role list, drag the bot's role above the Waitlist role.
+
+With the settings on, login asks Discord for `identify` and `guilds.join`. After Discord's
+callback, the relay adds the person with the Waitlist role, or gives the role to someone
+already in the server. It does this for everyone, before the allowlist check. The join gets
+five seconds, rate-limit waits included. A failed or unfinished join never blocks a listed
+person's sign-in. The relay logs the failure, with the person's Discord
+user ID and Discord's error, but no credentials. A person the allowlist doesn't name goes back
+to their client with `error=access_denied`, plus `waitlist=joined` when the join worked.
+
+## The auth server and the site on Cloudflare
+
+On `textile.cx`, sign-in runs without central: the auth server (`apps/auth`) is a Cloudflare
+Worker serving the OAuth routes above, the allowlist, and the waitlist join, from the same code
+central uses (`packages/login`). Its routes take `/register`, `/authorize`, `/token`,
+`/auth/discord/callback`, and `/.well-known/oauth-authorization-server` on `textile.cx`; the
+site (`apps/web`) owns every other path, and reaches `/register` and `/token` through a service
+binding. `textile.cx` must be a zone in the Cloudflare account. Deploy from the repository root:
+
+1. Check `env.production.vars` in `apps/auth/wrangler.jsonc`: `DISCORD_OAUTH_CLIENT_ID`,
+   `DISCORD_COMMUNITY_GUILD_ID`, and `DISCORD_COMMUNITY_WAITLIST_ROLE_ID` name the Textile
+   application, the Textile server, and its waitlist role.
+2. In the Discord Developer Portal, add `https://textile.cx/auth/discord/callback` to that
+   application's OAuth2 redirects, and set up its bot in the server as
+   [above](#community-server-and-waitlist).
+3. Build: `corepack pnpm install --frozen-lockfile && corepack pnpm build && corepack pnpm site:build`.
+4. Create the waitlist database, which saves everyone who signs in with the email Discord gives:
+   ```sh
+   cd apps/auth
+   pnpm exec wrangler d1 create textile-waitlist
+   ```
+   Put the `database_id` it prints in `env.production.d1_databases` in `wrangler.jsonc`, in place
+   of the placeholder, then set up its table:
+   ```sh
+   pnpm exec wrangler d1 migrations apply textile-waitlist --remote --env production
+   ```
+5. Put the auth server's secrets, still in `apps/auth`. Each command prompts for the value; the
+   first offers to create the Worker.
+   ```sh
+   openssl rand -base64 32 | pnpm exec wrangler secret put OAUTH_ENCRYPTION_KEY --env production
+   pnpm exec wrangler secret put DISCORD_OAUTH_CLIENT_SECRET --env production
+   pnpm exec wrangler secret put DISCORD_OAUTH_ALLOWED_USER_IDS --env production
+   pnpm exec wrangler secret put DISCORD_COMMUNITY_BOT_TOKEN --env production
+   ```
+6. Deploy the auth server, still in `apps/auth`: `pnpm exec wrangler deploy --env production`.
+7. Put the site's secret and deploy it, which needs the auth server live for its service binding:
+   ```sh
+   cd ../web
+   openssl rand -base64 32 | pnpm exec wrangler secret put SESSION_KEY --env production
+   pnpm exec wrangler deploy --env production
+   ```
+8. Open `https://textile.cx/login` and sign in.
+
+A later migration in `apps/auth/migrations/` goes out the same way, with `wrangler d1 migrations
+apply` before the deploy that needs it.
+
+`DISCORD_OAUTH_ALLOWED_USER_IDS` is a comma-separated list of Discord user IDs. An empty list
+lets nobody in, and `*` is refused. Change it with `wrangler secret put` again, which deploys
+it at once.
+
+Two keys sign people out, each from a different place. Rotating the auth server's
+`OAUTH_ENCRYPTION_KEY` voids every relay credential, so MCP clients must sign in again. The
+website keeps its own sessions, sealed with its `SESSION_KEY`, and doesn't check them against the
+auth server, so signing everyone out of the site takes rotating `SESSION_KEY` too.
+
 Public routing and Athena's forwarding units live in `mia-cx/yggdrasil-spec`.
 The public IngressRoute targets the native `discord-mcp-relay` Service.
 Read `DIRECTION.md` before changing deployment targets. The old Athena PAT/OIDC

@@ -28,19 +28,23 @@ and `/llms-full.txt` holds them all.
 
 ## Sign-in and access
 
-People sign in through central, the relay's OAuth issuer at `CENTRAL_URL`, as `scripts/login.mjs` does
-(`src/lib/server/central.ts`). `/login` registers a client for this origin's `/auth/callback` and sends the browser to
-central's `/authorize` with S256 PKCE and the `mcp` scope and resource. Central signs the person in with Discord and
-checks its allowlist. `/auth/callback` redeems the code at central's `/token` and keeps central's access token in an
-AES-GCM encrypted, HttpOnly cookie, for seven days or until the token expires; there is no database. `/access` points
-people central let in at the connect docs. When central answers `access_denied`, it tells them they don't have access
-yet and where to follow progress (`COMMUNITY` in `src/lib/site.ts`).
+People sign in through the auth server, Textile's OAuth server at `AUTH_URL`, as `scripts/login.mjs` does
+(`src/lib/server/auth.ts`). On `textile.cx` that's the auth server Worker (`apps/auth`), on the same origin; on
+staging, central serves the same routes. `/login` registers a client for this origin's `/auth/callback` and sends the
+browser to the auth server's `/authorize` with S256 PKCE and the `mcp` scope and resource. The auth server signs the
+person in with Discord, puts them on the waitlist, and checks its allowlist. `/auth/callback` redeems the code at
+`/token` and keeps the access token in an AES-GCM encrypted, HttpOnly cookie, for seven days or until the token
+expires; there is no database. `/access` points people the auth server let in at the connect docs. When it answers
+`access_denied`, the page tells them they don't have access yet and where to follow progress (`COMMUNITY` in
+`src/lib/site.ts`).
 
-The site has no Discord application of its own. The only Discord redirect is central's `/auth/discord/callback`.
+The site has no Discord application of its own. The only Discord redirect is the auth server's
+`/auth/discord/callback`.
 
 | Setting | Kind | Purpose |
 | --- | --- | --- |
-| `CENTRAL_URL` | var | Central's origin. Unset turns sign-in off. |
+| `AUTH_URL` | var | The auth server's origin. Unset turns sign-in off. |
+| `AUTH` | service | The auth server, which the site's `/register` and `/token` requests go through. Unset, they go out to `AUTH_URL`. |
 | `SESSION_KEY` | secret | `openssl rand -base64 32`. Rotating it signs everyone out. |
 
 On Cloudflare, set secrets with `pnpm --filter @discord-mcp/web exec wrangler secret put <NAME> --env production`. In
@@ -51,14 +55,17 @@ and `robots.txt` disallows everything.
 
 ## Deploy
 
-Nothing in `wrangler.jsonc` publishes the site: `workers.dev` and preview URLs are off, and no environment has a
-route. `textile.cx` is `env.production`, which gets its route when the site goes live.
+`textile.cx` is `env.production`, a custom domain with its `AUTH` service binding to the auth server's
+`env.production`; `workers.dev` and preview URLs are off. Deploy the auth server first, by
+[the steps in docs/operating.md](../../docs/operating.md#the-auth-server-and-the-site-on-cloudflare).
 
 Staging runs the same build in self-hosted workerd: `docker/web.Dockerfile` bundles the Worker with
 `wrangler deploy --dry-run --env production` and serves it with `workerd/site.capnp` on port 8080, as a non-root user
 that needs no writable filesystem. `workerd/assets.js` stands in for Cloudflare's static assets: it routes requests the
 way Cloudflare does, serves `.html` and `index.html` files by their page paths, and applies `_headers`. Behind a proxy
-that terminates TLS, the proxy's `X-Forwarded-Proto` makes the site's own URLs `https://`. Requests to central go
-through the `central` service, under `CENTRAL_URL`'s host, never through the ingress. It points at `localhost:3000`, so
-the container needs `--external-addr central=<host:port>` with central's own address, or sign-in answers 502. CI
+that terminates TLS, the proxy's `X-Forwarded-Proto` makes the site's own URLs `https://`. Central is the auth server
+there, so the container takes its origin as `CENTRAL_URL`, which becomes the Worker's `AUTH_URL`, and its `AUTH`
+binding is the `central` service, which keeps `CENTRAL_URL`'s host and never goes through the ingress. It points at
+`localhost:3000`, so the container needs `--external-addr central=<host:port>` with central's own address, or sign-in
+answers 502. CI
 publishes the image as `ghcr.io/mia-cx/textile/web`.

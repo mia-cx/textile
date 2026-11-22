@@ -32,7 +32,13 @@
       "path": "./packages/isolate"
     },
     {
+      "path": "./packages/login"
+    },
+    {
       "path": "./apps/server"
+    },
+    {
+      "path": "./apps/auth"
     },
     {
       "path": "./apps/cli"
