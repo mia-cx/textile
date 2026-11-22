@@ -57,8 +57,10 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   where one writer per lease matters, and D1 for the rest: stored tokens (still encrypted, the key
   only on bot hosts), voice opt-outs, the audit log, workflows, KV, schedules, routes and run
   records. Production runs no database of its own; one can join the GKE cluster once revenue
-  pays for it. Staging moves to the same backend with its own
-  instances, and olympus's CNPG retires once nothing reads it.
+  pays for it. Staging runs the same storage Worker on Miniflare on olympus, next to its bot
+  hosts, so it tests production's code at local latency; olympus's CNPG retires once nothing reads
+  it. Real Cloudflare behaviour (location pinning, the `us-east1` to `enam` round trip, limits)
+  gets measured against real Durable Objects before launch.
 
 ## Bots, workflows, and voice
 
