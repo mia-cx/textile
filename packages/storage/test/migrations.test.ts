@@ -1,6 +1,6 @@
 import { type AddressInfo, connect, createServer, type Socket } from 'node:net'
-import { connectStorage } from '@discord-mcp/storage'
-import { postgresTestDatabase } from '@discord-mcp/storage/testing'
+import { connectStorage } from '@textile/storage'
+import { postgresTestDatabase } from '@textile/storage/testing'
 import { Client } from 'pg'
 import { afterAll, expect, it, vi } from 'vitest'
 

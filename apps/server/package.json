@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "bin": {
-    "discord-mcp-server": "./dist/bin.js"
+    "textile-server": "./dist/bin.js"
   },
   "dependencies": {
     "@textile/core": "workspace:*",
