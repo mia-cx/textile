@@ -125,7 +125,9 @@ const runStep = (stepText, directory, env) => {
   const environment = join(directory, 'environment')
   writeFileSync(output, '')
   writeFileSync(environment, '')
-  const result = spawnSync('bash', ['-e', '-c', body.replaceAll(/^ {10}/gm, '')], {
+  // No rc files: bash reads ~/.bashrc when stdin is a socket, as Node's pipes are.
+  const shell = body.replaceAll(/^ {10}/gm, '')
+  const result = spawnSync('bash', ['--noprofile', '--norc', '-e', '-c', shell], {
     cwd: directory,
     encoding: 'utf8',
     env: {
@@ -141,16 +143,26 @@ const runStep = (stepText, directory, env) => {
   return {
     status: result.status,
     stdout: result.stdout,
+    stderr: result.stderr,
     output: readFileSync(output, 'utf8'),
     environment: readFileSync(environment, 'utf8'),
   }
 }
 
-/** A stand-in `gh` that logs its arguments and answers `gh api` with $MAIN_HEAD. */
+/**
+ * A stand-in `gh` that logs its arguments. `gh api` answers the release branch's parent with
+ * $RELEASE_BASE, failing like a 404 when it is unset, and anything else with $MAIN_HEAD.
+ */
 const fakeGh = (directory) =>
   writeFileSync(
     join(directory, 'gh'),
-    '#!/bin/sh\necho "$*" >> "$GH_LOG"\n[ "$1" != api ] || printf \'%s\\n\' "$MAIN_HEAD"\n',
+    `#!/bin/sh
+echo "$*" >> "$GH_LOG"
+case "$*" in
+  api*changeset-release*) [ -n "$RELEASE_BASE" ] || exit 1; printf '%s\\n' "$RELEASE_BASE" ;;
+  api*) printf '%s\\n' "$MAIN_HEAD" ;;
+esac
+`,
     { mode: 0o755 },
   )
 
@@ -378,24 +390,44 @@ test("only a run on main's head versions the release PR, and a stale one hands o
   const releasePrJob = job(workflow('release'), 'release-pr')
   const fresh = step(releasePrJob, "Check this run is main's head")
   const head = 'b'.repeat(40)
-  const run = (sha) => {
-    const log = join(directory, `gh-${sha}`)
+  const old = 'a'.repeat(40)
+  const run = (sha, releaseBase) => {
+    const log = join(directory, 'gh-log')
     writeFileSync(log, '')
-    const result = runStep(fresh, directory, { GH_LOG: log, MAIN_HEAD: head, GITHUB_SHA: sha })
-    return { ...result, gh: readFileSync(log, 'utf8') }
+    const result = runStep(fresh, directory, {
+      GH_LOG: log,
+      MAIN_HEAD: head,
+      GITHUB_SHA: sha,
+      RELEASE_BASE: releaseBase ?? '',
+    })
+    return { ...result, dispatched: /^workflow run /m.test(readFileSync(log, 'utf8')) }
   }
 
-  const current = run(head)
-  assert.equal(current.status, 0)
-  assert.equal(current.output, 'current=true\n')
-  assert.doesNotMatch(current.gh, /workflow run/)
+  // The head versions a release PR still based on an older main, or the first one.
+  for (const base of [old, undefined]) {
+    const current = run(head, base)
+    assert.equal(current.status, 0)
+    assert.equal(current.output, 'current=true\n')
+    assert.equal(current.dispatched, false)
+  }
   // A re-run of an older push leaves the PR alone and starts a fresh run on main, which also
   // covers a head run this one displaced from the `release-pr` queue.
-  const stale = run('a'.repeat(40))
-  assert.equal(stale.status, 0)
-  assert.equal(stale.output, '')
-  assert.match(stale.stdout, new RegExp(`::notice::main is now at ${head}`))
-  assert.match(stale.gh, /^workflow run release.yml --repo mia-cx\/textile --ref main$/m)
+  for (const base of [old, undefined]) {
+    const stale = run(old, base)
+    assert.equal(stale.status, 0)
+    assert.equal(stale.output, '')
+    assert.match(stale.stdout, new RegExp(`::notice::main is now at ${head}`))
+    assert.equal(stale.dispatched, true)
+  }
+  assert.match(fresh, /gh workflow run release.yml --repo "\$GITHUB_REPOSITORY" --ref main/)
+  // A PR that already versions main's head stays as it is, so its checks stand.
+  for (const sha of [head, old]) {
+    const settled = run(sha, head)
+    assert.equal(settled.status, 0)
+    assert.equal(settled.output, '')
+    assert.equal(settled.dispatched, false)
+    assert.match(settled.stdout, /::notice::The release pull request already versions main's head/)
+  }
   assert.match(releasePrJob, /actions: write/)
   // Every step after the check, the changesets action above all, needs a current run.
   const later = releasePrJob.slice(releasePrJob.indexOf("- name: Check this run is main's head\n"))
@@ -412,19 +444,28 @@ test("each main commit builds on its own, and staging always moves to main's hea
     ci,
     /concurrency:\n {2}group: ci-\$\{\{ github.ref == 'refs\/heads\/main' && github.sha \|\| github.ref \}\}\n/,
   )
+  // Parallel builds would race to move a branch tag, so images get only fixed tags.
+  const tags = step(job(ci, 'manifest'), 'Compute tags')
+  assert.match(tags, /type=sha,format=long/)
+  assert.doesNotMatch(tags, /type=ref|type=raw|type=edge/)
   const staging = job(ci, 'staging')
   assert.match(staging, /concurrency:\n\s+group: staging-pins\n\s+cancel-in-progress: false/)
 
   const directory = mkdtempSync(join(tmpdir(), 'textile-staging-head-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   fakeGh(directory)
-  // A stand-in registry: `docker buildx imagetools inspect <ref>` knows only $PUBLISHED refs.
+  // A stand-in registry: `docker buildx imagetools inspect <ref>` knows only $PUBLISHED refs, and
+  // answers every request with buildx's 503 error while $REGISTRY_DOWN is set.
   writeFileSync(
     join(directory, 'docker'),
     `#!/bin/sh
+if [ -n "$REGISTRY_DOWN" ]; then
+  echo "ERROR: unexpected status from HEAD request to https://ghcr.io/v2/x/manifests/y: 503 Service Unavailable" >&2
+  exit 1
+fi
 case " $PUBLISHED " in
   *" $4 "*) printf '{"digest":"sha256:%s"}\\n' "$(printf %s "$4" | sha256sum | cut -c1-64)" ;;
-  *) echo "not found: $4" >&2; exit 1 ;;
+  *) echo "ERROR: $4: not found" >&2; exit 1 ;;
 esac
 `,
     { mode: 0o755 },
@@ -434,18 +475,19 @@ esac
     `ghcr.io/mia-cx/textile/${name}@sha256:${createHash('sha256').update(image(name, sha)).digest('hex')}`
   const head = 'b'.repeat(40)
   const old = 'a'.repeat(40)
-  const resolve = (sha, published) =>
+  const resolve = (sha, published, env = {}) =>
     runStep(step(staging, "Resolve main's image digests"), directory, {
       GH_LOG: join(directory, 'gh-log'),
       MAIN_HEAD: head,
       GITHUB_SHA: sha,
       PUBLISHED: published.join(' '),
+      ...env,
     })
   const headImages = [image('server', head), image('web', head)]
   const headPins = `head=${head}\npins=${pin('server', head)} ${pin('web', head)}\n`
 
   const current = resolve(head, headImages)
-  assert.equal(current.status, 0)
+  assert.equal(current.status, 0, current.stderr)
   assert.equal(current.output, headPins)
   // A re-run of an old push, or one that displaced the head's staging job, proposes the head.
   const stale = resolve(old, [...headImages, image('server', old), image('web', old)])
@@ -461,6 +503,11 @@ esac
   )
   // This run's own images just published, so their absence is a failure.
   assert.notEqual(resolve(head, []).status, 0)
+  // Any other registry error fails, even for an older run, so the run shows red and can be re-run.
+  const down = resolve(old, headImages, { REGISTRY_DOWN: 'true' })
+  assert.notEqual(down.status, 0)
+  assert.equal(down.output, '')
+  assert.doesNotMatch(down.stdout, /::notice::/)
 
   const update = step(staging, 'Open or update the staging pull request')
   assert.match(update, /if: steps.digests.outputs.pins != ''/)
