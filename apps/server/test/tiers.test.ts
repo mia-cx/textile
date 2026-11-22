@@ -92,8 +92,17 @@ const fakeDiscord = async (tokens: ReadonlyMap<string, string>) => {
 }
 
 /** Start the real server binary as `name` and resolve with its port once it listens. */
-const startTier = (name: string, discordUrl: string, env: Record<string, string>) =>
-  new Promise<{ readonly url: string; readonly stop: () => void }>((resolve, reject) => {
+/**
+ * Start a tier's process, adding its stop to `stops` at once, so a sibling that fails to start
+ * still lets teardown stop this one.
+ */
+const startTier = (
+  name: string,
+  discordUrl: string,
+  env: Record<string, string>,
+  stops: Array<() => void>,
+) =>
+  new Promise<{ readonly url: string }>((resolve, reject) => {
     const { DISCORD_OAUTH_ALLOWED_USER_IDS: _, DATABASE_URL: __, ...inherited } = process.env
     const child = spawn(process.execPath, ['--import', NETWORK, BIN], {
       env: {
@@ -107,12 +116,13 @@ const startTier = (name: string, discordUrl: string, env: Record<string, string>
       },
       stdio: ['ignore', 'ignore', 'pipe'],
     })
+    stops.push(() => child.kill('SIGTERM'))
     let stderr = ''
     child.stderr.on('data', (chunk: Buffer) => {
       stderr += chunk.toString()
       const port = /listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(stderr)?.[1]
       if (port !== undefined) {
-        resolve({ url: `http://127.0.0.1:${port}`, stop: () => child.kill('SIGTERM') })
+        resolve({ url: `http://127.0.0.1:${port}` })
       }
     })
     child.on('close', () => reject(new Error(`${name} exited: ${stderr}`)))
@@ -171,24 +181,29 @@ describe('central and bot-host tiers', () => {
     const membership = { BOT_HOSTS: hosts.join(','), DISCORD_MCP_TIER: 'bot-host' }
     const started = await Promise.all([
       ...hosts.map((host, index) =>
-        startTier(host, discord.url, {
-          ...membership,
-          BOT_HOST_URL: host,
-          MCP_HTTP_PORT: String(ports[index]),
-        }),
+        startTier(
+          host,
+          discord.url,
+          { ...membership, BOT_HOST_URL: host, MCP_HTTP_PORT: String(ports[index]) },
+          stops,
+        ),
       ),
       ...['central-a', 'central-b'].map((name) =>
-        startTier(name, discord.url, {
-          BOT_HOSTS: hosts.join(','),
-          DISCORD_MCP_TIER: 'central',
-          PUBLIC_BASE_URL: config.login.publicBaseUrl,
-          DISCORD_OAUTH_CLIENT_ID: config.login.clientId,
-          DISCORD_OAUTH_CLIENT_SECRET: 'test-client-secret',
-          OAUTH_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
-        }),
+        startTier(
+          name,
+          discord.url,
+          {
+            BOT_HOSTS: hosts.join(','),
+            DISCORD_MCP_TIER: 'central',
+            PUBLIC_BASE_URL: config.login.publicBaseUrl,
+            DISCORD_OAUTH_CLIENT_ID: config.login.clientId,
+            DISCORD_OAUTH_CLIENT_SECRET: 'test-client-secret',
+            OAUTH_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+          },
+          stops,
+        ),
       ),
     ])
-    for (const tier of started) stops.push(tier.stop)
     centrals = started.slice(2).map((tier) => tier.url)
     // Relay logins are stateless, so one minted here with the centrals' key works on both.
     const issuer = createRelay(config, executor(), discord.oauth.fetch)
@@ -378,12 +393,21 @@ describe('forwarding to a bot host', () => {
       method: 'POST',
       body: '{}',
     })
+    // A redirect status reaches the caller as it would locally, not as the host being down.
+    serve.mockResolvedValueOnce(
+      new Response(null, { status: 303, headers: { location: 'https://elsewhere.test/' } }),
+    )
+    const redirected = await relay.fetch(
+      new Request(`https://relay.test/workflows/${botId}/deploys`, { method: 'POST' }),
+    )
     host.close()
 
     expect(response.status).toBe(202)
     expect(await response.text()).toBe('accepted')
     expect(response.headers.get('set-cookie')).toBeNull()
-    expect(serve).toHaveBeenCalledOnce()
+    expect(redirected.status).toBe(303)
+    expect(redirected.headers.get('location')).toBeNull()
+    expect(serve).toHaveBeenCalledTimes(2)
     const [servedBot, name, request] = serve.mock.calls[0] ?? []
     expect([servedBot, name]).toEqual([botId, 'deploys'])
     expect(request).toMatchObject({
@@ -491,6 +515,33 @@ describe('workflow events across bot hosts', () => {
     expect(ran).toEqual([])
     await vi.waitFor(() => expect(ran).toEqual([{ n: 1 }]))
     expect(own).toHaveBeenCalledTimes(2)
+  })
+
+  it('runs an interaction at once, while the bot’s earlier events still wait their turn', async () => {
+    const self = 'http://127.0.0.1:1'
+    const botId = '345678901234567890'
+    const ran: unknown[] = []
+    let letGo = () => {}
+    // The first event's owner check hangs, holding up the bot's other events.
+    const own = vi
+      .fn(async () => true)
+      .mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          letGo = () => resolve(true)
+        }),
+      )
+    const route = routeDispatches(
+      { hosts: [self], secret: SECRET, self },
+      { bots: { own }, workflows: { dispatch: (event) => ran.push(event.dispatch.t) } },
+      vi.fn(),
+    )
+
+    route({ botId, token: botToken(botId), dispatch: { t: 'MESSAGE_CREATE', d: {} } })
+    await vi.waitFor(() => expect(own).toHaveBeenCalledOnce())
+    route({ botId, token: botToken(botId), dispatch: { t: 'INTERACTION_CREATE', d: {} } })
+    await vi.waitFor(() => expect(ran).toEqual(['INTERACTION_CREATE']))
+    letGo()
+    await vi.waitFor(() => expect(ran).toEqual(['INTERACTION_CREATE', 'MESSAGE_CREATE']))
   })
 
   it('drops the events a down owner missed once they are too old, rather than queueing them', async () => {

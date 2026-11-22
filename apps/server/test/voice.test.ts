@@ -229,6 +229,45 @@ describe('the voice socket', () => {
     )
   })
 
+  it('forwards an absolute-form upgrade target to the owner as its path and query', async () => {
+    const seen: string[] = []
+    const host = createServer()
+    host.on('upgrade', (request, socket) => {
+      seen.push(request.url ?? '')
+      socket.end('HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+    })
+    host.listen(0, '127.0.0.1')
+    await once(host, 'listening')
+    const forward = forwardVoiceToBotHosts({
+      hosts: [`http://127.0.0.1:${(host.address() as AddressInfo).port}`],
+      secret: SECRET,
+    })
+    const central = createServer()
+    central.on('upgrade', (request, socket, head) => {
+      socket.on('error', () => {})
+      forward(request, socket, head, TOKEN, BOT_ID)
+    })
+    central.listen(0, '127.0.0.1')
+    await once(central, 'listening')
+    const agent = connect((central.address() as AddressInfo).port, '127.0.0.1')
+    // Cleanup runs last first: the agent's connection goes before the servers wait out theirs.
+    cleanup.push(
+      () => new Promise((resolve) => host.close(resolve)),
+      () => new Promise((resolve) => central.close(resolve)),
+      () => agent.destroy(),
+    )
+    agent.on('error', () => {})
+    await once(agent, 'connect')
+    agent.write(
+      `GET http://relay.test/voice?guild_id=${GUILD_ID}&codec=opus HTTP/1.1\r\nHost: relay.test\r\n` +
+        'Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n' +
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
+    )
+    const [answer] = await once(agent, 'data')
+    expect(String(answer)).toMatch(/^HTTP\/1\.1 409/)
+    expect(seen).toEqual([`/voice?guild_id=${GUILD_ID}&codec=opus`])
+  })
+
   it('takes the host side down when an agent leaves while the host is still admitting it', async () => {
     // A bot host that holds the handshake until told to finish it.
     const sockets = new WebSocketServer({ noServer: true })
@@ -268,6 +307,8 @@ describe('the voice socket', () => {
 
     // The agent's connection resets, so central sees it close without an end.
     const agent = connect((central.address() as AddressInfo).port, '127.0.0.1')
+    // Before any wait, so a failed one still lets `central.close()` finish.
+    cleanup.push(() => agent.destroy())
     agent.on('error', () => {})
     await once(agent, 'connect')
     agent.write(

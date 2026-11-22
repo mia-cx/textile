@@ -83,7 +83,9 @@ export const forwardRoutesToBotHosts =
         method: 'POST',
         headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
         body: JSON.stringify(route),
-        redirect: 'error',
+        // A workflow may answer with a redirect status, which reaches its caller as it would
+        // locally: never followed here, and without its Location (see `handleRoute`).
+        redirect: 'manual',
         signal,
       })
     } catch (error) {
@@ -106,7 +108,9 @@ export const forwardVoiceToBotHosts =
     // The upgrade's own headers go along, so the host can complete the WebSocket handshake.
     const { host: _, cookie: __, [ACTOR_HEADER]: ___, ...headers } = request.headers
     const send = owner.startsWith('https:') ? httpsRequest : httpRequest
-    const upstream = send(`${owner}${request.url ?? VOICE_PATH}`, {
+    // The path and query only: a request target may also be in absolute form, naming central.
+    const { pathname, search } = new URL(request.url ?? VOICE_PATH, 'http://central')
+    const upstream = send(`${owner}${pathname}${search}`, {
       headers: { ...headers, authorization: `Bearer ${secret}` },
     })
     let hostSocket: Duplex | undefined
@@ -166,7 +170,8 @@ const DISPATCH_TIMEOUT_MS = 5_000
 /**
  * A bot host's router for the workflow events its shards receive. Each runs on the bot's REST
  * owner, on the bot's one rate limiter: here once this host holds the bot's lease, else sent to
- * the owner's `/dispatch`. A bot's events go one at a time, in order; one its owner can't take
+ * the owner's `/dispatch`. A bot's events go one at a time, in order, apart from interactions,
+ * which go at once; one its owner can't take
  * yet is offered again each second until a minute after it arrived, then dropped, so an owner
  * that is down holds up at most a minute of events.
  */
@@ -233,6 +238,9 @@ export const routeDispatches = (
   }
   return (event: WorkflowEvent) => {
     const deadline = Date.now() + deadlineMs
+    // Discord wants an answer within three seconds, and the owner runs interactions apart from
+    // the bot's other events, so one never waits its turn behind them here either.
+    if (event.dispatch.t === 'INTERACTION_CREATE') return void send(event, deadline)
     const next = (queues.get(event.botId) ?? Promise.resolve()).then(() => send(event, deadline))
     queues.set(event.botId, next)
   }

@@ -77,7 +77,11 @@ const serveStreamed = async (
   response: ServerResponse,
 ) => {
   const hangUp = new AbortController()
-  response.on('close', () => hangUp.abort())
+  const abort = () => hangUp.abort()
+  response.on('close', abort)
+  // Node 24.9 tells only the connection's current response that the socket closed, not a
+  // pipelined one queued behind it.
+  request.socket.on('close', abort)
   try {
     const headers = new Headers()
     for (const [name, value] of Object.entries(request.headers)) {
@@ -100,6 +104,9 @@ const serveStreamed = async (
     response.writeHead(answer.status, Object.fromEntries(answer.headers)).end(body)
   } catch {
     if (!response.headersSent) response.writeHead(400).end()
+  } finally {
+    // A kept-alive socket carries later requests, which mustn't each leave a listener on it.
+    request.socket.off('close', abort)
   }
 }
 

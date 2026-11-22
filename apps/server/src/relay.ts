@@ -278,6 +278,11 @@ export interface ExecutorOptions {
   readonly workflows?: WorkflowHost | undefined
   /** Every bot's rate limiter; shared with the bot host's workflows when they run here. */
   readonly limiters?: BotLimiters
+  /**
+   * The process's workerd slots; shared with the bot host's workflows when they run here, so
+   * scripts and workflows together stay within one host's concurrency and per-bot fairness.
+   */
+  readonly isolates?: IsolateHost
   /** The Discord REST seam used by offline integration tests. */
   readonly restLayer?: (
     token: Redacted.Redacted<string>,
@@ -299,8 +304,8 @@ export const createExecutor = ({
   workflows,
   limiters = createBotLimiters(rest, discordFetch),
   restLayer = DiscordRest.shared,
+  isolates = makeIsolateHost(),
 }: ExecutorOptions): Execute => {
-  const isolates = makeIsolateHost()
   const { acquire, release } = limiters
 
   /** Check the token with Discord, on a limiter of its own unless `shared` is given. */
@@ -540,13 +545,13 @@ export const createRelay = (
       // would otherwise crash the process.
       socket.on('error', () => socket.destroy())
       keepAlive(request)
-      admitVoice(request).then(
-        (admitted) => {
+      // Caught after the owner takes over too, so nothing it throws reaches the process.
+      admitVoice(request)
+        .then((admitted) => {
           if (admitted instanceof Response) return refuseUpgrade(socket, admitted)
           admitted.upgrade(request, socket, head, admitted.credential, admitted.botId)
-        },
-        () => socket.destroy(),
-      )
+        })
+        .catch(() => socket.destroy())
     },
   }
 }

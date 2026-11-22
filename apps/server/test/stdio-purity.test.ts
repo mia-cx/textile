@@ -8,6 +8,9 @@ import { describe, expect, it } from 'vitest'
  */
 const BIN = fileURLToPath(new URL('../dist/bin.js', import.meta.url))
 
+/** Inside each test's 20-second timeout, so a stuck server fails its test instead of outliving it. */
+const CHILD_DEADLINE_MS = 15_000
+
 interface Captured {
   readonly stdoutLines: ReadonlyArray<string>
   readonly stderr: string
@@ -49,16 +52,20 @@ const runServer = (
     })
 
     child.stdin.write(stdin)
+    // A server that never answers, or ignores SIGTERM, is killed rather than left running, and
+    // the test then fails on what it wrote.
+    const deadline = setTimeout(() => child.kill('SIGKILL'), CHILD_DEADLINE_MS)
 
     // 'close' rather than 'exit': stdio streams flush after the process exits, and a startup
     // failure's stderr arrives in that window.
-    child.on('close', (exitCode) =>
+    child.on('close', (exitCode) => {
+      clearTimeout(deadline)
       resolve({
         stdoutLines: stdout.split('\n').filter((l) => l.trim().length > 0),
         stderr,
         exitCode,
-      }),
-    )
+      })
+    })
   })
 
 /** The server is ready and has written its whole answer to `tools/list`, request 2. */
