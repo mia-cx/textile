@@ -37,23 +37,31 @@ and serialise refreshes with a lock file, and every other machine signs in separ
 
 ## Architecture
 
-- **The auth server** (stateless, a Cloudflare Worker) is the OAuth server for MCP clients and
-  the website: client registration, Discord sign-in, relay tokens, and the allowlist. Signing in
-  also puts the person on the waitlist in the Textile server. It runs on `textile.cx` before the
-  rest of the platform, so the waitlist opens without bot hosts.
+- **The auth server** (a Cloudflare Worker) is the OAuth server for MCP clients and the website:
+  client registration, Discord sign-in, relay tokens, and the allowlist. Logins keep no state.
+  Signing in also puts the person on the waitlist: the Waitlist role in the Textile server, and
+  their email in D1, kept only to send one email when they get access. It runs on `textile.cx`
+  before the rest of the platform, so the waitlist opens without bot hosts.
 - **Central** (stateless, load-balanced) serves MCP, `/voice`, and workflow HTTP routes. It checks
   each relay token as the auth server issued it, decodes the bot ID from the bot token, and routes
   to the bot host that owns the bot by rendezvous hashing over `BOT_HOSTS`. It holds no tokens.
 - **Bot hosts** (trusted) own bots: the encrypted stored token, the bot's single REST rate
   limiter, voice, the capability broker, and workflow dispatch. Gateway shards spread across bot
-  hosts under Postgres leases. Each shard's resume state is stored, so another host resumes it
-  after failover, with missed events replayed.
+  hosts under leases. Each shard's resume state is stored, so another host resumes it after
+  failover, with missed events replayed.
 - **Runners** execute agent code in self-hosted workerd: one workerd process per active bot, under
   a supervisor that enforces a wall-clock deadline and kills the process on overrun. workerd has
   no per-isolate limits of its own. `globalOutbound` points at the broker, so isolates reach
   nothing else and never hold a real token.
-- **Storage** is Postgres through Drizzle: stored tokens, shard sessions and leases, workflows,
-  KV, schedules, routes, run records, voice opt-outs, and the audit log.
+- **Storage** is moving from Postgres (Drizzle, CloudNativePG on olympus) to Cloudflare, pinned to
+  eastern North America next to the bot hosts: Durable Objects for shard leases and resume state,
+  where one writer per lease matters, and D1 for the rest: stored tokens (still encrypted, the key
+  only on bot hosts), voice opt-outs, the audit log, workflows, KV, schedules, routes and run
+  records. Production runs no database of its own; one can join the GKE cluster once revenue
+  pays for it. Staging runs the same storage Worker on Miniflare on olympus, next to its bot
+  hosts, so it tests production's code at local latency; olympus's CNPG retires once nothing reads
+  it. Real Cloudflare behaviour (location pinning, the `us-east1` to `enam` round trip, limits)
+  gets measured against real Durable Objects before launch.
 
 ## Bots, workflows, and voice
 
@@ -105,10 +113,16 @@ deploy API; the MCP tools are one client of it, and no client sends a whole bot 
 
 ## Environments and deployment
 
-The olympus k3s homelab is dev and staging. Production runs on a managed Kubernetes provider, not
-yet chosen, so Textile uses only portable Kubernetes features: Deployments, StatefulSets,
-NetworkPolicy, CloudNativePG, and a gVisor RuntimeClass for runners where offered. Bot hosts need
-outbound UDP for voice and HTTPS to the npm registry.
+The olympus k3s homelab is dev and staging. Production at `textile.cx` runs on Cloudflare: the
+site and the auth server are Workers, and Workers for Platforms (bought) is planned to run agent
+code as user Workers, with an outbound Worker as the broker and central as the dispatch Worker.
+Bot hosts hold long-lived Gateway connections and voice over UDP, which Workers can't, so they run
+on Google Cloud in `us-east1`, next to Discord: GKE Autopilot for the pods, scaled by replica
+count with no nodes to manage. Their state lives on Cloudflare (see Storage), so the cluster holds
+no database. GKE won over EKS on cost at launch (no $73 control-plane fee) and sits on Discord's
+own cloud; only plain Kubernetes is used, so moving stays a GitOps change. The dispatch Worker
+reaches bot hosts through Cloudflare Tunnel, so nothing on GCP takes inbound traffic. Cloudflare
+for SaaS (custom hostnames) needs an enterprise sales contact and is deferred.
 
 Today's public relay on olympus is the earlier stateless relay, still serving real users from
 namespace `discord-mcp`: a single-replica Deployment pinned to a tested image, its encryption key
@@ -122,12 +136,20 @@ recovery decision. `PLAN.md` describes that historical design.
 
 ## Next
 
-- Staging on olympus, then runner isolation (gVisor, NetworkPolicy, per-bot cgroup limits).
+- Agent code on Workers for Platforms in production, in place of self-hosted runners and their
+  isolation work (gVisor, NetworkPolicy, per-bot cgroup limits).
 - The website at `textile.cx`: one SvelteKit app on Cloudflare Workers for marketing, docs, and
   later the dashboard, where humans manage their bots and workflows beside the agents that do so
   over MCP. Every page has a Markdown twin, served to agents by `Accept` or user agent and at
   `<page>.md`, indexed in `/llms.txt`, with Copy page and View as Markdown controls.
 - A closed alpha, then paid plans and a free tier through Discord's own billing.
+- Later: bot dashboards in three tiers. Textile hosts a SvelteKit template of its default
+  components as a Workers for Platforms user Worker, branded through theme tokens; the same
+  components ship on npm for people's own apps; and any stack can use Textile's API. Hosted ones
+  live on Textile's domain, and on people's own once Cloudflare for SaaS is set up. Dashboards act
+  for a bot's managers, not its agent, so they need their own credential first: a per-bot
+  dashboard key plus which Discord users may manage the bot where, checked by the auth server.
+  Never hand a dashboard the bot token.
 - Real-Discord smoke tests: voice send and receive, and a workflow.
 - Renaming the repository, packages, and deployment to Textile.
 - Before public sign-up: quotas, billing, abuse handling, a host-wide limit on webhook traffic,
