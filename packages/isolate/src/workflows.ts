@@ -816,9 +816,12 @@ export const makeWorkflowHost = ({
     const { botId, name } = workflow.revision
     const label = labelOf(workflow.revision)
     const event = `HTTP ${request.method}`
+    // Disabling the revision ends its requests' waits too, so they stop counting against the
+    // bot's route admissions. A shared user lookup still runs on for other requests.
+    const stopped = AbortSignal.any([workflow.stop.signal, signal])
     const [botUser, modules] = await until(
       Promise.all([userFor(botId, token), modulesOf(workflow)]),
-      signal,
+      stopped,
     )
     if (modules === undefined) return refuse(502, 'workflow_failed')
     const { client, release } = rest(botId, Redacted.make(token))
@@ -831,7 +834,7 @@ export const makeWorkflowHost = ({
         modules,
         timeoutMs: ROUTE_TIMEOUT_MS,
         input: { request },
-        signal: AbortSignal.any([workflow.stop.signal, signal]),
+        signal: stopped,
         admitWithinMs: ROUTE_ADMISSION_MS,
         broker: brokerFor(workflow.revision, client, event, redact),
       })
