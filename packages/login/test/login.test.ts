@@ -369,12 +369,15 @@ describe('Discord login', () => {
 describe('Joining the waitlist at sign-in', () => {
   const WAITLIST = community.waitlistRoleId
   const PERSON = '234567890123456789'
-  const withCommunity = (allowedUserIds?: ReadonlyArray<string>) => {
+  const withCommunity = (
+    allowedUserIds?: ReadonlyArray<string>,
+    defaultRoleIds: ReadonlyArray<string> = [],
+  ) => {
     const oauth = discordOAuth()
     oauth.state.scope = 'identify guilds.join'
     const log = vi.fn<(message: string) => void>()
     const server = signIn(oauth, {
-      community,
+      community: { ...community, defaultRoleIds },
       log,
       ...(allowedUserIds === undefined ? {} : { allowedUserIds }),
     })
@@ -382,26 +385,52 @@ describe('Joining the waitlist at sign-in', () => {
   }
   const guildCalls = (oauth: ReturnType<typeof discordOAuth>) =>
     oauth.calls.filter((call) => call.path.includes('/guilds/')).map((call) => call.path)
+  const member = `/api/v10/guilds/${community.guildId}/members/${PERSON}`
+  // The server's divider roles, which everyone gets.
+  const DEFAULTS = ['678901234567890123', '789012345678901234']
+  const roleSets = [
+    { roles: 'the Waitlist role', defaultRoleIds: [] },
+    { roles: 'the Waitlist and default roles', defaultRoleIds: DEFAULTS },
+  ]
 
-  it('asks for guilds.join and adds a new member to the server with the Waitlist role', async () => {
-    const { oauth, server } = withCommunity()
-    const { discordUrl, tokens } = await login(server)
-    expect(discordUrl.searchParams.get('scope')).toBe('identify guilds.join')
-    expect(oauth.members.get(PERSON)).toEqual(new Set([WAITLIST]))
-    // Discord applies `roles` to a new member, so no second request.
-    expect(guildCalls(oauth)).toEqual([`/api/v10/guilds/${community.guildId}/members/${PERSON}`])
-    expect(await server.status(tokens.access_token)).toBe('authorized')
-  })
+  it.each(roleSets)(
+    'asks for guilds.join and adds a new member to the server with $roles',
+    async ({ defaultRoleIds }) => {
+      const { oauth, server } = withCommunity(undefined, defaultRoleIds)
+      const { discordUrl, tokens } = await login(server)
+      expect(discordUrl.searchParams.get('scope')).toBe('identify guilds.join')
+      expect(oauth.members.get(PERSON)).toEqual(new Set([WAITLIST, ...defaultRoleIds]))
+      // Discord applies `roles` to a new member, so no second request.
+      expect(guildCalls(oauth)).toEqual([member])
+      expect(await server.status(tokens.access_token)).toBe('authorized')
+    },
+  )
 
-  it('gives someone already in the server the Waitlist role', async () => {
-    const { oauth, server } = withCommunity()
+  it.each(roleSets)('gives someone already in the server $roles', async ({ defaultRoleIds }) => {
+    const { oauth, server } = withCommunity(undefined, defaultRoleIds)
     oauth.members.set(PERSON, new Set())
     await login(server)
-    expect(oauth.members.get(PERSON)).toEqual(new Set([WAITLIST]))
+    expect(oauth.members.get(PERSON)).toEqual(new Set([WAITLIST, ...defaultRoleIds]))
     expect(guildCalls(oauth)).toEqual([
-      `/api/v10/guilds/${community.guildId}/members/${PERSON}`,
-      `/api/v10/guilds/${community.guildId}/members/${PERSON}/roles/${WAITLIST}`,
+      member,
+      ...[WAITLIST, ...defaultRoleIds].map((role) => `${member}/roles/${role}`),
     ])
+  })
+
+  it('still counts someone as on the waitlist when a default role is refused', async () => {
+    const { oauth, log, server } = withCommunity(['345678901234567890'], DEFAULTS)
+    oauth.members.set(PERSON, new Set())
+    oauth.state.guildReplies.push(
+      new Response(null, { status: 204 }), // already in the server
+      new Response(null, { status: 204 }), // the Waitlist role
+      Response.json({ message: 'Missing Permissions', code: 50013 }, { status: 403 }),
+    )
+    const site = await beginLogin(server, 'https://relay.test', 'https://relay.test/auth/callback')
+    const { response } = await returnFromDiscord(server, site)
+    const destination = new URL(response.headers.get('location') ?? '')
+    expect(destination.searchParams.get('error')).toBe('access_denied')
+    expect(destination.searchParams.get('waitlist')).toBe('joined')
+    expect(log.mock.calls.join('\n')).toContain('not all of its default roles')
   })
 
   it('signs in an allowed person when they can’t be added, and logs why without credentials', async () => {
@@ -464,6 +493,44 @@ describe('Joining the waitlist at sign-in', () => {
     const failed = await finishLogin(server, await beginLogin(server))
     expect(failed.destination.searchParams.get('error')).toBe('access_denied')
     expect(failed.destination.searchParams.has('waitlist')).toBe(false)
+  })
+
+  it('tells a person turned away from a third-party client whether they’re on the waitlist', async () => {
+    const { oauth, server } = withCommunity(['345678901234567890'])
+    const joined = (await returnFromDiscord(server, await beginLogin(server))).response
+    expect(joined.status).toBe(200)
+    const waitlist = await joined.text()
+    expect(waitlist).toContain("You're on the waitlist")
+    expect(waitlist).toContain(`href="https://discord.com/channels/${community.guildId}"`)
+    expect(grantOf(waitlist)).toBe('')
+
+    // Discord refusing the second join doesn't take them off the waitlist the first one put them on.
+    oauth.state.guildStatus = 403
+    const notJoined = (await returnFromDiscord(server, await beginLogin(server))).response
+    const unconfirmed = await notJoined.text()
+    expect(unconfirmed).toContain("couldn't confirm your place on the waitlist")
+    expect(unconfirmed).not.toContain('Join the waitlist')
+    // They may not be in the server at all, so it offers no server link, only the way back to retry.
+    expect(unconfirmed).not.toContain('discord.com/channels')
+    expect(unconfirmed).toContain('Back to Test MCP client')
+
+    // The site's own sign-in says so on its access page instead.
+    oauth.state.guildStatus = 200
+    const site = await beginLogin(server, 'https://relay.test', 'https://relay.test/auth/callback')
+    const fromSite = (await returnFromDiscord(server, site)).response
+    expect(fromSite.status).toBe(302)
+    const destination = new URL(fromSite.headers.get('location') ?? '')
+    expect(destination.searchParams.get('error')).toBe('access_denied')
+    expect(destination.searchParams.get('waitlist')).toBe('joined')
+  })
+
+  it('offers only the way back when no community server makes a waitlist to join', async () => {
+    const server = signIn(discordOAuth(), { allowedUserIds: ['345678901234567890'] })
+    const { response } = await returnFromDiscord(server, await beginLogin(server))
+    const page = await response.text()
+    expect(page).toContain("You don't have access yet")
+    expect(page).not.toContain('waitlist')
+    expect(page).toContain('Back to Test MCP client')
   })
 
   it('asks for no email and reads no profile without a waitlist store', async () => {
@@ -540,12 +607,33 @@ describe('Joining the waitlist at sign-in', () => {
     expect(await load({})).toMatchObject({ _tag: 'Success', success: undefined })
     expect(await load(all)).toMatchObject({
       _tag: 'Success',
-      success: { guildId: community.guildId, waitlistRoleId: community.waitlistRoleId },
+      success: {
+        guildId: community.guildId,
+        waitlistRoleId: community.waitlistRoleId,
+        defaultRoleIds: [],
+      },
+    })
+    expect(
+      await load({
+        ...all,
+        DISCORD_COMMUNITY_DEFAULT_ROLE_IDS: ' 678901234567890123, 789012345678901234',
+      }),
+    ).toMatchObject({
+      _tag: 'Success',
+      success: { defaultRoleIds: ['678901234567890123', '789012345678901234'] },
     })
     for (const [env, variable] of [
       [{ DISCORD_COMMUNITY_GUILD_ID: community.guildId }, 'DISCORD_COMMUNITY_BOT_TOKEN'],
       [{ ...all, DISCORD_COMMUNITY_WAITLIST_ROLE_ID: '' }, 'DISCORD_COMMUNITY_WAITLIST_ROLE_ID'],
       [{ ...all, DISCORD_COMMUNITY_GUILD_ID: 'textile' }, 'DISCORD_COMMUNITY_GUILD_ID'],
+      [
+        { ...all, DISCORD_COMMUNITY_DEFAULT_ROLE_IDS: '678901234567890123,levels' },
+        'DISCORD_COMMUNITY_DEFAULT_ROLE_IDS',
+      ],
+      [
+        { DISCORD_COMMUNITY_DEFAULT_ROLE_IDS: '678901234567890123' },
+        'DISCORD_COMMUNITY_WAITLIST_ROLE_ID',
+      ],
     ] as const) {
       const result = await load(env)
       expect(result).toMatchObject({ _tag: 'Failure' })

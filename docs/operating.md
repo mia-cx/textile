@@ -113,17 +113,18 @@ Set all three settings to turn this on. Partial settings or malformed IDs stop s
 | `DISCORD_COMMUNITY_GUILD_ID` | The server's ID. |
 | `DISCORD_COMMUNITY_BOT_TOKEN` | The bot token of the relay's own Discord application. Keep it in a Secret. |
 | `DISCORD_COMMUNITY_WAITLIST_ROLE_ID` | The Waitlist role's ID. |
+| `DISCORD_COMMUNITY_DEFAULT_ROLE_IDS` | Optional. Comma-separated IDs of roles everyone also gets when they join, such as the server's divider roles. It needs the three settings above. |
 
 Discord adds a person to a server only through the bot of the application they signed in to,
 so the bot must belong to the application named by `DISCORD_OAUTH_CLIENT_ID`. Set it up once:
 
 1. Add the application's bot to the server with the Create Instant Invite and Manage Roles
    permissions.
-2. In the server's role list, drag the bot's role above the Waitlist role.
+2. In the server's role list, drag the bot's role above the Waitlist role and the default roles.
 
 With the settings on, login asks Discord for `identify` and `guilds.join`. After Discord's
-callback, the relay adds the person with the Waitlist role, or gives the role to someone
-already in the server. It does this for everyone, before the allowlist check. The join gets
+callback, the relay adds the person with the Waitlist role and the default roles, or gives
+each role to someone already in the server. It does this for everyone, before the allowlist check. The join gets
 five seconds, rate-limit waits included. A failed or unfinished join never blocks a listed
 person's sign-in. The relay logs the failure, with the person's Discord
 user ID and Discord's error, but no credentials. A person the allowlist doesn't name goes back
@@ -139,8 +140,9 @@ site (`apps/web`) owns every other path, and reaches `/register` and `/token` th
 binding. `textile.cx` must be a zone in the Cloudflare account. Deploy from the repository root:
 
 1. Check `env.production.vars` in `apps/auth/wrangler.jsonc`: `DISCORD_OAUTH_CLIENT_ID`,
-   `DISCORD_COMMUNITY_GUILD_ID`, and `DISCORD_COMMUNITY_WAITLIST_ROLE_ID` name the Textile
-   application, the Textile server, and its waitlist role.
+   `DISCORD_COMMUNITY_GUILD_ID`, `DISCORD_COMMUNITY_WAITLIST_ROLE_ID`, and
+   `DISCORD_COMMUNITY_DEFAULT_ROLE_IDS` name the Textile application, the Textile server, its
+   waitlist role, and its divider roles.
 2. In the Discord Developer Portal, add `https://textile.cx/auth/discord/callback` to that
    application's OAuth2 redirects, and set up its bot in the server as
    [above](#community-server-and-waitlist).
