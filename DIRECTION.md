@@ -131,8 +131,13 @@ recovery decision. `PLAN.md` describes that historical design.
   over MCP. Every page has a Markdown twin, served to agents by `Accept` or user agent and at
   `<page>.md`, indexed in `/llms.txt`, with Copy page and View as Markdown controls.
 - A closed alpha, then paid plans and a free tier through Discord's own billing.
-- Later: hosting for people's own bot dashboards, as Workers for Platforms user Workers on
-  Textile's domain, and on their own domains once Cloudflare for SaaS is set up.
+- Later: bot dashboards in three tiers. Textile hosts a SvelteKit template of its default
+  components as a Workers for Platforms user Worker, branded through theme tokens; the same
+  components ship on npm for people's own apps; and any stack can use Textile's API. Hosted ones
+  live on Textile's domain, and on people's own once Cloudflare for SaaS is set up. Dashboards act
+  for a bot's managers, not its agent, so they need their own credential first: a per-bot
+  dashboard key plus which Discord users may manage the bot where, checked by the auth server.
+  Never hand a dashboard the bot token.
 - Real-Discord smoke tests: voice send and receive, and a workflow.
 - Renaming the repository, packages, and deployment to Textile.
 - Before public sign-up: quotas, billing, abuse handling, a host-wide limit on webhook traffic,
