@@ -84,9 +84,110 @@ test('production deploys migrations, then the auth server, then the site, and on
   assert.match(checkCode, /pnpm check\n\s+pnpm spec:check/)
 })
 
+/**
+ * Evaluates a GitHub Actions expression from the subset the workflows' concurrency groups use:
+ * strings, `true`/`false`/`null`, context paths, `format()`, `==`, `!=`, `&&`, `||` and
+ * parentheses. `&&` and `||` return an operand, and `==` compares strings case-insensitively and
+ * coerces anything else to a number, as Actions does. A missing context property is `null`.
+ */
+const evaluate = (expression, context) => {
+  const tokens = [
+    ...expression.matchAll(/\s*(\(|\)|,|&&|\|\||==|!=|'(?:[^']|'')*'|[\w.-]+)/gy),
+  ].map(([, token]) => token)
+  assert.equal(tokens.join('').length, expression.replaceAll(/\s/g, '').length, expression)
+  let position = 0
+  const next = () => tokens[position++]
+  const equal = (a, b) =>
+    typeof a === 'string' && typeof b === 'string'
+      ? a.toLowerCase() === b.toLowerCase()
+      : Number(a ?? 0) === Number(b ?? 0)
+  const primary = () => {
+    const token = next()
+    if (token === '(') {
+      const value = or()
+      assert.equal(next(), ')')
+      return value
+    }
+    if (token.startsWith("'")) return token.slice(1, -1).replaceAll("''", "'")
+    if (['true', 'false', 'null'].includes(token)) return JSON.parse(token)
+    if (token === 'format') {
+      assert.equal(next(), '(')
+      const [template, ...args] = [or()]
+      let separator = next()
+      for (; separator === ','; separator = next()) args.push(or())
+      assert.equal(separator, ')')
+      return template.replaceAll(/\{(\d+)\}/g, (_, index) => String(args[index] ?? ''))
+    }
+    return token.split('.').reduce((value, key) => value?.[key], context) ?? null
+  }
+  const comparison = () => {
+    const left = primary()
+    const operator = tokens[position]
+    if (operator !== '==' && operator !== '!=') return left
+    next()
+    return equal(left, primary()) === (operator === '==')
+  }
+  const and = () => {
+    let value = comparison()
+    while (tokens[position] === '&&') {
+      next()
+      const right = comparison()
+      value = value ? right : value
+    }
+    return value
+  }
+  const or = () => {
+    let value = and()
+    while (tokens[position] === '||') {
+      next()
+      const right = and()
+      value = value ? value : right
+    }
+    return value
+  }
+  const value = or()
+  assert.equal(position, tokens.length, expression)
+  return value
+}
+
+/** A workflow's top-level concurrency group, rendered for one run's context. */
+const concurrencyGroup = (source, context) =>
+  source
+    .match(/^concurrency:\n {2}group: (.*)$/m)[1]
+    .replaceAll(/\$\{\{(.*?)\}\}/g, (_, expression) => String(evaluate(expression, context) ?? ''))
+
+test('a version-only Release run never shares a group with one that can deploy', () => {
+  const release = workflow('release')
+  const sha = 'a'.repeat(40)
+  const other = 'b'.repeat(40)
+  const group = (event_name, inputs, ref = 'refs/heads/main') =>
+    concurrencyGroup(release, { github: { event_name, sha, ref }, inputs })
+
+  const push = group('push', {})
+  const retry = group('workflow_dispatch', { retry_release_commit: sha })
+  const versionOnly = group('workflow_dispatch', { retry_release_commit: '' })
+  // A push can be a release merge and a retry deploys, so both keep their commit's own group.
+  assert.equal(push, `release-${sha}`)
+  assert.equal(retry, `release-${sha}`)
+  assert.equal(group('workflow_dispatch', { retry_release_commit: other }), `release-${other}`)
+  // The stale-run hand-off for the same commit queues apart, so it can't replace either of them.
+  assert.equal(versionOnly, 'release-version-refs/heads/main')
+  assert.notEqual(versionOnly, push)
+  assert.notEqual(versionOnly, retry)
+  // A no-input dispatch on another branch, at the same commit, can't replace main's hand-off or
+  // anything that deploys.
+  const elsewhere = group('workflow_dispatch', { retry_release_commit: '' }, 'refs/heads/feature')
+  assert.equal(elsewhere, 'release-version-refs/heads/feature')
+  for (const taken of [versionOnly, push, retry]) assert.notEqual(elsewhere, taken)
+  // Its release-PR update still waits its turn behind any other.
+  assert.match(
+    job(release, 'release-pr'),
+    /concurrency:\n\s+group: release-pr\n\s+cancel-in-progress: false/,
+  )
+})
+
 test('only a release merge or an explicit retry deploys, and CI proves the tree it checked', () => {
   const release = workflow('release')
-  assert.match(release, /group: release-\$\{\{ inputs.retry_release_commit \|\| github.sha \}\}/)
   const deploy = job(release, 'deploy')
   assert.match(
     deploy,
