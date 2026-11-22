@@ -56,7 +56,9 @@
         // The Textile Discord server that everyone who signs in joins.
         "DISCORD_COMMUNITY_GUILD_ID": "1354453764391702748",
         // The role they join it with.
-        "DISCORD_COMMUNITY_WAITLIST_ROLE_ID": "1569097252096446476"
+        "DISCORD_COMMUNITY_WAITLIST_ROLE_ID": "1569097252096446476",
+        // The roles they also get: the server's Levels, Notifications, and Pronouns dividers.
+        "DISCORD_COMMUNITY_DEFAULT_ROLE_IDS": "1573974013250764880,1573980050297065551,1573981503334121505"
       },
       // Environments don't inherit bindings either.
       "d1_databases": [
