@@ -466,6 +466,31 @@ describe('Joining the waitlist at sign-in', () => {
     expect(failed.destination.searchParams.has('waitlist')).toBe(false)
   })
 
+  it('tells a person turned away from a third-party client whether they’re on the waitlist', async () => {
+    const { oauth, server } = withCommunity(['345678901234567890'])
+    const joined = (await returnFromDiscord(server, await beginLogin(server))).response
+    expect(joined.status).toBe(200)
+    const waitlist = await joined.text()
+    expect(waitlist).toContain("You're on the waitlist")
+    expect(waitlist).toContain(`href="https://discord.com/channels/${community.guildId}"`)
+    expect(grantOf(waitlist)).toBe('')
+
+    oauth.state.guildStatus = 403
+    const notJoined = (await returnFromDiscord(server, await beginLogin(server))).response
+    const noAccess = await notJoined.text()
+    expect(noAccess).toContain("You don't have access yet")
+    expect(noAccess).toContain('href="https://relay.test/login"')
+
+    // The site's own sign-in says so on its access page instead.
+    oauth.state.guildStatus = 200
+    const site = await beginLogin(server, 'https://relay.test', 'https://relay.test/auth/callback')
+    const fromSite = (await returnFromDiscord(server, site)).response
+    expect(fromSite.status).toBe(302)
+    const destination = new URL(fromSite.headers.get('location') ?? '')
+    expect(destination.searchParams.get('error')).toBe('access_denied')
+    expect(destination.searchParams.get('waitlist')).toBe('joined')
+  })
+
   it('asks for no email and reads no profile without a waitlist store', async () => {
     const { oauth, server } = withCommunity()
     const { discordUrl } = await login(server)

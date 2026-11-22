@@ -17,7 +17,7 @@ import {
 } from '@modelcontextprotocol/server'
 import { Config, Duration, Effect, Option, Redacted, Schema } from 'effect'
 import { EncryptJWT, type JWTPayload, jwtDecrypt } from 'jose'
-import { MARK_PNG } from './mark.ts'
+import { consentPage, noAccessPage, STYLE_HASH, waitlistPage } from './pages.ts'
 
 const FLOW_SECONDS = 600
 const CODE_SECONDS = 60
@@ -26,49 +26,6 @@ const CLIENT_SECONDS = 30 * 24 * 3600
 // Each refresh issues a new envelope, so active logins never lapse; an idle one dies after this.
 const REFRESH_SECONDS = 30 * 24 * 3600
 const BODY_LIMIT = 16_384
-/**
- * The consent page's styles: the site's dark palette and type (apps/web/src/lib/tokens.css), with
- * violet and amber glowing behind the panel as the threads do. Inline, so the CSP allows them by hash.
- */
-const CONSENT_STYLES = `
-:root{color-scheme:dark;--paper:#07060c;--surface:#110f19;--rule:#221f2e;--ink:#f4f2fa;--text:#d9d6e4;--muted:#9f9bb0;--accent:#7a45f0;--focus:#b9a2ff;--violet:#7a45ff;--amber:#ff9f5a}
-*{box-sizing:border-box}
-html{background:var(--paper)}
-body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:1.5rem 1rem;color:var(--text);font:1.0625rem/1.6 "Geist Variable",Geist,ui-sans-serif,system-ui,sans-serif;-webkit-font-smoothing:antialiased;background:radial-gradient(40rem 28rem at 15% 0%,color-mix(in srgb,var(--violet) 22%,transparent),transparent 70%),radial-gradient(36rem 26rem at 90% 100%,color-mix(in srgb,var(--amber) 14%,transparent),transparent 70%),var(--paper)}
-main{width:100%;max-width:30rem;padding:2rem 1.5rem;border:1px solid var(--rule);border-radius:1.125rem;background:color-mix(in srgb,var(--surface) 88%,transparent)}
-img{display:block;margin-bottom:1.25rem}
-h1{margin:0 0 .75rem;color:var(--ink);font-size:1.75rem;font-weight:600;letter-spacing:-.035em;line-height:1.1;text-wrap:balance;overflow-wrap:anywhere}
-p{margin:0 0 1.75rem;text-wrap:pretty;overflow-wrap:anywhere}
-strong{color:var(--ink);font-weight:550}
-code{color:var(--ink);font:.95em ui-monospace,"SF Mono",Menlo,Consolas,monospace}
-form{display:flex;flex-wrap:wrap;gap:.75rem}
-button{flex:1 1 auto;white-space:nowrap;min-height:3.25rem;padding:.75rem 1.5rem;border:1px solid transparent;border-radius:999px;font:inherit;font-weight:550;line-height:1.2;cursor:pointer;transition:background-color 150ms ease-out,border-color 150ms ease-out,box-shadow 150ms ease-out}
-button:focus-visible{outline:2px solid var(--focus);outline-offset:4px}
-.primary{color:#fff;background-color:var(--accent);background-image:linear-gradient(180deg,rgb(255 255 255/.12),transparent);box-shadow:inset 0 1px 0 rgb(255 255 255/.18),0 8px 28px -10px color-mix(in srgb,var(--accent) 70%,transparent)}
-.primary:hover{background-color:color-mix(in srgb,var(--accent) 90%,black);box-shadow:inset 0 1px 0 rgb(255 255 255/.18),0 10px 34px -8px color-mix(in srgb,var(--accent) 90%,transparent)}
-.secondary{color:var(--ink);background:transparent;border-color:color-mix(in srgb,var(--ink) 34%,transparent)}
-.secondary:hover{border-color:var(--ink);background:color-mix(in srgb,var(--ink) 6%,transparent)}
-@media (min-width:40rem){main{padding:2.5rem}h1{font-size:2rem}}
-`
-const CONSENT_STYLE_HASH = createHash('sha256').update(CONSENT_STYLES).digest('base64')
-/**
- * Asks someone who just signed in with Discord to connect a third-party client. `client` is the
- * name it registered itself as; `origin` is where the code goes, which is what really identifies
- * it. `user` is their Discord name, when Discord gave one. `grant` is the sealed pending grant.
- */
-const consentPage = (page: {
-  client: string
-  origin: string
-  user: string | undefined
-  grant: string
-}) => {
-  const client = escapeHtml(page.client)
-  const signedIn =
-    page.user === undefined
-      ? 'You’re signed in with Discord.'
-      : `You’re signed in as <strong>${escapeHtml(page.user)}</strong>.`
-  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>Connect ${client} to Textile?</title><style>${CONSENT_STYLES}</style><body><main><img src="${MARK_PNG}" alt="" width="48" height="48"><h1>Connect ${client} to Textile?</h1><p>${signedIn} Connecting lets <strong>${client}</strong>, at <code>${escapeHtml(page.origin)}</code>, use Textile for you with the bot token it supplies.</p><form method="post" action="/authorize"><input type="hidden" name="grant" value="${escapeHtml(page.grant)}"><button class="primary" name="decision" value="allow">Connect</button><button class="secondary" name="decision" value="deny">Cancel</button></form></main></body></html>`
-}
 const random = () => randomBytes(32).toString('base64url')
 const challenge = (value: string) => createHash('sha256').update(value).digest('base64url')
 const now = () => Math.floor(Date.now() / 1000)
@@ -206,7 +163,6 @@ class DiscordUnavailable extends Error {
   }
 }
 class DiscordAccessDenied extends Error {}
-const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 const safeRedirect = (value: string) => {
   const url = new URL(value)
   const loopback = ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
@@ -275,6 +231,8 @@ export const createDiscordLogin = (
   const callback = `${issuer}/auth/discord/callback`
   /** The site's own sign-in callback (apps/web), on the issuer's origin. It skips consent. */
   const firstPartyRedirect = `${issuer}/auth/callback`
+  /** The site's sign-in, which puts whoever signs in on the waitlist. */
+  const siteLogin = `${issuer}/login`
   const metadataUrl = `${issuer}/.well-known/oauth-protected-resource/mcp`
   const key = Buffer.from(Redacted.value(config.encryptionKey), 'base64')
   if (key.length !== 32) throw new Error('OAUTH_ENCRYPTION_KEY must encode 32 random bytes.')
@@ -607,22 +565,41 @@ export const createDiscordLogin = (
     })
   }
 
-  /** Sends the browser back to the client's redirect URI with `params`, its state, and the issuer. */
-  const toClient = (grant: JWTPayload, params: Record<string, string>) => {
+  /** The client's redirect URI with `params`, its state, and the issuer. */
+  const clientUrl = (grant: JWTPayload, params: Record<string, string>) => {
     const destination = new URL(text(grant.redirect))
     for (const [name, value] of Object.entries(params)) destination.searchParams.set(name, value)
     destination.searchParams.set('state', String(grant.state))
     destination.searchParams.set('iss', issuer)
-    return new Response(null, {
+    return destination.href
+  }
+  /** Sends the browser back to the client, ending the sign-in. */
+  const toClient = (grant: JWTPayload, params: Record<string, string>) =>
+    new Response(null, {
       status: 302,
       headers: {
-        location: destination.href,
+        location: clientUrl(grant, params),
         'cache-control': 'no-store',
         'referrer-policy': 'no-referrer',
         'set-cookie': cookie('', 0),
       },
     })
-  }
+  /**
+   * One of `pages.ts`'s pages. Nothing loads from outside it, and its forms may submit only to
+   * `formAction`. `setCookie` keeps or clears the browser binding.
+   */
+  const htmlPage = (html: string, formAction: string, setCookie: string) =>
+    new Response(html, {
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        // no-referrer also strips Origin from a browser's form POST, breaking the CSRF check.
+        'referrer-policy': 'same-origin',
+        'x-frame-options': 'DENY',
+        'content-security-policy': `default-src 'none'; style-src 'sha256-${STYLE_HASH}'; img-src data:; font-src data:; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`,
+        'set-cookie': setCookie,
+      },
+    })
   /** The authorization code for a confirmed grant: single-use, as it encloses Discord's refresh token. */
   const codeFor = async (grant: JWTPayload) => ({
     code: await seal(
@@ -656,9 +633,22 @@ export const createDiscordLogin = (
       joinWaitlist?.(user.id, tokens) ?? false,
       saveToWaitlist?.(user.id, tokens),
     ])
-    if (!allowed(user.id))
+    const name = user.global_name ?? user.username
+    if (!allowed(user.id)) {
       // Tells the client when this denial put the person on the waitlist, in the community server.
-      return toClient(flow, { error: 'access_denied', ...(joined ? { waitlist: 'joined' } : {}) })
+      const denied = { error: 'access_denied', ...(joined ? { waitlist: 'joined' } : {}) }
+      // The site says so on its own access page; any other client's person hears it here first.
+      if (flow.redirect === firstPartyRedirect) return toClient(flow, denied)
+      const sign = { client: text(flow.clientName), user: name, back: clientUrl(flow, denied) }
+      const page =
+        joined && config.community
+          ? waitlistPage({
+              ...sign,
+              server: `https://discord.com/channels/${config.community.guildId}`,
+            })
+          : noAccessPage({ ...sign, join: siteLogin })
+      return htmlPage(page, "'none'", cookie('', 0))
+    }
     const grant = {
       clientId: flow.clientId,
       redirect: flow.redirect,
@@ -677,25 +667,15 @@ export const createDiscordLogin = (
     // Textile's Discord application, never the client that registered here, so without this step
     // any client could collect a relay credential for whoever opens its link. The pending grant is
     // sealed into the page, and only this browser's cookie, on a same-origin POST, can confirm it.
+    const origin = new URL(text(flow.redirect)).origin
     const page = consentPage({
       client: text(flow.clientName),
-      origin: new URL(text(flow.redirect)).origin,
-      user: user.global_name ?? user.username,
+      origin,
+      user: name,
       grant: await seal('grant', grant, FLOW_SECONDS),
     })
-    return new Response(page, {
-      headers: {
-        'content-type': 'text/html; charset=utf-8',
-        'cache-control': 'no-store',
-        // no-referrer also strips Origin from a browser's form POST, breaking the CSRF check.
-        'referrer-policy': 'same-origin',
-        'x-frame-options': 'DENY',
-        // The mark is an inline data: image; nothing else loads. Form submissions may land only
-        // here and, after the redirect, at the client.
-        'content-security-policy': `default-src 'none'; style-src 'sha256-${CONSENT_STYLE_HASH}'; img-src data:; form-action 'self' ${new URL(text(flow.redirect)).origin}; frame-ancestors 'none'; base-uri 'none'`,
-        'set-cookie': cookie(text(flow.nonce)),
-      },
-    })
+    // The answer lands here and, after its redirect, at the client.
+    return htmlPage(page, `'self' ${origin}`, cookie(text(flow.nonce)))
   }
 
   /**

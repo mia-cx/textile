@@ -223,19 +223,35 @@ export const answerConsent = (
 /** The sealed grant in a consent page. */
 export const grantOf = (html: string) => /name="grant" value="([^"]+)"/.exec(html)?.[1] ?? ''
 
-/** Returns from Discord and, when Textile asks, connects the client. */
+/** Where a page's "Back to <client>" link goes. */
+export const backOf = (html: string) =>
+  (/class="button secondary" href="([^"]+)"/.exec(html)?.[1] ?? '').replace(/&#(\d+);/g, (_, c) =>
+    String.fromCharCode(Number(c)),
+  )
+
+/**
+ * Returns from Discord and finishes as a person would: connects the client when Textile asks, or,
+ * turned away, follows the page back to the client.
+ */
 export const finishLogin = async (
   relay: Relay,
   started: Awaited<ReturnType<typeof beginLogin>>,
 ) => {
   const { origin, discordUrl } = started
   const { callback, response } = await returnFromDiscord(relay, started)
-  const completed =
-    response.status === 200
-      ? await answerConsent(relay, started, grantOf(await response.text()), 'allow')
-      : response
-  expect(completed.status).toBe(302)
-  const destination = new URL(completed.headers.get('location') ?? '')
+  let destination: URL
+  if (response.status === 302) destination = new URL(response.headers.get('location') ?? '')
+  else {
+    expect(response.status).toBe(200)
+    const html = await response.text()
+    const grant = grantOf(html)
+    if (grant === '') destination = new URL(backOf(html))
+    else {
+      const connected = await answerConsent(relay, started, grant, 'allow')
+      expect(connected.status).toBe(302)
+      destination = new URL(connected.headers.get('location') ?? '')
+    }
+  }
   expect(destination.searchParams.get('state')).toBe('client-state')
   expect(destination.searchParams.get('iss')).toBe(origin)
   const params = {
