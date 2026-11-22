@@ -56,7 +56,8 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   eastern North America next to the bot hosts: Durable Objects for shard leases and resume state,
   where one writer per lease matters, and D1 for the rest: stored tokens (still encrypted, the key
   only on bot hosts), voice opt-outs, the audit log, workflows, KV, schedules, routes and run
-  records. Production runs no database of its own. Staging moves to the same backend with its own
+  records. Production runs no database of its own; one can join the GKE cluster once revenue
+  pays for it. Staging moves to the same backend with its own
   instances, and olympus's CNPG retires once nothing reads it.
 
 ## Bots, workflows, and voice
