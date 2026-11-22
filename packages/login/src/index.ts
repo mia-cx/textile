@@ -335,7 +335,8 @@ export const createDiscordLogin = (
       community.botToken,
       createRateLimiter(COMMUNITY_REST, discordFetch),
     )
-    const roles = [community.waitlistRoleId, ...(community.defaultRoleIds ?? [])]
+    const defaultRoles = community.defaultRoleIds ?? []
+    const roles = [community.waitlistRoleId, ...defaultRoles]
     return async (userId: string, tokens: typeof TokenResponse.Type) => {
       if (!tokens.scope.split(' ').includes('guilds.join')) {
         log(
@@ -343,8 +344,27 @@ export const createDiscordLogin = (
         )
         return false
       }
+      const deadline = Date.now() + JOIN_DEADLINE_MS
       const member = `/guilds/${community.guildId}/members/${userId}` as const
-      const joined = await Effect.runPromiseExit(
+      const addRole = (role: string) =>
+        Effect.flatMap(DiscordRest, (discord) =>
+          discord.request({
+            method: 'PUT',
+            route: `${member}/roles/${role}`,
+            operationFamily: 'waitlist',
+          }),
+        )
+      // Within what's left of the deadline. Interrupting at the deadline cancels the requests still
+      // queued or waiting to retry.
+      const run = <A, E>(effect: Effect.Effect<A, E, DiscordRest>) =>
+        Effect.runPromiseExit(
+          effect.pipe(
+            Effect.provide(rest),
+            Effect.timeoutOption(Duration.millis(Math.max(0, deadline - Date.now()))),
+          ),
+        )
+      // The waitlist role alone decides the outcome; the default roles are extra.
+      const joined = await run(
         Effect.gen(function* () {
           const discord = yield* DiscordRest
           const added = yield* discord.request({
@@ -353,24 +373,23 @@ export const createDiscordLogin = (
             body: { access_token: tokens.access_token, roles },
             operationFamily: 'waitlist',
           })
-          // 201 returns the new member. 204, with an empty body, means they were already in the
-          // server, and Discord ignores `roles`, so each role is added on its own. Adding a role
-          // they already hold changes nothing.
-          if (added instanceof ArrayBuffer)
-            for (const role of roles)
-              yield* discord.request({
-                method: 'PUT',
-                route: `${member}/roles/${role}`,
-                operationFamily: 'waitlist',
-              })
-        }).pipe(
-          Effect.provide(rest),
-          // Interrupting at the deadline cancels the requests still queued or waiting to retry.
-          Effect.timeoutOption(Duration.millis(JOIN_DEADLINE_MS)),
-        ),
+          // 201 returns the new member, with every role. 204, with an empty body, means they were
+          // already in the server, and Discord ignores `roles`, so each role is added on its own.
+          // Adding a role they already hold changes nothing.
+          const existing = added instanceof ArrayBuffer
+          if (existing) yield* addRole(community.waitlistRoleId)
+          return existing
+        }),
       )
+      if (joined._tag === 'Success' && Option.isSome(joined.value)) {
+        if (joined.value.value && defaultRoles.length > 0) {
+          const extras = await run(Effect.forEach(defaultRoles, addRole, { discard: true }))
+          if (extras._tag === 'Failure' || Option.isNone(extras.value))
+            log(`Added Discord user ${userId} to the waitlist, but not all of its default roles.`)
+        }
+        return true
+      }
       if (joined._tag === 'Success') {
-        if (Option.isSome(joined.value)) return true
         log(
           `Couldn't add Discord user ${userId} to the waitlist: Discord didn't finish within ${JOIN_DEADLINE_MS} ms.`,
         )

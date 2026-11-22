@@ -417,6 +417,22 @@ describe('Joining the waitlist at sign-in', () => {
     ])
   })
 
+  it('still counts someone as on the waitlist when a default role is refused', async () => {
+    const { oauth, log, server } = withCommunity(['345678901234567890'], DEFAULTS)
+    oauth.members.set(PERSON, new Set())
+    oauth.state.guildReplies.push(
+      new Response(null, { status: 204 }), // already in the server
+      new Response(null, { status: 204 }), // the Waitlist role
+      Response.json({ message: 'Missing Permissions', code: 50013 }, { status: 403 }),
+    )
+    const site = await beginLogin(server, 'https://relay.test', 'https://relay.test/auth/callback')
+    const { response } = await returnFromDiscord(server, site)
+    const destination = new URL(response.headers.get('location') ?? '')
+    expect(destination.searchParams.get('error')).toBe('access_denied')
+    expect(destination.searchParams.get('waitlist')).toBe('joined')
+    expect(log.mock.calls.join('\n')).toContain('not all of its default roles')
+  })
+
   it('signs in an allowed person when they can’t be added, and logs why without credentials', async () => {
     const { oauth, log, server } = withCommunity([PERSON])
     oauth.state.guildStatus = 403
