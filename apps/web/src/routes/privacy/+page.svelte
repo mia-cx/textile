@@ -24,9 +24,10 @@ const email = 'hello@mia.cx'
   </p>
   <p>
     The relay processes Discord's OAuth access token and wraps it in an encrypted credential held by your MCP client. It
-    rechecks the Discord grant when authenticating requests. There is no server-side account or profile database. The
-    credential expires when its grant expires, or after seven days, whichever comes first. We do not issue refresh
-    tokens.
+    rechecks the Discord grant when authenticating requests. There is no server-side account or profile database. Each
+    credential lasts at most seven days. Your client also receives an encrypted refresh credential that renews access.
+    Each renewal replaces it, and an unused one expires after thirty days. Revoking Textile in Discord's Authorised Apps
+    stops renewal.
   </p>
 
   <h2>The waitlist</h2>
@@ -68,6 +69,11 @@ const email = 'hello@mia.cx'
     expire after one minute. The relay keeps hashes of used codes in server memory to prevent replay. It removes expired
     hashes when another code is exchanged or the process restarts. Dynamic client registrations expire after thirty
     days and live in the client's encrypted registration credential, not a registry database.
+  </p>
+  <p>
+    Signing in on textile.cx also sets a secure, HTTP-only <code>textile_session</code> cookie that holds your Discord
+    user ID, your name, and the site's access credential, sealed so only the site can read it. It lasts seven days, or
+    less if that credential expires sooner, and signing out clears it.
   </p>
   <p>
     Your MCP client decides how it stores its credentials. The optional command-line login helper saves the relay
