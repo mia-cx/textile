@@ -1,6 +1,6 @@
 {
   "name": "@discord-mcp/auth-server",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "private": true,
   "description": "The auth server: Textile's OAuth server, Discord sign-in, allowlist, and waitlist join, on Cloudflare Workers",
   "type": "module",

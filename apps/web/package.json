@@ -1,6 +1,6 @@
 {
   "name": "@discord-mcp/web",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "private": true,
   "type": "module",
   "description": "textile.cx: the landing page, legal pages, sign-in, and the docs from apps/docs, on Cloudflare Workers",
