@@ -21,15 +21,15 @@ let { data }: PageProps = $props()
       <button class="text-action" type="submit">Sign out</button>
     </form>
   {:else if data.waitlist}
-    <h1 class="text-4xl font-extrabold sm:text-5xl">You’re on the waitlist</h1>
-    <p class="mt-5 text-lg">
-      You’re in {COMMUNITY.name} now. Access to Textile opens in rounds, by invitation. Follow progress
-      there until your round comes.
+    <h1 class="page-title">You're on the waitlist</h1>
+    <p class="page-lede">
+      You've joined {COMMUNITY.name}. Access opens in rounds, by invitation, and each round is announced
+      there.
     </p>
-    <div class="mt-8">
+    <div class="mt-10">
       <a class="button button-primary" href={COMMUNITY.server}>Open the Discord server</a>
     </div>
-    <p class="mt-12 border-t border-rule pt-4">
+    <p class="mt-16 border-t border-rule pt-4">
       <a class="text-action" href="/login" data-sveltekit-reload>Sign in again</a>
     </p>
   {:else if data.denied}

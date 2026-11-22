@@ -68,24 +68,24 @@ it('logs in through the CLI loopback callback and writes an owner-only credentia
         if (url !== undefined) resolve(url)
       })
     })
-    const consent = await fetch(authorization)
-    const cookie = consent.headers.get('set-cookie')?.split(';')[0] ?? ''
-    const flow = /name="flow" value="([^"]+)"/.exec(await consent.text())?.[1] ?? ''
-    const approved = await fetch(`${issuer}/authorize`, {
-      method: 'POST',
-      redirect: 'manual',
-      headers: { cookie, origin: issuer },
-      body: new URLSearchParams({ flow, decision: 'allow' }),
-    })
-    const discord = new URL(approved.headers.get('location') ?? '')
+    const started = await fetch(authorization, { redirect: 'manual' })
+    const cookie = started.headers.get('set-cookie')?.split(';')[0] ?? ''
+    const discord = new URL(started.headers.get('location') ?? '')
     const callback = new URL(`${issuer}/auth/discord/callback`)
     callback.search = new URLSearchParams({
       state: discord.searchParams.get('state') ?? '',
       code: 'discord-code',
       iss: 'https://discord.com',
     }).toString()
-    const completed = await fetch(callback, { headers: { cookie }, redirect: 'manual' })
-    const received = await fetch(completed.headers.get('location') ?? '')
+    const consent = await fetch(callback, { headers: { cookie }, redirect: 'manual' })
+    const grant = /name="grant" value="([^"]+)"/.exec(await consent.text())?.[1] ?? ''
+    const connected = await fetch(`${issuer}/authorize`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { cookie, origin: issuer },
+      body: new URLSearchParams({ grant, decision: 'allow' }),
+    })
+    const received = await fetch(connected.headers.get('location') ?? '')
     expect(received.status).toBe(200)
     expect(await exited).toBe(0)
     expect(stdout).toBe('')

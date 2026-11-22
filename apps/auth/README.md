@@ -1,8 +1,8 @@
 # @discord-mcp/auth-server
 
 The auth server: Textile's OAuth server as a Cloudflare Worker, on `textile.cx` beside the site (`apps/web`). It
-serves client registration (`/register`), consent and the redirect to Discord (`/authorize`), `/token`, Discord's
-callback (`/auth/discord/callback`), and `/.well-known/oauth-authorization-server`. It checks the allowlist and puts
+serves client registration (`/register`), the redirect to Discord (`GET /authorize`), Discord's callback
+(`/auth/discord/callback`), where a third-party client's person confirms it (`POST /authorize`), `/token`, and `/.well-known/oauth-authorization-server`. It checks the allowlist and puts
 everyone who signs in on the waitlist in the Textile Discord server. It also saves each of them in the `WAITLIST`
 database with the email Discord gives, so Textile can email them once when they get access. Everything else answers 404: `/mcp` and its
 protected-resource metadata belong to central, which checks the relay tokens this Worker issues.
