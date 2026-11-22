@@ -1162,12 +1162,7 @@ it('takes a shard back from the session its last owner saved, not a write that f
         const [bot] = await vault.loadOnline()
         const session = bot?.sessions.get(0)
         if (session === undefined) throw new Error('no stored session')
-        await vault.storeSession(
-          BOT_ID,
-          0,
-          { ...session, sequence: 9 },
-          { lease, hold },
-        )
+        await vault.storeSession(BOT_ID, 0, { ...session, sequence: 9 }, { lease, hold })
         await storage.releaseLease({ lease, hold })
         return renewed
       },
@@ -1286,12 +1281,7 @@ it('retries no session write that fails after the host took its shard back', asy
         const [bot] = await vault.loadOnline()
         const session = bot?.sessions.get(0)
         if (session === undefined) throw new Error('no stored session')
-        await vault.storeSession(
-          BOT_ID,
-          0,
-          { ...session, sequence: 9 },
-          { lease, hold },
-        )
+        await vault.storeSession(BOT_ID, 0, { ...session, sequence: 9 }, { lease, hold })
         await storage.releaseLease({ lease, hold })
         return renewed
       },

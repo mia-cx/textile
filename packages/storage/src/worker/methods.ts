@@ -399,7 +399,10 @@ export const methods = (env: Env) => {
         .all<RevisionRow>()
       return results.map(revision)
     },
-    workflowChanges: async (botId: string, limit: number): Promise<ReadonlyArray<WorkflowChange>> => {
+    workflowChanges: async (
+      botId: string,
+      limit: number,
+    ): Promise<ReadonlyArray<WorkflowChange>> => {
       const { results } = await db
         .prepare(
           `SELECT workflow_name, action, revision, actor_id, at FROM workflow_changes

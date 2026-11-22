@@ -56,14 +56,14 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   overrun. workerd has
   no per-isolate limits of its own. `globalOutbound` points at the broker, so isolates reach
   nothing else and never hold a real token.
-- **Storage** is moving from Postgres (Drizzle, CloudNativePG on olympus) to Cloudflare, pinned to
-  eastern North America next to the bot hosts: Durable Objects for shard leases and resume state,
+- **Storage** is the storage Worker on Cloudflare (`packages/storage`), pinned to eastern North
+  America (`enam`) next to the bot hosts: a Durable Object for shard leases and resume state,
   where one writer per lease matters, and D1 for the rest: stored tokens (still encrypted, the key
   only on bot hosts), voice opt-outs, the audit log, workflows, KV, schedules, routes and run
-  records. Production runs no database of its own; one can join the GKE cluster once revenue
-  pays for it. Staging runs the same storage Worker on Miniflare on olympus, next to its bot
-  hosts, so it tests production's code at local latency; olympus's CNPG retires once nothing reads
-  it. Real Cloudflare behaviour (location pinning, the `us-east1` to `enam` round trip, limits)
+  records. Bot hosts reach it over HTTPS with a shared secret. Production runs no database of its
+  own; one can join the GKE cluster once revenue pays for it. Staging runs the same storage Worker
+  on Miniflare on olympus (`docker/storage.Dockerfile`), next to its bot hosts, so it tests
+  production's code at local latency; olympus's CNPG retires once nothing reads it. Real Cloudflare behaviour (location pinning, the `us-east1` to `enam` round trip, limits)
   gets measured against real Durable Objects before launch.
 
 ## Bots, workflows, and voice

@@ -9,7 +9,8 @@ const setup = async () => {
   const storage = await inMemoryStorage()
   await storage.storeSealedToken(BOT_ID, TOKEN)
   await storage.setBotOnline(BOT_ID, TOKEN, { shardCount: 1, gatewayUrl: 'wss://g', until: 1e15 })
-  const session = async () => (await storage.loadOnlineBots())[0]?.sessions.find(({ shardId }) => shardId === 0)
+  const session = async () =>
+    (await storage.loadOnlineBots())[0]?.sessions.find(({ shardId }) => shardId === 0)
   return { storage, session }
 }
 

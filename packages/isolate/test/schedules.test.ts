@@ -288,68 +288,68 @@ describe('workflow schedules', () => {
   })
 
   it('fire on the one bot host that holds the bot’s lock, and move when it stops', async () => {
-      const server = await storageServer()
-      cleanup.push(server.close)
-      // Both hosts believe they own the bot, as when their BOT_HOSTS lists disagree.
-      const storageA = await server.connect()
-      const storageB = await server.connect()
-      let stopped = false
-      cleanup.push(
-        () => storageB.close(),
-        () => stopped || storageA.close(),
-      )
-      const a = botHost(storageA)
-      const b = botHost(storageB)
-      await a.start()
-      await enableSchedules(storageA, a.host, ['*/5 * * * *'])
-      // A's 08:59 sync takes the bot's lock.
-      await a.nextMinute()
-      await b.start()
+    const server = await storageServer()
+    cleanup.push(server.close)
+    // Both hosts believe they own the bot, as when their BOT_HOSTS lists disagree.
+    const storageA = await server.connect()
+    const storageB = await server.connect()
+    let stopped = false
+    cleanup.push(
+      () => storageB.close(),
+      () => stopped || storageA.close(),
+    )
+    const a = botHost(storageA)
+    const b = botHost(storageB)
+    await a.start()
+    await enableSchedules(storageA, a.host, ['*/5 * * * *'])
+    // A's 08:59 sync takes the bot's lock.
+    await a.nextMinute()
+    await b.start()
 
-      // B reaches 09:00 first, but A holds the bot's lock.
-      for (let minute = 0; minute < 3; minute += 1) await b.nextMinute()
-      for (let minute = 0; minute < 2; minute += 1) await a.nextMinute()
-      await vi.waitFor(() =>
-        expect(a.ticks()).toEqual([tick('*/5 * * * *', '2026-11-02T09:00:00.000Z')]),
-      )
-      // A stops and releases its lock.
-      await a.host.close()
-      await storageA.close()
-      stopped = true
-      for (let minute = 0; minute < 5; minute += 1) await b.nextMinute()
+    // B reaches 09:00 first, but A holds the bot's lock.
+    for (let minute = 0; minute < 3; minute += 1) await b.nextMinute()
+    for (let minute = 0; minute < 2; minute += 1) await a.nextMinute()
+    await vi.waitFor(() =>
+      expect(a.ticks()).toEqual([tick('*/5 * * * *', '2026-11-02T09:00:00.000Z')]),
+    )
+    // A stops and releases its lock.
+    await a.host.close()
+    await storageA.close()
+    stopped = true
+    for (let minute = 0; minute < 5; minute += 1) await b.nextMinute()
 
-      await vi.waitFor(() =>
-        expect(b.ticks()).toEqual([tick('*/5 * * * *', '2026-11-02T09:05:00.000Z')]),
-      )
-      expect(a.ticks()).toHaveLength(1)
+    await vi.waitFor(() =>
+      expect(b.ticks()).toEqual([tick('*/5 * * * *', '2026-11-02T09:05:00.000Z')]),
+    )
+    expect(a.ticks()).toHaveLength(1)
   })
 
   it('leave the bot’s lock to the bot host that can fire for it', async () => {
-      const server = await storageServer()
-      cleanup.push(server.close)
-      const storageA = await server.connect()
-      const storageB = await server.connect()
-      cleanup.push(
-        () => storageB.close(),
-        () => storageA.close(),
-      )
-      // Both believe they own the bot, but only A holds its REST traffic, so only A can fire.
-      const a = botHost(storageA)
-      const b = botHost(storageB)
-      b.setOnline(false)
-      await b.start()
-      await enableSchedules(storageB, b.host, ['*/5 * * * *'])
-      // B syncs first, at 08:59, and would take the lock for a bot it can't fire for.
-      await b.nextMinute()
-      await a.start()
+    const server = await storageServer()
+    cleanup.push(server.close)
+    const storageA = await server.connect()
+    const storageB = await server.connect()
+    cleanup.push(
+      () => storageB.close(),
+      () => storageA.close(),
+    )
+    // Both believe they own the bot, but only A holds its REST traffic, so only A can fire.
+    const a = botHost(storageA)
+    const b = botHost(storageB)
+    b.setOnline(false)
+    await b.start()
+    await enableSchedules(storageB, b.host, ['*/5 * * * *'])
+    // B syncs first, at 08:59, and would take the lock for a bot it can't fire for.
+    await b.nextMinute()
+    await a.start()
 
-      for (let minute = 0; minute < 3; minute += 1) {
-        await b.nextMinute()
-        await a.nextMinute()
-      }
-      await vi.waitFor(() =>
-        expect(a.ticks()).toEqual([tick('*/5 * * * *', '2026-11-02T09:00:00.000Z')]),
-      )
-      expect(b.ticks()).toEqual([])
+    for (let minute = 0; minute < 3; minute += 1) {
+      await b.nextMinute()
+      await a.nextMinute()
+    }
+    await vi.waitFor(() =>
+      expect(a.ticks()).toEqual([tick('*/5 * * * *', '2026-11-02T09:00:00.000Z')]),
+    )
+    expect(b.ticks()).toEqual([])
   })
 })

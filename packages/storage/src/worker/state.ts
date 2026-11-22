@@ -120,11 +120,7 @@ export class State {
     },
     deleteSession: (botId: string, shardId: number, fence: Fence) => {
       if (!this.holds(fence)) return
-      this.sql.exec(
-        'DELETE FROM shard_sessions WHERE bot_id = ? AND shard_id = ?',
-        botId,
-        shardId,
-      )
+      this.sql.exec('DELETE FROM shard_sessions WHERE bot_id = ? AND shard_id = ?', botId, shardId)
     },
     /** End every session of a bot that went offline or changed token. */
     deleteSessions: (botId: string) => {

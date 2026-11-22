@@ -36,7 +36,7 @@ authorization code works at most once. No login state lives in server memory.
 
 ## Stored bot tokens
 
-An agent's first call for a bot stores its token in Postgres, encrypted with the operator's
+An agent's first call for a bot stores its token in the storage Worker, encrypted with the operator's
 `TOKEN_VAULT_KEY`, and so is each Gateway shard's session. Only bot hosts hold the key. Central
 replicas, which serve MCP, read each request's bot token from its `X-Discord-Bot-Token` header
 and pass it to the bot host that owns the bot, but never store one or hold the key.

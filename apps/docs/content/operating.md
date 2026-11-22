@@ -198,3 +198,40 @@ Two keys sign people out, each from a different place. Rotating the auth server'
 `OAUTH_ENCRYPTION_KEY` voids every relay credential, so MCP clients must sign in again. The
 website keeps its own sessions, sealed with its `SESSION_KEY`, and doesn't check them against the
 auth server, so signing everyone out of the site takes rotating `SESSION_KEY` too.
+
+## Bot-host storage on Cloudflare
+
+Bot hosts keep everything they store in the storage Worker (`packages/storage`): leases and each
+shard's Gateway session in one Durable Object, which runs every claim and fenced write alone, and
+bots, workflows, workflow state, runs, and voice opt-outs in D1. Both are pinned to eastern North
+America, next to the bot hosts in `us-east1`. Bot hosts call it at `STORAGE_URL` with
+`Authorization: Bearer $STORAGE_SECRET`; voice opt-out changes reach every bot host over a
+WebSocket from the Durable Object. Tokens and sessions arrive sealed with `TOKEN_VAULT_KEY`, which
+only bot hosts hold. Set it up from `packages/storage`:
+
+1. Create the database in eastern North America:
+
+   ```sh
+   pnpm exec wrangler d1 create textile-storage --location enam
+   ```
+
+   Put the `database_id` it prints in `env.production.d1_databases` in `wrangler.jsonc`.
+2. Apply the migrations: `pnpm exec wrangler d1 migrations apply textile-storage --remote --env production`.
+3. Put the secret, and give bot hosts the same value as `STORAGE_SECRET`:
+
+   ```sh
+   openssl rand -base64 32 | pnpm exec wrangler secret put STORAGE_SECRET --env production
+   ```
+
+4. Set `env.production.routes` in `wrangler.jsonc` to the storage hostname on your domain, and
+   deploy: `pnpm exec wrangler deploy --env production`. Bot hosts then take
+   `STORAGE_URL=https://<that hostname>`.
+
+A later migration in `migrations/` goes out with `wrangler d1 migrations apply` before the deploy
+that needs it.
+
+Staging runs the same Worker in wrangler's local runtime from `docker/storage.Dockerfile`, beside
+its bot hosts, with its D1 and Durable Object on a persistent volume at `/data` and
+`STORAGE_SECRET` from the environment. It applies pending migrations as it starts and listens on
+port 8789; bot hosts take `STORAGE_URL=http://<its service>:8789`. Staging's storage starts empty:
+bots come back online on their agents' next call.
