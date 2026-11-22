@@ -32,3 +32,8 @@ it('rebuilds its login when a binding changes in the same isolate', async () => 
   expect(await issuer(env('https://textile.cx'))).toBe('https://textile.cx')
   expect(await issuer(env('https://auth.test'))).toBe('https://auth.test')
 })
+
+it('serves issuer metadata with an explicitly empty allowlist', async () => {
+  const origin = 'http://localhost:8788'
+  expect(await issuer({ ...env(origin), DISCORD_OAUTH_ALLOWED_USER_IDS: '' })).toBe(origin)
+})
