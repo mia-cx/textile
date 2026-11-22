@@ -194,7 +194,9 @@ describe('Sign in through the auth server', () => {
     expect(page).not.toContain("You aren't signed in")
     // A code that won't redeem is the site's to report; the auth server logs its own errors. The code stays out.
     const logged = log.mock.calls.flat().join('\n')
-    expect(logged).toBe('code' in params ?'Sign-in failed: the auth server did not redeem the code.' : '')
+    expect(logged).toBe(
+      'code' in params ? 'Sign-in failed: the auth server did not redeem the code.' : '',
+    )
   })
 
   it('tells someone to try again when the auth server can’t start their sign-in, and logs it', async () => {
