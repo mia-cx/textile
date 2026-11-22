@@ -312,9 +312,9 @@ it('resumes a multi-shard bot with its stored shard count, before Discord says i
   await before.close()
   // Shard 1's session is gone, so it identifies afresh.
   const lease = `shard:${BOT_ID}:1`
-  await storage.claimLease(lease, 'test', clock.date(), 1)
-  await createTokenVault(KEY, storage).clearSession(BOT_ID, 1, { lease, holder: 'test' })
-  await storage.releaseLease(lease, 'test')
+  const { hold } = await storage.claimLease(lease, 'test', clock.date(), 1)
+  await createTokenVault(KEY, storage).clearSession(BOT_ID, 1, { lease, hold })
+  await storage.releaseLease({ lease, hold })
 
   // The bot grew meanwhile, and Discord's REST API answers only after a minute.
   const discordFetch = vi
@@ -1148,17 +1148,17 @@ it('takes a shard back from the session its last owner saved, not a write that f
   const bots = startHost(
     {
       ...storage,
-      renewLeases: async (holder, names, ...rest) => {
-        if (!handOver) return storage.renewLeases(holder, names, ...rest)
+      renewLeases: async (fences, ...rest) => {
+        if (!handOver) return storage.renewLeases(fences, ...rest)
         handOver = false
         // Another host takes the shard, resumes it, and saves a newer sequence, then lets go.
         const renewed = await storage.renewLeases(
-          holder,
-          names.filter((name) => name !== lease),
+          fences.filter((fence) => fence.lease !== lease),
           ...rest,
         )
-        await storage.releaseLease(lease, holder)
-        await storage.claimLease(lease, 'host-b', clock.date(), HOUR)
+        const ours = fences.find((fence) => fence.lease === lease)
+        if (ours !== undefined) await storage.releaseLease(ours)
+        const { hold } = await storage.claimLease(lease, 'host-b', clock.date(), HOUR)
         const [bot] = await vault.loadOnline()
         const session = bot?.sessions.get(0)
         if (session === undefined) throw new Error('no stored session')
@@ -1166,9 +1166,9 @@ it('takes a shard back from the session its last owner saved, not a write that f
           BOT_ID,
           0,
           { ...session, sequence: 9 },
-          { lease, holder: 'host-b' },
+          { lease, hold },
         )
-        await storage.releaseLease(lease, 'host-b')
+        await storage.releaseLease({ lease, hold })
         return renewed
       },
     },
@@ -1272,17 +1272,17 @@ it('retries no session write that fails after the host took its shard back', asy
   const bots = startHost(
     {
       ...storage,
-      renewLeases: async (holder, names, ...rest) => {
-        if (!handOver) return storage.renewLeases(holder, names, ...rest)
+      renewLeases: async (fences, ...rest) => {
+        if (!handOver) return storage.renewLeases(fences, ...rest)
         handOver = false
         // Another host takes the shard, resumes it, and saves a newer sequence, then lets go.
         const renewed = await storage.renewLeases(
-          holder,
-          names.filter((name) => name !== lease),
+          fences.filter((fence) => fence.lease !== lease),
           ...rest,
         )
-        await storage.releaseLease(lease, holder)
-        await storage.claimLease(lease, 'host-b', clock.date(), HOUR)
+        const ours = fences.find((fence) => fence.lease === lease)
+        if (ours !== undefined) await storage.releaseLease(ours)
+        const { hold } = await storage.claimLease(lease, 'host-b', clock.date(), HOUR)
         const [bot] = await vault.loadOnline()
         const session = bot?.sessions.get(0)
         if (session === undefined) throw new Error('no stored session')
@@ -1290,9 +1290,9 @@ it('retries no session write that fails after the host took its shard back', asy
           BOT_ID,
           0,
           { ...session, sequence: 9 },
-          { lease, holder: 'host-b' },
+          { lease, hold },
         )
-        await storage.releaseLease(lease, 'host-b')
+        await storage.releaseLease({ lease, hold })
         return renewed
       },
     },

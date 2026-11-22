@@ -3,13 +3,13 @@ import { expect, it, vi } from 'vitest'
 import { createLeases, LEASE_TTL_MS } from '../src/leases.ts'
 import { manualClock } from '../src/testing.ts'
 
-it('holds nothing when Postgres grants a lease too late to rely on', async () => {
+it('holds nothing when storage grants a lease too late to rely on', async () => {
   const storage = await inMemoryStorage()
   const clock = manualClock()
   const leases = createLeases(
     {
       ...storage,
-      // Postgres answers after the lease would already have to be given up.
+      // Storage answers after the lease would already have to be given up.
       claimLease: async (...args) => {
         clock.stall(LEASE_TTL_MS)
         return storage.claimLease(...args)
@@ -56,15 +56,15 @@ it('keeps one hold of a lease while extending it, and starts another once it is 
   const name = 'shard:345678901234567890:0'
 
   expect(await leases.claim(name)).toBe(true)
-  const first = leases.tenure(name)
+  const first = leases.hold(name)
   expect(await leases.claim(name)).toBe(true)
   await leases.renew()
-  expect(leases.tenure(name)).toBe(first)
+  expect(leases.hold(name)).toBe(first)
 
   await leases.release(name)
-  expect(leases.tenure(name)).toBeUndefined()
+  expect(leases.hold(name)).toBeUndefined()
   expect(await leases.claim(name)).toBe(true)
-  expect(leases.tenure(name)).not.toBe(first)
+  expect(leases.hold(name)).not.toBe(first)
   await storage.close()
 })
 

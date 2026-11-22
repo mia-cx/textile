@@ -24,6 +24,11 @@ export interface Leases {
    * and only writes fenced with the current hold land.
    */
   readonly hold: (name: string) => string | undefined
+  /**
+   * The hold this process last had of `name`, held still or lost here, until it releases it. A
+   * write under a hold lost here lands only while no claim has taken the lease since.
+   */
+  readonly lastHold: (name: string) => string | undefined
   /** The names of the leases this process holds. */
   readonly names: () => ReadonlyArray<string>
   /** Extend every lease this process holds; any it lost go to `onLost`. */
@@ -54,6 +59,8 @@ export const createLeases = (
   const holder = randomUUID()
   /** Held leases, each with the time until which it may be relied on, and its hold. */
   const held = new Map<string, { until: number; readonly hold: string }>()
+  /** The hold this process last had of each lease it has not released. */
+  const last = new Map<string, string>()
   let turns = 0
   let cancelLapse = () => {}
   let closed = false
@@ -92,12 +99,14 @@ export const createLeases = (
         until: Math.max(current?.hold === lease.hold ? current.until : 0, reliableUntil(since)),
         hold: lease.hold,
       })
+      last.set(name, lease.hold)
       // An answer slow enough to outlast the reliable window holds nothing.
       lapse()
       return held.has(name)
     },
     holds: (name) => (held.get(name)?.until ?? 0) > clock.date(),
     hold: (name) => held.get(name)?.hold,
+    lastHold: (name) => last.get(name),
     names: () => [...held.keys()],
     renew: async () => {
       const since = clock.date()
@@ -120,6 +129,7 @@ export const createLeases = (
     release: async (name) => {
       const hold = held.get(name)?.hold
       held.delete(name)
+      last.delete(name)
       lapse()
       if (hold !== undefined) await storage.releaseLease({ lease: name, hold })
     },
@@ -135,6 +145,7 @@ export const createLeases = (
       closed = true
       cancelLapse()
       held.clear()
+      last.clear()
       // A claim answered after the release would write its lease back.
       await Promise.allSettled(claiming)
       await storage.releaseLeases(holder)

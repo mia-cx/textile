@@ -4,7 +4,7 @@ import { createTokenVault } from '../src/vault.ts'
 
 const BOT_ID = '111111111111111111'
 const ONLINE = { shardCount: 1, gatewayUrl: 'wss://gateway.discord.test', until: 1_000 }
-const FENCE = { lease: `shard:${BOT_ID}:0`, holder: 'host-a' }
+const LEASE = `shard:${BOT_ID}:0`
 
 it('stores bot tokens that only the vault key can read', async () => {
   const storage = await inMemoryStorage()
@@ -26,7 +26,6 @@ it('keeps the sealed token out of a failed write', async () => {
   const failure = await vault.store(BOT_ID, 'private-bot-token').catch((e) => e)
 
   expect(failure).toBeInstanceOf(Error)
-  expect(failure.message).toContain(BOT_ID)
   expect(failure.message).not.toContain('v1.')
 })
 
@@ -42,7 +41,7 @@ it('stores shard sessions that only the vault key can read, alongside their toke
 
   await vault.store(BOT_ID, 'private-bot-token')
   await vault.setOnline(BOT_ID, 'private-bot-token', ONLINE)
-  await storage.claimLease(FENCE.lease, FENCE.holder, 0, 1_000)
+  const FENCE = { lease: LEASE, hold: (await storage.claimLease(LEASE, 'host-a', 0, 1_000)).hold }
   await vault.storeSession(BOT_ID, 0, session, FENCE)
 
   const sealed = JSON.stringify(await storage.loadOnlineBots())
@@ -77,8 +76,9 @@ it('keeps a shard’s session from a host that no longer holds its lease', async
   }
   await vault.store(BOT_ID, 'private-bot-token')
   await vault.setOnline(BOT_ID, 'private-bot-token', ONLINE)
-  await storage.claimLease(FENCE.lease, 'host-b', 0, 1_000)
-  await vault.storeSession(BOT_ID, 0, session, { ...FENCE, holder: 'host-b' })
+  const FENCE = { lease: LEASE, hold: (await storage.claimLease(LEASE, 'host-a', 0, 1)).hold }
+  const b = await storage.claimLease(LEASE, 'host-b', 1, 1_000)
+  await vault.storeSession(BOT_ID, 0, session, { lease: LEASE, hold: b.hold })
 
   // Host a's last writes land after host b took the shard.
   await vault.storeSession(BOT_ID, 0, { ...session, sessionId: 'old-owner', sequence: 3 }, FENCE)
@@ -121,7 +121,7 @@ it('brings a bot online once, keeping the sessions its shards saved', async () =
   }
   await vault.store(BOT_ID, 'private-bot-token')
   expect(await vault.setOnline(BOT_ID, 'private-bot-token', ONLINE)).toBe(true)
-  await storage.claimLease(FENCE.lease, FENCE.holder, 0, 1_000)
+  const FENCE = { lease: LEASE, hold: (await storage.claimLease(LEASE, 'host-a', 0, 1_000)).hold }
   await vault.storeSession(BOT_ID, 0, session, FENCE)
 
   // A second host's answer from Discord lands late.

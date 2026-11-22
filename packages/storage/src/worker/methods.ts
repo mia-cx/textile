@@ -302,13 +302,13 @@ export const methods = (env: Env) => {
           )
           .bind(
             published.source,
-            published.bundle,
-            JSON.stringify(published.packages),
+            published.bundle ?? null,
+            JSON.stringify(published.packages ?? []),
             JSON.stringify(published.grants),
             JSON.stringify(published.events),
             published.intents,
-            published.route ? 1 : 0,
-            JSON.stringify(published.schedules),
+            published.route === true ? 1 : 0,
+            JSON.stringify(published.schedules ?? []),
             actorId,
             publishedAt,
             botId,

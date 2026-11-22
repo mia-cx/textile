@@ -377,7 +377,7 @@ export const createBotRuntimes = ({
     botId: string,
     shardId: number,
     session: ShardSession | undefined,
-    hold = leases.hold(shardLease(botId, shardId)),
+    hold = leases.lastHold(shardLease(botId, shardId)),
   ) => {
     const key = shardLease(botId, shardId)
     forgetRetry(key)
@@ -395,7 +395,7 @@ export const createBotRuntimes = ({
     const fenceHold = () =>
       latest !== undefined && latest.stale !== true
         ? madeUnder
-        : (leases.hold(key) ?? madeUnder)
+        : (leases.lastHold(key) ?? madeUnder)
     write(botId, async () => {
       const next = unsaved.get(key)
       unsaved.delete(key)
