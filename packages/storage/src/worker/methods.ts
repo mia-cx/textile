@@ -116,7 +116,7 @@ const revision = (row: RevisionRow, bundle: string | null): WorkflowRevision => 
 
 /** A D1 row holds at most 2 MB, and a JavaScript character is at most 3 UTF-8 bytes. */
 const BUNDLE_PART_CHARS = 600_000
-/** Under D1's 50 MB result limit, with room for the other columns. */
+/** Under D1's 50 MB result limit, counted as the parts' JSON, with room for the other columns. */
 const BUNDLE_RESULT_BYTES = 40_000_000
 /** Joins bundle parts to the `[workflow_id, revision]` pairs bound as JSON. */
 const BUNDLE_KEYS = `JOIN json_each(?) k ON p.workflow_id = json_extract(k.value, '$[0]')
@@ -169,7 +169,7 @@ export const methods = (env: Env) => {
       JSON.stringify(group.map((row) => [row.workflow_id, row.revision]))
     const { results: sizes } = await db
       .prepare(
-        `SELECT p.workflow_id, p.revision, sum(length(CAST(p.data AS BLOB))) AS bytes
+        `SELECT p.workflow_id, p.revision, sum(length(CAST(json_quote(p.data) AS BLOB))) AS bytes
          FROM workflow_bundle_parts p ${BUNDLE_KEYS} GROUP BY p.workflow_id, p.revision`,
       )
       .bind(keys(rows))
