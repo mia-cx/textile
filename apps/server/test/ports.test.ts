@@ -1,15 +1,52 @@
-import { expect, it, vi } from 'vitest'
+import { once } from 'node:events'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { afterEach, expect, it, vi } from 'vitest'
 
-// The draw repeats itself, as it does once in about twelve thousand pairs.
+/** The ports `reservedPort` draws next, in order; then it draws as usual. */
+const draws = vi.hoisted((): number[] => [])
 vi.mock('node:crypto', async (original) => {
   const crypto = await original<typeof import('node:crypto')>()
-  const draws = [25_101, 25_101, 25_102]
-  return { ...crypto, randomInt: () => draws.shift() ?? crypto.randomInt(20_000, 32_000) }
+  return {
+    ...crypto,
+    randomInt: (min: number, max: number) => draws.shift() ?? crypto.randomInt(min, max),
+  }
 })
 
 const { reservedPort } = await import('./support/ports.ts')
 
+const listening: Server[] = []
+afterEach(() => {
+  for (const server of listening.splice(0)) server.close()
+})
+
+/** A port this test holds until it ends. */
+const held = async () => {
+  const server = createServer().listen(0, '127.0.0.1')
+  listening.push(server)
+  await once(server, 'listening')
+  return (server.address() as AddressInfo).port
+}
+
+/** `count` distinct ports that were free a moment ago: held together, so the OS can't repeat one. */
+const free = async (count: number) => {
+  const servers = Array.from({ length: count }, () => createServer().listen(0, '127.0.0.1'))
+  await Promise.all(servers.map((server) => once(server, 'listening')))
+  const ports = servers.map((server) => (server.address() as AddressInfo).port)
+  await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))))
+  return ports
+}
+
+it('skips a port something else holds', async () => {
+  const taken = await held()
+  const [open = 0] = await free(1)
+  draws.push(taken, open)
+  expect(await reservedPort()).toBe(open)
+})
+
 it('never hands out one port twice', async () => {
-  expect(await reservedPort()).toBe(25_101)
-  expect(await reservedPort()).toBe(25_102)
+  const [first = 0, second = 0] = await free(2)
+  draws.push(first, first, second)
+  expect(await reservedPort()).toBe(first)
+  expect(await reservedPort()).toBe(second)
 })
