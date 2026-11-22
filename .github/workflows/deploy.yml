@@ -58,8 +58,8 @@ jobs:
           --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
     outputs:
       sha: ${{ steps.target.outputs.sha }}
+    # The API token goes only to the steps that run Wrangler, so the checks and builds never see it.
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
     steps:
       - name: Check out the release tooling
@@ -122,6 +122,8 @@ jobs:
 
       # Fails in seconds on a missing or under-scoped token, before anything changes.
       - name: Check D1 access
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: pnpm --dir apps/auth exec wrangler d1 migrations list textile-waitlist --remote --env production
 
       - name: Build deployment artifacts
@@ -130,12 +132,16 @@ jobs:
           pnpm site:build
 
       - name: Apply waitlist database migrations
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: pnpm --dir apps/auth exec wrangler d1 migrations apply textile-waitlist --remote --env production
 
       # Each Worker Version carries its app's version and the release commit, so the Cloudflare
       # dashboard shows which release is live.
       - name: Deploy the auth server
         working-directory: apps/auth
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: >-
           pnpm exec wrangler deploy --env production
           --tag "v$(node -p "require('./package.json').version")"
@@ -143,6 +149,8 @@ jobs:
 
       - name: Deploy the site
         working-directory: apps/web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: >-
           pnpm exec wrangler deploy --env production
           --tag "v$(node -p "require('./package.json').version")"

@@ -65,6 +65,19 @@ test('production deploys migrations, then the auth server, then the site, and on
     before.every((position, i) => position >= 0 && (i === 0 || position > before[i - 1])),
     `checks out of order: ${before}`,
   )
+  // Only Wrangler sees the production token: never the checks, the build, or job-level env.
+  const tokenSteps = cloudflare
+    .split('\n      - name: ')
+    .slice(1)
+    .filter((body) => body.includes('secrets.CLOUDFLARE_API_TOKEN'))
+    .map((body) => body.slice(0, body.indexOf('\n')))
+  assert.deepEqual(tokenSteps, [
+    'Check D1 access',
+    'Apply waitlist database migrations',
+    'Deploy the auth server',
+    'Deploy the site',
+  ])
+  assert.equal(cloudflare.match(/secrets\.CLOUDFLARE_API_TOKEN/g).length, tokenSteps.length)
   const checkCode = step(cloudflare, 'Check code')
   assert.match(checkCode, /if: steps.target.outputs.checked != 'true'/)
   assert.match(checkCode, /pnpm check\n\s+pnpm spec:check/)
