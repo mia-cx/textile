@@ -12,6 +12,12 @@ const env = (origin: string): Env => ({
   DISCORD_COMMUNITY_GUILD_ID: community.guildId,
   DISCORD_COMMUNITY_BOT_TOKEN: Redacted.value(community.botToken),
   DISCORD_COMMUNITY_WAITLIST_ROLE_ID: community.waitlistRoleId,
+  // Reading issuer metadata never touches the waitlist.
+  WAITLIST: {
+    prepare: () => {
+      throw new Error('The waitlist is not used here.')
+    },
+  },
 })
 
 const issuer = async (bindings: Env) => {

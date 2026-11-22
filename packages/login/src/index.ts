@@ -369,20 +369,31 @@ export const createDiscordLogin = (
   }
   const joinWaitlist = config.community && waitlist(config.community)
   /**
-   * Saves the person to the waitlist store with their email. Like the join, a failure is logged,
-   * without the email or credentials, and never thrown.
+   * The person's email, or null when the grant has no `email` scope or Discord's profile lookup
+   * fails. The failure is logged with a fixed reason: a parse error can quote the profile itself.
+   */
+  const emailOf = async (userId: string, tokens: typeof TokenResponse.Type) => {
+    if (!tokens.scope.split(' ').includes('email')) return null
+    try {
+      const profile = Schema.decodeUnknownOption(Profile)(
+        await discordJson('/users/@me', {
+          headers: { authorization: `Bearer ${tokens.access_token}` },
+        }),
+      )
+      return Option.getOrUndefined(profile)?.email ?? null
+    } catch {
+      log(`Couldn't read Discord user ${userId}'s email; saving them to the waitlist without one.`)
+      return null
+    }
+  }
+  /**
+   * Saves the person to the waitlist store, with their email when Discord gives it. Like the join,
+   * a failure is logged, without the email or credentials, and never thrown.
    */
   const save =
     (store: WaitlistStore) => async (userId: string, tokens: typeof TokenResponse.Type) => {
       try {
-        const profile = tokens.scope.split(' ').includes('email')
-          ? Schema.decodeUnknownOption(Profile)(
-              await discordJson('/users/@me', {
-                headers: { authorization: `Bearer ${tokens.access_token}` },
-              }),
-            )
-          : Option.none()
-        await store(userId, Option.getOrUndefined(profile)?.email ?? null)
+        await store(userId, await emailOf(userId, tokens))
       } catch (error) {
         log(
           `Couldn't save Discord user ${userId} to the waitlist store: ${error instanceof Error ? error.message : 'unknown error'}`,

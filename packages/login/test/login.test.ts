@@ -443,6 +443,21 @@ describe('Joining the waitlist at sign-in', () => {
     expect(logged).not.toContain('private-')
   })
 
+  it('saves the person without an email when Discord’s profile lookup fails, and logs no profile data', async () => {
+    const oauth = discordOAuth()
+    oauth.state.scope = 'identify email'
+    oauth.state.profileStatus = 503
+    const log = vi.fn<(message: string) => void>()
+    const store = vi.fn<WaitlistStore>(async () => {})
+    const server = signIn(oauth, { allowedUserIds: [PERSON], log, waitlistStore: store })
+    const { tokens } = await login(server)
+    expect(await server.status(tokens.access_token)).toBe('authorized')
+    expect(store.mock.calls).toEqual([[PERSON, null]])
+    const logged = log.mock.calls.join('\n')
+    expect(logged).toContain(PERSON)
+    expect(logged).not.toContain('private-')
+  })
+
   it('starts with all of the community settings or none, and refuses anything in between', async () => {
     const load = (env: Record<string, string>) =>
       Effect.runPromise(
