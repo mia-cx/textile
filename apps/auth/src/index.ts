@@ -1,21 +1,23 @@
 import { communityConfig, createDiscordLogin } from '@discord-mcp/login'
 import { Config, ConfigProvider, Effect } from 'effect'
 
+/** wrangler.jsonc's vars and secrets, under the names central reads them by. */
+const SETTINGS = [
+  'PUBLIC_BASE_URL',
+  'DISCORD_OAUTH_CLIENT_ID',
+  'DISCORD_OAUTH_CLIENT_SECRET',
+  'OAUTH_ENCRYPTION_KEY',
+  'DISCORD_OAUTH_ALLOWED_USER_IDS',
+  'DISCORD_COMMUNITY_GUILD_ID',
+  'DISCORD_COMMUNITY_BOT_TOKEN',
+  'DISCORD_COMMUNITY_WAITLIST_ROLE_ID',
+] as const
+
 /**
- * wrangler.jsonc's vars and secrets, under the names central reads them by. The allowlist is
- * required: an empty list lets nobody in, and only Discord user IDs are accepted, so the auth server
- * never opens to every Discord account.
+ * The Worker's bindings. The allowlist is required: an empty list lets nobody in, and only Discord
+ * user IDs are accepted, so the auth server never opens to every Discord account.
  */
-export type Env = {
-  readonly PUBLIC_BASE_URL: string
-  readonly DISCORD_OAUTH_CLIENT_ID: string
-  readonly DISCORD_OAUTH_CLIENT_SECRET: string
-  readonly OAUTH_ENCRYPTION_KEY: string
-  readonly DISCORD_OAUTH_ALLOWED_USER_IDS: string
-  readonly DISCORD_COMMUNITY_GUILD_ID: string
-  readonly DISCORD_COMMUNITY_BOT_TOKEN: string
-  readonly DISCORD_COMMUNITY_WAITLIST_ROLE_ID: string
-}
+export type Env = { readonly [Setting in (typeof SETTINGS)[number]]: string }
 
 /** What this Worker serves, as its production routes list it. `/mcp` and its metadata are central's. */
 const PATHS = ['/register', '/authorize', '/token', '/auth/discord/callback']
@@ -46,17 +48,24 @@ const loginFor = (env: Env) =>
   }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))), Effect.runSync)
 
 /**
- * One login per isolate, so concurrent sign-ins share the community bot's rate-limit queue. A bad
- * setting throws on the first request, and the logs name it.
+ * One login per isolate, so concurrent sign-ins share the community bot's rate-limit queue. Cloudflare
+ * can keep an isolate across a deployment that changes only bindings, so the login is rebuilt when any
+ * setting differs from the ones it was built from: a removed allowlist entry or a rotated key applies
+ * on the next request. A bad setting throws on the first request that sees it, and the logs name it.
  */
-let login: ReturnType<typeof createDiscordLogin> | undefined
+let current: { readonly settings: string; readonly login: ReturnType<typeof loginFor> } | undefined
+
+const loginOf = (env: Env) => {
+  const settings = JSON.stringify(SETTINGS.map((setting) => env[setting]))
+  if (current?.settings !== settings) current = { settings, login: loginFor(env) }
+  return current.login
+}
 
 /** The auth server: Textile's OAuth routes on `textile.cx`, beside the site that owns the rest. */
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url)
     if (!PATHS.includes(pathname) && !pathname.startsWith(ISSUER_METADATA)) return notFound()
-    login ??= loginFor(env)
-    return (await login.fetch(request)) ?? notFound()
+    return (await loginOf(env).fetch(request)) ?? notFound()
   },
 }

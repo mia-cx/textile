@@ -165,7 +165,12 @@ binding. `textile.cx` must be a zone in the Cloudflare account. Deploy from the 
 
 `DISCORD_OAUTH_ALLOWED_USER_IDS` is a comma-separated list of Discord user IDs. An empty list
 lets nobody in, and `*` is refused. Change it with `wrangler secret put` again, which deploys
-it at once. Rotating `OAUTH_ENCRYPTION_KEY` signs everyone out.
+it at once.
+
+Two keys sign people out, each from a different place. Rotating the auth server's
+`OAUTH_ENCRYPTION_KEY` voids every relay credential, so MCP clients must sign in again. The
+website keeps its own sessions, sealed with its `SESSION_KEY`, and doesn't check them against the
+auth server, so signing everyone out of the site takes rotating `SESSION_KEY` too.
 
 Public routing and Athena's forwarding units live in `mia-cx/yggdrasil-spec`.
 The public IngressRoute targets the native `discord-mcp-relay` Service.

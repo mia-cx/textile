@@ -18,7 +18,7 @@ The sign-in itself is `packages/login`, the same code central serves on staging.
 | `DISCORD_COMMUNITY_GUILD_ID` | var | The Textile Discord server everyone who signs in joins. |
 | `DISCORD_COMMUNITY_WAITLIST_ROLE_ID` | var | The role they join it with. |
 | `DISCORD_OAUTH_CLIENT_SECRET` | secret | The application's OAuth client secret. |
-| `OAUTH_ENCRYPTION_KEY` | secret | `openssl rand -base64 32`. Rotating it signs everyone out. |
+| `OAUTH_ENCRYPTION_KEY` | secret | `openssl rand -base64 32`. Rotating it voids every relay credential, so MCP clients sign in again. The website's sessions use the site's own `SESSION_KEY`; rotate that to sign everyone out of the site. |
 | `DISCORD_OAUTH_ALLOWED_USER_IDS` | secret | Comma-separated Discord user IDs. Empty lets nobody in. A secret, so user IDs stay out of Git. |
 | `DISCORD_COMMUNITY_BOT_TOKEN` | secret | The bot token of the same Discord application, which adds people to the server. |
 
