@@ -165,7 +165,7 @@ describe('Sign in through the auth server', () => {
     })
     expect(response.headers.get('location')).toBe('/access?waitlist')
     const page = await (await request('/access?waitlist')).text()
-    expect(page).toContain('You’re on the waitlist')
+    expect(page).toContain("You're on the waitlist")
     expect(page).toContain(`href="${COMMUNITY.server}"`)
     expect(page).not.toContain('Join the Discord server')
   })
