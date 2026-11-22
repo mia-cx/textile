@@ -4,27 +4,42 @@ import LegalDocument from '$lib/components/LegalDocument.svelte'
 const email = 'hello@mia.cx'
 </script>
 
-<LegalDocument path="/privacy" title="Privacy policy">
+<LegalDocument path="/privacy" title="Privacy policy" effective="2026-11-22">
   <p>
     Mia Riezebos, based in the Netherlands, operates Textile and is responsible for the personal data processing
     described here. Contact <a href="mailto:{email}">{email}</a> for privacy questions or requests. This policy covers
     the Textile Discord application, the hosted Discord MCP relay at
-    <a href="https://discord.mia.cx/mcp">discord.mia.cx/mcp</a>, and these policy pages. Independently hosted copies have
-    their own operators and policies.
+    <a href="https://discord.mia.cx/mcp">discord.mia.cx/mcp</a>, the website at <a href="https://textile.cx">textile.cx</a>
+    including its sign-in and waitlist, and these policy pages. Independently hosted copies have their own operators and
+    policies.
   </p>
 
   <h2>Discord login</h2>
   <p>
     We use Discord OAuth with the <code>identify</code> scope. Discord supplies your user ID and basic profile
     information, such as username and avatar. We use your user ID, authorisation status, and grant expiry to
-    authenticate requests. Login does not request your email address, server list, or messages. We never ask for your
-    Discord password or personal account token.
+    authenticate requests. MCP relay login does not request your email address, server list, or messages. Signing in on
+    textile.cx also requests the <code>email</code> and <code>guilds.join</code> scopes for the waitlist, described
+    below. We never ask for your Discord password or personal account token.
   </p>
   <p>
     The relay processes Discord's OAuth access token and wraps it in an encrypted credential held by your MCP client. It
     rechecks the Discord grant when authenticating requests. There is no server-side account or profile database. The
     credential expires when its grant expires, or after seven days, whichever comes first. We do not issue refresh
     tokens.
+  </p>
+
+  <h2>The waitlist</h2>
+  <p>
+    Signing in on textile.cx puts you on the waitlist for Textile's closed alpha. We add you to the Textile Discord server
+    with its Waitlist role, using the <code>guilds.join</code> scope, or give you the role if you are already a member.
+    You can leave the server at any time.
+  </p>
+  <p>
+    We store three things about each person on the waitlist: your Discord user ID, the email address Discord shares with
+    us, and when you first signed in. We use them for one purpose: to email you when you get access. We keep them until
+    we have sent that email, or until you ask us to delete them. Signing in again updates the stored email if Discord
+    now shares a different one. We do not use the address for newsletters or marketing, or share it with anyone else.
   </p>
 
   <h2>Bot tokens and Discord content</h2>
@@ -70,7 +85,8 @@ const email = 'hello@mia.cx'
 
   <h2>Why we process data</h2>
   <p>
-    We process your login and requested operations to provide the service under our <a href="/terms">terms</a>. We rely
+    We process your login and requested operations to provide the service under our <a href="/terms">terms</a>. We keep
+    your waitlist details because you asked to join the waitlist, to take that step at your request. We rely
     on legitimate interests to operate an authorised relay, protect it from abuse, troubleshoot failures, and respond to
     support requests. This includes handling other people's data only as needed for authorised Discord operations, with
     their rights taken into account. We also process information when required by law. If we rely on consent for an
@@ -89,8 +105,8 @@ const email = 'hello@mia.cx'
     providers or settings that train models on Discord message content without Discord's express permission.
   </p>
   <p>
-    The relay runs on our Kubernetes infrastructure. Cloudflare hosts these public policy pages and processes website
-    connection data. Infrastructure providers process data needed to deliver their services. We may disclose data where
+    The relay runs on our Kubernetes infrastructure. Cloudflare hosts the website, its sign-in, and these policy pages,
+    processes website connection data, and stores the waitlist in a database located in eastern North America. Infrastructure providers process data needed to deliver their services. We may disclose data where
     legally required or necessary to address abuse or security incidents. Access is limited to people and providers who
     need it for these purposes.
   </p>

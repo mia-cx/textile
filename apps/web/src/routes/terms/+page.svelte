@@ -4,7 +4,7 @@ import LegalDocument from '$lib/components/LegalDocument.svelte'
 const email = 'hello@mia.cx'
 </script>
 
-<LegalDocument path="/terms" title="Terms of service">
+<LegalDocument path="/terms" title="Terms of service" effective="2026-10-19">
   <p>
     Textile is operated by Mia Riezebos in the Netherlands. These terms cover the Textile Discord application and the
     hosted Discord MCP service at <a href="https://discord.mia.cx/mcp">discord.mia.cx/mcp</a>. Using the service means

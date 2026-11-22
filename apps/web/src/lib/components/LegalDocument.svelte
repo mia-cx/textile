@@ -7,15 +7,32 @@ import Seo from './Seo.svelte'
  * A Textile policy, ported unchanged from mia.cx/textile, which keeps publishing it. Its canonical URL is here, on
  * textile.cx. The wording is Mia's.
  */
-let { path, title, children }: { path: '/terms' | '/privacy'; title: string; children: Snippet } =
-  $props()
+let {
+  path,
+  title,
+  effective,
+  children,
+}: {
+  path: '/terms' | '/privacy'
+  title: string
+  /** When this version took effect, as an ISO date. */
+  effective: string
+  children: Snippet
+} = $props()
+
+const effectiveLabel = new Date(`${effective}T00:00:00Z`).toLocaleDateString('en-GB', {
+  day: 'numeric',
+  month: 'long',
+  year: 'numeric',
+  timeZone: 'UTC',
+})
 </script>
 
 <Seo {path} />
 
 <article class="page">
   <h1 class="page-title">Textile {title.toLowerCase()}</h1>
-  <p class="mt-5 text-muted">Effective <time datetime="2026-10-19">19 October 2026</time></p>
+  <p class="mt-5 text-muted">Effective <time datetime={effective}>{effectiveLabel}</time></p>
   <nav aria-label="Textile policies" class="mt-2 flex flex-wrap gap-x-6">
     <a class="policy" href="/terms" aria-current={page.url.pathname === '/terms' ? 'page' : undefined}>Terms of service</a>
     <a class="policy" href="/privacy" aria-current={page.url.pathname === '/privacy' ? 'page' : undefined}>Privacy policy</a>
