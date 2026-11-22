@@ -1,0 +1,31 @@
+{
+  "changelog": "@changesets/cli/changelog",
+  "commit": false,
+  "fixed": [],
+  "linked": [],
+  "access": "restricted",
+  "baseBranch": "main",
+  "updateInternalDependencies": "patch",
+  "ignore": [
+    "@discord-mcp/auth",
+    "@discord-mcp/bot-host",
+    "@discord-mcp/cli",
+    "@discord-mcp/core",
+    "@discord-mcp/discord-api",
+    "@discord-mcp/discord-blueprints",
+    "@discord-mcp/discord-gateway",
+    "@discord-mcp/discord-presentations",
+    "@discord-mcp/docs",
+    "@discord-mcp/isolate",
+    "@discord-mcp/login",
+    "@discord-mcp/persistence",
+    "@discord-mcp/storage",
+    "@discord-mcp/workflow-runtime",
+    "@discord-mcp/workflow-sdk",
+    "@mia-cx/discord-catalog"
+  ],
+  "privatePackages": {
+    "version": true,
+    "tag": false
+  }
+}

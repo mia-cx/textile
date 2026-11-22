@@ -1,0 +1,248 @@
+name: Release
+
+# Every push to `main` keeps the Changesets release pull request open and current. Merging that
+# pull request is the production release: its exact merge commit deploys (deploy.yml), and each
+# app whose version it bumped gets a `<app>-v<version>` tag on that commit. Ordinary pushes never
+# deploy. A failed deploy is retried by dispatching this workflow with the release commit.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      retry_release_commit:
+        description: Redeploy this 40-character release merge commit to production
+        type: string
+        default: ''
+
+# Each commit keeps its own run. GitHub keeps one pending run per group and cancels the rest, so a
+# shared group would let an ordinary push replace a queued release.
+concurrency:
+  group: release-${{ inputs.retry_release_commit || github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan release
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      release: ${{ steps.release.outputs.release }}
+      validated: ${{ steps.validate.outputs.validated }}
+      release_sha: ${{ steps.target.outputs.release_sha }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      # `pnpm test:release`, without an install: the scripts use only Node's standard library.
+      - name: Check release tooling
+        run: node --test .github/scripts/*.test.mjs
+
+      - name: Identify a merged Changesets pull request
+        id: release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --paginate --slurp | tee "$RUNNER_TEMP/release-pulls.json" | node .github/scripts/release-merge.mjs "$GITHUB_SHA" "$GITHUB_REPOSITORY")"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether the release PR already passed checks
+        id: validate
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.release.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/release-merge.mjs "$GITHUB_SHA" "$GITHUB_REPOSITORY" validated < "$RUNNER_TEMP/release-pulls.json"
+
+      # A retry must name a release merge already on `main` that bumped an app.
+      - name: Resolve release commit
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RETRY_SHA: ${{ inputs.retry_release_commit }}
+        run: |
+          sha="$GITHUB_SHA"
+          if [ -n "$RETRY_SHA" ]; then
+            if ! [[ "$RETRY_SHA" =~ ^[a-f0-9]{40}$ ]]; then
+              echo 'retry_release_commit must be a full commit SHA' >&2
+              exit 1
+            fi
+            git cat-file -e "$RETRY_SHA^{commit}"
+            git merge-base --is-ancestor "$RETRY_SHA" origin/main
+            release="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RETRY_SHA/pulls" --paginate --slurp | node .github/scripts/release-merge.mjs "$RETRY_SHA" "$GITHUB_REPOSITORY")"
+            test "$release" = true
+            sha="$RETRY_SHA"
+          fi
+          echo "release_sha=$sha" >> "$GITHUB_OUTPUT"
+          version() { git show "$1:apps/$2/package.json" | jq -r .version; }
+          apps=''
+          for app in auth web server; do
+            [ "$(version "$sha^1" "$app")" = "$(version "$sha" "$app")" ] || apps="$apps $app"
+          done
+          if [ -n "$RETRY_SHA" ] && [ -z "$apps" ]; then
+            echo "$RETRY_SHA bumped no app version" >&2
+            exit 1
+          fi
+
+  release-pr:
+    name: Open or update the release pull request
+    needs: plan
+    if: inputs.retry_release_commit == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The newest push to `main` is the only one worth versioning.
+    concurrency:
+      group: release-pr
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      # Versioning runs no workspace code, so the native builds CI needs are skipped here.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Open or update the release pull request
+        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2
+        with:
+          version-script: pnpm release:version
+          commit-message: 'chore(release): version apps'
+          pr-title: 'chore(release): version apps'
+          pr-base-branch: main
+          create-github-releases: false
+          push-git-tags: false
+
+  deploy:
+    name: Deploy the release
+    needs: plan
+    if: needs.plan.outputs.release == 'true' || inputs.retry_release_commit != ''
+    # One production deploy at a time, checks included, and none is abandoned halfway. GitHub
+    # keeps one waiting deploy and cancels the rest, whichever release they started for. That's
+    # safe because each deploy ships main's newest release once it holds the lock.
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
+    uses: ./.github/workflows/deploy.yml
+    with:
+      release_sha: ${{ needs.plan.outputs.release_sha }}
+      checks_validated: ${{ needs.plan.outputs.validated == 'true' }}
+      retry: ${{ inputs.retry_release_commit != '' }}
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    permissions:
+      contents: read
+      pull-requests: read
+
+  # Tags mark what production runs, so they follow a successful deploy. Each app version that a
+  # release up to the deployed one bumped gets `<app>-v<version>` on that release's merge commit,
+  # including releases that a newer one deployed for. The server has no production deploy yet;
+  # its tag names the commit whose `sha-<commit>` image is that release.
+  tag:
+    name: Tag released apps
+    needs: deploy
+    if: ${{ !cancelled() && needs.deploy.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      pull-requests: read
+      actions: read
+      packages: read
+    env:
+      DEPLOYED_SHA: ${{ needs.deploy.outputs.deployed_sha }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      # A re-run lists only the tags still missing. A tag on any other commit fails the run.
+      - name: List untagged releases
+        id: tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls?state=closed&base=main&head=$GITHUB_REPOSITORY_OWNER:changeset-release/main&per_page=100" --paginate --slurp |
+            node .github/scripts/release-merge.mjs "$DEPLOYED_SHA" "$GITHUB_REPOSITORY" tags > "$RUNNER_TEMP/release-tags"
+          if grep -q '^server-' "$RUNNER_TEMP/release-tags"; then
+            echo "server=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The Workers just deployed, so their tags need nothing else.
+      - name: Tag the Workers' releases
+        run: |
+          while read -r tag sha <&3; do
+            case "$tag" in server-*) continue ;; esac
+            git tag "$tag" "$sha"
+            git push origin "refs/tags/$tag"
+            echo "- \`$tag\` on \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
+          done 3< "$RUNNER_TEMP/release-tags"
+
+      - name: Log in to GHCR
+        if: steps.tags.outputs.server == 'true'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # CI's push build is the only one that publishes `sha-<commit>`, and it may still be running.
+      # A later push can also replace its queued run, so each server tag waits for that run and
+      # then needs the image to exist.
+      - name: Tag the server's releases
+        if: steps.tags.outputs.server == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          failed=0
+          while read -r tag sha <&3; do
+            case "$tag" in server-*) ;; *) continue ;; esac
+            image="ghcr.io/$GITHUB_REPOSITORY/server:sha-$sha"
+            run="$(gh run list --workflow ci.yml --commit "$sha" --event push --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+            if [ -n "$run" ]; then
+              gh run watch "$run" --interval 30 --exit-status > /dev/null || echo "::warning::CI run $run for $sha did not succeed."
+            fi
+            if ! docker buildx imagetools inspect "$image" > /dev/null; then
+              echo "::error::$image does not exist, so $tag is not tagged. Re-run CI for $sha${run:+ (run $run)}, then re-run this job."
+              failed=1
+              continue
+            fi
+            git tag "$tag" "$sha"
+            git push origin "refs/tags/$tag"
+            echo "- \`$tag\` on \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
+          done 3< "$RUNNER_TEMP/release-tags"
+          exit "$failed"

@@ -2,22 +2,22 @@ name: CI
 
 # Every push and every pull request is checked. Images are built on all of them — a Dockerfile that
 # stopped building should fail the pull request, not the release — but only pushed from `main`,
-# from `textile`, which staging deploys, and from a version tag. Each published image is tagged
-# `sha-<commit>`, which deployments pin by digest.
+# which staging runs, and from a version tag. Each published image is tagged `sha-<commit>`, which
+# deployments pin by digest, and each push to `main` proposes those digests to staging.
 on:
   push:
-    branches: [main, textile]
+    branches: [main]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
 
-# One run per ref. A superseded push has nothing worth finishing, except on pushed branches and
-# tags, where cancelling could abandon a half-pushed manifest. GitHub keeps one pending run per
-# group, so pushes queued behind a running build collapse into the newest: commits in between get
-# no image of their own, and the newest one contains them.
+# One run per ref. A superseded push has nothing worth finishing, except on `main` and tags, where
+# cancelling could abandon a half-pushed manifest. GitHub keeps one pending run per group, so
+# pushes queued behind a running build collapse into the newest: commits in between get no image
+# of their own, and the newest one contains them.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/textile' && !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
   contents: read
@@ -41,11 +41,11 @@ jobs:
     env:
       TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
@@ -71,15 +71,31 @@ jobs:
             exit 1
           fi
 
+      # Evidence for release.yml: a release whose merge commit has this tree skips the deploy's
+      # own checks. Pull requests check out a synthetic merge, so the tree is recorded, not assumed.
+      - name: Record the tested release tree
+        if: github.event_name == 'pull_request' && github.head_ref == 'changeset-release/main'
+        run: git rev-parse 'HEAD^{tree}' > "$RUNNER_TEMP/release-check-tree.txt"
+
+      - name: Upload the tested release tree
+        if: github.event_name == 'pull_request' && github.head_ref == 'changeset-release/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-check-tree
+          path: ${{ runner.temp }}/release-check-tree.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
   package:
     name: Package
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
@@ -108,14 +124,14 @@ jobs:
           - { arch: amd64, runner: ubuntu-24.04 }
           - { arch: arm64, runner: ubuntu-24.04-arm }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       # Pull requests build to prove the Dockerfile still works, and push nothing.
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -123,7 +139,7 @@ jobs:
 
       - name: Build
         id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: docker/${{ matrix.image }}.Dockerfile
@@ -147,7 +163,7 @@ jobs:
 
       - name: Upload the digest
         if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: digest-${{ matrix.image }}-${{ matrix.platform.arch }}
           path: /tmp/digests/*
@@ -168,16 +184,16 @@ jobs:
         image: [server, web]
     steps:
       - name: Download the digests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: digest-${{ matrix.image }}-*
           path: /tmp/digests
           merge-multiple: true
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -185,7 +201,7 @@ jobs:
 
       - name: Compute tags
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.image }}
           tags: |
@@ -212,3 +228,99 @@ jobs:
           jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON" | while read -r tag; do
             echo "- \`${tag}\`" >> "$GITHUB_STEP_SUMMARY"
           done
+
+  # Staging on olympus runs what ArgoCD reads from mia-cx/yggdrasil-spec, pinned by digest. Each
+  # push to `main` that is still its head moves those pins to its images on one standing pull
+  # request there, `textile-staging`, so merging it puts staging on the newest `main`.
+  staging:
+    name: Propose staging images
+    needs: manifest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: staging-pins
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: read
+    env:
+      YGG_REPOSITORY: mia-cx/yggdrasil-spec
+      YGG_BRANCH: textile-staging
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve this commit's image digests
+        id: digests
+        run: |
+          pins=''
+          for image in server web; do
+            name="${REGISTRY}/${GITHUB_REPOSITORY}/${image}"
+            digest="$(docker buildx imagetools inspect "${name}:sha-${GITHUB_SHA}" --format '{{json .Manifest}}' | jq -r .digest)"
+            pins="$pins ${name}@${digest}"
+          done
+          echo "pins=${pins# }" >> "$GITHUB_OUTPUT"
+
+      # A re-run of an older push must not move staging back. The `staging-pins` lock makes any
+      # newer head's job run after this one, so checking here is enough.
+      - name: Check this commit is still main's head
+        id: fresh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::main is now at $head, so staging waits for that commit's images."
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Needs YGG_STAGING_TOKEN (ops/production.md, Releasing). Without it, staging is pinned by hand.
+      - name: Open or update the staging pull request
+        if: steps.fresh.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.YGG_STAGING_TOKEN }}
+          PINS: ${{ steps.digests.outputs.pins }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::YGG_STAGING_TOKEN is not set, so staging keeps its current images."
+            exit 0
+          fi
+          gh auth setup-git
+          ygg="$RUNNER_TEMP/ygg"
+          git clone --depth 1 "https://github.com/${YGG_REPOSITORY}.git" "$ygg"
+          # shellcheck disable=SC2086 # PINS is a space-separated list of image refs.
+          changed="$(node .github/scripts/staging-pins.mjs "$ygg/argocd/textile" $PINS)"
+          if [ -z "$changed" ]; then
+            echo "Staging already runs these images."
+            exit 0
+          fi
+          short="${GITHUB_SHA:0:7}"
+          title="chore(textile): staging runs mia-cx/textile@${short}"
+          cd "$ygg"
+          git switch -c "$YGG_BRANCH"
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898283+github-actions[bot]@users.noreply.github.com' \
+            commit -am "$title"
+          git push --force origin "$YGG_BRANCH"
+          body="Moves staging's Textile images to the ones CI built from ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}.
+
+          Pins: \`${PINS// /\`, \`}\`
+
+          Opened by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. Each push to Textile's \`main\` updates this pull request."
+          if gh pr view "$YGG_BRANCH" --repo "$YGG_REPOSITORY" --json state --jq .state | grep -qx OPEN; then
+            gh pr edit "$YGG_BRANCH" --repo "$YGG_REPOSITORY" --title "$title" --body "$body"
+          else
+            gh pr create --repo "$YGG_REPOSITORY" --base main --head "$YGG_BRANCH" --title "$title" --body "$body"
+          fi
