@@ -79,6 +79,7 @@ const accessPage = async (cookie: string) =>
   (await request('/access', { headers: { cookie } })).text()
 
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   delete env.AUTH
 })
@@ -176,6 +177,7 @@ describe('Sign in through the auth server', () => {
     ['the auth server failed', { error: 'server_error' }],
     ['the code won’t redeem', { code: 'not-the-code' }],
   ])('tells someone whose sign-in didn’t finish because %s to try again', async (_, params) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { authorize, cookie } = await start(fakeAuthServer())
     const response = await callback(cookie, {
       ...params,
@@ -190,13 +192,20 @@ describe('Sign in through the auth server', () => {
     expect(page).toContain("Sign-in didn't finish")
     expect(page).toContain('href="/login"')
     expect(page).not.toContain("You aren't signed in")
+    // A code that won't redeem is the site's to report; the auth server logs its own errors. The code stays out.
+    const logged = log.mock.calls.flat().join('\n')
+    expect(logged).toBe(
+      'code' in params ? 'Sign-in failed: the auth server did not redeem the code.' : '',
+    )
   })
 
-  it('tells someone to try again when the auth server can’t start their sign-in', async () => {
+  it('tells someone to try again when the auth server can’t start their sign-in, and logs it', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.stubGlobal('fetch', async () => new Response(null, { status: 503 }))
     const response = await request('/login')
     expect(response.status).toBe(303)
     expect(response.headers.get('location')).toBe('/access?failed')
+    expect(log).toHaveBeenCalledWith('Sign-in failed: the auth server did not register the client.')
   })
 
   // Proves a callback this browser didn't start, or that the auth server didn't send, signs nobody in and redeems nothing.
