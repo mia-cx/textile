@@ -17,10 +17,11 @@ on:
 # Each commit keeps its own run. GitHub keeps one pending run per group and cancels the rest, so a
 # shared group would let an ordinary push replace a queued release. A dispatch without a retry only
 # versions the release pull request, as when a stale run hands off to `main`. Those runs share
-# `release-version` so they never displace a run that can deploy. A newer one replacing a pending
-# one loses nothing, because both version main's head.
+# `release-version-<ref>`, so they never displace a run that can deploy, and a dispatch on another
+# branch never displaces `main`'s. A newer one on `main` replacing a pending one loses nothing,
+# because both version main's head.
 concurrency:
-  group: release-${{ (github.event_name == 'workflow_dispatch' && inputs.retry_release_commit == '') && 'version' || inputs.retry_release_commit || github.sha }}
+  group: release-${{ (github.event_name == 'workflow_dispatch' && inputs.retry_release_commit == '') && format('version-{0}', github.ref) || inputs.retry_release_commit || github.sha }}
   cancel-in-progress: false
 
 permissions:
