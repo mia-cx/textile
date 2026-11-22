@@ -475,11 +475,13 @@ describe('Joining the waitlist at sign-in', () => {
     expect(waitlist).toContain(`href="https://discord.com/channels/${community.guildId}"`)
     expect(grantOf(waitlist)).toBe('')
 
+    // Discord refusing the second join doesn't take them off the waitlist the first one put them on.
     oauth.state.guildStatus = 403
     const notJoined = (await returnFromDiscord(server, await beginLogin(server))).response
-    const noAccess = await notJoined.text()
-    expect(noAccess).toContain("You don't have access yet")
-    expect(noAccess).toContain('href="https://relay.test/login"')
+    const unconfirmed = await notJoined.text()
+    expect(unconfirmed).toContain("couldn't confirm your place on the waitlist")
+    expect(unconfirmed).not.toContain('Join the waitlist')
+    expect(unconfirmed).toContain(`href="https://discord.com/channels/${community.guildId}"`)
 
     // The site's own sign-in says so on its access page instead.
     oauth.state.guildStatus = 200
@@ -489,6 +491,15 @@ describe('Joining the waitlist at sign-in', () => {
     const destination = new URL(fromSite.headers.get('location') ?? '')
     expect(destination.searchParams.get('error')).toBe('access_denied')
     expect(destination.searchParams.get('waitlist')).toBe('joined')
+  })
+
+  it('offers only the way back when no community server makes a waitlist to join', async () => {
+    const server = signIn(discordOAuth(), { allowedUserIds: ['345678901234567890'] })
+    const { response } = await returnFromDiscord(server, await beginLogin(server))
+    const page = await response.text()
+    expect(page).toContain("You don't have access yet")
+    expect(page).not.toContain('waitlist')
+    expect(page).toContain('Back to Test MCP client')
   })
 
   it('asks for no email and reads no profile without a waitlist store', async () => {

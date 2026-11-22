@@ -225,7 +225,7 @@ export const grantOf = (html: string) => /name="grant" value="([^"]+)"/.exec(htm
 
 /** Where a page's "Back to <client>" link goes. */
 export const backOf = (html: string) =>
-  (/class="button secondary" href="([^"]+)"/.exec(html)?.[1] ?? '').replace(/&#(\d+);/g, (_, c) =>
+  (/href="([^"]+)">Back to /.exec(html)?.[1] ?? '').replace(/&#(\d+);/g, (_, c) =>
     String.fromCharCode(Number(c)),
   )
 

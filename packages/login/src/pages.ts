@@ -21,7 +21,7 @@ p{max-width:40rem;margin:1.5rem 0 0;font-size:clamp(1.1875rem,1rem + .5vw,1.5rem
 strong{color:var(--ink);font-weight:550}
 code{color:var(--ink);font:.9em ui-monospace,"SF Mono",Menlo,Consolas,monospace}
 .actions{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:2.5rem}
-.button{display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;min-height:3.25rem;padding:.75rem 1.625rem;border:1px solid transparent;border-radius:999px;font:inherit;font-weight:550;line-height:1.2;text-decoration:none;cursor:pointer;transition:background-color 150ms ease-out,border-color 150ms ease-out,box-shadow 150ms ease-out}
+.button{display:inline-flex;align-items:center;justify-content:center;max-width:100%;text-align:center;overflow-wrap:anywhere;min-height:3.25rem;padding:.75rem 1.625rem;border:1px solid transparent;border-radius:999px;font:inherit;font-weight:550;line-height:1.2;text-decoration:none;cursor:pointer;transition:background-color 150ms ease-out,border-color 150ms ease-out,box-shadow 150ms ease-out}
 .button:focus-visible{outline:2px solid var(--focus);outline-offset:4px}
 .primary{color:#fff;background-color:var(--accent);background-image:linear-gradient(180deg,rgb(255 255 255/.12),transparent);box-shadow:inset 0 1px 0 rgb(255 255 255/.18),0 8px 28px -10px color-mix(in srgb,var(--accent) 70%,transparent)}
 .primary:hover{background-color:color-mix(in srgb,var(--accent) 90%,black);box-shadow:inset 0 1px 0 rgb(255 255 255/.18),0 10px 34px -8px color-mix(in srgb,var(--accent) 90%,transparent)}
@@ -38,9 +38,13 @@ const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (c) => `&#${c.ch
 const page = (title: string, paragraph: string, actions: string) =>
   `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>${title}</title><style>${STYLES}</style><body><header><img src="${MARK_PNG}" alt="" width="32" height="32">textile</header><main><h1>${title}</h1><p>${paragraph}</p>${actions}</main></body></html>`
 
-/** Two links side by side: the next step, then the way back to the client. */
-const links = (primary: { label: string; href: string }, client: string, back: string) =>
-  `<div class="actions"><a class="button primary" href="${escapeHtml(primary.href)}">${primary.label}</a><a class="button secondary" href="${escapeHtml(back)}">Back to ${escapeHtml(client)}</a></div>`
+/** The page's links: the next step, when there is one, then the way back to the client. */
+const links = (
+  primary: { label: string; href: string } | undefined,
+  client: string,
+  back: string,
+) =>
+  `<div class="actions">${primary === undefined ? '' : `<a class="button primary" href="${escapeHtml(primary.href)}">${primary.label}</a>`}<a class="button ${primary === undefined ? 'primary' : 'secondary'}" href="${escapeHtml(back)}">Back to ${escapeHtml(client)}</a></div>`
 
 /** What every page knows about the sign-in: the client's registered name and the Discord name. */
 interface SignIn {
@@ -79,12 +83,23 @@ export const waitlistPage = (sign: SignIn & { server: string; back: string }) =>
   )
 
 /**
- * For someone without access who isn't on the waitlist yet. `join` signs them in on the site,
- * which puts them on it. `back` returns `access_denied` to the client.
+ * For someone without access whose waitlist join this sign-in couldn't confirm: Discord refused or
+ * didn't answer, so they may well be on it from before. `back` returns `access_denied` to the client.
  */
-export const noAccessPage = (sign: SignIn & { join: string; back: string }) =>
+export const unconfirmedPage = (sign: SignIn & { server: string; back: string }) =>
   page(
     "You don't have access yet",
-    `${signedIn(sign.user)} Textile is invite&#8209;only for now. Join the waitlist to get access in a later round.`,
-    links({ label: 'Join the waitlist', href: sign.join }, sign.client, sign.back),
+    `${signedIn(sign.user)} Textile couldn't confirm your place on the waitlist just now. Open the Textile Discord server to check, or sign in again later.`,
+    links({ label: 'Open the Discord server', href: sign.server }, sign.client, sign.back),
+  )
+
+/**
+ * For someone without access where there is no waitlist to join: no community server is set up.
+ * `back` returns `access_denied` to the client.
+ */
+export const noAccessPage = (sign: SignIn & { back: string }) =>
+  page(
+    "You don't have access yet",
+    `${signedIn(sign.user)} Textile is invite&#8209;only for now.`,
+    links(undefined, sign.client, sign.back),
   )

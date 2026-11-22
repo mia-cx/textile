@@ -17,7 +17,7 @@ import {
 } from '@modelcontextprotocol/server'
 import { Config, Duration, Effect, Option, Redacted, Schema } from 'effect'
 import { EncryptJWT, type JWTPayload, jwtDecrypt } from 'jose'
-import { consentPage, noAccessPage, STYLE_HASH, waitlistPage } from './pages.ts'
+import { consentPage, noAccessPage, STYLE_HASH, unconfirmedPage, waitlistPage } from './pages.ts'
 
 const FLOW_SECONDS = 600
 const CODE_SECONDS = 60
@@ -231,8 +231,6 @@ export const createDiscordLogin = (
   const callback = `${issuer}/auth/discord/callback`
   /** The site's own sign-in callback (apps/web), on the issuer's origin. It skips consent. */
   const firstPartyRedirect = `${issuer}/auth/callback`
-  /** The site's sign-in, which puts whoever signs in on the waitlist. */
-  const siteLogin = `${issuer}/login`
   const metadataUrl = `${issuer}/.well-known/oauth-protected-resource/mcp`
   const key = Buffer.from(Redacted.value(config.encryptionKey), 'base64')
   if (key.length !== 32) throw new Error('OAUTH_ENCRYPTION_KEY must encode 32 random bytes.')
@@ -640,13 +638,15 @@ export const createDiscordLogin = (
       // The site says so on its own access page; any other client's person hears it here first.
       if (flow.redirect === firstPartyRedirect) return toClient(flow, denied)
       const sign = { client: text(flow.clientName), user: name, back: clientUrl(flow, denied) }
+      // A failed join doesn't mean they're off the waitlist: they may have joined on an earlier
+      // sign-in, so that page says it couldn't confirm rather than asking them to join.
+      const server = config.community && `https://discord.com/channels/${config.community.guildId}`
       const page =
-        joined && config.community
-          ? waitlistPage({
-              ...sign,
-              server: `https://discord.com/channels/${config.community.guildId}`,
-            })
-          : noAccessPage({ ...sign, join: siteLogin })
+        server === undefined
+          ? noAccessPage(sign)
+          : joined
+            ? waitlistPage({ ...sign, server })
+            : unconfirmedPage({ ...sign, server })
       return htmlPage(page, "'none'", cookie('', 0))
     }
     const grant = {
