@@ -244,3 +244,20 @@ describe('outbound fetch from an isolate', () => {
     }
   })
 })
+
+describe('a granted host’s answer', () => {
+  it.each([204, 205, 304])('keeps a bodiless %i', async (status) => {
+    const server = createServer((_, response) => response.writeHead(status).end())
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = server.address() as AddressInfo
+      const response = await fetchPublic(new Request(`http://127.0.0.1:${port}/`), {
+        isPublic: (address) => address === '127.0.0.1',
+      })
+      expect(response.status).toBe(status)
+      expect(response.body).toBeNull()
+    } finally {
+      server.close()
+    }
+  })
+})

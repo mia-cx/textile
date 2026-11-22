@@ -249,6 +249,20 @@ describe('the workflow dispatcher', () => {
       }),
     ).rejects.toMatchObject({ message: expect.stringContaining('intent bits') })
   })
+
+  it("refuses to publish a client that listens only for a name on Object's prototype", async () => {
+    const { host } = await setup(makeIsolateHost())
+
+    await expect(
+      host.publish(caller, {
+        name: 'odd',
+        source: `import { Client } from 'discord.js'
+          const client = new Client({ intents: 0 })
+          client.on('constructor', () => {})`,
+        grants,
+      }),
+    ).rejects.toMatchObject({ message: expect.stringContaining("can't listen for constructor") })
+  })
 })
 
 describe('workflow routes', () => {

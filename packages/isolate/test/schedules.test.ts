@@ -50,8 +50,10 @@ const botHost = (
     isolates: isolates ?? recording,
     bots: {
       hold: async () => {},
-      updatePresence: () => {},
+      updatePresence: async () => {},
       tokenOf: () => (online ? 'private-bot-token' : undefined),
+      // Only routes ask; schedules go by `tokenOf`.
+      holds: () => true,
     },
     clock: {
       date: clock.date,

@@ -4,6 +4,8 @@ import { createServer, request as httpRequest, type Server } from 'node:http'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { Duplex } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { RUNTIME_MODULES } from './bundle.ts'
 
 export const NPM_REGISTRY = 'https://registry.npmjs.org/'
@@ -141,12 +143,16 @@ const registryProxy = (registry: URL) => {
       },
       (reply) => {
         outgoing.writeHead(reply.statusCode ?? 502, reply.headers)
-        reply.pipe(outgoing)
+        // A registry that hangs up partway cuts npm's response too, rather than leaving npm
+        // waiting out the install's deadline for the rest.
+        pipeline(reply, outgoing).catch(() => undefined)
       },
     )
     upstream.on('error', () => outgoing.destroy())
     incoming.pipe(upstream)
   })
+  /** Both ends of every CONNECT tunnel, which `closeAllConnections` doesn't own once handed off. */
+  const tunnels = new Set<Duplex>()
   // HTTPS requests tunnel through CONNECT to the registry's host and port only.
   server.on('connect', (incoming, socket, head) => {
     if (incoming.url !== `${registry.hostname}:${port}`) {
@@ -158,10 +164,25 @@ const registryProxy = (registry: URL) => {
       upstream.write(head)
       upstream.pipe(socket).pipe(upstream)
     })
+    for (const end of [socket, upstream]) {
+      tunnels.add(end)
+      end.on('close', () => tunnels.delete(end))
+    }
+    // Either end going takes the other, so npm giving up never leaves a registry socket open.
     upstream.on('error', () => socket.destroy())
+    upstream.on('close', () => socket.destroy())
     socket.on('error', () => upstream.destroy())
+    socket.on('close', () => upstream.destroy())
   })
-  return server
+  return {
+    server,
+    /** Stop listening and end every connection through the proxy, tunnels included. */
+    close: () => {
+      server.closeAllConnections()
+      for (const end of tunnels) end.destroy()
+      server.close()
+    },
+  }
 }
 
 /**
@@ -319,7 +340,7 @@ const install = async <A>(
   const root = await realpath(await mkdtemp(join(tmpdir(), 'textile-workflow-')))
   const proxy = registryProxy(registryUrl)
   try {
-    const proxyUrl = `http://127.0.0.1:${await listen(proxy)}`
+    const proxyUrl = `http://127.0.0.1:${await listen(proxy.server)}`
     await writeFile(join(root, 'package.json'), JSON.stringify({ private: true, dependencies }))
     if (lockfile !== undefined) await writeFile(join(root, 'package-lock.json'), lockfile)
     await runNpm(root, [
@@ -342,14 +363,12 @@ const install = async <A>(
       '--logs-max=0',
       '--loglevel=error',
     ])
-    proxy.closeAllConnections()
     proxy.close()
     const installed = JSON.parse(
       await readFile(join(root, 'package-lock.json'), 'utf8'),
     ) as Lockfile
     return { value: await use(root), packages: await listPackages(root, installed) }
   } finally {
-    proxy.closeAllConnections()
     proxy.close()
     await rm(root, { recursive: true, force: true })
   }

@@ -952,9 +952,11 @@ export const makeWorkflowHost = ({
         ...(registry === undefined ? {} : { registry }),
       })
       const declared = await probe(caller, await withRuntime(bundle))
+      // Own keys only: `in` would also take `constructor` and the rest of Object's prototype.
+      const supported = (event: string) =>
+        Object.hasOwn(WORKFLOW_EVENTS, event) || event === SCHEDULE_EVENT
       const unsupported = declared.events.filter(
-        (event) =>
-          !(event in WORKFLOW_EVENTS) && event !== SCHEDULE_EVENT && !SILENT_EVENTS.has(event),
+        (event) => !supported(event) && !SILENT_EVENTS.has(event),
       )
       if (unsupported.length > 0) {
         throw invalid(
@@ -970,9 +972,7 @@ export const makeWorkflowHost = ({
         )
       }
       const schedules = checkSchedules(declared.schedules)
-      const events = declared.events.filter(
-        (event) => event in WORKFLOW_EVENTS || event === SCHEDULE_EVENT,
-      )
+      const events = declared.events.filter(supported)
       if (events.length === 0 && !declared.route) {
         throw invalid(
           'The workflow listens for no Gateway events or schedules, and has no fetch handler.',
