@@ -289,6 +289,30 @@ interface Session {
 
 const JOIN_FAILED =
   'Discord did not connect the bot to the voice channel. Check that the bot can view the channel, Connect, and Speak, then try again.'
+/**
+ * What a change of state does to a connection's deadline to be up again: start one of that many
+ * milliseconds, cancel it, or keep the one running. A connection that was up must be up again in
+ * time, through Signalling and Connecting: a Disconnected one within a short grace, one resuming
+ * or rejoining within a join's time. A first join's deadline is `connected`'s.
+ */
+const recoveryDeadline = (
+  previous: VoiceConnectionStatus,
+  current: VoiceConnectionStatus,
+): number | 'cancel' | 'keep' => {
+  const { Ready, Disconnected, Destroyed } = VoiceConnectionStatus
+  if (current === Ready || current === Destroyed) return 'cancel'
+  if (current === Disconnected) return RECONNECT_GRACE_MS
+  return previous === Ready || previous === Disconnected ? JOIN_TIMEOUT_MS : 'keep'
+}
+
+interface Waiter {
+  readonly guildId: string
+  readonly ready: () => void
+  readonly cancel: (reason: string) => void
+}
+
+const UNDEAFEN_FAILED =
+  "The bot's connection to Discord dropped before it could undeafen, so it only sends audio. Join again to retry."
 const LEFT = { code: VoiceClose.Left, reason: 'The bot left the voice channel.' }
 const OFFLINE = { code: VoiceClose.Offline, reason: 'The bot went offline.' }
 
@@ -312,7 +336,7 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
   /** Shards whose session has started and not dropped since. */
   const online = new Set<number>()
   /** Joins waiting for their server's shard to come online. */
-  let waiting: Array<{ readonly guildId: string; readonly ready: () => void }> = []
+  let waiting: Waiter[] = []
 
   const onlineFor = (guildId: string) => {
     const shardId = shardOf(guildId)
@@ -334,16 +358,32 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
     onlineFor(guildId)
       ? Promise.resolve()
       : new Promise<void>((resolve, reject) => {
-          const cancel = clock.schedule(() => {
-            waiting = waiting.filter((waiter) => waiter.ready !== ready)
-            reject(new Error('The bot is still connecting to Discord. Try again shortly.'))
-          }, JOIN_TIMEOUT_MS)
-          const ready = () => {
-            cancel()
-            resolve()
+          const waiter: Waiter = {
+            guildId,
+            ready: () => {
+              stop()
+              resolve()
+            },
+            cancel: (reason) => {
+              stop()
+              waiting = waiting.filter((other) => other !== waiter)
+              reject(new Error(reason))
+            },
           }
-          waiting.push({ guildId, ready })
+          const stop = clock.schedule(
+            () => waiter.cancel('The bot is still connecting to Discord. Try again shortly.'),
+            JOIN_TIMEOUT_MS,
+          )
+          waiting.push(waiter)
         })
+  /** End the joins still waiting for a shard, in `guildId` or everywhere; true if any were. */
+  const cancelJoins = (reason: string, guildId?: string) => {
+    const cancelled = waiting.filter(
+      (waiter) => guildId === undefined || waiter.guildId === guildId,
+    )
+    for (const waiter of cancelled) waiter.cancel(reason)
+    return cancelled.length > 0
+  }
 
   /** Settles once the connection is ready, or fails and destroys it. */
   const connected = (connection: VoiceConnection) =>
@@ -497,12 +537,14 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
     if (session.wanted !== channelId || session.connection.joinConfig.channelId !== channelId) {
       return { receiving: session.receiving !== undefined }
     }
-    if (session.receiving !== channelId) {
-      session.receiving = channelId
-      // Joined deafened, so the bot is seen to listen only once the notice is up.
-      session.connection.rejoin({ channelId, selfDeaf: false, selfMute: false })
-      for (const userId of session.people.keys()) check(session, userId)
+    // Another join finished receiving while this one waited for the notice.
+    if (session.receiving === channelId) return { receiving: true }
+    // Joined deafened, so the bot is seen to listen only once the notice is up.
+    if (!session.connection.rejoin({ channelId, selfDeaf: false, selfMute: false })) {
+      return { receiving: false, reason: UNDEAFEN_FAILED }
     }
+    session.receiving = channelId
+    for (const userId of session.people.keys()) check(session, userId)
     return { receiving: true }
   }
 
@@ -599,11 +641,15 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
       const networking = Reflect.get(state, 'networking')
       const before = Reflect.get(previous, 'networking')
       if (before !== undefined && networking !== undefined && networking !== before) {
+        // The old server's SSRCs go too: the new one may hand one to someone else.
+        const ssrcs: Map<number, unknown> = Reflect.get(receiver.ssrcMap, 'map')
+        for (const ssrc of [...ssrcs.keys()]) receiver.ssrcMap.delete(ssrc)
         for (const userId of [...session.people.keys()]) depart(session, userId)
       }
-      session.cancelGrace()
-      if (state.status === VoiceConnectionStatus.Disconnected) {
-        session.cancelGrace = clock.schedule(() => destroy(session, LEFT), RECONNECT_GRACE_MS)
+      const deadline = recoveryDeadline(previous.status, state.status)
+      if (deadline !== 'keep') session.cancelGrace()
+      if (typeof deadline === 'number') {
+        session.cancelGrace = clock.schedule(() => destroy(session, LEFT), deadline)
       }
       if (state.status !== VoiceConnectionStatus.Destroyed) return
       if (sessions.get(guildId) === session) sessions.delete(guildId)
@@ -720,8 +766,9 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
       return receive ? listen(session) : deafen(session)
     },
     leave: (guildId) => {
+      const waited = cancelJoins(LEFT.reason, guildId)
       const session = sessions.get(guildId)
-      if (session === undefined) return false
+      if (session === undefined) return waited
       destroy(session, LEFT)
       return true
     },
@@ -748,6 +795,7 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
       }
     },
     close: () => {
+      cancelJoins(OFFLINE.reason)
       for (const session of sessions.values()) destroy(session, OFFLINE)
     },
   }

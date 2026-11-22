@@ -20,6 +20,8 @@ const Buttons = {
   'undo:all': { label: 'Undo', optedOut: false, scope: 'all' },
 } as const
 type ButtonId = keyof typeof Buttons
+/** Own keys only: `in` would also take `toString` and the rest of Object's prototype. */
+const isButton = (id: string): id is ButtonId => Object.hasOwn(Buttons, id)
 
 const Copy = {
   notice: "I'm relaying voice in this channel to an AI agent.",
@@ -172,20 +174,20 @@ export const createConsent = ({
       const id = customId.slice(CONSENT_PREFIX.length)
       const userId = click.member?.user?.id
       // Notices are only posted in servers, so a click without one isn't from a notice.
-      if (!(id in Buttons) || click.guild_id === undefined || userId === undefined) return true
+      if (!isButton(id) || click.guild_id === undefined || userId === undefined) return true
       const guildId = click.guild_id
       // Discord drops an answer that takes over three seconds, so acknowledge at once: the
       // notice's buttons get a new ephemeral reply, and an undo will edit the reply it sits on.
       const acknowledged = call(
         'POST',
         `/interactions/${click.id}/${click.token}/callback`,
-        Buttons[id as ButtonId].optedOut
+        Buttons[id].optedOut
           ? { type: DEFERRED_REPLY, data: { flags: EPHEMERAL } }
           : { type: DEFERRED_UPDATE },
       )
       // Only the writes take turns: a slow reply never holds up the next click's opt-out.
       const stored = (clicks.get(userId) ?? Promise.resolve()).then(() =>
-        record(botId, id as ButtonId, guildId, userId),
+        record(botId, id, guildId, userId),
       )
       clicks.set(userId, stored)
       void stored.then(() => {

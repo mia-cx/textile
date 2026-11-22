@@ -1,7 +1,10 @@
+import { once } from 'node:events'
+import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { WebSocketServer } from 'ws'
 import type { Clock } from '../src/clock.ts'
 import { createIdentifyGate } from '../src/identify.ts'
-import { PRESENCE_INTERVAL_MS, startShard } from '../src/shard.ts'
+import { HELLO_TIMEOUT_MS, PRESENCE_INTERVAL_MS, startShard } from '../src/shard.ts'
 import { DEFAULT_HEARTBEAT_INTERVAL_MS, fakeGateway, manualClock } from '../src/testing.ts'
 
 const TOKEN = 'private-bot-token'
@@ -228,6 +231,60 @@ describe('the shard supervisor', () => {
       await identified(gateway, 1)
     },
   )
+
+  it('connects again when a Gateway connection opens but never says Hello', async () => {
+    const silent = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+    await once(silent, 'listening')
+    let connections = 0
+    silent.on('connection', () => {
+      connections += 1
+    })
+    const clock = manualClock()
+    const shard = startShard({
+      token: TOKEN,
+      gatewayUrl: `ws://127.0.0.1:${(silent.address() as AddressInfo).port}`,
+      clock,
+      shardId: 0,
+      shardCount: 1,
+      intents: 0,
+      identifies: known(clock),
+      onSession: () => {},
+      onReady: () => {},
+      onFatal: () => {},
+      onIdentifyBudgetSpent: () => {},
+    })
+    cleanup.push(
+      () => new Promise((resolve) => silent.close(resolve)),
+      () => {
+        for (const client of silent.clients) client.terminate()
+      },
+      shard.stop,
+    )
+    await vi.waitFor(() => expect(connections).toBe(1))
+
+    clock.advance(HELLO_TIMEOUT_MS)
+    await vi.waitFor(() => {
+      clock.advance(500)
+      expect(connections).toBe(2)
+    })
+  })
+
+  it('resumes through the initial Gateway URL when the resume URL greets but never resumes', async () => {
+    const { gateway, clock } = await start({ sessionId: 'saved', sequence: 7 })
+    await vi.waitFor(() => expect(gateway.connections[0]?.received[0]?.op).toBe(6))
+    expect(gateway.connections[0]?.path).toBe('/resume/?v=10&encoding=json')
+
+    gateway.connections[0]?.close(4000)
+    await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(4000))
+    clock.advance(500)
+    await vi.waitFor(() =>
+      expect(gateway.connections[1]?.received[0]).toEqual({
+        op: 6,
+        d: { token: TOKEN, session_id: 'saved', seq: 7 },
+      }),
+    )
+    expect(gateway.connections[1]?.path).toBe('/?v=10&encoding=json')
+  })
 
   it('resumes through the initial Gateway URL when the resume URL is unreachable', async () => {
     const gateway = await fakeGateway()

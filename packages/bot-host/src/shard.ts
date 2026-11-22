@@ -24,6 +24,8 @@ const SESSION_ENDED_CLOSE_CODES = new Set([4003, 4007, 4009])
 const NORMAL_CLOSURE = 1000
 /** Closes a connection we are about to replace; any code but 1000 and 1001 keeps the session. */
 const RECONNECT_CLOSURE = 4000
+/** How long a new connection may go without Hello before the shard tries another. */
+export const HELLO_TIMEOUT_MS = 30_000
 const BACKOFF_BASE_MS = 1_000
 const MAX_BACKOFF_MS = 60_000
 /** Discord asks for a random 1–5 second wait before identifying after an invalid session. */
@@ -149,10 +151,8 @@ export const startShard = ({
   // A session identified with other intents, or saved before sessions recorded them, would
   // resume without the events these intents need, so it identifies afresh.
   let session = saved?.intents === initialIntents && saved.stale === undefined ? saved : undefined
-  /** A connection to this session's resume URL closed before Hello. */
+  /** A connection to this session's resume URL closed before the session resumed. */
   let resumeUrlFailed = false
-  /** The current connection got Hello. */
-  let greeted = false
   let acknowledged = true
   let attempts = 0
   // The heartbeat runs only while connected and the reconnect wait only while not, so one timer.
@@ -259,7 +259,6 @@ export const startShard = ({
     switch (payload.op) {
       case Op.Hello: {
         const { heartbeat_interval: interval } = payload.d as { heartbeat_interval: number }
-        greeted = true
         cancelTimer()
         cancelTimer = clock.schedule(() => heartbeat(interval), interval * clock.random())
         if (session !== undefined) {
@@ -343,9 +342,14 @@ export const startShard = ({
     url.hash = ''
     const ws = new WebSocket(url)
     socket = ws
-    greeted = false
     authenticated = false
     acknowledged = true
+    // Discord says Hello at once; a connection that never does is as dead as one that never
+    // opened. Hello replaces this timer with the heartbeat's.
+    cancelTimer = clock.schedule(() => {
+      if (viaResumeUrl) resumeUrlFailed = true
+      reconnect()
+    }, HELLO_TIMEOUT_MS)
     // Events from a socket we already dropped are stale.
     ws.addEventListener('message', (event) => {
       if (ws === socket) receive(JSON.parse(String(event.data)))
@@ -357,7 +361,8 @@ export const startShard = ({
         end()
         return onFatal(code)
       }
-      if (viaResumeUrl && !greeted) resumeUrlFailed = true
+      // Hello alone proves nothing: a resume URL can greet and then close before RESUMED.
+      if (viaResumeUrl && !authenticated) resumeUrlFailed = true
       if (SESSION_ENDED_CLOSE_CODES.has(code)) forget()
       reconnect()
     })

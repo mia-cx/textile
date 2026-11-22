@@ -481,6 +481,23 @@ describe('voice', () => {
     })
   })
 
+  it('ends a join still waiting out a Gateway reconnect when the bot leaves that server', async () => {
+    const { voice, gateway, clock } = await start()
+    await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID)
+    gateway.connections[0]?.send({ op: 7 })
+    await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(4000))
+
+    const other = '234567890123456780'
+    const joining = voice.join(other, FAKE_VOICE_CHANNEL_ID)
+    expect(voice.leave(other)).toBe(true)
+    await expect(joining).rejects.toThrow('The bot left the voice channel.')
+    clock.advance(1_000)
+    await vi.waitFor(() => expect(gateway.connections[1]?.received[0]).toMatchObject({ op: 6 }))
+    gateway.connections[1]?.send({ op: 0, t: 'RESUMED', s: 2 })
+    await vi.waitFor(() => expect(voice.joined(GUILD_ID)).toBe(true))
+    expect(voice.joined(other)).toBe(false)
+  })
+
   it('brings a bot back with a fresh session when its leave could not reach Discord', async () => {
     const { bots, storage, vault, voice, gateway, clock } = await start()
     await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID)
