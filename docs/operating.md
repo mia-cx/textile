@@ -138,8 +138,9 @@ central uses (`packages/login`). Its routes take `/register`, `/authorize`, `/to
 site (`apps/web`) owns every other path, and reaches `/register` and `/token` through a service
 binding. `textile.cx` must be a zone in the Cloudflare account. Deploy from the repository root:
 
-1. Fill in `env.production.vars` in `apps/auth/wrangler.jsonc`: `DISCORD_OAUTH_CLIENT_ID`,
-   `DISCORD_COMMUNITY_GUILD_ID`, and `DISCORD_COMMUNITY_WAITLIST_ROLE_ID`, then commit them.
+1. Check `env.production.vars` in `apps/auth/wrangler.jsonc`: `DISCORD_OAUTH_CLIENT_ID`,
+   `DISCORD_COMMUNITY_GUILD_ID`, and `DISCORD_COMMUNITY_WAITLIST_ROLE_ID` name the Textile
+   application, the Textile server, and its waitlist role.
 2. In the Discord Developer Portal, add `https://textile.cx/auth/discord/callback` to that
    application's OAuth2 redirects, and set up its bot in the server as
    [above](#community-server-and-waitlist).

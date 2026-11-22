@@ -42,11 +42,11 @@
         // The issuer, and the origin of the Discord redirect, `https://textile.cx/auth/discord/callback`.
         "PUBLIC_BASE_URL": "https://textile.cx",
         // The Discord application people sign in with. Its bot is the waitlist's bot token.
-        "DISCORD_OAUTH_CLIENT_ID": "",
+        "DISCORD_OAUTH_CLIENT_ID": "1162037890742759424",
         // The Textile Discord server that everyone who signs in joins.
-        "DISCORD_COMMUNITY_GUILD_ID": "",
+        "DISCORD_COMMUNITY_GUILD_ID": "1354453764391702748",
         // The role they join it with.
-        "DISCORD_COMMUNITY_WAITLIST_ROLE_ID": ""
+        "DISCORD_COMMUNITY_WAITLIST_ROLE_ID": "1569097252096446476"
       },
       // Environments don't inherit secrets, so they repeat here.
       "secrets": {
