@@ -3,6 +3,7 @@ import { builtinModules, createRequire } from 'node:module'
 import { join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type BuildOptions, build, type Message, type Plugin, transform } from 'esbuild'
+import { compiling } from './esbuild.ts'
 
 const runtimeFile = (name: string) => fileURLToPath(new URL(`../runtime/${name}`, import.meta.url))
 
@@ -81,14 +82,19 @@ const loadRuntime = () => {
   runtime ??= Promise.all([
     readFile(runtimeFile('entry.js'), 'utf8'),
     readFile(runtimeFile('textile.js'), 'utf8'),
-    build({
-      ...WORKERD,
-      entryPoints: [runtimeFile('shim.js')],
-      // Keeps esbuild's source comments relative to runtime/, whatever the relay's cwd.
-      absWorkingDir: runtimeFile(''),
-      external: NODE_BUILTINS,
-      alias: { 'discord.js-real': createRequire(import.meta.url).resolve('discord.js'), ...STUBS },
-    }),
+    compiling(() =>
+      build({
+        ...WORKERD,
+        entryPoints: [runtimeFile('shim.js')],
+        // Keeps esbuild's source comments relative to runtime/, whatever the relay's cwd.
+        absWorkingDir: runtimeFile(''),
+        external: NODE_BUILTINS,
+        alias: {
+          'discord.js-real': createRequire(import.meta.url).resolve('discord.js'),
+          ...STUBS,
+        },
+      }),
+    ),
   ]).then(([entry, textile, shim]): ReadonlyArray<ScriptModule> => {
     const [output] = shim.outputFiles
     if (output === undefined) throw new Error('esbuild produced no output.')
@@ -119,15 +125,17 @@ export const withRuntime = async (script: string): Promise<ReadonlyArray<ScriptM
  * workerd, `require` and `import()` resolve only these modules and Node built-ins.
  */
 export const prepareScript = async (source: string): Promise<ReadonlyArray<ScriptModule>> => {
-  const script = await transform(source, {
-    loader: 'ts',
-    format: 'cjs',
-    target: 'es2023',
-    sourcefile: 'script.ts',
-    // Compiles `import()` to `require()` too, or a CommonJS module's namespace hides its names.
-    supported: { 'dynamic-import': false },
-    logLevel: 'silent',
-  }).catch(buildError())
+  const script = await compiling(() =>
+    transform(source, {
+      loader: 'ts',
+      format: 'cjs',
+      target: 'es2023',
+      sourcefile: 'script.ts',
+      // Compiles `import()` to `require()` too, or a CommonJS module's namespace hides its names.
+      supported: { 'dynamic-import': false },
+      logLevel: 'silent',
+    }),
+  ).catch(buildError())
   return withRuntime(script.code)
 }
 
@@ -163,21 +171,23 @@ export const RUNTIME_MODULES = ['discord.js', 'textile']
  * without `root`, nothing else resolves.
  */
 export const bundleWorkflow = async (source: string, root?: string): Promise<string> => {
-  const result = await build({
-    ...WORKERD,
-    stdin: {
-      contents: source,
-      loader: 'ts',
-      sourcefile: 'workflow.ts',
-      ...(root === undefined ? {} : { resolveDir: root }),
-    },
-    absWorkingDir: root ?? runtimeFile(''),
-    external: [...NODE_BUILTINS, ...RUNTIME_MODULES],
-    alias: { ...STUBS, '@discordjs/collection': runtimeFile('collection.js') },
-    // Compiles `import()` to `require()` too, or a CommonJS module's namespace hides its names.
-    supported: { 'dynamic-import': false },
-    plugins: [confine(root)],
-  }).catch((error: { errors?: ReadonlyArray<Message> }) =>
+  const result = await compiling(() =>
+    build({
+      ...WORKERD,
+      stdin: {
+        contents: source,
+        loader: 'ts',
+        sourcefile: 'workflow.ts',
+        ...(root === undefined ? {} : { resolveDir: root }),
+      },
+      absWorkingDir: root ?? runtimeFile(''),
+      external: [...NODE_BUILTINS, ...RUNTIME_MODULES],
+      alias: { ...STUBS, '@discordjs/collection': runtimeFile('collection.js') },
+      // Compiles `import()` to `require()` too, or a CommonJS module's namespace hides its names.
+      supported: { 'dynamic-import': false },
+      plugins: [confine(root)],
+    }),
+  ).catch((error: { errors?: ReadonlyArray<Message> }) =>
     buildError(
       error.errors?.some(({ location }) => DEPENDENCY.test(location?.file ?? ''))
         ? "A dependency can't run in a workflow."
