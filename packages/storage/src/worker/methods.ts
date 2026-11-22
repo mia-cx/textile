@@ -116,6 +116,11 @@ const revision = (row: RevisionRow, bundle: string | null): WorkflowRevision => 
 
 /** A D1 row holds at most 2 MB, and a JavaScript character is at most 3 UTF-8 bytes. */
 const BUNDLE_PART_CHARS = 600_000
+/** Under D1's 50 MB result limit, with room for the other columns. */
+const BUNDLE_RESULT_BYTES = 40_000_000
+/** Joins bundle parts to the `[workflow_id, revision]` pairs bound as JSON. */
+const BUNDLE_KEYS = `JOIN json_each(?) k ON p.workflow_id = json_extract(k.value, '$[0]')
+  AND p.revision = json_extract(k.value, '$[1]')`
 
 /** A bundle in pieces that each fit a D1 row, never splitting a surrogate pair. */
 const bundleParts = (bundle: string): ReadonlyArray<string> => {
@@ -154,22 +159,51 @@ export const methods = (env: Env) => {
       )
       .bind(botId, workflowName, action, revision, actorId, Date.now())
   /**
-   * Revisions with their bundles put back together; a revision with no parts has none. One query
-   * per revision, so no single D1 result carries more than one bundle.
+   * Revisions with their bundles put back together; a revision with no parts has none. Bundles
+   * are read in groups that stay under D1's result size, so a few large ones take a few queries
+   * and many small ones take one.
    */
-  const withBundles = (rows: ReadonlyArray<RevisionRow>) =>
-    Promise.all(
-      rows.map(async (row) => {
-        const { results } = await db
-          .prepare(
-            `SELECT data FROM workflow_bundle_parts WHERE workflow_id = ? AND revision = ?
-             ORDER BY part`,
-          )
-          .bind(row.workflow_id, row.revision)
-          .all<{ data: string }>()
-        return revision(row, results.length === 0 ? null : results.map(({ data }) => data).join(''))
-      }),
-    )
+  const withBundles = async (rows: ReadonlyArray<RevisionRow>) => {
+    if (rows.length === 0) return []
+    const keys = (group: ReadonlyArray<RevisionRow>) =>
+      JSON.stringify(group.map((row) => [row.workflow_id, row.revision]))
+    const { results: sizes } = await db
+      .prepare(
+        `SELECT p.workflow_id, p.revision, sum(length(CAST(p.data AS BLOB))) AS bytes
+         FROM workflow_bundle_parts p ${BUNDLE_KEYS} GROUP BY p.workflow_id, p.revision`,
+      )
+      .bind(keys(rows))
+      .all<{ workflow_id: string; revision: number; bytes: number }>()
+    const key = (workflowId: string, revision: number) => `${workflowId}:${revision}`
+    const bytes = new Map(sizes.map((size) => [key(size.workflow_id, size.revision), size.bytes]))
+    const groups: RevisionRow[][] = []
+    let total = Number.POSITIVE_INFINITY
+    for (const row of rows) {
+      const size = bytes.get(key(row.workflow_id, row.revision))
+      if (size === undefined) continue
+      if (total + size > BUNDLE_RESULT_BYTES) {
+        groups.push([])
+        total = 0
+      }
+      groups.at(-1)?.push(row)
+      total += size
+    }
+    const bundles = new Map<string, string>()
+    for (const group of groups) {
+      const { results } = await db
+        .prepare(
+          `SELECT p.workflow_id, p.revision, p.data FROM workflow_bundle_parts p ${BUNDLE_KEYS}
+           ORDER BY p.workflow_id, p.revision, p.part`,
+        )
+        .bind(keys(group))
+        .all<{ workflow_id: string; revision: number; data: string }>()
+      for (const { workflow_id, revision, data } of results) {
+        const at = key(workflow_id, revision)
+        bundles.set(at, (bundles.get(at) ?? '') + data)
+      }
+    }
+    return rows.map((row) => revision(row, bundles.get(key(row.workflow_id, row.revision)) ?? null))
+  }
 
   return {
     storeSealedToken: async (botId: string, sealedToken: string) => {
