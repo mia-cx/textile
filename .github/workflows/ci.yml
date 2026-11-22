@@ -271,7 +271,7 @@ jobs:
           done
           echo "pins=${pins# }" >> "$GITHUB_OUTPUT"
 
-      # Needs YGG_STAGING_TOKEN (docs/operating.md, Releasing). Without it, staging is pinned by hand.
+      # Needs YGG_STAGING_TOKEN (ops/production.md, Releasing). Without it, staging is pinned by hand.
       - name: Open or update the staging pull request
         env:
           GH_TOKEN: ${{ secrets.YGG_STAGING_TOKEN }}

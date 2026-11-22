@@ -132,30 +132,43 @@ to their client with `error=access_denied`, plus `waitlist=joined` when the join
 
 ## The auth server and the site on Cloudflare
 
-On `textile.cx`, sign-in runs without central: the auth server (`apps/auth`) is a Cloudflare
-Worker serving the OAuth routes above, the allowlist, and the waitlist join, from the same code
-central uses (`packages/login`). Its routes take `/register`, `/authorize`, `/token`,
-`/auth/discord/callback`, and `/.well-known/oauth-authorization-server` on `textile.cx`; the
-site (`apps/web`) owns every other path, and reaches `/register` and `/token` through a service
-binding. `textile.cx` must be a zone in the Cloudflare account. Deploy from the repository root:
+Sign-in can run without central: the auth server (`apps/auth`) is a Cloudflare Worker serving
+the OAuth routes above, the allowlist, and the waitlist join, from the same code central uses
+(`packages/login`). Its routes take `/register`, `/authorize`, `/token`,
+`/auth/discord/callback`, and `/.well-known/oauth-authorization-server` on your domain. The site
+(`apps/web`) owns every other path, and reaches `/register` and `/token` through a service
+binding. Your domain must be a zone in your Cloudflare account.
 
-1. Check `env.production.vars` in `apps/auth/wrangler.jsonc`: `DISCORD_OAUTH_CLIENT_ID`,
-   `DISCORD_COMMUNITY_GUILD_ID`, `DISCORD_COMMUNITY_WAITLIST_ROLE_ID`, and
-   `DISCORD_COMMUNITY_DEFAULT_ROLE_IDS` name the Textile application, the Textile server, its
-   waitlist role, and its divider roles.
-2. In the Discord Developer Portal, add `https://textile.cx/auth/discord/callback` to that
-   application's OAuth2 redirects, and set up its bot in the server as
+Both Workers deploy as their `env.production`, so wrangler names them `<name>-production`, where
+`<name>` is the top-level `name` in each `wrangler.jsonc`. Set these in the two files first:
+
+| File | Field | Value |
+| --- | --- | --- |
+| `apps/auth/wrangler.jsonc` | `env.production.routes` | The five paths above, on `<your domain>`, with `zone_name` set to it. |
+| `apps/auth/wrangler.jsonc` | `env.production.vars.PUBLIC_BASE_URL` | `https://<your domain>`. |
+| `apps/auth/wrangler.jsonc` | `env.production.vars.DISCORD_OAUTH_CLIENT_ID` | `<your Discord application ID>`. |
+| `apps/auth/wrangler.jsonc` | `env.production.vars.DISCORD_COMMUNITY_*` | `<your Discord server ID>`, `<your Waitlist role ID>`, and `<your default role IDs>`, as [above](#community-server-and-waitlist). |
+| `apps/auth/wrangler.jsonc` | `env.production.d1_databases` | `<your waitlist database name>` and the ID step 4 prints. |
+| `apps/web/wrangler.jsonc` | `env.production.routes` | `<your domain>` as a custom domain. |
+| `apps/web/wrangler.jsonc` | `env.production.vars.AUTH_URL` | `https://<your domain>`. |
+| `apps/web/wrangler.jsonc` | `env.production.services` | The `AUTH` binding to `<your auth Worker name>`. |
+
+Then deploy from the repository root:
+
+1. In the Discord Developer Portal, add `https://<your domain>/auth/discord/callback` to your
+   application's OAuth2 redirects, and set up its bot in your server as
    [above](#community-server-and-waitlist).
-3. Build: `corepack pnpm install --frozen-lockfile && corepack pnpm build && corepack pnpm site:build`.
+2. Build: `corepack pnpm install --frozen-lockfile && corepack pnpm build`.
+3. Build the site, with the docs under `/docs`: `corepack pnpm site:build`.
 4. Create the waitlist database, which saves everyone who signs in with the email Discord gives:
    ```sh
    cd apps/auth
-   pnpm exec wrangler d1 create textile-waitlist
+   pnpm exec wrangler d1 create <your waitlist database name>
    ```
-   Put the `database_id` it prints in `env.production.d1_databases` in `wrangler.jsonc`, in place
-   of the placeholder, then set up its table:
+   Put the `database_id` it prints in `env.production.d1_databases` in `wrangler.jsonc`, then set
+   up its table:
    ```sh
-   pnpm exec wrangler d1 migrations apply textile-waitlist --remote --env production
+   pnpm exec wrangler d1 migrations apply <your waitlist database name> --remote --env production
    ```
 5. Put the auth server's secrets, still in `apps/auth`. Each command prompts for the value; the
    first offers to create the Worker.
@@ -172,10 +185,10 @@ binding. `textile.cx` must be a zone in the Cloudflare account. Deploy from the 
    openssl rand -base64 32 | pnpm exec wrangler secret put SESSION_KEY --env production
    pnpm exec wrangler deploy --env production
    ```
-8. Open `https://textile.cx/login` and sign in.
+8. Open `https://<your domain>/login` and sign in.
 
-These steps set up production once. After that, every release applies new migrations in
-`apps/auth/migrations/` and deploys both Workers; see [Releasing](#releasing).
+To update a deployment, apply any new migrations in `apps/auth/migrations/` with the same
+`migrations apply` command, then deploy the auth server and the site again, in that order.
 
 `DISCORD_OAUTH_ALLOWED_USER_IDS` is a comma-separated list of Discord user IDs. An empty list
 lets nobody in, and `*` is refused. Change it with `wrangler secret put` again, which deploys
@@ -185,55 +198,3 @@ Two keys sign people out, each from a different place. Rotating the auth server'
 `OAUTH_ENCRYPTION_KEY` voids every relay credential, so MCP clients must sign in again. The
 website keeps its own sessions, sealed with its `SESSION_KEY`, and doesn't check them against the
 auth server, so signing everyone out of the site takes rotating `SESSION_KEY` too.
-
-Public routing and Athena's forwarding units live in `mia-cx/yggdrasil-spec`.
-The public IngressRoute targets the native `discord-mcp-relay` Service.
-Read `DIRECTION.md` before changing deployment targets. The old Athena PAT/OIDC
-stack and its data remain intact but receive no public traffic. Preserve that
-data independently; restoring its route needs an explicit recovery decision.
-
-## Releasing
-
-`main` is staging. Production ships when you merge the release pull request that Changesets keeps
-open on `main`. The workflows are `.github/workflows/ci.yml` (images and staging),
-`release.yml` (the release pull request and tags), and `deploy.yml` (production).
-
-### One-time setup
-
-1. Create a Cloudflare API token in the dashboard under My Profile, API Tokens. Give it these
-   permissions:
-   - Account `492214885e7a580ccc1d141dfdb4dc5f`: Workers Scripts, Edit.
-   - Account `492214885e7a580ccc1d141dfdb4dc5f`: D1, Edit.
-   - Zone `textile.cx`: Workers Routes, Edit.
-2. Save it in this repository as the Actions secret `CLOUDFLARE_API_TOKEN`
-   (Settings, Secrets and variables, Actions).
-3. Create a fine-grained GitHub token for staging. Set the resource owner to `mia-cx`, select only
-   `mia-cx/yggdrasil-spec`, and give it Contents and Pull requests, both Read and write. Save it
-   here as the Actions secret `YGG_STAGING_TOKEN`. The staging pull requests it opens show your
-   name. Until it exists, CI warns and staging keeps its pins.
-4. Keep `main` as the default branch, and merge into it only through pull requests. Branch
-   protection needs GitHub Pro while the repository is private, so nothing enforces this yet.
-
-### Day to day
-
-1. In a pull request into `main`, run `pnpm changeset` for each app the change ships
-   ([`.changeset/README.md`](https://github.com/mia-cx/textile/blob/main/.changeset/README.md)).
-2. Merge it. CI publishes `ghcr.io/mia-cx/textile/server` and `ghcr.io/mia-cx/textile/web`
-   tagged `sha-<commit>`, then moves staging's digest pins on the `textile-staging` pull request
-   in `mia-cx/yggdrasil-spec`. Merge that pull request, and ArgoCD rolls staging on olympus.
-3. The Release workflow opens or updates `chore(release): version apps`, which bumps each app's
-   version and writes its `CHANGELOG.md`.
-4. To release, close and reopen that pull request once, so CI runs on it, then merge it after
-   CI passes. GitHub runs no workflows on a pull request that Actions itself pushed.
-5. The merge deploys its exact commit. The deploy checks the code unless CI already passed that
-   exact tree on the release pull request. Then it applies the `textile-waitlist` migrations,
-   deploys the auth server, and deploys the site. Each released app gets a `<app>-v<version>` tag
-   on the commit, such as `auth-v0.2.0`.
-
-If a deploy fails, re-run its failed jobs from the run's page. Or run the Release workflow by hand
-with `retry_release_commit` set to the full merge commit SHA. A retry deploys that commit as it is,
-so retrying an older release rolls production back to it.
-
-The server image has no production deploy yet. Its `server-v<version>` tag names the release
-commit, whose image is `sha-<commit>`. Bot hosts on GKE will deploy from `deploy.yml` after the
-Workers.

@@ -65,7 +65,7 @@
         {
           "binding": "WAITLIST",
           "database_name": "textile-waitlist",
-          // Created with `wrangler d1 create textile-waitlist --location enam` (docs/operating.md).
+          // Created with `wrangler d1 create textile-waitlist --location enam` (ops/production.md).
           "database_id": "6e6f6d22-462b-42bf-aa32-6cef24e83d5f",
           "migrations_dir": "migrations"
         }

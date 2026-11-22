@@ -9,4 +9,4 @@ writes. Pick the apps that ship the change:
 
 Libraries under `packages/` carry no versions of their own, so a library change names the apps
 that ship it. Merging into `main` collects the notes into the `chore(release): version apps` PR,
-and merging that PR deploys production. See [Releasing](../docs/operating.md#releasing).
+and merging that PR deploys production. See [Releasing](../ops/production.md#releasing).
