@@ -588,14 +588,24 @@ export const createStorage = (
 
   setVoiceOptOut: (scope, userId, optedOut) =>
     db.transaction(async (tx) => {
-      if ('everywhere' in scope) {
-        await (optedOut
-          ? tx.insert(voiceGlobalOptOuts).values({ userId }).onConflictDoNothing()
-          : tx.delete(voiceGlobalOptOuts).where(eq(voiceGlobalOptOuts.userId, userId)))
-      } else {
+      const changed = await (() => {
+        if ('everywhere' in scope) {
+          const row = { userId: voiceGlobalOptOuts.userId }
+          return optedOut
+            ? tx.insert(voiceGlobalOptOuts).values({ userId }).onConflictDoNothing().returning(row)
+            : tx
+                .delete(voiceGlobalOptOuts)
+                .where(eq(voiceGlobalOptOuts.userId, userId))
+                .returning(row)
+        }
         const { botId, guildId } = scope
-        await (optedOut
-          ? tx.insert(voiceOptOuts).values({ botId, guildId, userId }).onConflictDoNothing()
+        const row = { userId: voiceOptOuts.userId }
+        return optedOut
+          ? tx
+              .insert(voiceOptOuts)
+              .values({ botId, guildId, userId })
+              .onConflictDoNothing()
+              .returning(row)
           : tx
               .delete(voiceOptOuts)
               .where(
@@ -604,8 +614,12 @@ export const createStorage = (
                   eq(voiceOptOuts.guildId, guildId),
                   eq(voiceOptOuts.userId, userId),
                 ),
-              ))
-      }
+              )
+              .returning(row)
+      })()
+      // A write that changed nothing says nothing: an undo that found no row, racing an opt-out
+      // still uncommitted, would otherwise reach listeners after that opt-out and undo it.
+      if (changed.length === 0) return
       // Delivered to every listening process when the transaction commits.
       const change = JSON.stringify({ scope, userId, optedOut })
       await tx.execute(sql`select pg_notify(${VOICE_OPT_OUTS_CHANNEL}, ${change})`)

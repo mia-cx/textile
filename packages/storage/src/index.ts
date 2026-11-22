@@ -395,6 +395,9 @@ const listenOn =
     }
   }
 
+/** The session advisory lock every process takes to migrate. */
+const MIGRATION_LOCK = 'textile:migrations'
+
 /**
  * Connect to Postgres and apply pending migrations before anything reads or writes.
  * `onError` hears connection failures outside a query, such as Postgres restarting; the pool
@@ -414,7 +417,17 @@ export const connectStorage = async (
   pool.on('error', onError)
   const db = drizzle(pool, { schema })
   try {
-    await migrate(db, { migrationsFolder })
+    // A connection of its own, never returned to the pool: ending its session releases the lock,
+    // and Drizzle keeps a pooled client checked out when its BEGIN fails, which `pool.end()` would
+    // wait on forever.
+    const client = await pool.connect()
+    try {
+      // Bot hosts start together; one at a time reads the journal and applies what is pending.
+      await client.query('select pg_advisory_lock(hashtextextended($1, 0))', [MIGRATION_LOCK])
+      await migrate(drizzle(client, { schema }), { migrationsFolder })
+    } finally {
+      client.release(true)
+    }
   } catch (cause) {
     await pool.end()
     throw new Error(`Could not connect to Postgres or apply migrations: ${rootMessage(cause)}`, {
