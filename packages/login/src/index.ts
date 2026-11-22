@@ -17,6 +17,7 @@ import {
 } from '@modelcontextprotocol/server'
 import { Config, Duration, Effect, Option, Redacted, Schema } from 'effect'
 import { EncryptJWT, type JWTPayload, jwtDecrypt } from 'jose'
+import { MARK_PNG } from './mark.ts'
 
 const FLOW_SECONDS = 600
 const CODE_SECONDS = 60
@@ -25,9 +26,49 @@ const CLIENT_SECONDS = 30 * 24 * 3600
 // Each refresh issues a new envelope, so active logins never lapse; an idle one dies after this.
 const REFRESH_SECONDS = 30 * 24 * 3600
 const BODY_LIMIT = 16_384
-const CONSENT_STYLES =
-  'body{font:1rem/1.5 system-ui;max-width:60ch;margin:2rem auto;padding:0 1rem;color:#111;background:#fff}form{display:flex;flex-wrap:wrap;gap:.75rem}button{font:inherit;min-height:44px;padding:.5rem 1rem}'
+/**
+ * The consent page's styles: the site's dark palette and type (apps/web/src/lib/tokens.css), with
+ * violet and amber glowing behind the panel as the threads do. Inline, so the CSP allows them by hash.
+ */
+const CONSENT_STYLES = `
+:root{color-scheme:dark;--paper:#07060c;--surface:#110f19;--rule:#221f2e;--ink:#f4f2fa;--text:#d9d6e4;--muted:#9f9bb0;--accent:#7a45f0;--focus:#b9a2ff;--violet:#7a45ff;--amber:#ff9f5a}
+*{box-sizing:border-box}
+html{background:var(--paper)}
+body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:1.5rem 1rem;color:var(--text);font:1.0625rem/1.6 "Geist Variable",Geist,ui-sans-serif,system-ui,sans-serif;-webkit-font-smoothing:antialiased;background:radial-gradient(40rem 28rem at 15% 0%,color-mix(in srgb,var(--violet) 22%,transparent),transparent 70%),radial-gradient(36rem 26rem at 90% 100%,color-mix(in srgb,var(--amber) 14%,transparent),transparent 70%),var(--paper)}
+main{width:100%;max-width:30rem;padding:2rem 1.5rem;border:1px solid var(--rule);border-radius:1.125rem;background:color-mix(in srgb,var(--surface) 88%,transparent)}
+img{display:block;margin-bottom:1.25rem}
+h1{margin:0 0 .75rem;color:var(--ink);font-size:1.75rem;font-weight:600;letter-spacing:-.035em;line-height:1.1;text-wrap:balance;overflow-wrap:anywhere}
+p{margin:0 0 1.75rem;text-wrap:pretty;overflow-wrap:anywhere}
+strong{color:var(--ink);font-weight:550}
+code{color:var(--ink);font:.95em ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+form{display:flex;flex-wrap:wrap;gap:.75rem}
+button{flex:1 1 auto;white-space:nowrap;min-height:3.25rem;padding:.75rem 1.5rem;border:1px solid transparent;border-radius:999px;font:inherit;font-weight:550;line-height:1.2;cursor:pointer;transition:background-color 150ms ease-out,border-color 150ms ease-out,box-shadow 150ms ease-out}
+button:focus-visible{outline:2px solid var(--focus);outline-offset:4px}
+.primary{color:#fff;background-color:var(--accent);background-image:linear-gradient(180deg,rgb(255 255 255/.12),transparent);box-shadow:inset 0 1px 0 rgb(255 255 255/.18),0 8px 28px -10px color-mix(in srgb,var(--accent) 70%,transparent)}
+.primary:hover{background-color:color-mix(in srgb,var(--accent) 90%,black);box-shadow:inset 0 1px 0 rgb(255 255 255/.18),0 10px 34px -8px color-mix(in srgb,var(--accent) 90%,transparent)}
+.secondary{color:var(--ink);background:transparent;border-color:color-mix(in srgb,var(--ink) 34%,transparent)}
+.secondary:hover{border-color:var(--ink);background:color-mix(in srgb,var(--ink) 6%,transparent)}
+@media (min-width:40rem){main{padding:2.5rem}h1{font-size:2rem}}
+`
 const CONSENT_STYLE_HASH = createHash('sha256').update(CONSENT_STYLES).digest('base64')
+/**
+ * Asks someone who just signed in with Discord to connect a third-party client. `client` is the
+ * name it registered itself as; `origin` is where the code goes, which is what really identifies
+ * it. `user` is their Discord name, when Discord gave one. `grant` is the sealed pending grant.
+ */
+const consentPage = (page: {
+  client: string
+  origin: string
+  user: string | undefined
+  grant: string
+}) => {
+  const client = escapeHtml(page.client)
+  const signedIn =
+    page.user === undefined
+      ? 'You’re signed in with Discord.'
+      : `You’re signed in as <strong>${escapeHtml(page.user)}</strong>.`
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>Connect ${client} to Textile?</title><style>${CONSENT_STYLES}</style><body><main><img src="${MARK_PNG}" alt="" width="48" height="48"><h1>Connect ${client} to Textile?</h1><p>${signedIn} Connecting lets <strong>${client}</strong>, at <code>${escapeHtml(page.origin)}</code>, use Textile for you with the bot token it supplies.</p><form method="post" action="/authorize"><input type="hidden" name="grant" value="${escapeHtml(page.grant)}"><button class="primary" name="decision" value="allow">Connect</button><button class="secondary" name="decision" value="deny">Cancel</button></form></main></body></html>`
+}
 const random = () => randomBytes(32).toString('base64url')
 const challenge = (value: string) => createHash('sha256').update(value).digest('base64url')
 const now = () => Math.floor(Date.now() / 1000)
@@ -45,7 +86,12 @@ const TokenResponse = Schema.Struct({
 })
 const Authorization = Schema.Struct({
   application: Schema.Struct({ id: Schema.String }),
-  user: Schema.Struct({ id: Schema.String, bot: Schema.optional(Schema.Boolean) }),
+  user: Schema.Struct({
+    id: Schema.String,
+    bot: Schema.optional(Schema.Boolean),
+    username: Schema.optional(Schema.String),
+    global_name: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
   scopes: Schema.Array(Schema.String),
   expires: Schema.String,
 })
@@ -227,6 +273,8 @@ export const createDiscordLogin = (
   const issuer = base.origin
   const resource = `${issuer}/mcp`
   const callback = `${issuer}/auth/discord/callback`
+  /** The site's own sign-in callback (apps/web), on the issuer's origin. It skips consent. */
+  const firstPartyRedirect = `${issuer}/auth/callback`
   const metadataUrl = `${issuer}/.well-known/oauth-protected-resource/mcp`
   const key = Buffer.from(Redacted.value(config.encryptionKey), 'base64')
   if (key.length !== 32) throw new Error('OAUTH_ENCRYPTION_KEY must encode 32 random bytes.')
@@ -301,11 +349,11 @@ export const createDiscordLogin = (
       (subject !== undefined && auth.user.id !== subject)
     )
       throw new OAuthError(OAuthErrorCode.InvalidToken, 'Invalid Discord authorization.')
-    return auth.user.id
+    return auth.user
   }
   const allowed = (userId: string) => allowedUsers === undefined || allowedUsers.has(userId)
   const identity = async (token: string, subject?: string) => {
-    const userId = await discordUser(token, subject)
+    const userId = (await discordUser(token, subject)).id
     if (!allowed(userId))
       throw new DiscordAccessDenied('Your Discord account is not allowed to use this relay.')
     return userId
@@ -519,66 +567,31 @@ export const createDiscordLogin = (
     )
       throw new Error('Invalid authorization request')
     const nonce = random()
+    const discordVerifier = random()
     const flow = await seal(
       'flow',
       {
         clientId,
+        clientName: text(client.name),
         redirect,
         state: params.get('state') ?? '',
         challenge: params.get('code_challenge'),
         nonce,
-        discordVerifier: random(),
+        discordVerifier,
       },
       FLOW_SECONDS,
     )
-    // Explicit client consent prevents the OAuth proxy becoming a confused deputy.
-    return new Response(
-      `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect to discord-mcp</title><style>${CONSENT_STYLES}</style><body><main><h1>Connect to discord-mcp</h1><p>Allow ${escapeHtml(text(client.name))} (${escapeHtml(new URL(redirect).origin)}) to use the relay with a bot token you supply?</p><form method="post" action="/authorize"><input type="hidden" name="flow" value="${escapeHtml(flow)}"><button name="decision" value="allow">Continue with Discord</button> <button name="decision" value="deny">Cancel</button></form></main></body></html>`,
-      {
-        headers: {
-          'content-type': 'text/html; charset=utf-8',
-          'cache-control': 'no-store',
-          // no-referrer also strips Origin from a browser's form POST, breaking the CSRF check.
-          'referrer-policy': 'same-origin',
-          'x-frame-options': 'DENY',
-          'content-security-policy': `default-src 'none'; style-src 'sha256-${CONSENT_STYLE_HASH}'; form-action 'self' https://discord.com ${new URL(redirect).origin}; frame-ancestors 'none'; base-uri 'none'`,
-          'set-cookie': cookie(nonce),
-        },
-      },
-    )
-  }
-
-  const authorizeConsent = async (request: Request) => {
-    if (request.headers.get('origin') !== issuer) {
-      throw new Error('Invalid origin')
-    }
-    const params = new URLSearchParams(await readBody(request))
-    const encoded = text(params.get('flow'))
-    const flow = await open('flow', encoded)
-    checkBrowser(request, flow)
-    if (params.get('decision') !== 'allow') {
-      const destination = new URL(text(flow.redirect))
-      destination.searchParams.set('error', 'access_denied')
-      destination.searchParams.set('state', String(flow.state))
-      destination.searchParams.set('iss', issuer)
-      return new Response(null, {
-        status: 302,
-        headers: {
-          location: destination.href,
-          'set-cookie': cookie('', 0),
-          'cache-control': 'no-store',
-        },
-      })
-    }
+    // Every sign-in goes straight to Discord. The cookie binds the flow to this browser, so only
+    // the browser that started it can finish it.
     const destination = new URL('https://discord.com/oauth2/authorize')
     destination.search = new URLSearchParams({
       client_id: config.clientId,
       redirect_uri: callback,
       response_type: 'code',
       scope: discordScope,
-      state: encoded,
+      state: flow,
       prompt: 'consent',
-      code_challenge: challenge(text(flow.discordVerifier)),
+      code_challenge: challenge(discordVerifier),
       code_challenge_method: 'S256',
     }).toString()
     return new Response(null, {
@@ -587,53 +600,16 @@ export const createDiscordLogin = (
         location: destination.href,
         'cache-control': 'no-store',
         'referrer-policy': 'no-referrer',
+        'set-cookie': cookie(nonce),
       },
     })
   }
 
-  const discordCallback = async (request: Request) => {
-    const url = new URL(request.url)
-    const flow = await open('flow', text(url.searchParams.get('state')))
-    checkBrowser(request, flow)
-    if (url.searchParams.get('iss') !== 'https://discord.com') throw new Error('Wrong issuer')
-    const destination = new URL(text(flow.redirect))
-    if (url.searchParams.has('error')) {
-      destination.searchParams.set('error', 'access_denied')
-    } else {
-      const tokens = await exchange({
-        grant_type: 'authorization_code',
-        code: text(url.searchParams.get('code')),
-        redirect_uri: callback,
-        code_verifier: text(flow.discordVerifier),
-      })
-      const subject = await discordUser(tokens.access_token)
-      // Everyone who signs in joins the waitlist, allowed or not, so it happens before the check.
-      const [joined] = await Promise.all([
-        joinWaitlist?.(subject, tokens) ?? false,
-        saveToWaitlist?.(subject, tokens),
-      ])
-      if (allowed(subject)) {
-        destination.searchParams.set(
-          'code',
-          await seal(
-            'code',
-            {
-              clientId: flow.clientId,
-              redirect: flow.redirect,
-              challenge: flow.challenge,
-              sub: subject,
-              discordRefresh: tokens.refresh_token,
-            },
-            CODE_SECONDS,
-          ),
-        )
-      } else {
-        destination.searchParams.set('error', 'access_denied')
-        // Tells the client this denial put the person on the waitlist, in the community server.
-        if (joined) destination.searchParams.set('waitlist', 'joined')
-      }
-    }
-    destination.searchParams.set('state', String(flow.state))
+  /** Sends the browser back to the client's redirect URI with `params`, its state, and the issuer. */
+  const toClient = (grant: JWTPayload, params: Record<string, string>) => {
+    const destination = new URL(text(grant.redirect))
+    for (const [name, value] of Object.entries(params)) destination.searchParams.set(name, value)
+    destination.searchParams.set('state', String(grant.state))
     destination.searchParams.set('iss', issuer)
     return new Response(null, {
       status: 302,
@@ -644,6 +620,94 @@ export const createDiscordLogin = (
         'set-cookie': cookie('', 0),
       },
     })
+  }
+  /** The authorization code for a confirmed grant: single-use, as it encloses Discord's refresh token. */
+  const codeFor = async (grant: JWTPayload) => ({
+    code: await seal(
+      'code',
+      {
+        clientId: grant.clientId,
+        redirect: grant.redirect,
+        challenge: grant.challenge,
+        sub: text(grant.sub),
+        discordRefresh: grant.discordRefresh,
+      },
+      CODE_SECONDS,
+    ),
+  })
+
+  const discordCallback = async (request: Request) => {
+    const url = new URL(request.url)
+    const flow = await open('flow', text(url.searchParams.get('state')))
+    checkBrowser(request, flow)
+    if (url.searchParams.get('iss') !== 'https://discord.com') throw new Error('Wrong issuer')
+    if (url.searchParams.has('error')) return toClient(flow, { error: 'access_denied' })
+    const tokens = await exchange({
+      grant_type: 'authorization_code',
+      code: text(url.searchParams.get('code')),
+      redirect_uri: callback,
+      code_verifier: text(flow.discordVerifier),
+    })
+    const user = await discordUser(tokens.access_token)
+    // Everyone who signs in joins the waitlist, allowed or not, so it happens before the check.
+    const [joined] = await Promise.all([
+      joinWaitlist?.(user.id, tokens) ?? false,
+      saveToWaitlist?.(user.id, tokens),
+    ])
+    if (!allowed(user.id))
+      // Tells the client when this denial put the person on the waitlist, in the community server.
+      return toClient(flow, { error: 'access_denied', ...(joined ? { waitlist: 'joined' } : {}) })
+    const grant = {
+      clientId: flow.clientId,
+      redirect: flow.redirect,
+      state: flow.state,
+      challenge: flow.challenge,
+      nonce: flow.nonce,
+      sub: user.id,
+      discordRefresh: tokens.refresh_token,
+    }
+    // The site gets its code at once. Its callback is on this origin, so a code sent there reaches
+    // only the site, which redeems it only for a sign-in this browser started there: it checks the
+    // state against its own sealed cookie, and the code is bound to the PKCE challenge, whose
+    // verifier only the site holds. A third party that registers this callback gets nothing.
+    if (flow.redirect === firstPartyRedirect) return toClient(grant, await codeFor(grant))
+    // Any other client waits for the person to confirm it by name. Discord's own screen names only
+    // Textile's Discord application, never the client that registered here, so without this step
+    // any client could collect a relay credential for whoever opens its link. The pending grant is
+    // sealed into the page, and only this browser's cookie, on a same-origin POST, can confirm it.
+    const page = consentPage({
+      client: text(flow.clientName),
+      origin: new URL(text(flow.redirect)).origin,
+      user: user.global_name ?? user.username,
+      grant: await seal('grant', grant, FLOW_SECONDS),
+    })
+    return new Response(page, {
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        // no-referrer also strips Origin from a browser's form POST, breaking the CSRF check.
+        'referrer-policy': 'same-origin',
+        'x-frame-options': 'DENY',
+        // The mark is an inline data: image; nothing else loads. Form submissions may land only
+        // here and, after the redirect, at the client.
+        'content-security-policy': `default-src 'none'; style-src 'sha256-${CONSENT_STYLE_HASH}'; img-src data:; form-action 'self' ${new URL(text(flow.redirect)).origin}; frame-ancestors 'none'; base-uri 'none'`,
+        'set-cookie': cookie(text(flow.nonce)),
+      },
+    })
+  }
+
+  /**
+   * The person's answer on the consent page. Connect issues the code; Cancel returns
+   * `access_denied`. A replayed answer can mint a second code, but both enclose the same Discord
+   * refresh token, so Discord honours only the first one redeemed.
+   */
+  const authorizeConsent = async (request: Request) => {
+    if (request.headers.get('origin') !== issuer) throw new Error('Invalid origin')
+    const params = new URLSearchParams(await readBody(request))
+    const grant = await open('grant', text(params.get('grant')))
+    checkBrowser(request, grant)
+    if (params.get('decision') !== 'allow') return toClient(grant, { error: 'access_denied' })
+    return toClient(grant, await codeFor(grant))
   }
 
   const token = async (request: Request) => {

@@ -8,13 +8,16 @@ import {
   type WaitlistStore,
 } from '../src/index.ts'
 import {
+  answerConsent,
   beginLogin,
   community,
   discordOAuth,
   finishLogin,
+  grantOf,
   login,
   loginConfig,
   redeem,
+  returnFromDiscord,
 } from './fake-discord.ts'
 
 /**
@@ -245,40 +248,97 @@ describe('Discord login', () => {
     expect((await redeem(server, later.params)).status).toBe(400)
   })
 
-  it('requires browser-bound consent and rejects unsafe redirects, callback issuers and oversized bodies', async () => {
+  it('gives the site its code straight from Discord’s callback, bound to its PKCE challenge', async () => {
+    const server = signIn(discordOAuth())
+    const started = await beginLogin(
+      server,
+      'https://relay.test',
+      'https://relay.test/auth/callback',
+    )
+    const { response } = await returnFromDiscord(server, started)
+    expect(response.status).toBe(302)
+    const destination = new URL(response.headers.get('location') ?? '')
+    expect(`${destination.origin}${destination.pathname}`).toBe('https://relay.test/auth/callback')
+    expect(destination.searchParams.get('state')).toBe('client-state')
+    const params = {
+      grant_type: 'authorization_code',
+      code: destination.searchParams.get('code') ?? '',
+      code_verifier: started.verifier,
+      client_id: started.clientId,
+      redirect_uri: started.redirect,
+      resource: 'https://relay.test/mcp',
+    }
+    expect((await redeem(server, { ...params, code_verifier: 'x'.repeat(43) })).status).toBe(400)
+    expect((await redeem(server, params)).status).toBe(200)
+  })
+
+  it('issues a third-party client no code until the person connects it, after Discord', async () => {
+    const server = signIn(discordOAuth())
+    const started = await beginLogin(server)
+    const { response } = await returnFromDiscord(server, started)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('location')).toBeNull()
+    const html = await response.text()
+    expect(html).toContain('Connect Test MCP client to Textile?')
+    expect(html).toContain('Test Person')
+    expect(html).toContain('http://127.0.0.1:45678')
+    expect(html).not.toContain('discord-mcp')
+    const grant = grantOf(html)
+
+    // Forged answers: another browser, another site, or a grant that isn't this server's.
+    for (const forged of [
+      answerConsent(server, started, grant, 'allow', { origin: started.origin }),
+      answerConsent(server, started, grant, 'allow', {
+        cookie: 'wrong=nonce',
+        origin: started.origin,
+      }),
+      answerConsent(server, started, grant, 'allow', {
+        cookie: started.cookie,
+        origin: 'https://attacker.test',
+      }),
+      answerConsent(server, started, `${grant.slice(0, -10)}abcdefghij`, 'allow'),
+      answerConsent(server, started, started.discordUrl.searchParams.get('state') ?? '', 'allow'),
+    ])
+      expect((await forged).status).toBe(400)
+
+    const connected = await answerConsent(server, started, grant, 'allow')
+    expect(connected.status).toBe(302)
+    const destination = new URL(connected.headers.get('location') ?? '')
+    expect(destination.searchParams.get('state')).toBe('client-state')
+    const params = {
+      grant_type: 'authorization_code',
+      code: destination.searchParams.get('code') ?? '',
+      code_verifier: started.verifier,
+      client_id: started.clientId,
+      redirect_uri: started.redirect,
+      resource: 'https://relay.test/mcp',
+    }
+    expect((await redeem(server, params)).status).toBe(200)
+    // A replayed answer mints another code, but Discord already rotated the refresh token it holds.
+    const replayed = await answerConsent(server, started, grant, 'allow')
+    const again = new URL(replayed.headers.get('location') ?? '').searchParams.get('code') ?? ''
+    expect((await redeem(server, { ...params, code: again })).status).toBe(400)
+  })
+
+  it('returns access_denied to a third-party client the person cancels', async () => {
+    const server = signIn(discordOAuth())
+    const started = await beginLogin(server)
+    const { response } = await returnFromDiscord(server, started)
+    const cancelled = await answerConsent(server, started, grantOf(await response.text()), 'deny')
+    expect(cancelled.status).toBe(302)
+    const destination = new URL(cancelled.headers.get('location') ?? '')
+    expect(destination.searchParams.get('error')).toBe('access_denied')
+    expect(destination.searchParams.get('state')).toBe('client-state')
+    expect(destination.searchParams.has('code')).toBe(false)
+  })
+
+  it('rejects unsafe redirects, foreign callback issuers, other browsers and oversized bodies', async () => {
     const oauth = discordOAuth()
     const server = signIn(oauth)
     const started = await beginLogin(server)
-    for (const headers of [
-      { origin: 'https://relay.test' },
-      { cookie: 'wrong=nonce', origin: 'https://relay.test' },
-      { cookie: started.cookie, origin: 'https://attacker.test' },
-    ])
-      expect(
-        (
-          await server.fetch(
-            new Request('https://relay.test/authorize', {
-              method: 'POST',
-              headers,
-              body: new URLSearchParams({ flow: started.flow, decision: 'allow' }),
-            }),
-          )
-        ).status,
-      ).toBe(400)
-    const denied = await server.fetch(
-      new Request('https://relay.test/authorize', {
-        method: 'POST',
-        headers: { cookie: started.cookie, origin: 'https://relay.test' },
-        body: new URLSearchParams({ flow: started.flow, decision: 'deny' }),
-      }),
-    )
-    expect(denied.status).toBe(302)
-    expect(new URL(denied.headers.get('location') ?? '').searchParams.get('error')).toBe(
-      'access_denied',
-    )
     const callback = new URL('https://relay.test/auth/discord/callback')
     callback.search = new URLSearchParams({
-      state: started.flow,
+      state: started.discordUrl.searchParams.get('state') ?? '',
       code: 'code',
       iss: 'https://attacker.test',
     }).toString()

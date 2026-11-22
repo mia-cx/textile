@@ -132,7 +132,7 @@ export const discordOAuth = () => {
     if (path.endsWith('/oauth2/@me')) {
       return Response.json({
         application: { id: state.applicationId },
-        user: { id: state.userId },
+        user: { id: state.userId, username: 'test-person', global_name: 'Test Person' },
         scopes: ['identify'],
         expires: new Date(Date.now() + 604800_000).toISOString(),
       })
@@ -144,9 +144,18 @@ export const discordOAuth = () => {
 
 /** Whatever answers the OAuth routes: a login's `fetch`, central's relay, or the auth server Worker. */
 type Relay = { fetch: (request: Request) => Promise<Response> }
-/** `origin` is the OAuth server's configured public origin. */
-export const beginLogin = async (relay: Relay, origin = loginConfig.publicBaseUrl) => {
-  const redirect = 'http://127.0.0.1:45678/callback'
+/** A third-party MCP client's loopback callback. */
+export const CLIENT_REDIRECT = 'http://127.0.0.1:45678/callback'
+
+/**
+ * Registers a client and opens `/authorize`, which sends every client straight to Discord. `origin`
+ * is the OAuth server's configured public origin; `redirect` is the client's callback.
+ */
+export const beginLogin = async (
+  relay: Relay,
+  origin = loginConfig.publicBaseUrl,
+  redirect = CLIENT_REDIRECT,
+) => {
   const registered = await relay.fetch(
     new Request(`${origin}/register`, {
       method: 'POST',
@@ -172,37 +181,59 @@ export const beginLogin = async (relay: Relay, origin = loginConfig.publicBaseUr
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     state: 'client-state',
   }).toString()
-  const consent = await relay.fetch(new Request(authorize))
-  expect(consent.status).toBe(200)
-  const cookie = consent.headers.get('set-cookie')?.split(';')[0] ?? ''
-  const html = await consent.text()
-  const flow = /name="flow" value="([^"]+)"/.exec(html)?.[1] ?? ''
-  return { origin, clientId, verifier, redirect, cookie, flow, authorize, html }
+  const started = await relay.fetch(new Request(authorize))
+  expect(started.status).toBe(302)
+  const discordUrl = new URL(started.headers.get('location') ?? '')
+  expect(`${discordUrl.origin}${discordUrl.pathname}`).toBe('https://discord.com/oauth2/authorize')
+  const cookie = started.headers.get('set-cookie')?.split(';')[0] ?? ''
+  return { origin, clientId, verifier, redirect, cookie, discordUrl, authorize }
 }
 
+/** Discord sending the browser back after the person approves Textile's Discord application. */
+export const returnFromDiscord = async (
+  relay: Relay,
+  started: Awaited<ReturnType<typeof beginLogin>>,
+) => {
+  const callback = new URL(`${started.origin}/auth/discord/callback`)
+  callback.search = new URLSearchParams({
+    state: started.discordUrl.searchParams.get('state') ?? '',
+    code: 'discord-single-use-code',
+    iss: 'https://discord.com',
+  }).toString()
+  const response = await relay.fetch(new Request(callback, { headers: { cookie: started.cookie } }))
+  return { callback, response }
+}
+
+/** The answer a browser posts from the consent page, `grant` being the page's sealed grant. */
+export const answerConsent = (
+  relay: Relay,
+  started: Awaited<ReturnType<typeof beginLogin>>,
+  grant: string,
+  decision: 'allow' | 'deny',
+  headers: Record<string, string> = { cookie: started.cookie, origin: started.origin },
+) =>
+  relay.fetch(
+    new Request(`${started.origin}/authorize`, {
+      method: 'POST',
+      headers,
+      body: new URLSearchParams({ grant, decision }),
+    }),
+  )
+
+/** The sealed grant in a consent page. */
+export const grantOf = (html: string) => /name="grant" value="([^"]+)"/.exec(html)?.[1] ?? ''
+
+/** Returns from Discord and, when Textile asks, connects the client. */
 export const finishLogin = async (
   relay: Relay,
   started: Awaited<ReturnType<typeof beginLogin>>,
 ) => {
-  const { origin } = started
-  const consent = await relay.fetch(
-    new Request(`${origin}/authorize`, {
-      method: 'POST',
-      headers: { cookie: started.cookie, origin },
-      body: new URLSearchParams({ flow: started.flow, decision: 'allow' }),
-    }),
-  )
-  expect(consent.status).toBe(302)
-  const discordUrl = new URL(consent.headers.get('location') ?? '')
-  const callback = new URL(`${origin}/auth/discord/callback`)
-  callback.search = new URLSearchParams({
-    state: discordUrl.searchParams.get('state') ?? '',
-    code: 'discord-single-use-code',
-    iss: 'https://discord.com',
-  }).toString()
-  const completed = await relay.fetch(
-    new Request(callback, { headers: { cookie: started.cookie } }),
-  )
+  const { origin, discordUrl } = started
+  const { callback, response } = await returnFromDiscord(relay, started)
+  const completed =
+    response.status === 200
+      ? await answerConsent(relay, started, grantOf(await response.text()), 'allow')
+      : response
   expect(completed.status).toBe(302)
   const destination = new URL(completed.headers.get('location') ?? '')
   expect(destination.searchParams.get('state')).toBe('client-state')

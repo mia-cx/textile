@@ -53,8 +53,8 @@ Run this on the machine with your browser:
 node scripts/login.mjs https://YOUR_RELAY_HOST/mcp
 ```
 
-Approve the relay's consent screen, then approve Discord OAuth with the account
-your operator allowed. The helper uses a local loopback callback and saves
+Approve Discord OAuth with the account your operator allowed, then choose
+Connect when Textile asks to connect the login helper. The helper uses a local loopback callback and saves
 `~/.config/discord-mcp/login.json` with owner-only permissions. It never reads
 your bot token. `--no-open` prints the browser URL without opening it.
 
