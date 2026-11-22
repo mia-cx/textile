@@ -11,12 +11,13 @@ on:
   pull_request:
   workflow_dispatch:
 
-# One run per ref. A superseded push has nothing worth finishing, except on `main` and tags, where
-# cancelling could abandon a half-pushed manifest. GitHub keeps one pending run per group, so
-# pushes queued behind a running build collapse into the newest: commits in between get no image
-# of their own, and the newest one contains them.
+# One run per ref, and per commit on `main`. A superseded pull request push has nothing worth
+# finishing. On `main` and tags, cancelling could abandon a half-pushed manifest. GitHub keeps one
+# pending run per group, so a shared `main` group would let a re-run of an old push displace the
+# head's queued build. Each `main` commit builds in its own group instead, and only the staging
+# update is serialised.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
@@ -207,10 +208,11 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=ref,event=branch
             type=sha,format=long
           # `latest` follows the newest version tag, never `main`: someone who pulls `latest`
-          # should get a release, not whatever was merged an hour ago. `main` is its own tag.
+          # should get a release, not whatever was merged an hour ago. `main` gets no moving tag,
+          # because its commits build in parallel and could publish one out of order; staging pins
+          # `sha-<commit>` digests instead.
           flavor: |
             latest=${{ startsWith(github.ref, 'refs/tags/v') }}
 
@@ -230,8 +232,8 @@ jobs:
           done
 
   # Staging on olympus runs what ArgoCD reads from mia-cx/yggdrasil-spec, pinned by digest. Each
-  # push to `main` that is still its head moves those pins to its images on one standing pull
-  # request there, `textile-staging`, so merging it puts staging on the newest `main`.
+  # push to `main` moves those pins to the images of `main`'s head on one standing pull request
+  # there, `textile-staging`, so merging it puts staging on the newest `main`.
   staging:
     name: Propose staging images
     needs: manifest
@@ -260,37 +262,40 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Resolve this commit's image digests
+      # Staging follows main's head, whichever run holds the lock. A re-run of an older push, or a
+      # run that displaced the head's own staging job, proposes the head's images once CI has
+      # published them, so staging never moves back and never stalls.
+      - name: Resolve main's image digests
         id: digests
-        run: |
-          pins=''
-          for image in server web; do
-            name="${REGISTRY}/${GITHUB_REPOSITORY}/${image}"
-            digest="$(docker buildx imagetools inspect "${name}:sha-${GITHUB_SHA}" --format '{{json .Manifest}}' | jq -r .digest)"
-            pins="$pins ${name}@${digest}"
-          done
-          echo "pins=${pins# }" >> "$GITHUB_OUTPUT"
-
-      # A re-run of an older push must not move staging back. The `staging-pins` lock makes any
-      # newer head's job run after this one, so checking here is enough.
-      - name: Check this commit is still main's head
-        id: fresh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
-          if [ "$head" = "$GITHUB_SHA" ]; then
-            echo "current=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::main is now at $head, so staging waits for that commit's images."
-            echo "current=false" >> "$GITHUB_OUTPUT"
-          fi
+          pins=''
+          error="$(mktemp)"
+          for image in server web; do
+            name="${REGISTRY}/${GITHUB_REPOSITORY}/${image}"
+            if ! manifest="$(docker buildx imagetools inspect "${name}:sha-${head}" --format '{{json .Manifest}}' 2> "$error")"; then
+              cat "$error" >&2
+              # Only another commit's image can be missing, because this run just published its own.
+              # Any other registry error fails the run, so it shows red and can be re-run.
+              if [ "$head" = "$GITHUB_SHA" ] || ! grep -q ': not found' "$error"; then
+                exit 1
+              fi
+              echo "::notice::main is at $head, whose images aren't published yet, so its own CI run proposes them."
+              exit 0
+            fi
+            pins="$pins ${name}@$(jq -r .digest <<< "$manifest")"
+          done
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          echo "pins=${pins# }" >> "$GITHUB_OUTPUT"
 
       # Needs YGG_STAGING_TOKEN (ops/production.md, Releasing). Without it, staging is pinned by hand.
       - name: Open or update the staging pull request
-        if: steps.fresh.outputs.current == 'true'
+        if: steps.digests.outputs.pins != ''
         env:
           GH_TOKEN: ${{ secrets.YGG_STAGING_TOKEN }}
+          HEAD_SHA: ${{ steps.digests.outputs.head }}
           PINS: ${{ steps.digests.outputs.pins }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
@@ -306,7 +311,7 @@ jobs:
             echo "Staging already runs these images."
             exit 0
           fi
-          short="${GITHUB_SHA:0:7}"
+          short="${HEAD_SHA:0:7}"
           title="chore(textile): staging runs mia-cx/textile@${short}"
           cd "$ygg"
           git switch -c "$YGG_BRANCH"
@@ -314,7 +319,7 @@ jobs:
             -c user.email='41898283+github-actions[bot]@users.noreply.github.com' \
             commit -am "$title"
           git push --force origin "$YGG_BRANCH"
-          body="Moves staging's Textile images to the ones CI built from ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}.
+          body="Moves staging's Textile images to the ones CI built from ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${HEAD_SHA}.
 
           Pins: \`${PINS// /\`, \`}\`
 

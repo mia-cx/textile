@@ -111,17 +111,47 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: write
     steps:
+      # changesets/action versions the run's own commit, whatever is checked out, so a run behind
+      # `main` would roll the release pull request back. It hands off to a fresh run on `main`
+      # instead, which also covers a head run that this one displaced from the queue. The release
+      # branch is one commit on top of the `main` it versioned. When that is already main's head
+      # and its pull request is open, the release is current, and re-versioning it would only reset
+      # its checks. The action pushes the branch before it opens the pull request, so a branch
+      # alone proves nothing.
+      - name: Check this run is main's head
+        id: fresh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          # No release branch or pull request yet, or GitHub can't say: version, which is safe.
+          based="$(gh api "repos/$GITHUB_REPOSITORY/commits/changeset-release/main" --jq '.parents[0].sha')" || based=''
+          open="$(gh pr list --repo "$GITHUB_REPOSITORY" --head changeset-release/main --base main --state open --json number --jq 'length > 0')" || open=''
+          if [ "$based" = "$head" ] && [ "$open" = true ]; then
+            echo "::notice::The release pull request already versions main's head, $head."
+            exit 0
+          fi
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "::notice::main is now at $head, so a fresh run on main updates the release pull request."
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main
+
       - name: Check out repository
+        if: steps.fresh.outputs.current == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
           fetch-depth: 0
 
       - name: Set up pnpm
+        if: steps.fresh.outputs.current == 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Set up Node.js
+        if: steps.fresh.outputs.current == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -129,9 +159,11 @@ jobs:
 
       # Versioning runs no workspace code, so the native builds CI needs are skipped here.
       - name: Install dependencies
+        if: steps.fresh.outputs.current == 'true'
         run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Open or update the release pull request
+        if: steps.fresh.outputs.current == 'true'
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2
         with:
           version-script: pnpm release:version
@@ -220,9 +252,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # CI's push build is the only one that publishes `sha-<commit>`, and it may still be running.
-      # A later push can also replace its queued run, so each server tag waits for that run and
-      # then needs the image to exist.
+      # CI's push build is the only one that publishes `sha-<commit>`, and it may still be running
+      # or have failed, so each server tag waits for that run and then needs the image to exist.
       - name: Tag the server's releases
         if: steps.tags.outputs.server == 'true'
         env:
