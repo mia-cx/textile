@@ -11,7 +11,10 @@ const SETTINGS = [
   'DISCORD_COMMUNITY_GUILD_ID',
   'DISCORD_COMMUNITY_BOT_TOKEN',
   'DISCORD_COMMUNITY_WAITLIST_ROLE_ID',
+  'DISCORD_COMMUNITY_DEFAULT_ROLE_IDS',
 ] as const
+/** Settings the Worker starts without. */
+type OptionalSetting = 'DISCORD_COMMUNITY_DEFAULT_ROLE_IDS'
 
 /** The part of Cloudflare's D1 binding the waitlist store uses. */
 interface D1 {
@@ -25,7 +28,9 @@ interface D1 {
  * user IDs are accepted, so the auth server never opens to every Discord account. `WAITLIST` is the
  * D1 database `migrations/` sets up.
  */
-export type Env = { readonly [Setting in (typeof SETTINGS)[number]]: string } & {
+export type Env = {
+  readonly [Setting in Exclude<(typeof SETTINGS)[number], OptionalSetting>]: string
+} & { readonly [Setting in OptionalSetting]?: string } & {
   readonly WAITLIST: D1
 }
 
@@ -76,7 +81,7 @@ const loginFor = (env: Env) =>
     Effect.provide(
       ConfigProvider.layer(
         ConfigProvider.fromEnv({
-          env: Object.fromEntries(SETTINGS.map((setting) => [setting, env[setting]])),
+          env: Object.fromEntries(SETTINGS.map((setting) => [setting, env[setting] ?? ''])),
         }),
       ),
     ),

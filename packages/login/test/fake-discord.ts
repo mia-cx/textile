@@ -51,9 +51,7 @@ export const discordOAuth = () => {
   const grants = new Map<string, string>()
   const live = new Set<string>()
   let issued = 0
-  const memberPath = new RegExp(
-    `/guilds/${community.guildId}/members/(\\d+)(?:/roles/${community.waitlistRoleId})?$`,
-  )
+  const memberPath = new RegExp(`/guilds/${community.guildId}/members/(\\d+)(?:/roles/(\\d+))?$`)
   /** `/users/@me`, which shows the email only to a grant with the `email` scope. */
   const profile = () => {
     if (state.profileStatus !== 200)
@@ -70,7 +68,7 @@ export const discordOAuth = () => {
     })
   }
   /** Discord's add-member and add-role endpoints, as the community bot meets them. */
-  const addMember = (userId: string, path: string, init: RequestInit) => {
+  const addMember = (userId: string, role: string | undefined, init: RequestInit) => {
     const bot = `Bot ${Redacted.value(community.botToken)}`
     if (new Headers(init.headers).get('authorization') !== bot)
       return Response.json({ message: '401: Unauthorized', code: 0 }, { status: 401 })
@@ -82,9 +80,9 @@ export const discordOAuth = () => {
         { status: state.guildStatus },
       )
     const roles = members.get(userId)
-    if (path.includes('/roles/')) {
+    if (role !== undefined) {
       if (roles === undefined) return Response.json({ message: 'Unknown Member' }, { status: 404 })
-      roles.add(community.waitlistRoleId)
+      roles.add(role)
       return new Response(null, { status: 204 })
     }
     // Discord ignores `roles` for someone already in the server.
@@ -123,8 +121,8 @@ export const discordOAuth = () => {
         expires_in: 604800,
       })
     }
-    const member = memberPath.exec(path)?.[1]
-    if (member !== undefined && init?.method === 'PUT') return addMember(member, path, init)
+    const [, member, role] = memberPath.exec(path) ?? []
+    if (member !== undefined && init?.method === 'PUT') return addMember(member, role, init)
     const bearer = new Headers(init?.headers).get('authorization')?.replace(/^Bearer /, '')
     if (path.endsWith('/@me') && !live.has(bearer ?? ''))
       return Response.json({ message: '401' }, { status: 401 })

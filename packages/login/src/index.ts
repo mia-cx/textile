@@ -81,10 +81,13 @@ export interface Community {
   readonly guildId: string
   readonly botToken: Redacted.Redacted<string>
   readonly waitlistRoleId: string
+  /** Roles everyone who joins also gets, such as the server's dividers. Defaults to none. */
+  readonly defaultRoleIds?: ReadonlyArray<string>
 }
 
 /**
- * The community settings: all three turn joining on, and none leave it off. Partial settings or
+ * The community settings: the three required ones turn joining on, and none leave it off.
+ * `DISCORD_COMMUNITY_DEFAULT_ROLE_IDS` is optional and needs the other three. Partial settings or
  * malformed IDs fail startup.
  */
 export const communityConfig = Effect.gen(function* () {
@@ -94,30 +97,36 @@ export const communityConfig = Effect.gen(function* () {
     Config.withDefault(Redacted.make('')),
   )
   const waitlistRoleId = yield* optional('DISCORD_COMMUNITY_WAITLIST_ROLE_ID')
+  const defaultRoleIds = (yield* optional('DISCORD_COMMUNITY_DEFAULT_ROLE_IDS'))
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean)
   const settings = {
     DISCORD_COMMUNITY_GUILD_ID: guildId,
     DISCORD_COMMUNITY_BOT_TOKEN: Redacted.value(botToken),
     DISCORD_COMMUNITY_WAITLIST_ROLE_ID: waitlistRoleId,
   }
   const missing = Object.entries(settings).filter(([, value]) => value === '')
-  if (missing.length === Object.keys(settings).length) return undefined
+  if (missing.length === Object.keys(settings).length && defaultRoleIds.length === 0)
+    return undefined
   if (missing.length > 0)
     return yield* Effect.fail(
       new ConfigurationError({
         variable: missing.map(([name]) => name).join(', '),
         message:
-          'Set DISCORD_COMMUNITY_GUILD_ID, DISCORD_COMMUNITY_BOT_TOKEN, and DISCORD_COMMUNITY_WAITLIST_ROLE_ID together, or none of them.',
+          'Set DISCORD_COMMUNITY_GUILD_ID, DISCORD_COMMUNITY_BOT_TOKEN, and DISCORD_COMMUNITY_WAITLIST_ROLE_ID together, or none of them. DISCORD_COMMUNITY_DEFAULT_ROLE_IDS needs all three.',
       }),
     )
-  for (const [variable, id] of [
-    ['DISCORD_COMMUNITY_GUILD_ID', guildId],
-    ['DISCORD_COMMUNITY_WAITLIST_ROLE_ID', waitlistRoleId],
+  for (const [variable, ids] of [
+    ['DISCORD_COMMUNITY_GUILD_ID', [guildId]],
+    ['DISCORD_COMMUNITY_WAITLIST_ROLE_ID', [waitlistRoleId]],
+    ['DISCORD_COMMUNITY_DEFAULT_ROLE_IDS', defaultRoleIds],
   ] as const)
-    if (!SNOWFLAKE.test(id))
+    if (!ids.every((id) => SNOWFLAKE.test(id)))
       return yield* Effect.fail(
-        new ConfigurationError({ variable, message: `${variable} must be a Discord ID.` }),
+        new ConfigurationError({ variable, message: `${variable} must be Discord IDs.` }),
       )
-  return { guildId, botToken, waitlistRoleId } satisfies Community
+  return { guildId, botToken, waitlistRoleId, defaultRoleIds } satisfies Community
 })
 
 /**
@@ -316,9 +325,9 @@ export const createDiscordLogin = (
   }
   const log = config.log ?? ((message: string) => process.stderr.write(`${message}\n`))
   /**
-   * Adds the person to the community server with the Waitlist role, as the community bot. Resolves
-   * to whether they now hold the role. A failure is logged without credentials and never thrown,
-   * so it can't block a sign-in.
+   * Adds the person to the community server with the Waitlist role and the default roles, as the
+   * community bot. Resolves to whether they now hold them all. A failure is logged without
+   * credentials and never thrown, so it can't block a sign-in.
    */
   const waitlist = (community: Community) => {
     // One limiter for the community bot, so concurrent sign-ins queue in its rate-limit buckets.
@@ -326,6 +335,7 @@ export const createDiscordLogin = (
       community.botToken,
       createRateLimiter(COMMUNITY_REST, discordFetch),
     )
+    const roles = [community.waitlistRoleId, ...(community.defaultRoleIds ?? [])]
     return async (userId: string, tokens: typeof TokenResponse.Type) => {
       if (!tokens.scope.split(' ').includes('guilds.join')) {
         log(
@@ -340,17 +350,19 @@ export const createDiscordLogin = (
           const added = yield* discord.request({
             method: 'PUT',
             route: member,
-            body: { access_token: tokens.access_token, roles: [community.waitlistRoleId] },
+            body: { access_token: tokens.access_token, roles },
             operationFamily: 'waitlist',
           })
           // 201 returns the new member. 204, with an empty body, means they were already in the
-          // server, and Discord ignores `roles`, so the role is added on its own.
+          // server, and Discord ignores `roles`, so each role is added on its own. Adding a role
+          // they already hold changes nothing.
           if (added instanceof ArrayBuffer)
-            yield* discord.request({
-              method: 'PUT',
-              route: `${member}/roles/${community.waitlistRoleId}`,
-              operationFamily: 'waitlist',
-            })
+            for (const role of roles)
+              yield* discord.request({
+                method: 'PUT',
+                route: `${member}/roles/${role}`,
+                operationFamily: 'waitlist',
+              })
         }).pipe(
           Effect.provide(rest),
           // Interrupting at the deadline cancels the requests still queued or waiting to retry.

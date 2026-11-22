@@ -18,13 +18,15 @@ The sign-in itself is `packages/login`, the same code central serves on staging.
 | `DISCORD_OAUTH_CLIENT_ID` | var | The Discord application people sign in with. |
 | `DISCORD_COMMUNITY_GUILD_ID` | var | The Textile Discord server everyone who signs in joins. |
 | `DISCORD_COMMUNITY_WAITLIST_ROLE_ID` | var | The role they join it with. |
+| `DISCORD_COMMUNITY_DEFAULT_ROLE_IDS` | var | Optional. Comma-separated role IDs everyone also gets when they join: the server's divider roles. |
 | `DISCORD_OAUTH_CLIENT_SECRET` | secret | The application's OAuth client secret. |
 | `OAUTH_ENCRYPTION_KEY` | secret | `openssl rand -base64 32`. Rotating it voids every relay credential, so MCP clients sign in again. The website's sessions use the site's own `SESSION_KEY`; rotate that to sign everyone out of the site. |
 | `DISCORD_OAUTH_ALLOWED_USER_IDS` | secret | Comma-separated Discord user IDs. Empty lets nobody in. A secret, so user IDs stay out of Git. |
 | `DISCORD_COMMUNITY_BOT_TOKEN` | secret | The bot token of the same Discord application, which adds people to the server. |
 | `WAITLIST` | D1 binding | The `textile-waitlist` database: each person's Discord user ID, the email Discord gave (or null), and when they first signed in. `migrations/` sets it up. A failed write is logged, without the email, and never blocks sign-in. |
 
-The community settings go together: all three, or none to sign people in without the waitlist.
+The community settings go together: all three, or none to sign people in without the waitlist. The default roles
+are optional and need all three.
 
 ## Run it
 

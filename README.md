@@ -204,6 +204,7 @@ Keep the environment file private. Rotating the encryption key invalidates all l
 | `DISCORD_COMMUNITY_GUILD_ID` | Optional. The [community server](docs/operating.md#community-server-and-waitlist) that everyone who signs in joins. Set all three community settings or none. |
 | `DISCORD_COMMUNITY_BOT_TOKEN` | Optional, secret. The bot token of the relay's own Discord application, which adds people to the community server. |
 | `DISCORD_COMMUNITY_WAITLIST_ROLE_ID` | Optional. The role the community server gives everyone who signs in. |
+| `DISCORD_COMMUNITY_DEFAULT_ROLE_IDS` | Optional. Comma-separated roles the community server also gives everyone who signs in. Needs the three settings above. |
 | `ALLOWED_HOSTS` | Comma-separated hostnames; required for non-loopback binds. |
 | `ALLOWED_ORIGINS` | Optional additional browser origins. The request origin and configured public origin are accepted. |
 | `DISCORD_MCP_REST_TIMEOUT_MS` | `15000`, applied to Discord requests. |
