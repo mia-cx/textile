@@ -81,6 +81,38 @@ it("hears other processes' opt-outs, and listens again once its connection is cu
   expect(await reader.voiceOptedOut(scope.botId, scope.guildId, USER_ID)).toBe(true)
 })
 
+it('says nothing of an opt-out or undo that changed nothing', async () => {
+  const server = await storageServer()
+  cleanup.push(server.close)
+  const storage = await server.connect()
+  cleanup.push(storage.close)
+  const changes: VoiceOptOutChange[] = []
+  let live = false
+  cleanup.push(
+    await storage.watchVoiceOptOuts({
+      changed: (change) => changes.push(change),
+      live: () => {
+        live = true
+      },
+      lost: () => {},
+    }),
+  )
+  await vi.waitFor(() => expect(live).toBe(true))
+  const scope = { botId: '345678901234567891', guildId: '234567890123456789' }
+
+  // Changes arrive in order, so the last one proves the no-ops between sent nothing.
+  await storage.setVoiceOptOut(scope, USER_ID, false)
+  await storage.setVoiceOptOut(scope, USER_ID, true)
+  await storage.setVoiceOptOut(scope, USER_ID, true)
+  await storage.setVoiceOptOut({ everywhere: true }, USER_ID, false)
+  await storage.setVoiceOptOut(scope, USER_ID, false)
+  await vi.waitFor(() => expect(changes.at(-1)?.optedOut).toBe(false))
+  expect(changes).toEqual([
+    { scope, userId: USER_ID, optedOut: true },
+    { scope, userId: USER_ID, optedOut: false },
+  ])
+})
+
 it('turns away a bot host without the storage secret', async () => {
   const server = await storageServer()
   cleanup.push(server.close)

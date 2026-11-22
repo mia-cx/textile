@@ -71,20 +71,23 @@ export class State {
       if (live && current.holder !== holder)
         return { holder: current.holder, hold: current.hold, expiresAt: current.expires_at }
       const kept = live && current.hold === hold ? current.hold : crypto.randomUUID()
+      // A holder's own claims only move its expiry forward: one that started earlier and arrives
+      // later would otherwise hand the lease out while the holder still relies on it.
+      const expiresAt = live ? Math.max(current.expires_at, now + ttlMs) : now + ttlMs
       this.sql.exec(
         'INSERT OR REPLACE INTO leases (name, holder, hold, expires_at) VALUES (?, ?, ?, ?)',
         name,
         holder,
         kept,
-        now + ttlMs,
+        expiresAt,
       )
-      return { holder, hold: kept, expiresAt: now + ttlMs }
+      return { holder, hold: kept, expiresAt }
     },
     renewLeases: (fences: ReadonlyArray<Fence>, now: number, ttlMs: number) =>
       fences.flatMap(({ lease, hold }) =>
         this.sql
           .exec<{ name: string }>(
-            'UPDATE leases SET expires_at = ? WHERE name = ? AND hold = ? AND expires_at > ? RETURNING name',
+            'UPDATE leases SET expires_at = max(expires_at, ?) WHERE name = ? AND hold = ? AND expires_at > ? RETURNING name',
             now + ttlMs,
             lease,
             hold,

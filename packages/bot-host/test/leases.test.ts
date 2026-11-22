@@ -126,7 +126,7 @@ it("keeps a newer claim's hold when an older claim answers after it", async () =
   clock.advance(LEASE_TTL_MS / 2)
   expect(leases.holds(name)).toBe(true)
   expect(onLost).not.toHaveBeenCalled()
-  // Postgres agrees: the older claim, written last, didn't pull the row's expiry back, so no
+  // Storage agrees: the older claim, written last, didn't pull the row's expiry back, so no
   // other host takes it after the older claim's expiry and before the newer one's.
   const between = start + LEASE_TTL_MS + 1
   expect(await memory.claimLease(name, 'next-host', between, 1)).toEqual(

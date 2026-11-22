@@ -153,27 +153,23 @@ export const methods = (env: Env) => {
          SELECT ?, ?, ?, ?, ?, ? WHERE changes() > 0`,
       )
       .bind(botId, workflowName, action, revision, actorId, Date.now())
-  /** Revisions with their bundles put back together; a revision with no parts has none. */
-  const withBundles = async (rows: ReadonlyArray<RevisionRow>) => {
-    if (rows.length === 0) return []
-    const { results } = await db
-      .prepare(
-        `SELECT p.workflow_id, p.revision, p.data FROM workflow_bundle_parts p
-         JOIN json_each(?) k ON p.workflow_id = json_extract(k.value, '$[0]')
-           AND p.revision = json_extract(k.value, '$[1]')
-         ORDER BY p.workflow_id, p.revision, p.part`,
-      )
-      .bind(JSON.stringify(rows.map((row) => [row.workflow_id, row.revision])))
-      .all<{ workflow_id: string; revision: number; data: string }>()
-    const bundles = new Map<string, string>()
-    for (const { workflow_id, revision, data } of results) {
-      const key = `${workflow_id}:${revision}`
-      bundles.set(key, (bundles.get(key) ?? '') + data)
-    }
-    return rows.map((row) =>
-      revision(row, bundles.get(`${row.workflow_id}:${row.revision}`) ?? null),
+  /**
+   * Revisions with their bundles put back together; a revision with no parts has none. One query
+   * per revision, so no single D1 result carries more than one bundle.
+   */
+  const withBundles = (rows: ReadonlyArray<RevisionRow>) =>
+    Promise.all(
+      rows.map(async (row) => {
+        const { results } = await db
+          .prepare(
+            `SELECT data FROM workflow_bundle_parts WHERE workflow_id = ? AND revision = ?
+             ORDER BY part`,
+          )
+          .bind(row.workflow_id, row.revision)
+          .all<{ data: string }>()
+        return revision(row, results.length === 0 ? null : results.map(({ data }) => data).join(''))
+      }),
     )
-  }
 
   return {
     storeSealedToken: async (botId: string, sealedToken: string) => {
@@ -624,28 +620,41 @@ export const methods = (env: Env) => {
       ).meta.changes,
 
     setVoiceOptOut: async (scope: VoiceOptOutScope, userId: string, optedOut: boolean) => {
-      const statement =
-        'everywhere' in scope
-          ? db
-              .prepare(
-                optedOut
-                  ? 'INSERT OR IGNORE INTO voice_global_opt_outs (user_id) VALUES (?)'
-                  : 'DELETE FROM voice_global_opt_outs WHERE user_id = ?',
-              )
-              .bind(userId)
-          : db
-              .prepare(
-                optedOut
-                  ? 'INSERT OR IGNORE INTO voice_opt_outs (bot_id, guild_id, user_id) VALUES (?, ?, ?)'
-                  : 'DELETE FROM voice_opt_outs WHERE bot_id = ? AND guild_id = ? AND user_id = ?',
-              )
-              .bind(scope.botId, scope.guildId, userId)
+      const global = 'everywhere' in scope
+      const row = global
+        ? { table: 'voice_global_opt_outs', match: 'user_id = ?', values: [userId] }
+        : {
+            table: 'voice_opt_outs',
+            match: 'bot_id = ? AND guild_id = ? AND user_id = ?',
+            values: [scope.botId, scope.guildId, userId],
+          }
+      const announce = () =>
+        inState('announceVoiceOptOut', { scope, userId, optedOut } satisfies VoiceOptOutChange)
       // Hosts hear an opt-out before it is stored and an opt-in after, so a failure in between
-      // leaves them relaying fewer people, never more.
-      const announced: VoiceOptOutChange = { scope, userId, optedOut }
-      if (optedOut) await inState('announceVoiceOptOut', announced)
-      await statement.run()
-      if (!optedOut) await inState('announceVoiceOptOut', announced)
+      // leaves them relaying fewer people, never more. A write that changes nothing says nothing.
+      if (optedOut) {
+        const stored = await db
+          .prepare(`SELECT 1 FROM ${row.table} WHERE ${row.match}`)
+          .bind(...row.values)
+          .first()
+        if (stored !== null) return
+        await announce()
+        const columns = global ? 'user_id' : 'bot_id, guild_id, user_id'
+        await db
+          .prepare(
+            `INSERT OR IGNORE INTO ${row.table} (${columns}) VALUES (${row.values.map(() => '?').join(', ')})`,
+          )
+          .bind(...row.values)
+          .run()
+        return
+      }
+      const deleted = await changed(
+        db
+          .prepare(`DELETE FROM ${row.table} WHERE ${row.match}`)
+          .bind(...row.values)
+          .run(),
+      )
+      if (deleted) await announce()
     },
     voiceOptedOut: async (botId: string, guildId: string, userId: string) =>
       (await db

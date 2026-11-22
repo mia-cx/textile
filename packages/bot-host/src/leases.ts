@@ -92,11 +92,11 @@ export const createLeases = (
       const lease = await claim.finally(() => claiming.delete(claim))
       // Closed meanwhile: `close` releases what this claim took, so it holds nothing.
       if (closed || lease.holder !== holder) return false
-      // Extending a lease this process still holds keeps the same hold. A claim that started
-      // earlier and answered later never shortens a newer one's.
-      const current = held.get(name)
+      // Extending a lease this process still holds keeps the same hold. Storage never pulls a
+      // holder's expiry back, so a claim that started earlier and answered later never shortens
+      // a newer one's; its hold is the one storage gave last.
       held.set(name, {
-        until: Math.max(current?.hold === lease.hold ? current.until : 0, reliableUntil(since)),
+        until: Math.max(held.get(name)?.until ?? 0, reliableUntil(since)),
         hold: lease.hold,
       })
       last.set(name, lease.hold)
