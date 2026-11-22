@@ -28,7 +28,7 @@ list includes accepted developer-Team members and explicitly approved additional
 Preserve those additions during Team resyncs, and keep user IDs outside Git.
 
 Login grants travel in encrypted, audience-bound relay tokens; no login state lives in memory, so
-any central replica finishes any login. Access lasts at most seven days. Authorization codes and
+any auth server instance finishes any login. Access lasts at most seven days. Authorization codes and
 refresh tokens both enclose Discord's own refresh token: redeeming either rotates it, and Discord
 rejects reuse, so Discord is the replay guard. A refresh chain outlives its 30-day client
 registration; an unused refresh envelope expires after 30 days. Never issue a credential that
@@ -37,9 +37,13 @@ and serialise refreshes with a lock file, and every other machine signs in separ
 
 ## Architecture
 
-- **Central** (stateless, load-balanced) serves MCP, OAuth, `/voice`, and workflow HTTP routes. It
-  checks OAuth and the allowlist, decodes the bot ID from the token, and routes to the bot host
-  that owns the bot by rendezvous hashing over `BOT_HOSTS`. It holds no tokens.
+- **The auth server** (stateless, a Cloudflare Worker) is the OAuth server for MCP clients and
+  the website: client registration, Discord sign-in, relay tokens, and the allowlist. Signing in
+  also puts the person on the waitlist in the Textile server. It runs on `textile.cx` before the
+  rest of the platform, so the waitlist opens without bot hosts.
+- **Central** (stateless, load-balanced) serves MCP, `/voice`, and workflow HTTP routes. It checks
+  each relay token as the auth server issued it, decodes the bot ID from the bot token, and routes
+  to the bot host that owns the bot by rendezvous hashing over `BOT_HOSTS`. It holds no tokens.
 - **Bot hosts** (trusted) own bots: the encrypted stored token, the bot's single REST rate
   limiter, voice, the capability broker, and workflow dispatch. Gateway shards spread across bot
   hosts under Postgres leases. Each shard's resume state is stored, so another host resumes it
