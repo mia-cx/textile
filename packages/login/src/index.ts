@@ -29,6 +29,8 @@ const BODY_LIMIT = 16_384
 const random = () => randomBytes(32).toString('base64url')
 const challenge = (value: string) => createHash('sha256').update(value).digest('base64url')
 const now = () => Math.floor(Date.now() / 1000)
+/** What the consent page calls a client that registered without a name. */
+const DEFAULT_CLIENT_NAME = 'MCP client'
 const text = (value: unknown) => {
   if (typeof value !== 'string' || value.length === 0) throw new Error('Missing value')
   return value
@@ -52,8 +54,14 @@ const Authorization = Schema.Struct({
   scopes: Schema.Array(Schema.String),
   expires: Schema.String,
 })
-/** Discord's `/users/@me`, as far as the waitlist reads it. `email` needs the `email` scope. */
-const Profile = Schema.Struct({ email: Schema.optional(Schema.NullOr(Schema.String)) })
+/**
+ * Discord's `/users/@me`, as far as the waitlist reads it. `email` needs the `email` scope, and
+ * `verified` says whether the person proved they own it.
+ */
+const Profile = Schema.Struct({
+  email: Schema.optional(Schema.NullOr(Schema.String)),
+  verified: Schema.optional(Schema.Boolean),
+})
 const Registration = Schema.Struct({
   redirect_uris: Schema.Array(Schema.String),
   client_name: Schema.optional(Schema.String),
@@ -336,7 +344,6 @@ export const createDiscordLogin = (
       createRateLimiter(COMMUNITY_REST, discordFetch),
     )
     const defaultRoles = community.defaultRoleIds ?? []
-    const roles = [community.waitlistRoleId, ...defaultRoles]
     return async (userId: string, tokens: typeof TokenResponse.Type) => {
       if (!tokens.scope.split(' ').includes('guilds.join')) {
         log(
@@ -363,26 +370,26 @@ export const createDiscordLogin = (
             Effect.timeoutOption(Duration.millis(Math.max(0, deadline - Date.now()))),
           ),
         )
-      // The waitlist role alone decides the outcome; the default roles are extra.
+      // The waitlist role alone decides the outcome; the default roles are extra, and added
+      // after it, so one Discord refuses, such as a divider moved above the bot's role, can't
+      // keep anyone off the waitlist.
       const joined = await run(
         Effect.gen(function* () {
           const discord = yield* DiscordRest
           const added = yield* discord.request({
             method: 'PUT',
             route: member,
-            body: { access_token: tokens.access_token, roles },
+            body: { access_token: tokens.access_token, roles: [community.waitlistRoleId] },
             operationFamily: 'waitlist',
           })
-          // 201 returns the new member, with every role. 204, with an empty body, means they were
-          // already in the server, and Discord ignores `roles`, so each role is added on its own.
+          // 201 returns the new member, with the role. 204, with an empty body, means they were
+          // already in the server, and Discord ignores `roles`, so the role is added on its own.
           // Adding a role they already hold changes nothing.
-          const existing = added instanceof ArrayBuffer
-          if (existing) yield* addRole(community.waitlistRoleId)
-          return existing
+          if (added instanceof ArrayBuffer) yield* addRole(community.waitlistRoleId)
         }),
       )
       if (joined._tag === 'Success' && Option.isSome(joined.value)) {
-        if (joined.value.value && defaultRoles.length > 0) {
+        if (defaultRoles.length > 0) {
           const extras = await run(Effect.forEach(defaultRoles, addRole, { discard: true }))
           if (extras._tag === 'Failure' || Option.isNone(extras.value))
             log(`Added Discord user ${userId} to the waitlist, but not all of its default roles.`)
@@ -404,8 +411,9 @@ export const createDiscordLogin = (
   }
   const joinWaitlist = config.community && waitlist(config.community)
   /**
-   * The person's email, or null when the grant has no `email` scope or Discord's profile lookup
-   * fails. The failure is logged with a fixed reason: a parse error can quote the profile itself.
+   * The person's verified email, or null when the grant has no `email` scope, Discord hasn't
+   * verified the address, or Discord's profile lookup fails. The failure is logged with a fixed
+   * reason: a parse error can quote the profile itself.
    */
   const emailOf = async (userId: string, tokens: typeof TokenResponse.Type) => {
     if (!tokens.scope.split(' ').includes('email')) return null
@@ -415,7 +423,12 @@ export const createDiscordLogin = (
           headers: { authorization: `Bearer ${tokens.access_token}` },
         }),
       )
-      return Option.getOrUndefined(profile)?.email ?? null
+      // An unverified address may be someone else's, who never asked for Textile's email.
+      const { email, verified } = Option.getOrElse(profile, () => ({
+        email: null,
+        verified: false,
+      }))
+      return verified === true ? (email ?? null) : null
     } catch {
       log(`Couldn't read Discord user ${userId}'s email; saving them to the waitlist without one.`)
       return null
@@ -526,7 +539,7 @@ export const createDiscordLogin = (
       ...client,
       client_id: await seal(
         'client',
-        { redirects, name: client.client_name ?? 'MCP client' },
+        { redirects, name: client.client_name || DEFAULT_CLIENT_NAME },
         CLIENT_SECONDS,
       ),
       client_id_issued_at: now(),
@@ -561,7 +574,8 @@ export const createDiscordLogin = (
       'prompt',
       {
         clientId,
-        clientName: text(client.name),
+        // A client may register with an empty name, which earlier versions sealed as is.
+        clientName: (typeof client.name === 'string' && client.name) || DEFAULT_CLIENT_NAME,
         redirect,
         state: params.get('state') ?? '',
         challenge: params.get('code_challenge'),
@@ -650,13 +664,22 @@ export const createDiscordLogin = (
     checkBrowser(request, flow)
     if (url.searchParams.get('iss') !== 'https://discord.com') throw new Error('Wrong issuer')
     if (url.searchParams.has('error')) return toClient(flow, { error: 'access_denied' })
-    const tokens = await exchange({
-      grant_type: 'authorization_code',
-      code: text(url.searchParams.get('code')),
-      redirect_uri: callback,
-      code_verifier: text(flow.discordVerifier),
-    })
-    const user = await discordUser(tokens.access_token)
+    // This browser and Discord are checked, so from here a failure goes back to the client, which
+    // can start over, rather than leaving the person on an error page.
+    let tokens: typeof TokenResponse.Type
+    let user: Awaited<ReturnType<typeof discordUser>>
+    try {
+      tokens = await exchange({
+        grant_type: 'authorization_code',
+        code: text(url.searchParams.get('code')),
+        redirect_uri: callback,
+        code_verifier: text(flow.discordVerifier),
+      })
+      user = await discordUser(tokens.access_token)
+    } catch (error) {
+      const outage = error instanceof DiscordUnavailable
+      return toClient(flow, { error: outage ? 'temporarily_unavailable' : 'server_error' })
+    }
     // Everyone who signs in joins the waitlist, allowed or not, so it happens before the check.
     const [joined] = await Promise.all([
       joinWaitlist?.(user.id, tokens) ?? false,

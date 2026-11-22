@@ -74,6 +74,20 @@ const resized = (canvas: HTMLCanvasElement, light: Size | undefined, glow: Size 
   )
 }
 
+/**
+ * A promise that settles when `lost` does, until `forget`. A shared device's `lost` outlives every painter on it, and
+ * a promise's callbacks can't be removed, so each painter hands out its own: forgotten on destroy, what waits on it is
+ * no longer reachable from the device.
+ */
+const detachable = (lost: Promise<unknown>) => {
+  const relay: { settle?: (info: unknown) => void } = {}
+  const promise = new Promise<unknown>((resolve) => {
+    relay.settle = resolve
+  })
+  void lost.then((info) => relay.settle?.(info))
+  return { promise, forget: () => delete relay.settle }
+}
+
 let gpuDevice: Promise<GPUDevice | undefined> | undefined
 
 /**
@@ -259,9 +273,10 @@ export async function webgpuPainter(
     pass.end()
   }
 
+  const lost = detachable(gpu.lost)
   return {
     kind: 'webgpu',
-    lost: gpu.lost,
+    lost: lost.promise,
     paint(packed, vertices, instances) {
       if (!threadBindings) return
       const t = sized()
@@ -288,6 +303,7 @@ export async function webgpuPainter(
       bindThreads()
     },
     destroy() {
+      lost.forget()
       for (const old of [...(current?.textures ?? []), data]) old?.destroy()
       uniforms.destroy()
       context.unconfigure()
@@ -324,6 +340,11 @@ export function webgl2Painter(canvas: HTMLCanvasElement, scene: Scene): Painter 
     powerPreference: 'high-performance',
   })
   if (!gl) return undefined
+  // The browser can take the context back, as when the GPU resets, and its programs and textures with it. The owner
+  // then starts over on a fresh canvas; `destroy` loses the context too, after the owner stopped listening.
+  const lost = new Promise<unknown>((resolve) =>
+    canvas.addEventListener('webglcontextlost', resolve, { once: true }),
+  )
   // Half-float targets need this; without it the threads add straight onto the canvas, unbloomed, and clip instead of
   // tone-mapping.
   const float = gl.getExtension('EXT_color_buffer_float') !== null
@@ -393,6 +414,7 @@ export function webgl2Painter(canvas: HTMLCanvasElement, scene: Scene): Painter 
 
   return {
     kind: 'webgl2',
+    lost,
     paint(uniforms, vertices, instances) {
       if (passes) resize()
       gl.bindVertexArray(vao)

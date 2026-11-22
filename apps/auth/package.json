@@ -5,7 +5,7 @@
   "description": "The auth server: Textile's OAuth server, Discord sign-in, allowlist, and waitlist join, on Cloudflare Workers",
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev"
+    "dev": "tsc --build ../../packages/login && wrangler dev"
   },
   "dependencies": {
     "@discord-mcp/login": "workspace:*",

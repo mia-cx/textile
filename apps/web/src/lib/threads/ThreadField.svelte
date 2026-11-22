@@ -159,11 +159,13 @@ onMount(() => {
       try {
         renderer = await attempt(canvas)
       } catch (error) {
+        // Unmounted meanwhile, which clears the canvas binding: no next attempt to make room for.
+        if (destroyed) break
         // biome-ignore lint/suspicious/noConsole: the field still draws with the next renderer; the console is where the failure gets reported.
         console.warn('The thread field fell back to a simpler renderer.', error)
         replaceCanvas()
       }
-      if (renderer) break
+      if (renderer || destroyed) break
     }
     if (destroyed) return renderer?.destroy()
     kind = renderer?.kind

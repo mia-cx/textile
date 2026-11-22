@@ -35,9 +35,12 @@ ${docs.map((page) => entry(page, url.origin)).join('\n')}
 export async function llmsFullTxt(assets: Env['ASSETS'], url: URL, fetch: typeof globalThis.fetch) {
   const pages = [...PAGES, ...(await docsPages(assets, url))]
   const twins = await Promise.all(
-    pages.map(async ({ path }) =>
-      (await fetch(markdownPath(path), { credentials: 'omit' })).text(),
-    ),
+    pages.map(async ({ path }) => {
+      const response = await fetch(markdownPath(path), { credentials: 'omit' })
+      // A failed twin would otherwise publish its error page as the page's Markdown.
+      if (!response.ok) throw new Error(`${markdownPath(path)} answered ${response.status}`)
+      return response.text()
+    }),
   )
   return `${twins.map((markdown) => markdown.trim()).join('\n\n---\n\n')}\n`
 }

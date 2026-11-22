@@ -18,6 +18,9 @@
   "observability": { "enabled": true },
   // Locally from .dev.vars (see .dev.vars.example); on Cloudflare, with `wrangler secret put`.
   "secrets": { "required": ["SESSION_KEY"] },
+  // Declared so `wrangler dev` takes .dev.vars's AUTH_URL: with `secrets` set, it loads only the keys the config names.
+  // This default is apps/auth under `wrangler dev`.
+  "vars": { "AUTH_URL": "http://localhost:8788" },
   "env": {
     // textile.cx. The auth server (apps/auth) takes its OAuth paths there with routes, which run before this custom
     // domain; the site owns every other path.
