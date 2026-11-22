@@ -286,6 +286,24 @@ describe('the shard supervisor', () => {
     expect(gateway.connections[1]?.path).toBe('/?v=10&encoding=json')
   })
 
+  it('resumes through the initial Gateway URL when the resume URL greets and then goes silent', async () => {
+    const { gateway, clock } = await start({ sessionId: 'saved', sequence: 7 })
+    await vi.waitFor(() => expect(gateway.connections[0]?.received[0]?.op).toBe(6))
+    const silent = gateway.connections[0]
+    if (silent === undefined) throw new Error('no connection')
+    expect(silent.path).toBe('/resume/?v=10&encoding=json')
+    silent.acknowledge = false
+
+    clock.advance(INTERVAL / 2)
+    await vi.waitFor(() => expect(silent.received.at(-1)).toEqual({ op: 1, d: 7 }))
+    // The next beat finds no ACK, so the shard gives up on the connection.
+    clock.advance(INTERVAL)
+    await vi.waitFor(() => expect(silent.closeCode).toBe(4000))
+    clock.advance(500)
+    await vi.waitFor(() => expect(gateway.connections[1]?.received[0]?.op).toBe(6))
+    expect(gateway.connections[1]?.path).toBe('/?v=10&encoding=json')
+  })
+
   it('resumes through the initial Gateway URL when the resume URL is unreachable', async () => {
     const gateway = await fakeGateway()
     const clock = manualClock()
