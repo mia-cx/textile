@@ -115,10 +115,12 @@ client.on('schedule', async ({ cron, scheduledAt }) => {
 ```
 
 A workflow declares at most ten schedules, which together fire at most every five minutes, and
-each client hears only its own schedules. Each tick runs once, however many bot hosts there are,
-and schedules start when the workflow is enabled. A tick missed while the bot's host was down, or
-the bot was offline, runs once, late, when the bot is back online: each schedule runs its most
-recent missed tick and skips the earlier ones, and `scheduledAt` says when it was due.
+each client hears only its own schedules. Each tick runs at most once, however many bot hosts
+there are, and schedules start when the workflow is enabled. Ticks that fall due while no host
+fires the bot's schedules, or while the bot is offline, catch up when it is back online: each
+schedule runs its most recent missed tick, late, and skips the earlier ones, and `scheduledAt`
+says when it was due. A host that stops while a tick starts, or a bot that goes offline just
+then, can lose that tick, so schedules don't suit work that must never be skipped.
 
 ### Webhooks
 

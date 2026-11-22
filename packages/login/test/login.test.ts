@@ -400,8 +400,12 @@ describe('Joining the waitlist at sign-in', () => {
       const { discordUrl, tokens } = await login(server)
       expect(discordUrl.searchParams.get('scope')).toBe('identify guilds.join')
       expect(oauth.members.get(PERSON)).toEqual(new Set([WAITLIST, ...defaultRoleIds]))
-      // Discord applies `roles` to a new member, so no second request.
-      expect(guildCalls(oauth)).toEqual([member])
+      // Only the Waitlist role rides on the join; each default role follows on its own, so one
+      // Discord refuses can't fail the join.
+      expect(guildCalls(oauth)).toEqual([
+        member,
+        ...defaultRoleIds.map((role) => `${member}/roles/${role}`),
+      ])
       expect(await server.status(tokens.access_token)).toBe('authorized')
     },
   )
@@ -555,6 +559,28 @@ describe('Joining the waitlist at sign-in', () => {
       [PERSON, 'private-person@example.test'],
       ['345678901234567890', null],
     ])
+  })
+
+  it('sends the person back to the client when Discord fails after the callback checks out', async () => {
+    const oauth = discordOAuth()
+    const server = signIn(oauth, { allowedUserIds: [PERSON] })
+    const started = await beginLogin(server)
+    oauth.state.status = 503
+    const { response } = await returnFromDiscord(server, started)
+    expect(response.status).toBe(302)
+    const destination = new URL(response.headers.get('location') ?? '')
+    expect(destination.searchParams.get('error')).toBe('temporarily_unavailable')
+    expect(destination.searchParams.get('state')).toBe('client-state')
+  })
+
+  it('saves the person without an email Discord says they never verified', async () => {
+    const oauth = discordOAuth()
+    oauth.state.scope = 'identify email'
+    oauth.state.verified = false
+    const store = vi.fn<WaitlistStore>(async () => {})
+    const server = signIn(oauth, { allowedUserIds: [PERSON], waitlistStore: store })
+    await login(server)
+    expect(store.mock.calls).toEqual([[PERSON, null]])
   })
 
   it('signs in when the waitlist store fails, and logs why without the email', async () => {

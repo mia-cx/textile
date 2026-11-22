@@ -5,6 +5,8 @@ import { BlockList, isIP, type LookupFunction } from 'node:net'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 
+const NULL_BODY_STATUSES = new Set([204, 205, 304])
+
 /** Everything that is not the public internet: private, loopback, link-local, and special ranges. */
 const nonPublic = new BlockList()
 for (const [network, prefix] of [
@@ -139,6 +141,7 @@ export const fetchPublic = async (
     for (const item of Array.isArray(value) ? value : [value]) responseHeaders.append(name, item)
   }
   const status = response.statusCode ?? 502
-  const empty = status === 204 || status === 304 || request.method === 'HEAD'
+  // A Response with any of these statuses can't take a body, not even an empty stream.
+  const empty = NULL_BODY_STATUSES.has(status) || request.method === 'HEAD'
   return new Response(empty ? null : Readable.toWeb(response), { status, headers: responseHeaders })
 }

@@ -12,11 +12,11 @@ import type { RequestHandler } from './$types'
 export const GET: RequestHandler = async ({ url, cookies, locals }) => {
   const { issuer, sessionKey } = signInConfig(locals.env)
   const flow = await unseal<Flow>(sessionKey, FLOW_COOKIE, cookies.get(FLOW_COOKIE))
-  cookies.delete(FLOW_COOKIE, { ...cookieOptions(url), path: '/auth' })
   const params = url.searchParams
-  // A stale or forged callback: back to where signing in starts.
+  // A stale or forged callback: back to where signing in starts, leaving a newer sign-in's cookie for its own callback.
   if (!flow || params.get('state') !== flow.state || params.get('iss') !== issuer)
     redirect(303, '/access')
+  cookies.delete(FLOW_COOKIE, { ...cookieOptions(url), path: '/auth' })
   if (params.get('error') === 'access_denied')
     redirect(303, params.get('waitlist') === 'joined' ? '/access?waitlist' : '/access?denied')
   const code = params.get('code')

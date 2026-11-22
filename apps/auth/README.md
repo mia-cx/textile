@@ -32,10 +32,9 @@ are optional and need all three.
 
 ```sh
 cp apps/auth/.dev.vars.example apps/auth/.dev.vars   # then fill it in
-corepack pnpm build                                  # packages/login, which the Worker bundles
 cd apps/auth
 pnpm exec wrangler d1 migrations apply textile-waitlist --local  # the local WAITLIST database, under .wrangler
-pnpm dev                                             # wrangler dev, at http://localhost:8788
+pnpm dev                                             # builds packages/login, then wrangler dev at http://localhost:8788
 ```
 
 Point the site at it with `AUTH_URL=http://localhost:8788` in `apps/web/.dev.vars`, and add

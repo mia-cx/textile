@@ -38,8 +38,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
   if (!interaction.isChatInputCommand()) return
   if (interaction.commandName !== 'standup') return
   const shipped = interaction.options.getString('shipped')
-  // A key per person: different people's answers never collide
-  const key = \`shipped:\${interaction.user.id}\`
+  // A key per person in each server: answers never cross servers
+  const key = \`shipped:\${interaction.guildId}:\${interaction.user.id}\`
   const last = await kv.get(key)
   await kv.set(key, shipped)
   const logged = \`Logged: \${shipped}.\`

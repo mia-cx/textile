@@ -37,6 +37,8 @@ export const discordOAuth = () => {
     scope: 'identify',
     /** The account's email, which `/users/@me` shows only to a grant with the `email` scope. */
     email: 'private-person@example.test' as string | null,
+    /** Whether the account proved it owns `email`. */
+    verified: true,
     /** What `/users/@me` answers with when not 200. */
     profileStatus: 200,
     /** What the community server's member endpoints answer with when not 200. */
@@ -63,7 +65,7 @@ export const discordOAuth = () => {
       id: state.userId,
       username: 'person',
       ...(state.scope.split(' ').includes('email')
-        ? { email: state.email, verified: state.email !== null }
+        ? { email: state.email, verified: state.email !== null && state.verified }
         : {}),
     })
   }

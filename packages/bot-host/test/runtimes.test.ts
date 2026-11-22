@@ -34,7 +34,7 @@ const enableWorkflow = async (storage: Storage, name: string, intents: number) =
     intents,
     actorId: ACTOR_ID,
   })
-  await storage.setEnabledRevision(BOT_ID, name, 1, ACTOR_ID)
+  await storage.setEnabledRevision(BOT_ID, name, 1, ACTOR_ID, new Date())
 }
 
 type Gateway = Awaited<ReturnType<typeof fakeGateway>>
@@ -614,7 +614,7 @@ it('keeps a bot with enabled workflows online from its stored token until they a
   expect(gateway.connections[0]?.closeCode).toBeUndefined()
 
   // Nothing needs Message events any more, so the bot stops receiving them.
-  await storage.setEnabledRevision(BOT_ID, 'replies', null, ACTOR_ID)
+  await storage.setEnabledRevision(BOT_ID, 'replies', null, ACTOR_ID, new Date())
   await bots.hold(BOT_ID, undefined)
   clock.advance(TURN_MS)
   await vi.waitFor(() =>
@@ -650,7 +650,7 @@ it("tries again once its workflows change after Discord refused a bot's intents"
   // An agent call alone doesn't bring it back with the same intents.
   await bots.use(BOT_ID, 'private-token-a')
   // The workflow that needed it was disabled, and one needing less enabled.
-  await storage.setEnabledRevision(BOT_ID, 'content', null, ACTOR_ID)
+  await storage.setEnabledRevision(BOT_ID, 'content', null, ACTOR_ID, new Date())
   await enableWorkflow(storage, 'guilds', 1)
   await bots.hold(BOT_ID, 1)
   // It waits out the turn of the last Identify.
@@ -808,7 +808,7 @@ it('lets a bot go idle once its last workflow is disabled, even if no host relea
   await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/1']))
 
   // The owner died between disabling the workflow and releasing the bot.
-  await storage.setEnabledRevision(BOT_ID, 'replies', null, ACTOR_ID)
+  await storage.setEnabledRevision(BOT_ID, 'replies', null, ACTOR_ID, new Date())
   clock.advance(IDLE_TIMEOUT_MS)
   await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(1000))
 

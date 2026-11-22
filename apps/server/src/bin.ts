@@ -133,11 +133,12 @@ const startBotHosting = (
       fetch,
       placement.fenced ? (botId) => serving?.serves(botId) ?? false : undefined,
     )
+    // Scripts run in the same slots as workflows.
+    const isolates = makeIsolateHost()
     // The runtimes hand events to the workflow host, which needs the runtimes in turn.
-    let workflows: WorkflowHost | undefined
     let route: ((event: WorkflowEvent) => void) | undefined
-    const bots = yield* Effect.acquireRelease(
-      Effect.promise(async () => {
+    const { bots, workflows } = yield* Effect.acquireRelease(
+      Effect.sync(() => {
         const bots: BotRuntimes = createBotRuntimes({
           vault: createTokenVault(vaultKey, storage),
           storage,
@@ -154,9 +155,9 @@ const startBotHosting = (
           },
         })
         serving = bots
-        workflows = makeWorkflowHost({
+        const workflows = makeWorkflowHost({
           storage,
-          isolates: makeIsolateHost(),
+          isolates,
           // Schedules and routes act for a bot only while this host holds its REST lease.
           bots: {
             ...bots,
@@ -168,18 +169,19 @@ const startBotHosting = (
           log,
         })
         route = placement.route({ bots, workflows })
-        // Brings the bots with enabled workflows online, wherever their shards run.
-        await workflows.restore(placement.owns)
-        return bots
+        return { bots, workflows }
       }),
-      (bots) =>
+      ({ bots, workflows }) =>
         Effect.promise(async () => {
           // No tick fires for a bot that is going offline.
-          await workflows?.close()
+          await workflows.close()
           await bots.close()
         }),
     )
-    return { bots, workflows, limiters }
+    // Brings the bots with enabled workflows online, wherever their shards run. After the
+    // release above is in place, so a restore that fails partway still closes what it started.
+    yield* Effect.promise(() => workflows.restore(placement.owns))
+    return { bots, workflows, limiters, isolates }
   })
 
 /** Undefined allows any human. */
@@ -260,12 +262,15 @@ const serve = (handler: Handler, host: string, port: number, name: string) =>
       (server) =>
         Effect.promise(async () => {
           // Bots going offline close their voice sockets with 1001; whatever is left, such as a
-          // central's relayed socket, is cut.
-          await handler.close?.()
-          for (const socket of upgraded) socket.destroy()
-          await new Promise<void>((resolve, reject) => {
-            server.close((error) => (error === undefined ? resolve() : reject(error)))
-          })
+          // central's relayed socket, is cut, even when going offline failed.
+          try {
+            await handler.close?.()
+          } finally {
+            for (const socket of upgraded) socket.destroy()
+            await new Promise<void>((resolve, reject) => {
+              server.close((error) => (error === undefined ? resolve() : reject(error)))
+            })
+          }
         }),
     )
     const address = server.address()

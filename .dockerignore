@@ -15,14 +15,17 @@ dist
 *.tsbuildinfo
 **/*.tsbuildinfo
 
-# Secrets and local state.
-.env
-.env.*
+# Secrets and local state, at any depth: a pattern without `**/` matches only at the root.
+# `.wrangler` holds wrangler's local D1 databases, such as apps/auth's waitlist.
+**/.env
+**/.env.*
 !docker/.env.example
 **/.dev.vars
 **/.dev.vars.*
-*.sqlite
-*.sqlite-*
+**/.wrangler
+**/.svelte-kit
+**/*.sqlite
+**/*.sqlite-*
 
 .git
 .github

@@ -7,7 +7,7 @@
 import { format } from 'node:util'
 import discord from 'discord.js'
 
-const { ChannelType, Client, ClientUser, textile } = discord
+const { ChannelType, Client, ClientApplication, ClientUser, textile } = discord
 
 const LOG_LIMIT_CHARS = 64 * 1024
 const LEVELS = ['debug', 'info', 'log', 'warn', 'error']
@@ -86,10 +86,19 @@ const workflowClients = () => {
   return textile.clients
 }
 
+/**
+ * What READY sets on a client: the bot's user, and its application, whose ID a bot's user shares.
+ * discord.js looks up a reaction's custom emoji among the application's emojis.
+ */
+const signIn = (client, user) => {
+  client.user = new ClientUser(client, user)
+  client.application = new ClientApplication(client, { id: user.id })
+}
+
 /** Hand one Gateway event to each client the workflow created, as its own shard would. */
 const deliver = async (event, user) => {
   for (const client of workflowClients()) {
-    client.user = new ClientUser(client, user)
+    signIn(client, user)
     seed(client, event.d)
     client.ws.handlePacket(event, { id: 0, status: client.ws.status })
   }
@@ -106,7 +115,7 @@ const routeHandler = (script) => (typeof script?.fetch === 'function' ? script :
 const respond = async (script, request, user) => {
   const handler = routeHandler(script)
   if (handler === undefined) throw new TypeError('The workflow has no fetch handler.')
-  for (const client of textile.clients) client.user = new ClientUser(client, user)
+  for (const client of textile.clients) signIn(client, user)
   const bodyless = request.method === 'GET' || request.method === 'HEAD' || request.body === ''
   const response = await handler.fetch(
     new Request(request.url, {
@@ -130,7 +139,7 @@ const respond = async (script, request, user) => {
 /** Hand one schedule tick to each client that declared its cron. */
 const fire = async ({ cron, scheduledAt }, user) => {
   for (const client of workflowClients()) {
-    client.user = new ClientUser(client, user)
+    signIn(client, user)
     if (client.options.schedules?.includes(cron)) {
       client.emit('schedule', { cron, scheduledAt: new Date(scheduledAt) })
     }
@@ -197,7 +206,7 @@ export default {
           )
         }
         const client = new Client({ intents: [] })
-        client.user = new ClientUser(client, user)
+        signIn(client, user)
         result = await script({ client })
         await settle()
       }

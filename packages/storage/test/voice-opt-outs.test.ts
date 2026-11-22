@@ -58,3 +58,39 @@ it.skipIf(database === undefined)(
     expect(await reader.voiceOptedOut(scope.botId, scope.guildId, USER_ID)).toBe(true)
   },
 )
+
+it.skipIf(database === undefined)(
+  'says nothing of an opt-out or undo that changed nothing',
+  async () => {
+    if (database === undefined) return
+    const storage = await connectStorage(database.url, () => {})
+    cleanup.push(storage.close)
+    const changes: VoiceOptOutChange[] = []
+    let live = false
+    cleanup.push(
+      await storage.watchVoiceOptOuts({
+        changed: (change) => changes.push(change),
+        live: () => {
+          live = true
+        },
+        lost: () => {},
+      }),
+    )
+    await vi.waitFor(() => expect(live).toBe(true))
+    const scope = { botId: '345678901234567891', guildId: '234567890123456789' }
+    // Never opted out anywhere, unlike the person in the test above.
+    const userId = '158533742254751745'
+
+    // Notifications arrive in commit order, so the last one proves the no-ops between sent nothing.
+    await storage.setVoiceOptOut(scope, userId, false)
+    await storage.setVoiceOptOut(scope, userId, true)
+    await storage.setVoiceOptOut(scope, userId, true)
+    await storage.setVoiceOptOut({ everywhere: true }, userId, false)
+    await storage.setVoiceOptOut(scope, userId, false)
+    await vi.waitFor(() => expect(changes.at(-1)?.optedOut).toBe(false))
+    expect(changes).toEqual([
+      { scope, userId, optedOut: true },
+      { scope, userId, optedOut: false },
+    ])
+  },
+)

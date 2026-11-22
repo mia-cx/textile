@@ -55,6 +55,9 @@ export const createLeases = (
   const held = new Map<string, { until: number; readonly tenure: object }>()
   let turns = 0
   let cancelLapse = () => {}
+  let closed = false
+  /** Claims still waiting on storage, which `close` waits out before releasing. */
+  const claiming = new Set<Promise<unknown>>()
 
   // Wake when the first held lease lapses, so a hung renewal still gives the lease up in time.
   const lapse = () => {
@@ -74,11 +77,20 @@ export const createLeases = (
   return {
     holder,
     claim: async (name) => {
+      if (closed) return false
       const since = clock.date()
-      const lease = await storage.claimLease(name, holder, since, ttlMs)
-      if (lease.holder !== holder) return false
-      // Extending a lease this process still holds keeps the same hold.
-      held.set(name, { until: reliableUntil(since), tenure: held.get(name)?.tenure ?? {} })
+      const claim = storage.claimLease(name, holder, since, ttlMs)
+      claiming.add(claim)
+      const lease = await claim.finally(() => claiming.delete(claim))
+      // Closed meanwhile: `close` releases what this claim took, so it holds nothing.
+      if (closed || lease.holder !== holder) return false
+      // Extending a lease this process still holds keeps the same hold. A claim that started
+      // earlier and answered later never shortens a newer one's.
+      const current = held.get(name)
+      held.set(name, {
+        until: Math.max(current?.until ?? 0, reliableUntil(since)),
+        tenure: current?.tenure ?? {},
+      })
       // An answer slow enough to outlast the reliable window holds nothing.
       lapse()
       return held.has(name)
@@ -118,8 +130,11 @@ export const createLeases = (
     },
     live: (prefix) => storage.liveLeases(prefix, clock.date()),
     close: async () => {
+      closed = true
       cancelLapse()
       held.clear()
+      // A claim answered after the release would write its lease back.
+      await Promise.allSettled(claiming)
       await storage.releaseLeases(holder)
     },
   }

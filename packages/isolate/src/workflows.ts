@@ -816,9 +816,12 @@ export const makeWorkflowHost = ({
     const { botId, name } = workflow.revision
     const label = labelOf(workflow.revision)
     const event = `HTTP ${request.method}`
+    // Disabling the revision ends its requests' waits too, so they stop counting against the
+    // bot's route admissions. A shared user lookup still runs on for other requests.
+    const stopped = AbortSignal.any([workflow.stop.signal, signal])
     const [botUser, modules] = await until(
       Promise.all([userFor(botId, token), modulesOf(workflow)]),
-      signal,
+      stopped,
     )
     if (modules === undefined) return refuse(502, 'workflow_failed')
     const { client, release } = rest(botId, Redacted.make(token))
@@ -831,7 +834,7 @@ export const makeWorkflowHost = ({
         modules,
         timeoutMs: ROUTE_TIMEOUT_MS,
         input: { request },
-        signal: AbortSignal.any([workflow.stop.signal, signal]),
+        signal: stopped,
         admitWithinMs: ROUTE_ADMISSION_MS,
         broker: brokerFor(workflow.revision, client, event, redact),
       })
@@ -952,9 +955,11 @@ export const makeWorkflowHost = ({
         ...(registry === undefined ? {} : { registry }),
       })
       const declared = await probe(caller, await withRuntime(bundle))
+      // Own keys only: `in` would also take `constructor` and the rest of Object's prototype.
+      const supported = (event: string) =>
+        Object.hasOwn(WORKFLOW_EVENTS, event) || event === SCHEDULE_EVENT
       const unsupported = declared.events.filter(
-        (event) =>
-          !(event in WORKFLOW_EVENTS) && event !== SCHEDULE_EVENT && !SILENT_EVENTS.has(event),
+        (event) => !supported(event) && !SILENT_EVENTS.has(event),
       )
       if (unsupported.length > 0) {
         throw invalid(
@@ -970,9 +975,7 @@ export const makeWorkflowHost = ({
         )
       }
       const schedules = checkSchedules(declared.schedules)
-      const events = declared.events.filter(
-        (event) => event in WORKFLOW_EVENTS || event === SCHEDULE_EVENT,
-      )
+      const events = declared.events.filter(supported)
       if (events.length === 0 && !declared.route) {
         throw invalid(
           'The workflow listens for no Gateway events or schedules, and has no fetch handler.',

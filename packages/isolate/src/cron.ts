@@ -34,41 +34,32 @@ export interface CronSchedule {
   readonly daysOfMonth: ReadonlySet<number>
   readonly months: ReadonlySet<number>
   readonly daysOfWeek: ReadonlySet<number>
-  /** True when the day-of-month field is unrestricted, which changes how weekdays combine. */
+  /**
+   * True when the day-of-month field starts with `*`, as `*` and `*​/2` do, which changes how
+   * weekdays combine.
+   */
   readonly anyDayOfMonth: boolean
   readonly anyDayOfWeek: boolean
 }
+
+/** One term of a field: `*`, `n`, or `n-m`, with an optional `/step`. */
+const TERM = /^(?:\*|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/
 
 const parseField = (raw: string, field: Field): ReadonlySet<number> | CronRejection => {
   const values = new Set<number>()
 
   for (const term of raw.split(',')) {
-    const [rangePart, stepPart] = term.split('/')
-    if (rangePart === undefined) return { reason: `Empty term in the ${field.name} field.` }
+    // Plain decimal digits only: `Number` would also read '', ' 5', '0x1', and '1e1'.
+    const match = TERM.exec(term)
+    if (match === null) return { reason: `"${term}" is not valid in the ${field.name} field.` }
+    const [, low, high, stepText] = match
 
-    const step = stepPart === undefined ? 1 : Number(stepPart)
-    if (!Number.isInteger(step) || step < 1) {
-      return { reason: `"${stepPart}" is not a step in the ${field.name} field.` }
-    }
+    const step = stepText === undefined ? 1 : Number(stepText)
+    if (step < 1) return { reason: `"${stepText}" is not a step in the ${field.name} field.` }
 
-    let from: number
-    let to: number
-
-    if (rangePart === '*') {
-      from = field.min
-      to = field.max
-    } else if (rangePart.includes('-')) {
-      const [low, high] = rangePart.split('-')
-      from = Number(low)
-      to = Number(high)
-    } else {
-      from = Number(rangePart)
-      to = from
-    }
-
-    if (!Number.isInteger(from) || !Number.isInteger(to) || from > to) {
-      return { reason: `"${term}" is not valid in the ${field.name} field.` }
-    }
+    const from = low === undefined ? field.min : Number(low)
+    const to = low === undefined ? field.max : high === undefined ? from : Number(high)
+    if (from > to) return { reason: `"${term}" is not valid in the ${field.name} field.` }
     if (from < field.min || to > field.max) {
       return {
         reason: `"${term}" is outside ${field.min}–${field.max} in the ${field.name} field.`,
@@ -121,8 +112,8 @@ export const parseCron = (expression: string): CronSchedule | CronRejection => {
     daysOfMonth,
     months,
     daysOfWeek,
-    anyDayOfMonth: parts[2] === '*',
-    anyDayOfWeek: parts[4] === '*',
+    anyDayOfMonth: parts[2]?.startsWith('*') === true,
+    anyDayOfWeek: parts[4]?.startsWith('*') === true,
   }
 }
 
@@ -197,9 +188,9 @@ const matchesDate = (schedule: CronSchedule, at: Date): boolean => {
   const dayOfMonth = schedule.daysOfMonth.has(at.getUTCDate())
   const dayOfWeek = schedule.daysOfWeek.has(at.getUTCDay())
 
-  if (schedule.anyDayOfMonth && schedule.anyDayOfWeek) return true
-  if (schedule.anyDayOfMonth) return dayOfWeek
-  if (schedule.anyDayOfWeek) return dayOfMonth
+  // As in Vixie cron and cronie: a field starting with `*` narrows the other rather than adding
+  // days, so `0 0 */2 * 1` fires on Mondays with an odd date.
+  if (schedule.anyDayOfMonth || schedule.anyDayOfWeek) return dayOfMonth && dayOfWeek
   return dayOfMonth || dayOfWeek
 }
 

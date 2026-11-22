@@ -8,6 +8,9 @@ import { describe, expect, it } from 'vitest'
  */
 const BIN = fileURLToPath(new URL('../dist/bin.js', import.meta.url))
 
+/** Inside each test's 20-second timeout, so a stuck server fails its test instead of outliving it. */
+const CHILD_DEADLINE_MS = 15_000
+
 interface Captured {
   readonly stdoutLines: ReadonlyArray<string>
   readonly stderr: string
@@ -20,15 +23,16 @@ interface Captured {
  * written, the test ends it with SIGTERM.
  *
  * Nothing short of a subprocess proves this: an in-process test shares the parent's stdout and
- * would never notice a stray write.
+ * would never notice a stray write. `args` replaces the binary, for testing this harness itself.
  */
 const runServer = (
   stdin: string,
   env: Record<string, string>,
   done: (output: { readonly stdout: string; readonly stderr: string }) => boolean = () => false,
+  { args = [BIN], deadlineMs = CHILD_DEADLINE_MS } = {},
 ): Promise<Captured> =>
-  new Promise((resolve) => {
-    const child = spawn(process.execPath, [BIN], {
+  new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, {
       env: { ...process.env, ...env },
       stdio: ['pipe', 'pipe', 'pipe'],
     })
@@ -49,16 +53,27 @@ const runServer = (
     })
 
     child.stdin.write(stdin)
+    // A server that never answers, or ignores SIGTERM, is killed rather than left running, and
+    // the run fails: its killed exit would otherwise pass for a non-zero one.
+    let overran = false
+    const deadline = setTimeout(() => {
+      overran = true
+      child.kill('SIGKILL')
+    }, deadlineMs)
 
     // 'close' rather than 'exit': stdio streams flush after the process exits, and a startup
     // failure's stderr arrives in that window.
-    child.on('close', (exitCode) =>
+    child.on('close', (exitCode) => {
+      clearTimeout(deadline)
+      if (overran) {
+        return reject(new Error(`The server was still running after ${deadlineMs} ms: ${stderr}`))
+      }
       resolve({
         stdoutLines: stdout.split('\n').filter((l) => l.trim().length > 0),
         stderr,
         exitCode,
-      }),
-    )
+      })
+    })
   })
 
 /** The server is ready and has written its whole answer to `tools/list`, request 2. */
@@ -142,4 +157,12 @@ describe('stdio purity', () => {
     // inside the logging layer instead. This assertion is what keeps that fix in place.
     expect(stdoutLines).toEqual([])
   }, 20_000)
+
+  it('fails a run whose server is still going at its deadline, and kills it', async () => {
+    const hung = runServer('', {}, () => false, {
+      args: ['-e', 'setInterval(() => {}, 1000)'],
+      deadlineMs: 200,
+    })
+    await expect(hung).rejects.toThrow('still running after 200 ms')
+  })
 })

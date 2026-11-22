@@ -155,7 +155,10 @@ a well-formed entry.
 
 ## Run from source
 
-Requires Node.js 24.9+ and the pnpm version pinned in `package.json`.
+Requires Node.js 24.9+ and the pnpm version pinned in `package.json`. The install also
+builds the voice codec, `@discordjs/opus`, from source, so it needs Python 3, `make`, and a
+C++ compiler, even with voice unused: `python3 make g++` on Debian or Ubuntu, or the Xcode
+Command Line Tools on macOS.
 
 ```sh
 corepack pnpm install --frozen-lockfile

@@ -97,7 +97,12 @@ const setup = async () => {
   const host = makeWorkflowHost({
     storage,
     isolates: makeIsolateHost(),
-    bots: { hold: async () => {}, updatePresence: () => {}, tokenOf: () => undefined },
+    bots: {
+      hold: async () => {},
+      updatePresence: async () => {},
+      tokenOf: () => undefined,
+      holds: () => true,
+    },
     clock: manualClock(),
     operations: catalog.all,
     registry: registry.url,

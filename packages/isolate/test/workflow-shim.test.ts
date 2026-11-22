@@ -296,6 +296,33 @@ for (const name of ['messageCreate', 'messageUpdate', 'messageDelete', 'messageR
     expect(outcome).toEqual({ outcome: 'completed', result: null, logs: [name] })
   })
 
+  it("reads a reaction's custom emoji", async () => {
+    const outcome = await makeIsolateHost().run({
+      botId: BOT.id,
+      queue: BOT.id,
+      botUser: BOT,
+      modules: await prepareScript(`
+import { Client } from 'discord.js'
+const client = new Client({ intents: [] })
+client.on('messageReactionAdd', (reaction) => console.log(reaction.emoji.id, reaction.emoji.name))
+`),
+      timeoutMs: 10_000,
+      input: {
+        event: {
+          t: 'MESSAGE_REACTION_ADD',
+          d: { ...reaction, emoji: { id: '567890123456789012', name: 'textile' } },
+        },
+      },
+      broker: async () => new Response(null, { status: 404 }),
+    })
+
+    expect(outcome).toEqual({
+      outcome: 'completed',
+      result: null,
+      logs: ['567890123456789012 textile'],
+    })
+  })
+
   /** Fetches the DM channel of each event, as the partial-object guidance says to. */
   const DM_FETCHER = `
 import { Client } from 'discord.js'

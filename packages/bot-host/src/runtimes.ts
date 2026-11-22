@@ -673,8 +673,9 @@ export const createBotRuntimes = ({
   }
 
   /**
-   * Drop the pins a voice no longer needs, and resolve those asked for before this host knew the
-   * bot's shard count. Returns the shards the rest pin.
+   * Drop the pins a voice no longer needs, and point the rest at their servers' shards under the
+   * bot's current shard count, including those asked for before this host knew it. Returns the
+   * shards the rest pin.
    */
   const keepPins = (
     botId: string,
@@ -687,14 +688,16 @@ export const createBotRuntimes = ({
     let resolved = false
     const kept: number[] = []
     for (const [guildId, pin] of pins) {
-      if (pin.shardId === undefined) {
-        pin.shardId = shardOfGuild(guildId, shardCount)
+      // Every pass, not only the first: a bot back with another shard count moves its servers.
+      const shardId = shardOfGuild(guildId, shardCount)
+      if (pin.shardId !== shardId) {
+        pin.shardId = shardId
         resolved = true
       }
       if (!voice.joined(guildId) && now - pin.at >= PIN_MS) pins.delete(guildId)
       else kept.push(pin.shardId)
     }
-    // Its waiting joins look again now that their servers' shards are known.
+    // Its waiting joins look again now that their servers' shards are known, or have moved.
     if (resolved) nudge(botId, voice)
     return kept
   }

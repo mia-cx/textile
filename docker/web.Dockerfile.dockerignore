@@ -9,10 +9,11 @@ node_modules
 dist
 **/dist
 
-# Secrets and local state.
-.env
-.env.*
+# Secrets and local state, at any depth: a pattern without `**/` matches only at the root.
+**/.env
+**/.env.*
 **/.dev.vars
+**/.dev.vars.*
 
 .git
 .github
