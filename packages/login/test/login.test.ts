@@ -494,7 +494,9 @@ describe('Joining the waitlist at sign-in', () => {
     const unconfirmed = await notJoined.text()
     expect(unconfirmed).toContain("couldn't confirm your place on the waitlist")
     expect(unconfirmed).not.toContain('Join the waitlist')
-    expect(unconfirmed).toContain(`href="https://discord.com/channels/${community.guildId}"`)
+    // They may not be in the server at all, so it offers no server link, only the way back to retry.
+    expect(unconfirmed).not.toContain('discord.com/channels')
+    expect(unconfirmed).toContain('Back to Test MCP client')
 
     // The site's own sign-in says so on its access page instead.
     oauth.state.guildStatus = 200

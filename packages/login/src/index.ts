@@ -652,13 +652,15 @@ export const createDiscordLogin = (
       const sign = { client: text(flow.clientName), user: name, back: clientUrl(flow, denied) }
       // A failed join doesn't mean they're off the waitlist: they may have joined on an earlier
       // sign-in, so that page says it couldn't confirm rather than asking them to join.
-      const server = config.community && `https://discord.com/channels/${config.community.guildId}`
       const page =
-        server === undefined
+        config.community === undefined
           ? noAccessPage(sign)
           : joined
-            ? waitlistPage({ ...sign, server })
-            : unconfirmedPage({ ...sign, server })
+            ? waitlistPage({
+                ...sign,
+                server: `https://discord.com/channels/${config.community.guildId}`,
+              })
+            : unconfirmedPage(sign)
       return htmlPage(page, "'none'", cookie('', 0))
     }
     const grant = {
