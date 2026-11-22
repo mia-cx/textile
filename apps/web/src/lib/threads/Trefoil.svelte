@@ -7,7 +7,6 @@ import {
   type Light,
   MARK,
   type Mark,
-  type MarkCord,
   markCord,
   markScene,
   markUniforms,
@@ -28,7 +27,6 @@ let {
   still = false,
   at = 0,
   light,
-  route,
   class: className = '',
 }: {
   size: number
@@ -40,8 +38,6 @@ let {
   at?: number
   /** How much light the knot shows along it (see markCord). */
   light?: Light
-  /** Another route for the cord to run, packed as `markCord` packs the knot: the mark's band drawn along any shape. */
-  route?: MarkCord
   class?: string
 } = $props()
 
@@ -49,7 +45,7 @@ let canvas: HTMLCanvasElement
 let painter = $state.raw<
   Awaited<ReturnType<typeof webgpuPainter>> | ReturnType<typeof webgl2Painter>
 >()
-const cord = $derived(route ?? markCord(size, mark, bleed, light))
+const cord = $derived(markCord(size, mark, bleed, light))
 /** Asks for a frame, once the mark has its GPU and shows. */
 let wake = () => {}
 
