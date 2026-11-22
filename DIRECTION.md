@@ -105,10 +105,12 @@ deploy API; the MCP tools are one client of it, and no client sends a whole bot 
 
 ## Environments and deployment
 
-The olympus k3s homelab is dev and staging. Production runs on a managed Kubernetes provider, not
-yet chosen, so Textile uses only portable Kubernetes features: Deployments, StatefulSets,
-NetworkPolicy, CloudNativePG, and a gVisor RuntimeClass for runners where offered. Bot hosts need
-outbound UDP for voice and HTTPS to the npm registry.
+The olympus k3s homelab is dev and staging. Production at `textile.cx` runs on Cloudflare: the
+site and the auth server are Workers, and Workers for Platforms (bought) is planned to run agent
+code as user Workers, with an outbound Worker as the broker and central as the dispatch Worker.
+Bot hosts hold long-lived Gateway connections and voice over UDP, which Workers can't, so they run
+on a separate host, likely AWS, not yet set up. Cloudflare for SaaS (custom hostnames) needs an
+enterprise sales contact and is deferred.
 
 Today's public relay on olympus is the earlier stateless relay, still serving real users from
 namespace `discord-mcp`: a single-replica Deployment pinned to a tested image, its encryption key
