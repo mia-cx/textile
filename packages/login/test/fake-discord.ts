@@ -35,6 +35,8 @@ export const discordOAuth = () => {
     status: 200,
     /** The scopes Discord grants, as its token response lists them. */
     scope: 'identify',
+    /** The account's email, which `/users/@me` shows only to a grant with the `email` scope. */
+    email: 'private-person@example.test' as string | null,
     /** What the community server's member endpoints answer with when not 200. */
     guildStatus: 200,
     /** Answers the member endpoints give, in order, before answering as above. */
@@ -106,9 +108,18 @@ export const discordOAuth = () => {
     }
     const member = memberPath.exec(path)?.[1]
     if (member !== undefined && init?.method === 'PUT') return addMember(member, path, init)
+    const bearer = new Headers(init?.headers).get('authorization')?.replace(/^Bearer /, '')
+    if (path.endsWith('/@me') && !live.has(bearer ?? ''))
+      return Response.json({ message: '401' }, { status: 401 })
+    if (path.endsWith('/users/@me'))
+      return Response.json({
+        id: state.userId,
+        username: 'person',
+        ...(state.scope.split(' ').includes('email')
+          ? { email: state.email, verified: state.email !== null }
+          : {}),
+      })
     if (path.endsWith('/oauth2/@me')) {
-      const bearer = new Headers(init?.headers).get('authorization')?.replace(/^Bearer /, '')
-      if (!live.has(bearer ?? '')) return Response.json({ message: '401' }, { status: 401 })
       return Response.json({
         application: { id: state.applicationId },
         user: { id: state.userId },

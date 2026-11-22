@@ -3,7 +3,8 @@
 The auth server: Textile's OAuth server as a Cloudflare Worker, on `textile.cx` beside the site (`apps/web`). It
 serves client registration (`/register`), consent and the redirect to Discord (`/authorize`), `/token`, Discord's
 callback (`/auth/discord/callback`), and `/.well-known/oauth-authorization-server`. It checks the allowlist and puts
-everyone who signs in on the waitlist in the Textile Discord server. Everything else answers 404: `/mcp` and its
+everyone who signs in on the waitlist in the Textile Discord server. It also saves each of them in the `WAITLIST`
+database with the email Discord gives, so Textile can email them once when they get access. Everything else answers 404: `/mcp` and its
 protected-resource metadata belong to central, which checks the relay tokens this Worker issues.
 
 The sign-in itself is `packages/login`, the same code central serves on staging. Its tests run there, and
@@ -21,6 +22,7 @@ The sign-in itself is `packages/login`, the same code central serves on staging.
 | `OAUTH_ENCRYPTION_KEY` | secret | `openssl rand -base64 32`. Rotating it voids every relay credential, so MCP clients sign in again. The website's sessions use the site's own `SESSION_KEY`; rotate that to sign everyone out of the site. |
 | `DISCORD_OAUTH_ALLOWED_USER_IDS` | secret | Comma-separated Discord user IDs. Empty lets nobody in. A secret, so user IDs stay out of Git. |
 | `DISCORD_COMMUNITY_BOT_TOKEN` | secret | The bot token of the same Discord application, which adds people to the server. |
+| `WAITLIST` | D1 binding | The `textile-waitlist` database: each person's Discord user ID, the email Discord gave (or null), and when they first signed in. `migrations/` sets it up. A failed write is logged, without the email, and never blocks sign-in. |
 
 The community settings go together: all three, or none to sign people in without the waitlist.
 
@@ -29,7 +31,9 @@ The community settings go together: all three, or none to sign people in without
 ```sh
 cp apps/auth/.dev.vars.example apps/auth/.dev.vars   # then fill it in
 corepack pnpm build                                  # packages/login, which the Worker bundles
-corepack pnpm --filter @discord-mcp/auth-server dev  # wrangler dev, at http://localhost:8788
+cd apps/auth
+pnpm exec wrangler d1 migrations apply textile-waitlist --local  # the local WAITLIST database, under .wrangler
+pnpm dev                                             # wrangler dev, at http://localhost:8788
 ```
 
 Point the site at it with `AUTH_URL=http://localhost:8788` in `apps/web/.dev.vars`, and add
