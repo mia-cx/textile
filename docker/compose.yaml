@@ -1,4 +1,4 @@
-name: textile
+name: discord-mcp
 
 services:
   server:
