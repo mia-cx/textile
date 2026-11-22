@@ -47,10 +47,11 @@ Discord would send the buttons' clicks there instead of to Textile. Joining the 
 again switches receiving on or off. If the bot is moved to another channel, it stops receiving
 until it joins with `receive: true` there.
 
-People who opted out never appear: their audio is dropped before it is decrypted. Opt-outs and
-undos apply at once on every bot host, which Postgres notifies of each one. While a bot host's
-notification connection is down, it relays nobody, and it checks everyone again once it
-reconnects. Opt-outs are stored as user IDs only, with the bot and server for a per-bot opt-out.
+People who opted out never appear: their audio is dropped before it is decrypted. An opt-out or
+undo applies at once on the bot host that recorded it, and on every other bot host when Postgres's
+notification of it arrives, usually within milliseconds. Until then, that host can still relay the
+person's audio. While a bot host's notification connection is down, it relays nobody, and it
+checks everyone again once it reconnects. Opt-outs are stored as user IDs only, with the bot and server for a per-bot opt-out.
 The buttons answer while the bot is online.
 
 Discord neither documents nor supports bots receiving voice, so receiving is best-effort and may

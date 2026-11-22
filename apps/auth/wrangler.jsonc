@@ -11,7 +11,8 @@
   "main": "src/index.ts",
   "workers_dev": false,
   "preview_urls": false,
-  "observability": { "enabled": true },
+  // Logs keep no query strings: Discord's callback and /authorize carry codes, states, and PKCE challenges.
+  "observability": { "enabled": true, "redact_query_string": true },
   "dev": { "port": 8788 },
   // The waitlist: everyone who signs in, with their email, to tell them when they get access. Locally it's a
   // file under .wrangler; set it up with `pnpm exec wrangler d1 migrations apply textile-waitlist --local`.
