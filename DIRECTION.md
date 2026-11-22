@@ -109,7 +109,11 @@ The olympus k3s homelab is dev and staging. Production at `textile.cx` runs on C
 site and the auth server are Workers, and Workers for Platforms (bought) is planned to run agent
 code as user Workers, with an outbound Worker as the broker and central as the dispatch Worker.
 Bot hosts hold long-lived Gateway connections and voice over UDP, which Workers can't, so they run
-on a separate host, likely AWS, not yet set up. Cloudflare for SaaS (custom hostnames) needs an
+on Google Cloud: GKE Autopilot for the pods, scaled by replica count with no nodes to manage, and
+Cloud SQL for Postgres. GKE won over EKS on cost at launch (no $73 control-plane fee) and sits on
+Discord's own cloud; only plain Kubernetes and Postgres are used, so moving stays a GitOps change.
+The dispatch Worker reaches bot hosts through Cloudflare Tunnel, so nothing on GCP takes inbound
+traffic. Cloudflare for SaaS (custom hostnames) needs an
 enterprise sales contact and is deferred.
 
 Today's public relay on olympus is the earlier stateless relay, still serving real users from
