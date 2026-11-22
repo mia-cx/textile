@@ -1,28 +1,35 @@
 name: Deploy production
 
-# Called by release.yml with the exact merged release commit. Checks that commit unless its tree
-# already passed CI on the release pull request, then ships it to textile.cx in dependency order:
-# the waitlist database's migrations, the auth server, then the site, whose service binding needs
-# the auth server live.
+# Called by release.yml when a release merges or a retry asks for one. Ships the newest release
+# merge on `main`, resolved once this run holds the lock, so whichever release run survives
+# GitHub's queue leaves production on the newest release. A retry ships exactly its commit, which
+# rolls production back when that commit is older.
 #
-# release.yml's calling job holds the `production-deploy` lock for this whole workflow, checks
-# included, so releases deploy one at a time in the order they take the lock. Only the newest
-# release on `main` deploys unless `retry` says an older one is a deliberate rollback.
+# The release is checked unless CI already passed its exact tree on the release pull request, then
+# ships to textile.cx in dependency order: the waitlist database's migrations, the auth server, then
+# the site, whose service binding needs the auth server live.
+#
+# release.yml's calling job holds the `production-deploy` lock for this whole workflow, so the
+# release is resolved, checked, and deployed with no other deploy in between.
 on:
   workflow_call:
     inputs:
       release_sha:
-        description: Exact merged Changesets commit to deploy
+        description: Merged Changesets commit that started this deploy
         required: true
         type: string
       checks_validated:
-        description: The exact release tree passed CI on the release pull request
+        description: The exact tree of release_sha passed CI on the release pull request
         type: boolean
         default: false
       retry:
-        description: Requested by retry_release_commit, so release_sha may be older than main's newest release
+        description: Requested by retry_release_commit, so deploy release_sha itself even if it is older
         type: boolean
         default: false
+    outputs:
+      deployed_sha:
+        description: The release commit production now runs
+        value: ${{ jobs.target.outputs.sha }}
     secrets:
       CLOUDFLARE_API_TOKEN:
         required: true
@@ -31,9 +38,45 @@ permissions:
   contents: read
 
 jobs:
+  target:
+    name: Resolve the release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Resolve the release to deploy
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          RETRY: ${{ inputs.retry }}
+        run: |
+          sha="$RELEASE_SHA"
+          if [ "$RETRY" != true ]; then
+            sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=closed&base=main&head=$GITHUB_REPOSITORY_OWNER:changeset-release/main&per_page=100" --paginate --slurp |
+              node .github/scripts/release-merge.mjs "$RELEASE_SHA" "$GITHUB_REPOSITORY" newest)"
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
   check:
     name: Check release
-    if: '!inputs.checks_validated'
+    needs: target
+    # The release PR's checks vouch only for release_sha's tree, not for a newer release.
+    if: ${{ !(inputs.checks_validated && needs.target.outputs.sha == inputs.release_sha) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # The same Postgres as CI's check job, for the scheduler's advisory-lock tests.
@@ -51,7 +94,7 @@ jobs:
       - name: Check out the release
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.release_sha }}
+          ref: ${{ needs.target.outputs.sha }}
           persist-credentials: false
 
       - name: Set up pnpm
@@ -73,23 +116,20 @@ jobs:
 
   cloudflare:
     name: Deploy to Cloudflare
-    needs: check
+    needs: [target, check]
     # A skipped check means CI already passed this exact tree; a failed one stops the release.
-    if: ${{ !cancelled() && (needs.check.result == 'success' || needs.check.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.target.result == 'success' && (needs.check.result == 'success' || needs.check.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    permissions:
-      contents: read
-      pull-requests: read
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
-      RELEASE_SHA: ${{ inputs.release_sha }}
+      RELEASE_SHA: ${{ needs.target.outputs.sha }}
     steps:
       - name: Check out the release
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.release_sha }}
+          ref: ${{ needs.target.outputs.sha }}
           persist-credentials: false
 
       - name: Set up pnpm
@@ -103,16 +143,6 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-
-      # A slow check can let a newer release deploy first. Deploying this one after it would
-      # quietly roll production back, so only an explicit retry may.
-      - name: Refuse a release older than main's newest
-        if: '!inputs.retry'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/pulls?state=closed&base=main&head=$GITHUB_REPOSITORY_OWNER:changeset-release/main&per_page=100" --paginate --slurp |
-            node .github/scripts/release-merge.mjs "$RELEASE_SHA" "$GITHUB_REPOSITORY" newest
 
       # Fails in seconds on a missing or under-scoped token, before anything changes.
       - name: Check D1 access
@@ -141,6 +171,15 @@ jobs:
           pnpm exec wrangler deploy --env production
           --tag "v$(node -p "require('./package.json').version")"
           --message "Release $RELEASE_SHA"
+
+      - name: Report what was deployed
+        env:
+          REQUESTED_SHA: ${{ inputs.release_sha }}
+        run: |
+          echo "Production runs \`$RELEASE_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RELEASE_SHA" != "$REQUESTED_SHA" ]; then
+            echo "This run started for \`$REQUESTED_SHA\`, which that newer release contains." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   # Bot hosts on GKE deploy here once they exist: a job that needs `cloudflare`, so central's
   # dispatch Worker never routes to hosts older than it expects, and pins

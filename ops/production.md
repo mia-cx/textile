@@ -104,14 +104,15 @@ open on `main`. The workflows are `.github/workflows/ci.yml` (images and staging
 4. To release, open that pull request and select Approve workflows to run on its pending CI run,
    then merge it after CI passes. GitHub holds CI for approval because Actions itself pushed the
    pull request.
-5. The merge deploys its exact commit. The deploy checks the code unless CI already passed that
-   exact tree on the release pull request. Then it applies the `textile-waitlist` migrations,
-   deploys the auth server, and deploys the site. Each released app gets a `<app>-v<version>` tag
-   on the commit, such as `auth-v0.2.0`.
+5. The merge deploys. The deploy checks the code unless CI already passed that exact tree on the
+   release pull request. Then it applies the `textile-waitlist` migrations, deploys the auth
+   server, and deploys the site. Each app version the release bumped gets a `<app>-v<version>`
+   tag on its merge commit, such as `auth-v0.2.0`.
 
-Releases deploy one at a time, checks included. A release fails its deploy if a newer release has
-merged since, because the newer one already contains it and deploying the older one would roll
-production back.
+Releases deploy one at a time, checks included. Each deploy ships the newest release merge on
+`main` at the moment it starts, so a run that started for an older release deploys the newer one.
+The run's summary names the commit it deployed. Tagging then covers every release up to that
+commit, including the ones a newer release deployed for.
 
 If a deploy fails, re-run its failed jobs from the run's page. Or run the Release workflow by hand
 with `retry_release_commit` set to the full merge commit SHA. A retry deploys that commit as it is,
@@ -119,10 +120,10 @@ so retrying an older release rolls production back to it. A retry is the only wa
 release older than the newest one.
 
 The server image has no production deploy yet. Its `server-v<version>` tag names the release
-commit, whose image is `sha-<commit>`. The tag job waits for CI to publish that image and fails if
-it doesn't exist. A newer push to `main` can replace CI's queued run for the release commit. If
-that happens, re-run the cancelled CI run, then re-run the tag job. Bot hosts on GKE will deploy
-from `deploy.yml` after the Workers.
+commit, whose image is `sha-<commit>`. The tag job tags the Workers first, then waits for CI to
+publish each server image. A missing image fails only the server tag. A newer push to `main` can
+replace CI's queued run for the release commit. If that happens, re-run the cancelled CI run, then
+re-run the tag job. Bot hosts on GKE will deploy from `deploy.yml` after the Workers.
 
 ## Staging and the old relay on olympus
 

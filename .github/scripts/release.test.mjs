@@ -38,12 +38,16 @@ test('production deploys migrations, then the auth server, then the site, and on
   for (const name of ['Deploy the auth server', 'Deploy the site'])
     assert.match(step(cloudflare, name), /wrangler deploy --env production/)
   assert.match(cloudflare, /CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f/)
-  // Skipped checks are only ever validated checks; a failed check never deploys.
-  assert.match(job(deploy, 'check'), /if: '!inputs.checks_validated'/)
-  assert.match(cloudflare, /needs: check/)
+  // Skipped checks are only ever validated checks of the very tree deployed; a failed check never
+  // deploys.
+  assert.match(
+    job(deploy, 'check'),
+    /if: \$\{\{ !\(inputs.checks_validated && needs.target.outputs.sha == inputs.release_sha\) \}\}/,
+  )
+  assert.match(cloudflare, /needs: \[target, check\]/)
   assert.match(
     cloudflare,
-    /if: \$\{\{ !cancelled\(\) && \(needs.check.result == 'success' \|\| needs.check.result == 'skipped'\) \}\}/,
+    /if: \$\{\{ !cancelled\(\) && needs.target.result == 'success' && \(needs.check.result == 'success' \|\| needs.check.result == 'skipped'\) \}\}/,
   )
   assert.match(step(job(deploy, 'check'), 'Check code'), /pnpm check\n\s+pnpm spec:check/)
 })
@@ -70,7 +74,15 @@ test('only a release merge or an explicit retry deploys, and CI proves the tree 
   assert.match(step(ci, 'Upload the tested release tree'), /name: release-check-tree/)
 })
 
-test('one lock covers checks and deploy, and only a retry deploys an older release', () => {
+const script = fileURLToPath(new URL('./release-merge.mjs', import.meta.url))
+const releasePr = (sha, merged_at, repository = 'mia-cx/textile') => ({
+  merged_at,
+  merge_commit_sha: sha,
+  base: { ref: 'main', repo: { full_name: repository } },
+  head: { ref: 'changeset-release/main', repo: { full_name: repository } },
+})
+
+test('one lock covers the whole deploy, which ships the newest release unless a retry names one', () => {
   const deployCall = job(workflow('release'), 'deploy')
   assert.match(
     deployCall,
@@ -84,63 +96,144 @@ test('one lock covers checks and deploy, and only a retry deploys an older relea
     /concurrency:/,
     'a lock inside deploy.yml would leave the checks outside it',
   )
+  const resolve = step(job(deploy, 'target'), 'Resolve the release to deploy')
+  assert.match(resolve, /sha="\$RELEASE_SHA"\n\s+if \[ "\$RETRY" != true \]; then/)
+  assert.match(resolve, /release-merge.mjs "\$RELEASE_SHA" "\$GITHUB_REPOSITORY" newest/)
+  assert.match(deploy, /deployed_sha:\n[^\n]*\n\s+value: \$\{\{ jobs.target.outputs.sha \}\}/)
+  // The checks, the migrations, and both Workers all use the resolved release.
+  for (const name of ['check', 'cloudflare'])
+    assert.match(job(deploy, name), /ref: \$\{\{ needs.target.outputs.sha \}\}/, name)
   const cloudflare = job(deploy, 'cloudflare')
-  const guard = "Refuse a release older than main's newest"
-  const position = cloudflare.indexOf(`- name: ${guard}\n`)
-  assert.ok(position >= 0, guard)
-  assert.ok(position < cloudflare.indexOf('- name: Build deployment artifacts\n'))
-  assert.match(step(cloudflare, guard), /if: '!inputs.retry'/)
+  assert.match(cloudflare, /RELEASE_SHA: \$\{\{ needs.target.outputs.sha \}\}/)
+  // The requested SHA appears only in the summary, never in what deploys.
+  const requested = [...cloudflare.matchAll(/^.*inputs\.release_sha.*$/gm)].map(([line]) => line)
+  assert.equal(requested.length, 1, requested.join('\n'))
+  assert.match(requested[0], /^\s+REQUESTED_SHA: /)
   assert.match(
-    step(cloudflare, guard),
-    /release-merge.mjs "\$RELEASE_SHA" "\$GITHUB_REPOSITORY" newest/,
+    step(cloudflare, 'Report what was deployed'),
+    /Production runs \\`\$RELEASE_SHA\\`\.[\s\S]*GITHUB_STEP_SUMMARY/,
   )
 })
 
-test('a release that lost the race to a newer one fails instead of rolling production back', () => {
+test('the newest release merge is what production deploys, whichever run asks', () => {
   const repository = 'mia-cx/textile'
-  const release = (sha, merged_at) => ({
-    merged_at,
-    merge_commit_sha: sha,
-    base: { ref: 'main', repo: { full_name: repository } },
-    head: { ref: 'changeset-release/main', repo: { full_name: repository } },
-  })
-  const older = release('a'.repeat(40), '2026-01-01T00:00:00Z')
-  const newer = release('b'.repeat(40), '2026-02-01T00:00:00Z')
+  const older = releasePr('a'.repeat(40), '2026-01-01T00:00:00Z')
+  const newer = releasePr('b'.repeat(40), '2026-02-01T00:00:00Z')
   const fork = {
-    ...release('c'.repeat(40), '2026-03-01T00:00:00Z'),
+    ...releasePr('c'.repeat(40), '2026-03-01T00:00:00Z'),
     head: { ...newer.head, repo: { full_name: 'fork/textile' } },
   }
-  const closed = { ...release('d'.repeat(40), '2026-03-01T00:00:00Z'), merged_at: null }
+  const closed = { ...releasePr('d'.repeat(40), '2026-03-01T00:00:00Z'), merged_at: null }
   assert.equal(newestReleaseMerge([newer, older, fork, closed], repository), newer.merge_commit_sha)
   assert.equal(newestReleaseMerge([], repository), undefined)
 
-  const script = fileURLToPath(new URL('./release-merge.mjs', import.meta.url))
-  const check = (sha, pages) =>
+  const newest = (sha, pages) =>
     spawnSync(process.execPath, [script, sha, repository, 'newest'], {
       input: JSON.stringify(pages),
       encoding: 'utf8',
     })
   // Pages as `gh api --paginate --slurp` returns them, newest release on the second page.
   const pages = [[older], [newer, fork, closed]]
-  const current = check(newer.merge_commit_sha, pages)
+  const current = newest(newer.merge_commit_sha, pages)
   assert.equal(current.status, 0, current.stderr)
-  const stale = check(older.merge_commit_sha, pages)
-  assert.equal(stale.status, 1)
-  assert.match(stale.stderr, /::error::a{40} is not the newest release on main \(b{40} is\)/)
-  assert.match(stale.stderr, /retry_release_commit=a{40}/)
-  assert.equal(check(older.merge_commit_sha, []).status, 1)
+  assert.equal(current.stdout, `${newer.merge_commit_sha}\n`)
+  assert.equal(current.stderr, '')
+  // An older run that survived the queue deploys the newer release instead of failing.
+  const stale = newest(older.merge_commit_sha, pages)
+  assert.equal(stale.status, 0, stale.stderr)
+  assert.equal(stale.stdout, `${newer.merge_commit_sha}\n`)
+  assert.match(stale.stderr, /::notice::b{40} merged after a{40}/)
+  const none = newest(older.merge_commit_sha, [])
+  assert.equal(none.status, 1)
+  assert.equal(none.stdout, '')
 })
 
-test('the server tag waits for CI and needs its sha image to exist', () => {
+test('every app version up to the deployed release gets a tag on the release that bumped it', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'textile-release-tags-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const git = (...args) =>
+    execFileSync('git', args, {
+      cwd: directory,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim()
+  git('init', '-b', 'main')
+  git('config', 'user.name', 'Release test')
+  git('config', 'user.email', 'release@example.test')
+  git('config', 'commit.gpgsign', 'false')
+  const commit = (message, versions = {}) => {
+    for (const [app, version] of Object.entries(versions)) {
+      mkdirSync(join(directory, 'apps', app), { recursive: true })
+      writeFileSync(join(directory, 'apps', app, 'package.json'), JSON.stringify({ version }))
+    }
+    writeFileSync(join(directory, 'log'), message)
+    git('add', '.')
+    git('commit', '-m', message)
+    return git('rev-parse', 'HEAD')
+  }
+  commit('base', { auth: '0.1.0', web: '0.1.0', server: '0.1.0' })
+  const a = commit('release A', { auth: '0.2.0' })
+  commit('ordinary push')
+  const b = commit('release B', { web: '0.2.0', server: '0.2.0' })
+  const c = commit('release C', { auth: '0.3.0' })
+  const pages = [
+    [releasePr(c, '2026-03-01T00:00:00Z'), releasePr(a, '2026-01-01T00:00:00Z')],
+    [releasePr(b, '2026-02-01T00:00:00Z')],
+  ]
+  const tags = (deployed) =>
+    spawnSync(process.execPath, [script, deployed, 'mia-cx/textile', 'tags'], {
+      cwd: directory,
+      input: JSON.stringify(pages),
+      encoding: 'utf8',
+    })
+
+  // B deployed for A as well, so A's auth version is tagged on A, and C isn't live yet.
+  const deployedB = tags(b)
+  assert.equal(deployedB.status, 0, deployedB.stderr)
+  assert.equal(deployedB.stdout, `auth-v0.2.0 ${a}\nweb-v0.2.0 ${b}\nserver-v0.2.0 ${b}\n`)
+  // A re-run lists only what is still untagged.
+  git('tag', 'auth-v0.2.0', a)
+  git('tag', 'web-v0.2.0', b)
+  assert.equal(tags(b).stdout, `server-v0.2.0 ${b}\n`)
+  // A rollback to A tags nothing newer than A.
+  assert.equal(tags(a).stdout, '')
+  // A tag on another commit fails before anything is tagged.
+  git('tag', 'server-v0.2.0', a)
+  const conflict = tags(b)
+  assert.equal(conflict.status, 1)
+  assert.equal(conflict.stdout, '')
+  assert.match(
+    conflict.stderr,
+    new RegExp(`::error::server-v0.2.0 already tags ${a}, not the release ${b}`),
+  )
+})
+
+test('Worker tags follow their deploy, and only server tags wait for an image', () => {
   const tag = job(workflow('release'), 'tag')
-  const verify = step(tag, 'Check the server image exists')
-  const position = tag.indexOf('- name: Check the server image exists\n')
-  assert.ok(position >= 0 && position < tag.indexOf('- name: Tag each released app\n'))
-  assert.match(verify, /if: contains\(format\(' \{0\} ', env.APPS\), ' server '\)/)
-  assert.match(verify, /gh run list --workflow ci.yml --commit "\$RELEASE_SHA" --event push/)
-  assert.match(verify, /gh run watch "\$run"/)
-  assert.match(verify, /image="ghcr.io\/\$GITHUB_REPOSITORY\/server:sha-\$RELEASE_SHA"/)
-  assert.match(verify, /if ! docker buildx imagetools inspect "\$image"[\s\S]*exit 1/)
+  assert.match(tag, /needs: deploy\n/)
+  assert.match(tag, /DEPLOYED_SHA: \$\{\{ needs.deploy.outputs.deployed_sha \}\}/)
+  assert.match(
+    step(tag, 'List untagged releases'),
+    /release-merge.mjs "\$DEPLOYED_SHA" "\$GITHUB_REPOSITORY" tags > "\$RUNNER_TEMP\/release-tags"/,
+  )
+  const workers = step(tag, "Tag the Workers' releases")
+  const server = step(tag, "Tag the server's releases")
+  assert.ok(
+    tag.indexOf("- name: Tag the Workers' releases\n") <
+      tag.indexOf("- name: Tag the server's releases\n"),
+  )
+  assert.match(workers, /case "\$tag" in server-\*\) continue ;; esac/)
+  assert.doesNotMatch(workers, /docker|gh run/)
+  assert.match(server, /if: steps.tags.outputs.server == 'true'/)
+  assert.match(server, /case "\$tag" in server-\*\) ;; \*\) continue ;; esac/)
+  assert.match(server, /gh run list --workflow ci.yml --commit "\$sha" --event push/)
+  assert.match(server, /image="ghcr.io\/\$GITHUB_REPOSITORY\/server:sha-\$sha"/)
+  // A missing image fails the step, after every other server tag has had its turn.
+  assert.match(
+    server,
+    /if ! docker buildx imagetools inspect "\$image"[^\n]*\n[^\n]*::error::[^\n]*\n\s+failed=1\n\s+continue/,
+  )
+  assert.match(server, /exit "\$failed"\s*$/)
   assert.match(tag, /packages: read/)
 })
 

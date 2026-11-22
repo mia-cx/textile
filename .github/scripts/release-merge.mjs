@@ -7,8 +7,12 @@
 //     head and tested the same tree as $SHA. Any doubt prints `validated=false`, so checks run.
 //   gh api "repos/$REPO/pulls?state=closed&base=main&head=..." --paginate --slurp |
 //     node release-merge.mjs $SHA $REPO newest
-//     fails unless $SHA is the merge of the most recently merged release PR.
-import { execFileSync } from 'node:child_process'
+//     prints the merge commit of the most recently merged release PR, which production deploys
+//     in place of $SHA when a newer release has merged since.
+//   ... | node release-merge.mjs $DEPLOYED $REPO tags
+//     prints `<app>-v<version> <commit>` for each app version a release merge up to $DEPLOYED
+//     introduced and that has no tag yet. A tag already on another commit fails the run.
+import { execFileSync, spawnSync } from 'node:child_process'
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -38,12 +42,52 @@ const mergedRelease = (pr, repository) =>
 export const releasePullRequest = (pullRequests, { sha, repository }) =>
   pullRequests.find((pr) => pr.merge_commit_sha === sha && mergedRelease(pr, repository))
 
-/** The merge commit of the most recently merged Changesets PR, or undefined when there is none. */
-export const newestReleaseMerge = (pullRequests, repository) =>
+/** Merged Changesets PRs, oldest merge first. */
+const releasesByMerge = (pullRequests, repository) =>
   pullRequests
     .filter((pr) => mergedRelease(pr, repository))
-    .reduce((newest, pr) => (!newest || pr.merged_at > newest.merged_at ? pr : newest), undefined)
-    ?.merge_commit_sha
+    .sort((a, b) => a.merged_at.localeCompare(b.merged_at))
+
+/** The merge commit of the most recently merged Changesets PR, or undefined when there is none. */
+export const newestReleaseMerge = (pullRequests, repository) =>
+  releasesByMerge(pullRequests, repository).at(-1)?.merge_commit_sha
+
+/** The apps release.yml versions, each tagged `<app>-v<version>` on the release that bumped it. */
+export const releasedApps = ['auth', 'web', 'server']
+
+/** Untagged `[tag, commit]` pairs for every app version a release merge up to `deployed` bumped. */
+function missingReleaseTags(pullRequests, { sha: deployed, repository }) {
+  const git = (...args) => spawnSync('git', args, { encoding: 'utf8' })
+  const version = (commit, app) => {
+    const file = git('show', `${commit}:apps/${app}/package.json`)
+    return file.status === 0 ? JSON.parse(file.stdout).version : undefined
+  }
+  const tagged = new Map()
+  const missing = []
+  for (const { merge_commit_sha: sha } of releasesByMerge(pullRequests, repository)) {
+    const ancestry = git('merge-base', '--is-ancestor', sha, deployed)
+    if (ancestry.status === 1) continue
+    if (ancestry.status !== 0)
+      throw new Error(`Cannot compare ${sha} with ${deployed}: ${ancestry.stderr}`)
+    for (const app of releasedApps) {
+      const current = version(sha, app)
+      if (current === undefined || current === version(`${sha}^1`, app)) continue
+      const tag = `${app}-v${current}`
+      if (!tagged.has(tag)) {
+        const existing = git('rev-parse', '--verify', '--quiet', `refs/tags/${tag}^{commit}`)
+        if (existing.status === 0) tagged.set(tag, existing.stdout.trim())
+      }
+      const target = tagged.get(tag)
+      if (target === undefined) {
+        tagged.set(tag, sha)
+        missing.push([tag, sha])
+      } else if (target !== sha) {
+        throw new Error(`${tag} already tags ${target}, not the release ${sha}`)
+      }
+    }
+  }
+  return missing
+}
 
 const validationRun = (workflowRuns, pullRequest, workflow) =>
   workflowRuns.find(
@@ -148,12 +192,23 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   } else if (mode === 'newest') {
     const pages = JSON.parse(readFileSync(0, 'utf8'))
     const newest = newestReleaseMerge(pages.flat(), repository)
-    if (newest === sha) {
-      process.stdout.write(`${sha} is the newest release on main.\n`)
+    if (!newest) {
+      process.stderr.write(`::error::No merged release pull request found for ${sha}.\n`)
+      process.exitCode = 1
     } else {
-      process.stderr.write(
-        `::error::${sha} is not the newest release on main (${newest ?? 'none found'} is), so it would roll production back. To roll back on purpose, run the Release workflow with retry_release_commit=${sha}.\n`,
-      )
+      if (newest !== sha)
+        process.stderr.write(
+          `::notice::${newest} merged after ${sha}, so production gets ${newest}, which contains it.\n`,
+        )
+      process.stdout.write(`${newest}\n`)
+    }
+  } else if (mode === 'tags') {
+    const pages = JSON.parse(readFileSync(0, 'utf8'))
+    try {
+      for (const [tag, commit] of missingReleaseTags(pages.flat(), { sha, repository }))
+        process.stdout.write(`${tag} ${commit}\n`)
+    } catch (cause) {
+      process.stderr.write(`::error::${cause.message}\n`)
       process.exitCode = 1
     }
   } else {
