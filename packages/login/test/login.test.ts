@@ -1,7 +1,12 @@
 import { ConfigurationError } from '@discord-mcp/core'
 import { ConfigProvider, Effect } from 'effect'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { communityConfig, createDiscordLogin, type LoginConfig } from '../src/index.ts'
+import {
+  communityConfig,
+  createDiscordLogin,
+  type LoginConfig,
+  type WaitlistStore,
+} from '../src/index.ts'
 import {
   beginLogin,
   community,
@@ -393,6 +398,64 @@ describe('Joining the waitlist at sign-in', () => {
     const failed = await finishLogin(server, await beginLogin(server))
     expect(failed.destination.searchParams.get('error')).toBe('access_denied')
     expect(failed.destination.searchParams.has('waitlist')).toBe(false)
+  })
+
+  it('asks for no email and reads no profile without a waitlist store', async () => {
+    const { oauth, server } = withCommunity()
+    const { discordUrl } = await login(server)
+    expect(discordUrl.searchParams.get('scope')).toBe('identify guilds.join')
+    expect(oauth.calls.some((call) => call.path.endsWith('/users/@me'))).toBe(false)
+  })
+
+  it('saves everyone who signs in to the waitlist store, turned away or not', async () => {
+    const oauth = discordOAuth()
+    oauth.state.scope = 'identify email'
+    const store = vi.fn<WaitlistStore>(async () => {})
+    const server = signIn(oauth, { allowedUserIds: [PERSON], waitlistStore: store })
+    const { discordUrl } = await login(server)
+    expect(discordUrl.searchParams.get('scope')).toBe('identify email')
+    oauth.state.userId = '345678901234567890'
+    oauth.state.email = null
+    const denied = await finishLogin(server, await beginLogin(server))
+    expect(denied.destination.searchParams.get('error')).toBe('access_denied')
+    expect(store.mock.calls).toEqual([
+      [PERSON, 'private-person@example.test'],
+      ['345678901234567890', null],
+    ])
+  })
+
+  it('signs in when the waitlist store fails, and logs why without the email', async () => {
+    const oauth = discordOAuth()
+    oauth.state.scope = 'identify email'
+    const log = vi.fn<(message: string) => void>()
+    const server = signIn(oauth, {
+      allowedUserIds: [PERSON],
+      log,
+      waitlistStore: async () => {
+        throw new Error('D1_ERROR: no such table: waitlist')
+      },
+    })
+    const { tokens } = await login(server)
+    expect(await server.status(tokens.access_token)).toBe('authorized')
+    const logged = log.mock.calls.join('\n')
+    expect(logged).toContain(PERSON)
+    expect(logged).toContain('no such table')
+    expect(logged).not.toContain('private-')
+  })
+
+  it('saves the person without an email when Discord’s profile lookup fails, and logs no profile data', async () => {
+    const oauth = discordOAuth()
+    oauth.state.scope = 'identify email'
+    oauth.state.profileStatus = 503
+    const log = vi.fn<(message: string) => void>()
+    const store = vi.fn<WaitlistStore>(async () => {})
+    const server = signIn(oauth, { allowedUserIds: [PERSON], log, waitlistStore: store })
+    const { tokens } = await login(server)
+    expect(await server.status(tokens.access_token)).toBe('authorized')
+    expect(store.mock.calls).toEqual([[PERSON, null]])
+    const logged = log.mock.calls.join('\n')
+    expect(logged).toContain(PERSON)
+    expect(logged).not.toContain('private-')
   })
 
   it('starts with all of the community settings or none, and refuses anything in between', async () => {

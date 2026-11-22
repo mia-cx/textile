@@ -145,23 +145,35 @@ binding. `textile.cx` must be a zone in the Cloudflare account. Deploy from the 
    application's OAuth2 redirects, and set up its bot in the server as
    [above](#community-server-and-waitlist).
 3. Build: `corepack pnpm install --frozen-lockfile && corepack pnpm build && corepack pnpm site:build`.
-4. Put the auth server's secrets. Each command prompts for the value; the first offers to create
-   the Worker.
+4. Create the waitlist database, which saves everyone who signs in with the email Discord gives:
    ```sh
    cd apps/auth
+   pnpm exec wrangler d1 create textile-waitlist
+   ```
+   Put the `database_id` it prints in `env.production.d1_databases` in `wrangler.jsonc`, in place
+   of the placeholder, then set up its table:
+   ```sh
+   pnpm exec wrangler d1 migrations apply textile-waitlist --remote --env production
+   ```
+5. Put the auth server's secrets, still in `apps/auth`. Each command prompts for the value; the
+   first offers to create the Worker.
+   ```sh
    openssl rand -base64 32 | pnpm exec wrangler secret put OAUTH_ENCRYPTION_KEY --env production
    pnpm exec wrangler secret put DISCORD_OAUTH_CLIENT_SECRET --env production
    pnpm exec wrangler secret put DISCORD_OAUTH_ALLOWED_USER_IDS --env production
    pnpm exec wrangler secret put DISCORD_COMMUNITY_BOT_TOKEN --env production
    ```
-5. Deploy the auth server, still in `apps/auth`: `pnpm exec wrangler deploy --env production`.
-6. Put the site's secret and deploy it, which needs the auth server live for its service binding:
+6. Deploy the auth server, still in `apps/auth`: `pnpm exec wrangler deploy --env production`.
+7. Put the site's secret and deploy it, which needs the auth server live for its service binding:
    ```sh
    cd ../web
    openssl rand -base64 32 | pnpm exec wrangler secret put SESSION_KEY --env production
    pnpm exec wrangler deploy --env production
    ```
-7. Open `https://textile.cx/login` and sign in.
+8. Open `https://textile.cx/login` and sign in.
+
+A later migration in `apps/auth/migrations/` goes out the same way, with `wrangler d1 migrations
+apply` before the deploy that needs it.
 
 `DISCORD_OAUTH_ALLOWED_USER_IDS` is a comma-separated list of Discord user IDs. An empty list
 lets nobody in, and `*` is refused. Change it with `wrangler secret put` again, which deploys

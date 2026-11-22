@@ -49,6 +49,8 @@ const Authorization = Schema.Struct({
   scopes: Schema.Array(Schema.String),
   expires: Schema.String,
 })
+/** Discord's `/users/@me`, as far as the waitlist reads it. `email` needs the `email` scope. */
+const Profile = Schema.Struct({ email: Schema.optional(Schema.NullOr(Schema.String)) })
 const Registration = Schema.Struct({
   redirect_uris: Schema.Array(Schema.String),
   client_name: Schema.optional(Schema.String),
@@ -115,6 +117,13 @@ export const communityConfig = Effect.gen(function* () {
   return { guildId, botToken, waitlistRoleId } satisfies Community
 })
 
+/**
+ * Saves someone who signed in to the waitlist, with the email Discord gave, or null when it gave
+ * none, so Textile can email them once when they get access. Called on every sign-in, allowed or
+ * not. Its errors must never carry the email: sign-in logs them.
+ */
+export type WaitlistStore = (discordUserId: string, email: string | null) => Promise<void>
+
 export interface LoginConfig {
   readonly publicBaseUrl: string
   readonly clientId: string
@@ -125,6 +134,8 @@ export interface LoginConfig {
   readonly allowedUserIds?: ReadonlyArray<string>
   /** Set, sign-in asks for `guilds.join` and adds everyone to this server's waitlist. */
   readonly community?: Community
+  /** Set, sign-in asks for `email` and saves everyone who signs in here. Unset, it saves nothing. */
+  readonly waitlistStore?: WaitlistStore
   /** Reports failures sign-in carries on through, such as a failed join. Defaults to stderr. */
   readonly log?: (message: string) => void
 }
@@ -357,6 +368,44 @@ export const createDiscordLogin = (
     }
   }
   const joinWaitlist = config.community && waitlist(config.community)
+  /**
+   * The person's email, or null when the grant has no `email` scope or Discord's profile lookup
+   * fails. The failure is logged with a fixed reason: a parse error can quote the profile itself.
+   */
+  const emailOf = async (userId: string, tokens: typeof TokenResponse.Type) => {
+    if (!tokens.scope.split(' ').includes('email')) return null
+    try {
+      const profile = Schema.decodeUnknownOption(Profile)(
+        await discordJson('/users/@me', {
+          headers: { authorization: `Bearer ${tokens.access_token}` },
+        }),
+      )
+      return Option.getOrUndefined(profile)?.email ?? null
+    } catch {
+      log(`Couldn't read Discord user ${userId}'s email; saving them to the waitlist without one.`)
+      return null
+    }
+  }
+  /**
+   * Saves the person to the waitlist store, with their email when Discord gives it. Like the join,
+   * a failure is logged, without the email or credentials, and never thrown.
+   */
+  const save =
+    (store: WaitlistStore) => async (userId: string, tokens: typeof TokenResponse.Type) => {
+      try {
+        await store(userId, await emailOf(userId, tokens))
+      } catch (error) {
+        log(
+          `Couldn't save Discord user ${userId} to the waitlist store: ${error instanceof Error ? error.message : 'unknown error'}`,
+        )
+      }
+    }
+  const saveToWaitlist = config.waitlistStore && save(config.waitlistStore)
+  const discordScope = [
+    'identify',
+    ...(joinWaitlist === undefined ? [] : ['guilds.join']),
+    ...(saveToWaitlist === undefined ? [] : ['email']),
+  ].join(' ')
   const exchange = async (parameters: Record<string, string>) => {
     const tokens = Schema.decodeUnknownSync(TokenResponse)(
       await discordJson('/oauth2/token', {
@@ -526,7 +575,7 @@ export const createDiscordLogin = (
       client_id: config.clientId,
       redirect_uri: callback,
       response_type: 'code',
-      scope: joinWaitlist === undefined ? 'identify' : 'identify guilds.join',
+      scope: discordScope,
       state: encoded,
       prompt: 'consent',
       code_challenge: challenge(text(flow.discordVerifier)),
@@ -559,7 +608,10 @@ export const createDiscordLogin = (
       })
       const subject = await discordUser(tokens.access_token)
       // Everyone who signs in joins the waitlist, allowed or not, so it happens before the check.
-      const joined = (await joinWaitlist?.(subject, tokens)) ?? false
+      const [joined] = await Promise.all([
+        joinWaitlist?.(subject, tokens) ?? false,
+        saveToWaitlist?.(subject, tokens),
+      ])
       if (allowed(subject)) {
         destination.searchParams.set(
           'code',
