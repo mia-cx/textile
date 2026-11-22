@@ -155,7 +155,7 @@ describe('Markdown for agents', () => {
         linked.add(path!)
       }
     }
-    // Nothing linked is missing. Signing in leaves for central, which sign-in.test.ts fakes.
+    // Nothing linked is missing. Signing in leaves for the auth server, which sign-in.test.ts fakes.
     for (const path of linked) {
       if (path === '/login') continue
       expect((await get(path, {})).status, path).toBeLessThan(400)

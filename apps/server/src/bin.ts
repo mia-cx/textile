@@ -21,11 +21,11 @@ import {
   type WorkflowEvent,
   type WorkflowHost,
 } from '@discord-mcp/isolate'
+import { communityConfig } from '@discord-mcp/login'
 import { connectStorage } from '@discord-mcp/storage'
 import { NodeRuntime } from '@effect/platform-node'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { Cause, Config, Effect, Layer, Logger, Redacted } from 'effect'
-import { communityConfig } from './login.ts'
 import { checkPublicExposure } from './public-exposure.ts'
 import {
   buildRelayServer,

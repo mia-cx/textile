@@ -1,3 +1,9 @@
+/**
+ * Textile's OAuth server: client registration, Discord sign-in, relay tokens, the allowlist, and
+ * the waitlist join. The auth server Worker (apps/auth) serves its routes on Cloudflare; central
+ * serves them too where it runs alone, and checks the relay tokens on `/mcp`. Everything here runs
+ * in Node and in workerd with `nodejs_compat`.
+ */
 import { createHash, randomBytes } from 'node:crypto'
 import { ConfigurationError, renderCause } from '@discord-mcp/core'
 import { createRateLimiter, DiscordRest } from '@discord-mcp/discord-api/relay'
@@ -64,7 +70,7 @@ const COMMUNITY_REST = { timeoutMs: JOIN_DEADLINE_MS, retries: 0, maxRateLimitWa
 /**
  * The Discord server that everyone who signs in joins, with the Waitlist role. Discord adds a member
  * only through the bot of the application that holds their `guilds.join` grant, so `botToken` is
- * the bot of central's own Discord application.
+ * the bot of the sign-in's own Discord application.
  */
 export interface Community {
   readonly guildId: string
@@ -248,7 +254,8 @@ export const createDiscordLogin = (
   const discordJson = async (path: string, init: RequestInit = {}) => {
     const response = await discordFetch(`https://discord.com/api/v10${path}`, {
       ...init,
-      redirect: 'error',
+      // workerd refuses `redirect: 'error'`. Discord's API never redirects, so a 3xx is an outage.
+      redirect: 'manual',
       signal: AbortSignal.timeout(15_000),
     })
     if (response.status === 401 || response.status === 400) {

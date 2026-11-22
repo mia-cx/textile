@@ -25,6 +25,9 @@
       "path": "../../packages/auth"
     },
     {
+      "path": "../../packages/login"
+    },
+    {
       "path": "../../packages/isolate"
     },
     {

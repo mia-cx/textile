@@ -129,6 +129,43 @@ person's sign-in. The relay logs the failure, with the person's Discord
 user ID and Discord's error, but no credentials. A person the allowlist doesn't name goes back
 to their client with `error=access_denied`, plus `waitlist=joined` when the join worked.
 
+## The auth server and the site on Cloudflare
+
+On `textile.cx`, sign-in runs without central: the auth server (`apps/auth`) is a Cloudflare
+Worker serving the OAuth routes above, the allowlist, and the waitlist join, from the same code
+central uses (`packages/login`). Its routes take `/register`, `/authorize`, `/token`,
+`/auth/discord/callback`, and `/.well-known/oauth-authorization-server` on `textile.cx`; the
+site (`apps/web`) owns every other path, and reaches `/register` and `/token` through a service
+binding. `textile.cx` must be a zone in the Cloudflare account. Deploy from the repository root:
+
+1. Fill in `env.production.vars` in `apps/auth/wrangler.jsonc`: `DISCORD_OAUTH_CLIENT_ID`,
+   `DISCORD_COMMUNITY_GUILD_ID`, and `DISCORD_COMMUNITY_WAITLIST_ROLE_ID`, then commit them.
+2. In the Discord Developer Portal, add `https://textile.cx/auth/discord/callback` to that
+   application's OAuth2 redirects, and set up its bot in the server as
+   [above](#community-server-and-waitlist).
+3. Build: `corepack pnpm install --frozen-lockfile && corepack pnpm build && corepack pnpm site:build`.
+4. Put the auth server's secrets. Each command prompts for the value; the first offers to create
+   the Worker.
+   ```sh
+   cd apps/auth
+   openssl rand -base64 32 | pnpm exec wrangler secret put OAUTH_ENCRYPTION_KEY --env production
+   pnpm exec wrangler secret put DISCORD_OAUTH_CLIENT_SECRET --env production
+   pnpm exec wrangler secret put DISCORD_OAUTH_ALLOWED_USER_IDS --env production
+   pnpm exec wrangler secret put DISCORD_COMMUNITY_BOT_TOKEN --env production
+   ```
+5. Deploy the auth server, still in `apps/auth`: `pnpm exec wrangler deploy --env production`.
+6. Put the site's secret and deploy it, which needs the auth server live for its service binding:
+   ```sh
+   cd ../web
+   openssl rand -base64 32 | pnpm exec wrangler secret put SESSION_KEY --env production
+   pnpm exec wrangler deploy --env production
+   ```
+7. Open `https://textile.cx/login` and sign in.
+
+`DISCORD_OAUTH_ALLOWED_USER_IDS` is a comma-separated list of Discord user IDs. An empty list
+lets nobody in, and `*` is refused. Change it with `wrangler secret put` again, which deploys
+it at once. Rotating `OAUTH_ENCRYPTION_KEY` signs everyone out.
+
 Public routing and Athena's forwarding units live in `mia-cx/yggdrasil-spec`.
 The public IngressRoute targets the native `discord-mcp-relay` Service.
 Read `DIRECTION.md` before changing deployment targets. The old Athena PAT/OIDC

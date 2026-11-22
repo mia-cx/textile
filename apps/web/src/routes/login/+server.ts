@@ -1,15 +1,9 @@
 import { redirect } from '@sveltejs/kit'
-import {
-  authorizeUrl,
-  FLOW_COOKIE,
-  FLOW_SECONDS,
-  signInConfig,
-  startFlow,
-} from '$lib/server/central'
+import { authorizeUrl, FLOW_COOKIE, FLOW_SECONDS, signInConfig, startFlow } from '$lib/server/auth'
 import { cookieOptions, seal } from '$lib/server/session'
 import type { RequestHandler } from './$types'
 
-/** Sends the person to central to sign in, unless they already are. The flow waits in a short sealed cookie. */
+/** Sends the person to the auth server to sign in, unless they already are. The flow waits in a short sealed cookie. */
 export const GET: RequestHandler = async ({ url, cookies, locals }) => {
   if (locals.session) redirect(303, '/access')
   const { issuer, sessionKey } = signInConfig(locals.env)
