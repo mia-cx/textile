@@ -275,12 +275,15 @@ describe('the voice socket', () => {
     const finished = new Promise<void>((resolve) => {
       finish = resolve
     })
-    let admitting = false
+    let hostSide: Promise<unknown> | undefined
     const host = createServer()
     // Both stubs listen for socket errors, as the server binary's handlers do.
     host.on('upgrade', (request, socket, head) => {
       socket.on('error', () => {})
-      admitting = true
+      // Reading, so the socket hears central hang up; nothing arrives after the upgrade request.
+      // A server's sockets are half-open, so hanging up ends the stream without closing it.
+      socket.resume()
+      hostSide = once(socket, 'end')
       void finished.then(() => sockets.handleUpgrade(request, socket, head, () => {}))
     })
     host.listen(0, '127.0.0.1')
@@ -316,9 +319,10 @@ describe('the voice socket', () => {
         'Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n' +
         'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
     )
-    await vi.waitFor(() => expect(admitting).toBe(true))
+    await vi.waitFor(() => expect(hostSide).toBeDefined())
     agent.resetAndDestroy()
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    // Central cuts the host's socket while the host is still admitting, not once it upgrades.
+    await hostSide
     finish()
     await new Promise((resolve) => setTimeout(resolve, 200))
     expect(sockets.clients.size).toBe(0)

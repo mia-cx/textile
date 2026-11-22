@@ -48,7 +48,8 @@ The site has no Discord application of its own. The only Discord redirect is the
 | `SESSION_KEY` | secret | `openssl rand -base64 32`. Rotating it signs everyone out. |
 
 On Cloudflare, set secrets with `pnpm --filter @discord-mcp/web exec wrangler secret put <NAME> --env production`. In
-the container, every setting is an environment variable of the same name.
+the container, every setting is an environment variable of the same name, except `AUTH_URL`, which the container
+takes as `CENTRAL_URL` (see Deploy).
 
 Only `https://textile.cx` is indexed. On any other origin, every page and Markdown twin sends `X-Robots-Tag: noindex`
 and `robots.txt` disallows everything.

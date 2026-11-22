@@ -1,5 +1,6 @@
 import { parse } from 'acorn'
 import { transform } from 'esbuild'
+import { compiling } from './esbuild.ts'
 
 const COLLECTOR_ISSUE =
   'source: collectors and awaitMessages wait for later events, but each event runs in a fresh isolate, so they never fire. Handle the later event in its own listener.'
@@ -115,13 +116,16 @@ const uploadsUrl = (node: Node) => {
  */
 export const unsupportedUses = async (source: string): Promise<ReadonlyArray<string>> => {
   // CommonJS output turns every imported binding into a property of its module, `a.MessageCollector`.
-  const compiled = await transform(source, {
-    loader: 'ts',
-    format: 'cjs',
-    // The bundle's target, which lowers syntax acorn can't read yet, such as decorators.
-    target: 'es2023',
-    logLevel: 'silent',
-  }).catch(() => undefined)
+  // A dead esbuild service is replaced, not taken for source that doesn't compile.
+  const compiled = await compiling(() =>
+    transform(source, {
+      loader: 'ts',
+      format: 'cjs',
+      // The bundle's target, which lowers syntax acorn can't read yet, such as decorators.
+      target: 'es2023',
+      logLevel: 'silent',
+    }),
+  ).catch(() => undefined)
   const syntax = compiled === undefined ? undefined : syntaxOf(compiled.code)
   if (syntax === undefined) return []
   const found = new Set<string>()

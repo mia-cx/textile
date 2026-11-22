@@ -421,6 +421,9 @@ export const connectStorage = async (
     // and Drizzle keeps a pooled client checked out when its BEGIN fails, which `pool.end()` would
     // wait on forever.
     const client = await pool.connect()
+    // Checked out, it has no pool listener. A connection lost mid-wait rejects its query, which
+    // fails startup below, and also emits `error`, which unheard would end the process first.
+    client.on('error', onError)
     try {
       // Bot hosts start together; one at a time reads the journal and applies what is pending.
       await client.query('select pg_advisory_lock(hashtextextended($1, 0))', [MIGRATION_LOCK])

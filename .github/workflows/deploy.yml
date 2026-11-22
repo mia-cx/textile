@@ -72,6 +72,9 @@ jobs:
       # The release PR's checks vouch only for release_sha's tree, not for a newer release.
       - name: Resolve the release to deploy
         id: target
+        # `bash` here means `bash -eo pipefail`: a `gh api` that fails partway must fail the step, not hand
+        # release-merge.mjs a partial list it would pick a release from.
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_SHA: ${{ inputs.release_sha }}

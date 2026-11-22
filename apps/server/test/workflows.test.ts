@@ -651,7 +651,8 @@ describe('workflow state and logs', () => {
     connection.send(slashCommand(5))
     connection.send(message(6, 'shout'))
 
-    // The run past the limit stored nothing and counted nothing.
+    // The `set` past the limit stored nothing and threw, so its run counted nothing. Each `set` is its own write,
+    // so the one before it, under the limit, stays.
     await vi.waitFor(
       () =>
         expect(calls).toContainEqual(
@@ -735,6 +736,46 @@ describe("a bot's shared limiter", () => {
     expect(blocked).toBeLessThan(30)
     expect((await call(current))._tag).toBe('Success')
     expect(reached.at(-1)).toBe(current)
+  })
+
+  it("keeps a reset token's failure that lands after its successor started from blocking it", async () => {
+    const [retired, current] = [botToken(BOT.id, 'retired'), botToken(BOT.id, 'current')]
+    const reached: string[] = []
+    let answer = () => {}
+    // The retired token's request waits at Discord until the test lets it fail.
+    const discordFetch: typeof fetch = async (_url, init) => {
+      const token = new Headers(init?.headers).get('authorization')?.replace(/^Bot /, '') ?? ''
+      reached.push(token)
+      if (token !== retired) return Response.json({ id: CHANNEL })
+      await new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      return Response.json({ message: '401: Unauthorized', code: 0 }, { status: 401 })
+    }
+    const limiters = createBotLimiters(
+      { timeoutMs: 1000, retries: 0, maxRateLimitWaitMs: 0 },
+      discordFetch,
+    )
+    const call = (token: string) => {
+      const { client, release } = limiters.lend(BOT.id, Redacted.make(token))
+      return Effect.runPromiseExit(
+        client.request({
+          method: 'GET',
+          route: `/channels/${CHANNEL}`,
+          operationFamily: 'channel',
+        }),
+      ).finally(release)
+    }
+
+    // The successor is already queued in the route's bucket when the retired request fails.
+    const late = call(retired)
+    await vi.waitFor(() => expect(reached).toEqual([retired]))
+    const successor = call(current)
+    answer()
+    expect((await late)._tag).toBe('Failure')
+    expect((await successor)._tag).toBe('Success')
+    expect((await call(current))._tag).toBe('Success')
+    expect(reached).toEqual([retired, current, current])
   })
 
   it('sends nothing more for a bot once another bot host serves it', async () => {

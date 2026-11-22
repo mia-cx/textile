@@ -1,5 +1,5 @@
 import { redirect } from '@sveltejs/kit'
-import { FLOW_COOKIE, type Flow, redeem, signInConfig } from '$lib/server/auth'
+import { FAILED, FLOW_COOKIE, type Flow, redeem, signInConfig } from '$lib/server/auth'
 import { cookieOptions, unseal, writeSession } from '$lib/server/session'
 import type { RequestHandler } from './$types'
 
@@ -7,7 +7,7 @@ import type { RequestHandler } from './$types'
  * The auth server sends the person back here. A matching state proves this browser started the sign-in, and `iss`
  * that the auth server answered. `access_denied` means its allowlist doesn't name them, or they cancelled; either way
  * nobody is signed in, so they can try again. With `waitlist=joined` beside it, the auth server also added them to
- * the community server's waitlist.
+ * the community server's waitlist. Any other error, or a code that won't redeem, means sign-in didn't finish.
  */
 export const GET: RequestHandler = async ({ url, cookies, locals }) => {
   const { issuer, sessionKey } = signInConfig(locals.env)
@@ -17,11 +17,15 @@ export const GET: RequestHandler = async ({ url, cookies, locals }) => {
   if (!flow || params.get('state') !== flow.state || params.get('iss') !== issuer)
     redirect(303, '/access')
   cookies.delete(FLOW_COOKIE, { ...cookieOptions(url), path: '/auth' })
-  if (params.get('error') === 'access_denied')
+  const error = params.get('error')
+  if (error === 'access_denied')
     redirect(303, params.get('waitlist') === 'joined' ? '/access?waitlist' : '/access?denied')
+  // Discord or the auth server failed after the person authorized: nobody turned them away, so they try again.
+  if (error !== null) redirect(303, FAILED)
   const code = params.get('code')
   if (!code) redirect(303, '/access')
-  const { token, seconds } = await redeem(locals.env, issuer, url.origin, flow, code)
-  await writeSession(cookies, url, sessionKey, { token }, seconds)
+  const redeemed = await redeem(locals.env, issuer, url.origin, flow, code).catch(() => undefined)
+  if (redeemed === undefined) redirect(303, FAILED)
+  await writeSession(cookies, url, sessionKey, { token: redeemed.token }, redeemed.seconds)
   redirect(303, '/access')
 }

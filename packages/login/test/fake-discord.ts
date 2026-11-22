@@ -75,7 +75,11 @@ export const discordOAuth = () => {
     if (new Headers(init.headers).get('authorization') !== bot)
       return Response.json({ message: '401: Unauthorized', code: 0 }, { status: 401 })
     const scripted = state.guildReplies.shift()
-    if (scripted !== undefined) return scripted
+    if (scripted !== undefined) {
+      // A scripted success does what Discord's would: the role is the member's.
+      if (scripted.ok && role !== undefined) members.get(userId)?.add(role)
+      return scripted
+    }
     if (state.guildStatus !== 200)
       return Response.json(
         { message: 'Missing Permissions', code: 50013 },
@@ -252,6 +256,8 @@ export const finishLogin = async (
       destination = new URL(connected.headers.get('location') ?? '')
     }
   }
+  // The code goes to the redirect the client registered, or the client never receives it.
+  expect(destination.origin + destination.pathname).toBe(started.redirect)
   expect(destination.searchParams.get('state')).toBe('client-state')
   expect(destination.searchParams.get('iss')).toBe(origin)
   const params = {

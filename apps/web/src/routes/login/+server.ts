@@ -1,5 +1,12 @@
 import { redirect } from '@sveltejs/kit'
-import { authorizeUrl, FLOW_COOKIE, FLOW_SECONDS, signInConfig, startFlow } from '$lib/server/auth'
+import {
+  authorizeUrl,
+  FAILED,
+  FLOW_COOKIE,
+  FLOW_SECONDS,
+  signInConfig,
+  startFlow,
+} from '$lib/server/auth'
 import { cookieOptions, seal } from '$lib/server/session'
 import type { RequestHandler } from './$types'
 
@@ -7,7 +14,9 @@ import type { RequestHandler } from './$types'
 export const GET: RequestHandler = async ({ url, cookies, locals }) => {
   if (locals.session) redirect(303, '/access')
   const { issuer, sessionKey } = signInConfig(locals.env)
-  const flow = await startFlow(locals.env, issuer, url.origin)
+  // An auth server that can't register the sign-in leaves nothing to send the person to.
+  const flow = await startFlow(locals.env, issuer, url.origin).catch(() => undefined)
+  if (flow === undefined) redirect(303, FAILED)
   cookies.set(FLOW_COOKIE, await seal(sessionKey, FLOW_COOKIE, flow, FLOW_SECONDS), {
     ...cookieOptions(url),
     path: '/auth',

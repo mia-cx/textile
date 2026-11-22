@@ -15,7 +15,8 @@
   },
   "workers_dev": false,
   "preview_urls": false,
-  "observability": { "enabled": true },
+  // Logs keep no query strings: the sign-in callback's carries a one-time code and its state.
+  "observability": { "enabled": true, "redact_query_string": true },
   // Locally from .dev.vars (see .dev.vars.example); on Cloudflare, with `wrangler secret put`.
   "secrets": { "required": ["SESSION_KEY"] },
   // Declared so `wrangler dev` takes .dev.vars's AUTH_URL: with `secrets` set, it loads only the keys the config names.
