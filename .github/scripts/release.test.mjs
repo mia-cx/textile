@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -38,18 +46,28 @@ test('production deploys migrations, then the auth server, then the site, and on
   for (const name of ['Deploy the auth server', 'Deploy the site'])
     assert.match(step(cloudflare, name), /wrangler deploy --env production/)
   assert.match(cloudflare, /CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f/)
-  // Skipped checks are only ever validated checks of the very tree deployed; a failed check never
-  // deploys.
-  assert.match(
-    job(deploy, 'check'),
-    /if: \$\{\{ !\(inputs.checks_validated && needs.target.outputs.sha == inputs.release_sha\) \}\}/,
+  // The release is resolved and checked in the job that deploys it, so a re-run of that job can
+  // never reuse a stale target or skip the checks of what it now ships.
+  assert.deepEqual(
+    [...deploy.slice(deploy.indexOf('\njobs:\n')).matchAll(/\n {2}([\w-]+):\n/g)].map(
+      ([, id]) => id,
+    ),
+    ['cloudflare'],
   )
-  assert.match(cloudflare, /needs: \[target, check\]/)
-  assert.match(
-    cloudflare,
-    /if: \$\{\{ !cancelled\(\) && needs.target.result == 'success' && \(needs.check.result == 'success' \|\| needs.check.result == 'skipped'\) \}\}/,
+  const before = [
+    'Resolve the release to deploy',
+    'Check out the release',
+    'Install dependencies',
+    'Check code',
+    'Check D1 access',
+  ].map((name) => cloudflare.indexOf(`- name: ${name}\n`))
+  assert.ok(
+    before.every((position, i) => position >= 0 && (i === 0 || position > before[i - 1])),
+    `checks out of order: ${before}`,
   )
-  assert.match(step(job(deploy, 'check'), 'Check code'), /pnpm check\n\s+pnpm spec:check/)
+  const checkCode = step(cloudflare, 'Check code')
+  assert.match(checkCode, /if: steps.target.outputs.checked != 'true'/)
+  assert.match(checkCode, /pnpm check\n\s+pnpm spec:check/)
 })
 
 test('only a release merge or an explicit retry deploys, and CI proves the tree it checked', () => {
@@ -96,23 +114,98 @@ test('one lock covers the whole deploy, which ships the newest release unless a 
     /concurrency:/,
     'a lock inside deploy.yml would leave the checks outside it',
   )
-  const resolve = step(job(deploy, 'target'), 'Resolve the release to deploy')
-  assert.match(resolve, /sha="\$RELEASE_SHA"\n\s+if \[ "\$RETRY" != true \]; then/)
-  assert.match(resolve, /release-merge.mjs "\$RELEASE_SHA" "\$GITHUB_REPOSITORY" newest/)
-  assert.match(deploy, /deployed_sha:\n[^\n]*\n\s+value: \$\{\{ jobs.target.outputs.sha \}\}/)
+  assert.match(deploy, /deployed_sha:\n[^\n]*\n\s+value: \$\{\{ jobs.cloudflare.outputs.sha \}\}/)
   // The checks, the migrations, and both Workers all use the resolved release.
-  for (const name of ['check', 'cloudflare'])
-    assert.match(job(deploy, name), /ref: \$\{\{ needs.target.outputs.sha \}\}/, name)
   const cloudflare = job(deploy, 'cloudflare')
-  assert.match(cloudflare, /RELEASE_SHA: \$\{\{ needs.target.outputs.sha \}\}/)
-  // The requested SHA appears only in the summary, never in what deploys.
+  assert.match(
+    step(cloudflare, 'Check out the release'),
+    /ref: \$\{\{ steps.target.outputs.sha \}\}/,
+  )
+  assert.match(
+    step(cloudflare, 'Resolve the release to deploy'),
+    /echo "RELEASE_SHA=\$sha" >> "\$GITHUB_ENV"/,
+  )
+  // The requested SHA only feeds the resolver and the summary, never what deploys.
   const requested = [...cloudflare.matchAll(/^.*inputs\.release_sha.*$/gm)].map(([line]) => line)
-  assert.equal(requested.length, 1, requested.join('\n'))
-  assert.match(requested[0], /^\s+REQUESTED_SHA: /)
+  assert.equal(requested.length, 2, requested.join('\n'))
+  for (const line of requested) assert.match(line, /^\s+REQUESTED_SHA: /)
   assert.match(
     step(cloudflare, 'Report what was deployed'),
     /Production runs \\`\$RELEASE_SHA\\`\.[\s\S]*GITHUB_STEP_SUMMARY/,
   )
+})
+
+test('every attempt resolves the newest release and reuses checks only for the tree they passed', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'textile-release-resolve-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  // The step runs from the workspace, with the release tooling checked out beside the release.
+  const tooling = join(directory, 'release-tooling', '.github', 'scripts')
+  mkdirSync(tooling, { recursive: true })
+  copyFileSync(script, join(tooling, 'release-merge.mjs'))
+  const requested = 'a'.repeat(40)
+  const newer = 'b'.repeat(40)
+  writeFileSync(
+    join(directory, 'gh'),
+    `#!/bin/sh\n[ -n "$NEWEST_PAGES" ] || exit 1\nprintf '%s' "$NEWEST_PAGES"\n`,
+    { mode: 0o755 },
+  )
+  const [, body] = step(
+    job(workflow('deploy'), 'cloudflare'),
+    'Resolve the release to deploy',
+  ).match(/run: \|\n([\s\S]*)$/)
+  const resolve = (env, newest) => {
+    const output = join(directory, 'output')
+    const environment = join(directory, 'environment')
+    writeFileSync(output, '')
+    writeFileSync(environment, '')
+    const result = spawnSync('bash', ['-e', '-c', body.replaceAll(/^ {10}/gm, '')], {
+      cwd: directory,
+      encoding: 'utf8',
+      env: {
+        PATH: `${directory}:${process.env.PATH}`,
+        GITHUB_OUTPUT: output,
+        GITHUB_ENV: environment,
+        GITHUB_REPOSITORY: 'mia-cx/textile',
+        GITHUB_REPOSITORY_OWNER: 'mia-cx',
+        REQUESTED_SHA: requested,
+        RETRY: 'false',
+        CHECKS_VALIDATED: 'true',
+        NEWEST_PAGES: newest ? JSON.stringify([[releasePr(newest, '2026-02-01T00:00:00Z')]]) : '',
+        ...env,
+      },
+    })
+    return {
+      status: result.status,
+      output: readFileSync(output, 'utf8'),
+      environment: readFileSync(environment, 'utf8'),
+    }
+  }
+
+  // Still the newest: the release PR's checks stand.
+  assert.deepEqual(resolve({}, requested), {
+    status: 0,
+    output: `sha=${requested}\nchecked=true\n`,
+    environment: `RELEASE_SHA=${requested}\n`,
+  })
+  // A re-run after a newer release merged deploys that release, and checks it first.
+  assert.deepEqual(resolve({}, newer), {
+    status: 0,
+    output: `sha=${newer}\n`,
+    environment: `RELEASE_SHA=${newer}\n`,
+  })
+  // A retry pins its commit without asking GitHub, and is checked unless its PR passed.
+  assert.deepEqual(resolve({ RETRY: 'true', CHECKS_VALIDATED: 'false' }), {
+    status: 0,
+    output: `sha=${requested}\n`,
+    environment: `RELEASE_SHA=${requested}\n`,
+  })
+  // No release found, or nothing resolved: the job stops before checking anything out.
+  for (const [env, newest] of [[{}, undefined], [{ RETRY: 'true', REQUESTED_SHA: '' }]]) {
+    const failed = resolve(env, newest)
+    assert.notEqual(failed.status, 0, JSON.stringify(env))
+    assert.equal(failed.output, '')
+    assert.equal(failed.environment, '')
+  }
 })
 
 test('the newest release merge is what production deploys, whichever run asks', () => {
@@ -176,9 +269,12 @@ test('every app version up to the deployed release gets a tag on the release tha
   commit('ordinary push')
   const b = commit('release B', { web: '0.2.0', server: '0.2.0' })
   const c = commit('release C', { auth: '0.3.0' })
+  // D merged after the tag job's checkout, so the API lists it but the local clone never saw it.
+  const unseen = 'f'.repeat(40)
+  assert.throws(() => git('cat-file', '-e', unseen))
   const pages = [
     [releasePr(c, '2026-03-01T00:00:00Z'), releasePr(a, '2026-01-01T00:00:00Z')],
-    [releasePr(b, '2026-02-01T00:00:00Z')],
+    [releasePr(b, '2026-02-01T00:00:00Z'), releasePr(unseen, '2026-04-01T00:00:00Z')],
   ]
   const tags = (deployed) =>
     spawnSync(process.execPath, [script, deployed, 'mia-cx/textile', 'tags'], {
@@ -187,10 +283,14 @@ test('every app version up to the deployed release gets a tag on the release tha
       encoding: 'utf8',
     })
 
-  // B deployed for A as well, so A's auth version is tagged on A, and C isn't live yet.
+  // B deployed for A as well, so A's auth version is tagged on A, and C and D aren't live yet.
   const deployedB = tags(b)
   assert.equal(deployedB.status, 0, deployedB.stderr)
   assert.equal(deployedB.stdout, `auth-v0.2.0 ${a}\nweb-v0.2.0 ${b}\nserver-v0.2.0 ${b}\n`)
+  // A deployed commit the clone lacks is an error, not an empty list.
+  const missingDeployed = tags(unseen)
+  assert.equal(missingDeployed.status, 1)
+  assert.match(missingDeployed.stderr, new RegExp(`::error::Cannot read the history of ${unseen}`))
   // A re-run lists only what is still untagged.
   git('tag', 'auth-v0.2.0', a)
   git('tag', 'web-v0.2.0', b)

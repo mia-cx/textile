@@ -55,20 +55,25 @@ export const newestReleaseMerge = (pullRequests, repository) =>
 /** The apps release.yml versions, each tagged `<app>-v<version>` on the release that bumped it. */
 export const releasedApps = ['auth', 'web', 'server']
 
-/** Untagged `[tag, commit]` pairs for every app version a release merge up to `deployed` bumped. */
+/**
+ * Untagged `[tag, commit]` pairs for every app version a release merge up to `deployed` bumped.
+ * A release outside the deployed commit's history isn't live yet, even when it merged after the
+ * checkout and the local clone has never seen it.
+ */
 function missingReleaseTags(pullRequests, { sha: deployed, repository }) {
   const git = (...args) => spawnSync('git', args, { encoding: 'utf8' })
   const version = (commit, app) => {
     const file = git('show', `${commit}:apps/${app}/package.json`)
     return file.status === 0 ? JSON.parse(file.stdout).version : undefined
   }
+  const history = git('rev-list', deployed)
+  if (history.status !== 0)
+    throw new Error(`Cannot read the history of ${deployed}: ${history.stderr}`)
+  const live = new Set(history.stdout.split('\n'))
   const tagged = new Map()
   const missing = []
   for (const { merge_commit_sha: sha } of releasesByMerge(pullRequests, repository)) {
-    const ancestry = git('merge-base', '--is-ancestor', sha, deployed)
-    if (ancestry.status === 1) continue
-    if (ancestry.status !== 0)
-      throw new Error(`Cannot compare ${sha} with ${deployed}: ${ancestry.stderr}`)
+    if (!live.has(sha)) continue
     for (const app of releasedApps) {
       const current = version(sha, app)
       if (current === undefined || current === version(`${sha}^1`, app)) continue

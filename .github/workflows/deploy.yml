@@ -1,16 +1,18 @@
 name: Deploy production
 
 # Called by release.yml when a release merges or a retry asks for one. Ships the newest release
-# merge on `main`, resolved once this run holds the lock, so whichever release run survives
-# GitHub's queue leaves production on the newest release. A retry ships exactly its commit, which
-# rolls production back when that commit is older.
+# merge on `main`, so whichever release run survives GitHub's queue leaves production on the
+# newest release. A retry ships exactly its commit, which rolls production back when that commit
+# is older.
 #
-# The release is checked unless CI already passed its exact tree on the release pull request, then
-# ships to textile.cx in dependency order: the waitlist database's migrations, the auth server, then
-# the site, whose service binding needs the auth server live.
+# One job resolves the release, checks it unless CI already passed its exact tree on the release
+# pull request, and ships it to textile.cx in dependency order: the waitlist database's
+# migrations, the auth server, then the site, whose service binding needs the auth server live.
+# Keeping it one job means every attempt, re-runs included, resolves the newest release afresh
+# and checks what it deploys.
 #
-# release.yml's calling job holds the `production-deploy` lock for this whole workflow, so the
-# release is resolved, checked, and deployed with no other deploy in between.
+# release.yml's calling job holds the `production-deploy` lock for this whole workflow, so no
+# other deploy runs between resolving the release and shipping it.
 on:
   workflow_call:
     inputs:
@@ -29,7 +31,7 @@ on:
     outputs:
       deployed_sha:
         description: The release commit production now runs
-        value: ${{ jobs.target.outputs.sha }}
+        value: ${{ jobs.cloudflare.outputs.sha }}
     secrets:
       CLOUDFLARE_API_TOKEN:
         required: true
@@ -38,47 +40,13 @@ permissions:
   contents: read
 
 jobs:
-  target:
-    name: Resolve the release
+  cloudflare:
+    name: Deploy to Cloudflare
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 50
     permissions:
       contents: read
       pull-requests: read
-    outputs:
-      sha: ${{ steps.target.outputs.sha }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-
-      - name: Resolve the release to deploy
-        id: target
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_SHA: ${{ inputs.release_sha }}
-          RETRY: ${{ inputs.retry }}
-        run: |
-          sha="$RELEASE_SHA"
-          if [ "$RETRY" != true ]; then
-            sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=closed&base=main&head=$GITHUB_REPOSITORY_OWNER:changeset-release/main&per_page=100" --paginate --slurp |
-              node .github/scripts/release-merge.mjs "$RELEASE_SHA" "$GITHUB_REPOSITORY" newest)"
-          fi
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-
-  check:
-    name: Check release
-    needs: target
-    # The release PR's checks vouch only for release_sha's tree, not for a newer release.
-    if: ${{ !(inputs.checks_validated && needs.target.outputs.sha == inputs.release_sha) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
     # The same Postgres as CI's check job, for the scheduler's advisory-lock tests.
     services:
       postgres:
@@ -88,13 +56,48 @@ jobs:
         ports: ['5432:5432']
         options: >-
           --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
     env:
-      TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
     steps:
+      - name: Check out the release tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: release-tooling
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      # The release PR's checks vouch only for release_sha's tree, not for a newer release.
+      - name: Resolve the release to deploy
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_SHA: ${{ inputs.release_sha }}
+          RETRY: ${{ inputs.retry }}
+          CHECKS_VALIDATED: ${{ inputs.checks_validated }}
+        run: |
+          sha="$REQUESTED_SHA"
+          if [ "$RETRY" != true ]; then
+            sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=closed&base=main&head=$GITHUB_REPOSITORY_OWNER:changeset-release/main&per_page=100" --paginate --slurp |
+              node release-tooling/.github/scripts/release-merge.mjs "$REQUESTED_SHA" "$GITHUB_REPOSITORY" newest)"
+          fi
+          # An empty ref would check out the default branch instead.
+          if ! [[ "$sha" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::Resolved '$sha', which is not a commit SHA." >&2
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$CHECKS_VALIDATED" = true ] && [ "$sha" = "$REQUESTED_SHA" ]; then
+            echo "checked=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "RELEASE_SHA=$sha" >> "$GITHUB_ENV"
+
       - name: Check out the release
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.target.outputs.sha }}
+          ref: ${{ steps.target.outputs.sha }}
           persist-credentials: false
 
       - name: Set up pnpm
@@ -110,39 +113,12 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Check code
+        if: steps.target.outputs.checked != 'true'
+        env:
+          TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres
         run: |
           pnpm check
           pnpm spec:check
-
-  cloudflare:
-    name: Deploy to Cloudflare
-    needs: [target, check]
-    # A skipped check means CI already passed this exact tree; a failed one stops the release.
-    if: ${{ !cancelled() && needs.target.result == 'success' && (needs.check.result == 'success' || needs.check.result == 'skipped') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
-      RELEASE_SHA: ${{ needs.target.outputs.sha }}
-    steps:
-      - name: Check out the release
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.target.outputs.sha }}
-          persist-credentials: false
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
 
       # Fails in seconds on a missing or under-scoped token, before anything changes.
       - name: Check D1 access

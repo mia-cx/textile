@@ -114,10 +114,12 @@ Releases deploy one at a time, checks included. Each deploy ships the newest rel
 The run's summary names the commit it deployed. Tagging then covers every release up to that
 commit, including the ones a newer release deployed for.
 
-If a deploy fails, re-run its failed jobs from the run's page. Or run the Release workflow by hand
-with `retry_release_commit` set to the full merge commit SHA. A retry deploys that commit as it is,
-so retrying an older release rolls production back to it. A retry is the only way to deploy a
-release older than the newest one.
+If a deploy fails, re-run its failed jobs from the run's page. A re-run resolves the newest release
+again, so it deploys whatever is newest by then, and checks it unless the release pull request
+already passed that exact tree. To deploy one specific release, run the Release workflow by hand
+with `retry_release_commit` set to its full merge commit SHA. A retry deploys that commit as it
+is, so retrying an older release rolls production back to it. A retry is the only way to deploy
+a release older than the newest one.
 
 The server image has no production deploy yet. Its `server-v<version>` tag names the release
 commit, whose image is `sha-<commit>`. The tag job tags the Workers first, then waits for CI to
