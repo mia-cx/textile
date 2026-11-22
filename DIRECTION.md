@@ -37,10 +37,11 @@ and serialise refreshes with a lock file, and every other machine signs in separ
 
 ## Architecture
 
-- **The auth server** (stateless, a Cloudflare Worker) is the OAuth server for MCP clients and
-  the website: client registration, Discord sign-in, relay tokens, and the allowlist. Signing in
-  also puts the person on the waitlist in the Textile server. It runs on `textile.cx` before the
-  rest of the platform, so the waitlist opens without bot hosts.
+- **The auth server** (a Cloudflare Worker) is the OAuth server for MCP clients and the website:
+  client registration, Discord sign-in, relay tokens, and the allowlist. Logins keep no state.
+  Signing in also puts the person on the waitlist: the Waitlist role in the Textile server, and
+  their email in D1, kept only to send one email when they get access. It runs on `textile.cx`
+  before the rest of the platform, so the waitlist opens without bot hosts.
 - **Central** (stateless, load-balanced) serves MCP, `/voice`, and workflow HTTP routes. It checks
   each relay token as the auth server issued it, decodes the bot ID from the bot token, and routes
   to the bot host that owns the bot by rendezvous hashing over `BOT_HOSTS`. It holds no tokens.
