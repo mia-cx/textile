@@ -98,7 +98,12 @@ const loadRuntime = () => {
       { name: 'textile', type: 'commonJsModule', source: textile },
     ]
   })
-  return runtime
+  // A failed build is forgotten, so the next run builds again; runs waiting on it share its error.
+  const building = runtime
+  building.catch(() => {
+    if (runtime === building) runtime = undefined
+  })
+  return building
 }
 
 /** The modules an isolate runs agent code with: the entry, discord.js, and `script.js`. */
