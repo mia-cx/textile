@@ -54,6 +54,21 @@ export const discordOAuth = () => {
   const memberPath = new RegExp(
     `/guilds/${community.guildId}/members/(\\d+)(?:/roles/${community.waitlistRoleId})?$`,
   )
+  /** `/users/@me`, which shows the email only to a grant with the `email` scope. */
+  const profile = () => {
+    if (state.profileStatus !== 200)
+      return Response.json(
+        { message: `${state.email} is not available right now` },
+        { status: state.profileStatus },
+      )
+    return Response.json({
+      id: state.userId,
+      username: 'person',
+      ...(state.scope.split(' ').includes('email')
+        ? { email: state.email, verified: state.email !== null }
+        : {}),
+    })
+  }
   /** Discord's add-member and add-role endpoints, as the community bot meets them. */
   const addMember = (userId: string, path: string, init: RequestInit) => {
     const bot = `Bot ${Redacted.value(community.botToken)}`
@@ -113,19 +128,7 @@ export const discordOAuth = () => {
     const bearer = new Headers(init?.headers).get('authorization')?.replace(/^Bearer /, '')
     if (path.endsWith('/@me') && !live.has(bearer ?? ''))
       return Response.json({ message: '401' }, { status: 401 })
-    if (path.endsWith('/users/@me') && state.profileStatus !== 200)
-      return Response.json(
-        { message: `${state.email} is not available right now` },
-        { status: state.profileStatus },
-      )
-    if (path.endsWith('/users/@me'))
-      return Response.json({
-        id: state.userId,
-        username: 'person',
-        ...(state.scope.split(' ').includes('email')
-          ? { email: state.email, verified: state.email !== null }
-          : {}),
-      })
+    if (path.endsWith('/users/@me')) return profile()
     if (path.endsWith('/oauth2/@me')) {
       return Response.json({
         application: { id: state.applicationId },
