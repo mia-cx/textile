@@ -1,13 +1,13 @@
 import { redirect } from '@sveltejs/kit'
-import { FLOW_COOKIE, type Flow, redeem, signInConfig } from '$lib/server/central'
+import { FLOW_COOKIE, type Flow, redeem, signInConfig } from '$lib/server/auth'
 import { cookieOptions, unseal, writeSession } from '$lib/server/session'
 import type { RequestHandler } from './$types'
 
 /**
- * Central sends the person back here. A matching state proves this browser started the sign-in, and `iss` that
- * central answered. `access_denied` means central's allowlist doesn't name them, or they cancelled; either way nobody
- * is signed in, so they can try again. With `waitlist=joined` beside it, central also added them to the community
- * server's waitlist.
+ * The auth server sends the person back here. A matching state proves this browser started the sign-in, and `iss`
+ * that the auth server answered. `access_denied` means its allowlist doesn't name them, or they cancelled; either way
+ * nobody is signed in, so they can try again. With `waitlist=joined` beside it, the auth server also added them to
+ * the community server's waitlist.
  */
 export const GET: RequestHandler = async ({ url, cookies, locals }) => {
   const { issuer, sessionKey } = signInConfig(locals.env)

@@ -19,6 +19,8 @@ dist
 .env
 .env.*
 !docker/.env.example
+**/.dev.vars
+**/.dev.vars.*
 *.sqlite
 *.sqlite-*
 

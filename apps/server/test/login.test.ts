@@ -1,21 +1,11 @@
-import { ConfigurationError } from '@discord-mcp/core'
 import { DiscordRest } from '@discord-mcp/discord-api/relay'
-import { ConfigProvider, Effect, Layer } from 'effect'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { communityConfig } from '../src/login.ts'
+import { Effect, Layer } from 'effect'
+import { describe, expect, it } from 'vitest'
 import { createRelay } from '../src/relay.ts'
-import {
-  BOT_ID,
-  beginLogin,
-  botToken,
-  community,
-  config,
-  discordOAuth,
-  executor,
-  finishLogin,
-  login,
-  redeem,
-} from './login-fixture.ts'
+import { BOT_ID, botToken, config, discordOAuth, executor, login } from './login-fixture.ts'
+
+// The sign-in itself is tested in packages/login. These cover central's use of it: the OAuth routes
+// it still serves, and the relay token every `/mcp` request needs beside its bot token.
 
 const execute = executor(() =>
   Layer.succeed(DiscordRest)({
@@ -47,8 +37,6 @@ const mcp = (token?: string) =>
     }),
   })
 
-afterEach(() => vi.useRealTimers())
-
 describe('Discord login for the relay', () => {
   it('advertises OAuth discovery and requires a human login in addition to a bot token', async () => {
     const oauth = discordOAuth()
@@ -68,7 +56,6 @@ describe('Discord login for the relay', () => {
     expect(missing.headers.get('www-authenticate')).toContain(
       'https://relay.test/.well-known/oauth-protected-resource/mcp',
     )
-    expect((await relay.fetch(mcp(botToken()))).status).toBe(401)
     expect(oauth.calls).toHaveLength(0)
     const metadata = await relay.fetch(
       new Request('https://relay.test/.well-known/oauth-protected-resource/mcp'),
@@ -77,14 +64,7 @@ describe('Discord login for the relay', () => {
       resource: 'https://relay.test/mcp',
       authorization_servers: ['https://relay.test'],
     })
-    const { tokens, discordUrl, params } = await login(relay)
-    expect(discordUrl.searchParams.get('scope')).toBe('identify')
-    expect(discordUrl.searchParams.get('code_challenge_method')).toBe('S256')
-    expect(discordUrl.searchParams.get('redirect_uri')).toBe(
-      'https://relay.test/auth/discord/callback',
-    )
-    expect(tokens.access_token).not.toContain('private-')
-    expect(params.code).not.toContain('private-')
+    const { tokens } = await login(relay)
     const accepted = await relay.fetch(mcp(tokens.access_token))
     expect(accepted.status).toBe(200)
     const body = await accepted.text()
@@ -94,42 +74,9 @@ describe('Discord login for the relay', () => {
     expect(accepted.headers.get('cache-control')).toBe('no-store')
   })
 
-  it('rechecks Discord identity and revocation on every request without confusing outages with logout', async () => {
+  it('refuses a relay token whose human the allowlist no longer names', async () => {
     const oauth = discordOAuth()
-    const relay = createRelay(config, execute, oauth.fetch)
-    const { tokens } = await login(relay)
-    const before = oauth.calls.length
-    expect((await relay.fetch(mcp(tokens.access_token))).status).toBe(200)
-    expect((await relay.fetch(mcp(tokens.access_token))).status).toBe(200)
-    expect(oauth.calls.length - before).toBe(2)
-    oauth.state.revoked = true
-    expect((await relay.fetch(mcp(tokens.access_token))).status).toBe(401)
-    oauth.state.revoked = false
-    oauth.state.applicationId = '999999999999999999'
-    expect((await relay.fetch(mcp(tokens.access_token))).status).toBe(401)
-    oauth.state.applicationId = config.login.clientId
-    oauth.state.userId = '999999999999999999'
-    expect((await relay.fetch(mcp(tokens.access_token))).status).toBe(401)
-    oauth.state.userId = '234567890123456789'
-    oauth.state.status = 503
-    expect((await relay.fetch(mcp(tokens.access_token))).status).toBe(502)
-    oauth.state.status = 429
-    const limited = await relay.fetch(mcp(tokens.access_token))
-    expect(limited.status).toBe(429)
-    expect(limited.headers.get('retry-after')).toBe('1')
-    expect(limited.headers.get('www-authenticate')).toBeNull()
-    oauth.state.status = 200
-    const tampered = `${tokens.access_token.slice(0, -10)}abcdefghij`
-    expect((await relay.fetch(mcp(tampered))).status).toBe(401)
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(Date.now() + 8 * 24 * 3600_000)
-    expect((await relay.fetch(mcp(tokens.access_token))).status).toBe(401)
-  })
-
-  it('allows listed humans and denies unlisted humans at login and on previously issued credentials', async () => {
-    const oauth = discordOAuth()
-    const unrestricted = createRelay(config, execute, oauth.fetch)
-    const { tokens } = await login(unrestricted)
+    const { tokens } = await login(createRelay(config, execute, oauth.fetch))
     const restricted = createRelay(
       { ...config, login: { ...config.login, allowedUserIds: ['345678901234567890'] } },
       execute,
@@ -140,326 +87,5 @@ describe('Discord login for the relay', () => {
     expect(await denied.json()).toMatchObject({ error: 'access_denied' })
     expect(denied.headers.get('www-authenticate')).toBeNull()
     expect(denied.headers.get('cache-control')).toBe('no-store')
-
-    const started = await beginLogin(restricted)
-    const finished = await finishLogin(restricted, started)
-    expect(finished.destination.searchParams.get('error')).toBe('access_denied')
-    expect(finished.destination.searchParams.has('code')).toBe(false)
-
-    oauth.state.userId = '345678901234567890'
-    const accepted = await login(restricted)
-    expect((await restricted.fetch(mcp(accepted.tokens.access_token))).status).toBe(200)
-
-    const empty = createRelay(
-      { ...config, login: { ...config.login, allowedUserIds: [] } },
-      execute,
-      oauth.fetch,
-    )
-    expect((await empty.fetch(mcp(accepted.tokens.access_token))).status).toBe(403)
-  })
-
-  it('rotates refresh credentials through Discord and rejects replayed ones', async () => {
-    const oauth = discordOAuth()
-    const relay = createRelay(config, execute, oauth.fetch)
-    const metadata = await relay.fetch(
-      new Request('https://relay.test/.well-known/oauth-authorization-server'),
-    )
-    expect((await metadata.json()).grant_types_supported).toContain('refresh_token')
-    const { tokens, clientId } = await login(relay)
-    const refresh = (refresh_token: string) =>
-      redeem(relay, {
-        grant_type: 'refresh_token',
-        refresh_token,
-        client_id: clientId,
-        resource: 'https://relay.test/mcp',
-      })
-    const rotated = await refresh(tokens.refresh_token)
-    expect(rotated.status).toBe(200)
-    const next = await rotated.json()
-    expect(next.refresh_token).not.toBe(tokens.refresh_token)
-    expect(JSON.stringify(next)).not.toContain('private-')
-    expect((await relay.fetch(mcp(tokens.access_token))).status).toBe(401)
-    expect((await relay.fetch(mcp(next.access_token))).status).toBe(200)
-    const replayed = await refresh(tokens.refresh_token)
-    expect(replayed.status).toBe(400)
-    const body = await replayed.text()
-    expect(JSON.parse(body).error).toBe('invalid_grant')
-    expect(body).not.toContain('private-')
-    // A thief's failed replay does not sign the owner out.
-    expect((await refresh(next.refresh_token)).status).toBe(200)
-  })
-
-  it('binds refresh to its client, resource and allowlist, and outlives the client registration', async () => {
-    const oauth = discordOAuth()
-    const relay = createRelay(config, execute, oauth.fetch)
-    const { tokens, clientId } = await login(relay)
-    const another = await beginLogin(relay)
-    const params = {
-      grant_type: 'refresh_token',
-      refresh_token: tokens.refresh_token,
-      client_id: clientId,
-      resource: 'https://relay.test/mcp',
-    }
-    const before = oauth.calls.length
-    for (const overrides of [
-      { client_id: another.clientId },
-      { resource: 'https://another-relay.test/mcp' },
-      { refresh_token: tokens.access_token },
-    ])
-      expect((await redeem(relay, { ...params, ...overrides })).status).toBe(400)
-    expect(oauth.calls.length).toBe(before)
-
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(Date.now() + 20 * 24 * 3600_000)
-    const first = await redeem(relay, params)
-    expect(first.status).toBe(200)
-    // The registration from sign-in expires on day 30.
-    vi.setSystemTime(Date.now() + 15 * 24 * 3600_000)
-    const second = await redeem(relay, {
-      ...params,
-      refresh_token: (await first.json()).refresh_token,
-    })
-    expect(second.status).toBe(200)
-
-    const restricted = createRelay(
-      { ...config, login: { ...config.login, allowedUserIds: ['345678901234567890'] } },
-      execute,
-      oauth.fetch,
-    )
-    const denied = await redeem(restricted, {
-      ...params,
-      refresh_token: (await second.json()).refresh_token,
-    })
-    expect(denied.status).toBe(400)
-    expect(await denied.json()).toMatchObject({ error: 'invalid_grant' })
-  })
-
-  it('rejects malformed allowlist configuration instead of starting with unrestricted access', () => {
-    expect(() =>
-      createRelay(
-        { ...config, login: { ...config.login, allowedUserIds: ['not-a-discord-user-id'] } },
-        execute,
-      ),
-    ).toThrow('DISCORD_OAUTH_ALLOWED_USER_IDS')
-  })
-
-  it('binds authorization codes to PKCE, client, redirect and resource, single-use across replicas', async () => {
-    const oauth = discordOAuth()
-    const relay = createRelay(config, execute, oauth.fetch)
-    const started = await beginLogin(relay)
-    const { params } = await finishLogin(relay, started)
-    const another = await beginLogin(relay)
-    for (const overrides of [
-      { code_verifier: 'x'.repeat(43) },
-      { client_id: another.clientId },
-      { redirect_uri: 'https://attacker.test/callback' },
-      { resource: 'https://another-relay.test/mcp' },
-      { code: started.clientId },
-    ])
-      expect((await redeem(relay, { ...params, ...overrides })).status).toBe(400)
-    // Another replica, or this one after a restart, redeems the code; the first replica then
-    // refuses it, because Discord rejects the refresh token the code already spent.
-    const replica = createRelay(config, execute, oauth.fetch)
-    expect((await redeem(replica, params)).status).toBe(200)
-    const replayed = await redeem(relay, params)
-    expect(replayed.status).toBe(400)
-    expect(await replayed.text()).not.toContain('private-')
-    const later = await finishLogin(relay, another)
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(Date.now() + 61_000)
-    expect((await redeem(relay, later.params)).status).toBe(400)
-  })
-
-  it('requires browser-bound consent and rejects unsafe redirects, callback issuers and oversized bodies', async () => {
-    const oauth = discordOAuth()
-    const relay = createRelay(config, execute, oauth.fetch)
-    const started = await beginLogin(relay)
-    for (const headers of [
-      { origin: 'https://relay.test' },
-      { cookie: 'wrong=nonce', origin: 'https://relay.test' },
-      { cookie: started.cookie, origin: 'https://attacker.test' },
-    ])
-      expect(
-        (
-          await relay.fetch(
-            new Request('https://relay.test/authorize', {
-              method: 'POST',
-              headers,
-              body: new URLSearchParams({ flow: started.flow, decision: 'allow' }),
-            }),
-          )
-        ).status,
-      ).toBe(400)
-    const denied = await relay.fetch(
-      new Request('https://relay.test/authorize', {
-        method: 'POST',
-        headers: { cookie: started.cookie, origin: 'https://relay.test' },
-        body: new URLSearchParams({ flow: started.flow, decision: 'deny' }),
-      }),
-    )
-    expect(denied.status).toBe(302)
-    expect(new URL(denied.headers.get('location') ?? '').searchParams.get('error')).toBe(
-      'access_denied',
-    )
-    const callback = new URL('https://relay.test/auth/discord/callback')
-    callback.search = new URLSearchParams({
-      state: started.flow,
-      code: 'code',
-      iss: 'https://attacker.test',
-    }).toString()
-    expect(
-      (await relay.fetch(new Request(callback, { headers: { cookie: started.cookie } }))).status,
-    ).toBe(400)
-    callback.searchParams.set('iss', 'https://discord.com')
-    expect((await relay.fetch(new Request(callback))).status).toBe(400)
-    for (const redirect of ['https://attacker.test/callback', 'http://remote.test/callback']) {
-      const authorize = new URL(started.authorize)
-      authorize.searchParams.set('redirect_uri', redirect)
-      expect((await relay.fetch(new Request(authorize))).status).toBe(400)
-    }
-    expect(oauth.calls).toHaveLength(0)
-    const tooLarge = await relay.fetch(
-      new Request('https://relay.test/register', { method: 'POST', body: 'x'.repeat(16_385) }),
-    )
-    expect(tooLarge.status).toBe(400)
-  })
-})
-
-describe('Joining the waitlist at sign-in', () => {
-  const WAITLIST = community.waitlistRoleId
-  const PERSON = '234567890123456789'
-  const withCommunity = (allowedUserIds?: ReadonlyArray<string>) => {
-    const oauth = discordOAuth()
-    oauth.state.scope = 'identify guilds.join'
-    const log = vi.fn<(message: string) => void>()
-    const relay = createRelay(
-      {
-        ...config,
-        login: {
-          ...config.login,
-          community,
-          log,
-          ...(allowedUserIds === undefined ? {} : { allowedUserIds }),
-        },
-      },
-      execute,
-      oauth.fetch,
-    )
-    return { oauth, log, relay }
-  }
-  const guildCalls = (oauth: ReturnType<typeof discordOAuth>) =>
-    oauth.calls.filter((call) => call.path.includes('/guilds/')).map((call) => call.path)
-
-  it('asks for guilds.join and adds a new member to the server with the Waitlist role', async () => {
-    const { oauth, relay } = withCommunity()
-    const { discordUrl, tokens } = await login(relay)
-    expect(discordUrl.searchParams.get('scope')).toBe('identify guilds.join')
-    expect(oauth.members.get(PERSON)).toEqual(new Set([WAITLIST]))
-    // Discord applies `roles` to a new member, so no second request.
-    expect(guildCalls(oauth)).toEqual([`/api/v10/guilds/${community.guildId}/members/${PERSON}`])
-    expect((await relay.fetch(mcp(tokens.access_token))).status).toBe(200)
-  })
-
-  it('gives someone already in the server the Waitlist role', async () => {
-    const { oauth, relay } = withCommunity()
-    oauth.members.set(PERSON, new Set())
-    await login(relay)
-    expect(oauth.members.get(PERSON)).toEqual(new Set([WAITLIST]))
-    expect(guildCalls(oauth)).toEqual([
-      `/api/v10/guilds/${community.guildId}/members/${PERSON}`,
-      `/api/v10/guilds/${community.guildId}/members/${PERSON}/roles/${WAITLIST}`,
-    ])
-  })
-
-  it('signs in an allowed person when they can’t be added, and logs why without credentials', async () => {
-    const { oauth, log, relay } = withCommunity([PERSON])
-    oauth.state.guildStatus = 403
-    const { tokens } = await login(relay)
-    expect((await relay.fetch(mcp(tokens.access_token))).status).toBe(200)
-    expect(oauth.members.size).toBe(0)
-    const logged = log.mock.calls.join('\n')
-    expect(logged).toContain(PERSON)
-    expect(logged).toContain('Missing Permissions')
-    expect(logged).not.toContain('private-')
-
-    // A grant without guilds.join is never sent to Discord to join with.
-    oauth.state.scope = 'identify'
-    oauth.state.guildStatus = 200
-    const before = guildCalls(oauth).length
-    await login(relay)
-    expect(guildCalls(oauth)).toHaveLength(before)
-  })
-
-  // Discord's shared-resource limits can ask for a retry well after the bucket resets.
-  it('gives up on the join at its deadline, so a slow Discord can’t hold up sign-in', async () => {
-    const { oauth, log, relay } = withCommunity([PERSON])
-    oauth.state.guildReplies.push(
-      Response.json(
-        { message: 'You are being rate limited.', retry_after: 8, global: false },
-        {
-          status: 429,
-          headers: {
-            'retry-after': '8',
-            'x-ratelimit-scope': 'shared',
-            'x-ratelimit-limit': '2',
-            'x-ratelimit-remaining': '1',
-            'x-ratelimit-reset-after': '1',
-          },
-        },
-      ),
-    )
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const signingIn = login(relay)
-    await vi.waitFor(() => expect(guildCalls(oauth)).toHaveLength(1))
-    await vi.advanceTimersByTimeAsync(5_000)
-    const { tokens } = await signingIn
-    expect((await relay.fetch(mcp(tokens.access_token))).status).toBe(200)
-    expect(log.mock.calls.join('\n')).toContain(PERSON)
-    expect(oauth.members.size).toBe(0)
-  })
-
-  it('turns away a person who isn’t allowed, telling their client they joined the waitlist', async () => {
-    const { oauth, relay } = withCommunity(['345678901234567890'])
-    const finished = await finishLogin(relay, await beginLogin(relay))
-    expect(finished.destination.searchParams.get('error')).toBe('access_denied')
-    expect(finished.destination.searchParams.get('waitlist')).toBe('joined')
-    expect(finished.destination.searchParams.has('code')).toBe(false)
-    expect(oauth.members.get(PERSON)).toEqual(new Set([WAITLIST]))
-
-    // Only a join that worked says so.
-    oauth.state.guildStatus = 403
-    const failed = await finishLogin(relay, await beginLogin(relay))
-    expect(failed.destination.searchParams.get('error')).toBe('access_denied')
-    expect(failed.destination.searchParams.has('waitlist')).toBe(false)
-  })
-
-  it('starts with all of the community settings or none, and refuses anything in between', async () => {
-    const load = (env: Record<string, string>) =>
-      Effect.runPromise(
-        communityConfig.pipe(
-          Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
-          Effect.result,
-        ),
-      )
-    const all = {
-      DISCORD_COMMUNITY_GUILD_ID: community.guildId,
-      DISCORD_COMMUNITY_BOT_TOKEN: 'bot-token',
-      DISCORD_COMMUNITY_WAITLIST_ROLE_ID: community.waitlistRoleId,
-    }
-    expect(await load({})).toMatchObject({ _tag: 'Success', success: undefined })
-    expect(await load(all)).toMatchObject({
-      _tag: 'Success',
-      success: { guildId: community.guildId, waitlistRoleId: community.waitlistRoleId },
-    })
-    for (const [env, variable] of [
-      [{ DISCORD_COMMUNITY_GUILD_ID: community.guildId }, 'DISCORD_COMMUNITY_BOT_TOKEN'],
-      [{ ...all, DISCORD_COMMUNITY_WAITLIST_ROLE_ID: '' }, 'DISCORD_COMMUNITY_WAITLIST_ROLE_ID'],
-      [{ ...all, DISCORD_COMMUNITY_GUILD_ID: 'textile' }, 'DISCORD_COMMUNITY_GUILD_ID'],
-    ] as const) {
-      const result = await load(env)
-      expect(result).toMatchObject({ _tag: 'Failure' })
-      expect(result._tag === 'Failure' && result.failure).toBeInstanceOf(ConfigurationError)
-      expect(result._tag === 'Failure' && result.failure.variable).toContain(variable)
-    }
   })
 })

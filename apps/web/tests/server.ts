@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 
 /**
  * The built site, answering requests as the Worker does: SvelteKit's server from `pnpm build`, with the docs build
- * standing in for the Worker's static assets. Central is whatever `fetch` the test stubs.
+ * standing in for the Worker's static assets. The auth server is whatever `fetch` or `AUTH` binding the test fakes.
  */
 const OUTPUT = new URL('../.svelte-kit/output/server/', import.meta.url)
 const DOCS = new URL('../../docs/.svartz/vaults/docs/dist/', import.meta.url)
@@ -12,8 +12,8 @@ if (!existsSync(new URL('index.js', OUTPUT)) || !existsSync(DOCS)) {
 
 export const ORIGIN = 'https://textile.cx'
 export const SESSION_KEY = Buffer.alloc(32, 7).toString('base64')
-/** Central's origin. In production it is not the site's own, so the tests keep them apart. */
-export const CENTRAL = 'https://central.test'
+/** The auth server's origin. On staging it is not the site's own, so the tests keep them apart. */
+export const AUTH_ORIGIN = 'https://auth.test'
 
 const HTML = 'text/html; charset=utf-8'
 const TYPES: Record<string, string> = {
@@ -53,9 +53,10 @@ const ASSETS = {
   },
 }
 
-const env = {
+/** The Worker's bindings. A test may add the `AUTH` service binding, as production has. */
+export const env: Env = {
   ASSETS,
-  CENTRAL_URL: CENTRAL,
+  AUTH_URL: AUTH_ORIGIN,
   SESSION_KEY,
 }
 

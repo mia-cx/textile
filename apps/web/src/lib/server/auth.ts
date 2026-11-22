@@ -1,10 +1,11 @@
 import { error } from '@sveltejs/kit'
 
-// Sign-in goes through central, the relay's OAuth issuer, exactly as `scripts/login.mjs` does: dynamic client
-// registration, the authorization code flow with S256 PKCE, and central's `mcp` scope and resource. Central signs the
-// person in with Discord and checks its allowlist, so the site needs neither a Discord application nor an access list.
+// Sign-in goes through the auth server, Textile's OAuth server, exactly as `scripts/login.mjs` does: dynamic client
+// registration, the authorization code flow with S256 PKCE, and the `mcp` scope and resource. The auth server signs
+// the person in with Discord and checks its allowlist, so the site needs neither a Discord application nor an access
+// list. On textile.cx the auth server is apps/auth; on staging, central serves the same routes.
 
-/** Holds the sign-in's state, PKCE verifier, and client registration between leaving for central and coming back. */
+/** Holds the sign-in's state, PKCE verifier, and client registration between leaving for the auth server and coming back. */
 export const FLOW_COOKIE = 'textile_oauth'
 export const FLOW_SECONDS = 600
 
@@ -15,23 +16,22 @@ export interface Flow {
   readonly clientId: string
 }
 
-/** Central sends the person back here: `https://textile.cx/auth/callback`, or the same path on another origin. */
+/** The auth server sends the person back here: `https://textile.cx/auth/callback`, or the same path on another origin. */
 export const callbackUrl = (origin: string) => `${origin}/auth/callback`
 
-/** Central's origin and the key that seals the sign-in cookies. Sign-in is off until both are set. */
+/** The auth server's origin and the key that seals the sign-in cookies. Sign-in is off until both are set. */
 export function signInConfig(env: Env) {
-  if (!env.CENTRAL_URL || !env.SESSION_KEY) error(503, 'Sign-in is not available on this site yet.')
-  return { issuer: new URL(env.CENTRAL_URL).origin, sessionKey: env.SESSION_KEY }
+  if (!env.AUTH_URL || !env.SESSION_KEY) error(503, 'Sign-in is not available on this site yet.')
+  return { issuer: new URL(env.AUTH_URL).origin, sessionKey: env.SESSION_KEY }
 }
 
 /**
- * A request to central. Self-hosted, the `CENTRAL` binding reaches it inside the cluster under its public URL; on
- * Cloudflare, the request goes out to that URL.
+ * A request to the auth server, through the `AUTH` binding when there is one: a service binding to the auth Worker on
+ * Cloudflare, or central inside the cluster when self-hosted. Without it, as in a local preview, the request goes out
+ * to `AUTH_URL`.
  */
-const toCentral = (env: Env, url: string, init: RequestInit) =>
-  (env.CENTRAL ? env.CENTRAL.fetch(url, init) : fetch(url, init)).catch(() =>
-    error(502, UNAVAILABLE),
-  )
+const toAuth = (env: Env, url: string, init: RequestInit) =>
+  (env.AUTH ? env.AUTH.fetch(url, init) : fetch(url, init)).catch(() => error(502, UNAVAILABLE))
 
 const UNAVAILABLE = 'Sign-in is unavailable right now. Try again in a minute.'
 
@@ -43,7 +43,7 @@ const base64url = (bytes: Uint8Array) =>
 
 /** A new sign-in: a client registration for this origin's callback, a state, and a PKCE verifier. */
 export async function startFlow(env: Env, issuer: string, origin: string): Promise<Flow> {
-  const registration = await toCentral(env, `${issuer}/register`, {
+  const registration = await toAuth(env, `${issuer}/register`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -63,7 +63,7 @@ export async function startFlow(env: Env, issuer: string, origin: string): Promi
   }
 }
 
-/** Central's authorization page for `flow`. */
+/** The auth server's authorization page for `flow`. */
 export async function authorizeUrl(issuer: string, origin: string, flow: Flow) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(flow.verifier))
   const query = new URLSearchParams({
@@ -79,9 +79,9 @@ export async function authorizeUrl(issuer: string, origin: string, flow: Flow) {
   return `${issuer}/authorize?${query}`
 }
 
-/** Trades the callback's code for central's access token, and how many seconds it lasts. */
+/** Trades the callback's code for the auth server's access token, and how many seconds it lasts. */
 export async function redeem(env: Env, issuer: string, origin: string, flow: Flow, code: string) {
-  const response = await toCentral(env, `${issuer}/token`, {
+  const response = await toAuth(env, `${issuer}/token`, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({

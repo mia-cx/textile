@@ -29,9 +29,9 @@ import {
   Workflows,
   workflowTools,
 } from '@discord-mcp/isolate'
+import { createDiscordLogin, type LoginConfig } from '@discord-mcp/login'
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server'
 import { Effect, Layer, ManagedRuntime, Redacted } from 'effect'
-import { createDiscordLogin, type LoginConfig } from './login.ts'
 import { botIdFromToken } from './router.ts'
 import { handleRoute, type ServeRoute } from './routes.ts'
 import {

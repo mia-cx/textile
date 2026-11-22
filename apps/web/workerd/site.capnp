@@ -10,9 +10,10 @@ const config :Workerd.Config = (
     (name = "site", worker = .site),
     (name = "disk", disk = (path = "assets")),
     (name = "no-cache", worker = .noCache),
-    # Central, reached directly rather than through the ingress the browser uses. Requests keep `CENTRAL_URL`'s host.
-    # Sign-in sends every request here, so point it at central with `--external-addr central=<host:port>` unless
-    # central listens on this container's localhost:3000.
+    # The auth server. Self-hosted, that's central, which serves the same OAuth routes as apps/auth, so the service
+    # and its environment variable keep central's name. Reached directly rather than through the ingress the browser
+    # uses; requests keep `CENTRAL_URL`'s host. Sign-in sends every request here, so point it at central with
+    # `--external-addr central=<host:port>` unless central listens on this container's localhost:3000.
     (name = "central", external = (address = "localhost:3000", http = ())),
   ],
   sockets = [
@@ -37,8 +38,8 @@ const site :Workerd.Worker = (
   compatibilityDate = "2026-10-01",
   bindings = [
     (name = "ASSETS", service = (name = "front", entrypoint = "Assets")),
-    (name = "CENTRAL", service = "central"),
-    (name = "CENTRAL_URL", fromEnvironment = "CENTRAL_URL"),
+    (name = "AUTH", service = "central"),
+    (name = "AUTH_URL", fromEnvironment = "CENTRAL_URL"),
     (name = "SESSION_KEY", fromEnvironment = "SESSION_KEY"),
   ],
   cacheApiOutbound = "no-cache",

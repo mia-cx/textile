@@ -1,5 +1,12 @@
 # discord-mcp
 
+<a href="https://0rwx.com">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://0rwx.com/static/AI-W-dark.svg">
+    <img alt="AI:W" src="https://0rwx.com/static/AI-W-light.svg" height="48">
+  </picture>
+</a>
+
 A Discord HTTP API relay over MCP. Log in with Discord OAuth and supply your own
 bot token. Every tool call acts as that bot under Discord's bot permissions.
 
@@ -220,6 +227,11 @@ registration at `/register`, authorization at `/authorize`, and code and refresh
 exchange at `/token`. Both OAuth legs require S256 PKCE. The issuer validates exact redirects,
 resource, issuer, browser state, and one-time codes. Registrations expire after
 30 days. Client ID metadata documents are not implemented.
+
+The same OAuth server also runs alone as a Cloudflare Worker, the auth server in
+[apps/auth](./apps/auth), so sign-in and the waitlist work without central. Deploy it, and the
+site that signs in through it, by
+[the steps in docs/operating.md](./docs/operating.md#the-auth-server-and-the-site-on-cloudflare).
 
 ### Bot hosting
 

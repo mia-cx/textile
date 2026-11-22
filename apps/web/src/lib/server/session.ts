@@ -2,8 +2,8 @@ import type { Cookies } from '@sveltejs/kit'
 
 /**
  * The signed-in person, kept in an AES-256-GCM encrypted, HttpOnly cookie under `SESSION_KEY`. There is no database:
- * the cookie is the whole session. Central checked its allowlist when it let the person in, and `token` is the access
- * token it issued them.
+ * the cookie is the whole session. The auth server checked its allowlist when it let the person in, and `token` is the
+ * access token it issued them.
  */
 export interface Session {
   readonly token: string
@@ -76,7 +76,7 @@ export async function unseal<T>(
 export const cookieOptions = (url: URL) =>
   ({ path: '/', httpOnly: true, sameSite: 'lax', secure: url.protocol === 'https:' }) as const
 
-/** Keeps `session` for seven days, or until central's token expires, if sooner. */
+/** Keeps `session` for seven days, or until the auth server's token expires, if sooner. */
 export async function writeSession(
   cookies: Cookies,
   url: URL,

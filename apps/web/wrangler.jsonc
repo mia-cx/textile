@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  // Nothing here publishes the site: workers.dev and preview URLs are off, and no environment has a route. Staging runs
-  // this build in self-hosted workerd (workerd/site.capnp); textile.cx is `env.production`, once Mia puts the site live.
+  // workers.dev and preview URLs are off. textile.cx is `env.production`; staging runs this build in self-hosted workerd
+  // (workerd/site.capnp).
   "name": "textile-web",
   // Not later than the workerd bundled with the pinned wrangler. workerd/site.capnp names the same date.
   "compatibility_date": "2026-10-01",
@@ -19,12 +19,17 @@
   // Locally from .dev.vars (see .dev.vars.example); on Cloudflare, with `wrangler secret put`.
   "secrets": { "required": ["SESSION_KEY"] },
   "env": {
-    // textile.cx. Going live adds its route, `"routes": [{ "pattern": "textile.cx", "custom_domain": true }]`, and
-    // central's origin, `"vars": { "CENTRAL_URL": "https://<central>" }`. Environments don't inherit secrets, so they
-    // repeat here.
+    // textile.cx. The auth server (apps/auth) takes its OAuth paths there with routes, which run before this custom
+    // domain; the site owns every other path.
     "production": {
       "workers_dev": false,
       "preview_urls": false,
+      "routes": [{ "pattern": "textile.cx", "custom_domain": true }],
+      "vars": { "AUTH_URL": "https://textile.cx" },
+      // The site's own calls to /register and /token reach the auth Worker directly, not over the internet.
+      // `textile-auth-production` is apps/auth's `env.production`.
+      "services": [{ "binding": "AUTH", "service": "textile-auth-production" }],
+      // Environments don't inherit secrets, so they repeat here.
       "secrets": { "required": ["SESSION_KEY"] }
     }
   }
