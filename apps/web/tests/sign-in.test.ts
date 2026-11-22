@@ -170,6 +170,35 @@ describe('Sign in through the auth server', () => {
     expect(page).not.toContain('Join the Discord server')
   })
 
+  // The auth server sends these when Discord fails after the person authorized; its code, if any, never arrives.
+  it.each([
+    ['Discord was unavailable', { error: 'temporarily_unavailable' }],
+    ['the auth server failed', { error: 'server_error' }],
+    ['the code won’t redeem', { code: 'not-the-code' }],
+  ])('tells someone whose sign-in didn’t finish because %s to try again', async (_, params) => {
+    const { authorize, cookie } = await start(fakeAuthServer())
+    const response = await callback(cookie, {
+      ...params,
+      state: authorize.searchParams.get('state') ?? '',
+      iss: AUTH_ORIGIN,
+    })
+    expect(response.headers.get('location')).toBe('/access?failed')
+    expect(response.headers.getSetCookie().some((c) => c.startsWith('textile_session='))).toBe(
+      false,
+    )
+    const page = await (await request('/access?failed')).text()
+    expect(page).toContain("Sign-in didn't finish")
+    expect(page).toContain('href="/login"')
+    expect(page).not.toContain("You aren't signed in")
+  })
+
+  it('tells someone to try again when the auth server can’t start their sign-in', async () => {
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 503 }))
+    const response = await request('/login')
+    expect(response.status).toBe(303)
+    expect(response.headers.get('location')).toBe('/access?failed')
+  })
+
   // Proves a callback this browser didn't start, or that the auth server didn't send, signs nobody in and redeems nothing.
   it.each([
     ['a state this browser didn’t start', { state: 'forged', iss: AUTH_ORIGIN }],

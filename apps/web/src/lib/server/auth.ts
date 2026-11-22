@@ -16,6 +16,9 @@ export interface Flow {
   readonly clientId: string
 }
 
+/** Where a sign-in that didn't finish lands: nobody turned the person away, so `/access` asks them to try again. */
+export const FAILED = '/access?failed'
+
 /** The auth server sends the person back here: `https://textile.cx/auth/callback`, or the same path on another origin. */
 export const callbackUrl = (origin: string) => `${origin}/auth/callback`
 

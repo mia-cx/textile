@@ -43,6 +43,12 @@ let { data }: PageProps = $props()
     <p class="mt-16 border-t border-rule pt-4">
       <a class="text-action" href="/login" data-sveltekit-reload>Sign in again</a>
     </p>
+  {:else if data.failed}
+    <h1 class="page-title">Sign-in didn't finish</h1>
+    <p class="page-lede">Discord didn't finish signing you in. Try again in a moment.</p>
+    <div class="mt-10">
+      <a class="button button-primary" href="/login" data-sveltekit-reload><DiscordLogo />Sign in with Discord</a>
+    </div>
   {:else}
     <h1 class="page-title">Sign in to Textile</h1>
     <p class="page-lede">Sign in with Discord to check your alpha access.</p>
