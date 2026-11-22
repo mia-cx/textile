@@ -11,7 +11,10 @@
   "scripts": {
     "login": "node scripts/login.mjs",
     "start": "node apps/server/dist/bin.js",
-    "check": "biome check . && pnpm typecheck && pnpm test && pnpm site:check",
+    "check": "biome check . && pnpm test:release && pnpm typecheck && pnpm test && pnpm site:check",
+    "changeset": "changeset",
+    "release:version": "changeset version",
+    "test:release": "node --test .github/scripts/*.test.mjs",
     "site:build": "pnpm --filter @discord-mcp/docs build && pnpm --filter @discord-mcp/web build",
     "site:check": "pnpm site:build && pnpm --filter @discord-mcp/docs check && pnpm --filter @discord-mcp/web check && pnpm --filter @discord-mcp/web test",
     "check:fix": "biome check --write .",
@@ -27,6 +30,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.5",
+    "@changesets/cli": "3.0.3",
     "@types/node": "24.10.1",
     "tsx": "4.23.1",
     "typescript": "7.0.2",

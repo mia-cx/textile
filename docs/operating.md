@@ -174,8 +174,8 @@ binding. `textile.cx` must be a zone in the Cloudflare account. Deploy from the 
    ```
 8. Open `https://textile.cx/login` and sign in.
 
-A later migration in `apps/auth/migrations/` goes out the same way, with `wrangler d1 migrations
-apply` before the deploy that needs it.
+These steps set up production once. After that, every release applies new migrations in
+`apps/auth/migrations/` and deploys both Workers; see [Releasing](#releasing).
 
 `DISCORD_OAUTH_ALLOWED_USER_IDS` is a comma-separated list of Discord user IDs. An empty list
 lets nobody in, and `*` is refused. Change it with `wrangler secret put` again, which deploys
@@ -191,3 +191,49 @@ The public IngressRoute targets the native `discord-mcp-relay` Service.
 Read `DIRECTION.md` before changing deployment targets. The old Athena PAT/OIDC
 stack and its data remain intact but receive no public traffic. Preserve that
 data independently; restoring its route needs an explicit recovery decision.
+
+## Releasing
+
+`main` is staging. Production ships when you merge the release pull request that Changesets keeps
+open on `main`. The workflows are `.github/workflows/ci.yml` (images and staging),
+`release.yml` (the release pull request and tags), and `deploy.yml` (production).
+
+### One-time setup
+
+1. Create a Cloudflare API token in the dashboard under My Profile, API Tokens. Give it these
+   permissions:
+   - Account `492214885e7a580ccc1d141dfdb4dc5f`: Workers Scripts, Edit.
+   - Account `492214885e7a580ccc1d141dfdb4dc5f`: D1, Edit.
+   - Zone `textile.cx`: Workers Routes, Edit.
+2. Save it in this repository as the Actions secret `CLOUDFLARE_API_TOKEN`
+   (Settings, Secrets and variables, Actions).
+3. Create a fine-grained GitHub token for staging. Set the resource owner to `mia-cx`, select only
+   `mia-cx/yggdrasil-spec`, and give it Contents and Pull requests, both Read and write. Save it
+   here as the Actions secret `YGG_STAGING_TOKEN`. The staging pull requests it opens show your
+   name. Until it exists, CI warns and staging keeps its pins.
+4. Keep `main` as the default branch, and merge into it only through pull requests. Branch
+   protection needs GitHub Pro while the repository is private, so nothing enforces this yet.
+
+### Day to day
+
+1. In a pull request into `main`, run `pnpm changeset` for each app the change ships
+   ([`.changeset/README.md`](https://github.com/mia-cx/textile/blob/main/.changeset/README.md)).
+2. Merge it. CI publishes `ghcr.io/mia-cx/textile/server` and `ghcr.io/mia-cx/textile/web`
+   tagged `sha-<commit>`, then moves staging's digest pins on the `textile-staging` pull request
+   in `mia-cx/yggdrasil-spec`. Merge that pull request, and ArgoCD rolls staging on olympus.
+3. The Release workflow opens or updates `chore(release): version apps`, which bumps each app's
+   version and writes its `CHANGELOG.md`.
+4. To release, close and reopen that pull request once, so CI runs on it, then merge it after
+   CI passes. GitHub runs no workflows on a pull request that Actions itself pushed.
+5. The merge deploys its exact commit. The deploy checks the code unless CI already passed that
+   exact tree on the release pull request. Then it applies the `textile-waitlist` migrations,
+   deploys the auth server, and deploys the site. Each released app gets a `<app>-v<version>` tag
+   on the commit, such as `auth-v0.2.0`.
+
+If a deploy fails, re-run its failed jobs from the run's page. Or run the Release workflow by hand
+with `retry_release_commit` set to the full merge commit SHA. A retry deploys that commit as it is,
+so retrying an older release rolls production back to it.
+
+The server image has no production deploy yet. Its `server-v<version>` tag names the release
+commit, whose image is `sha-<commit>`. Bot hosts on GKE will deploy from `deploy.yml` after the
+Workers.
