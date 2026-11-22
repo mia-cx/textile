@@ -124,12 +124,15 @@ recovery decision. `PLAN.md` describes that historical design.
 
 ## Next
 
-- Staging on olympus, then runner isolation (gVisor, NetworkPolicy, per-bot cgroup limits).
+- Agent code on Workers for Platforms in production, in place of self-hosted runners and their
+  isolation work (gVisor, NetworkPolicy, per-bot cgroup limits).
 - The website at `textile.cx`: one SvelteKit app on Cloudflare Workers for marketing, docs, and
   later the dashboard, where humans manage their bots and workflows beside the agents that do so
   over MCP. Every page has a Markdown twin, served to agents by `Accept` or user agent and at
   `<page>.md`, indexed in `/llms.txt`, with Copy page and View as Markdown controls.
 - A closed alpha, then paid plans and a free tier through Discord's own billing.
+- Later: hosting for people's own bot dashboards, as Workers for Platforms user Workers on
+  Textile's domain, and on their own domains once Cloudflare for SaaS is set up.
 - Real-Discord smoke tests: voice send and receive, and a workflow.
 - Renaming the repository, packages, and deployment to Textile.
 - Before public sign-up: quotas, billing, abuse handling, a host-wide limit on webhook traffic,
