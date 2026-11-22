@@ -113,6 +113,11 @@ deploy API; the MCP tools are one client of it, and no client sends a whole bot 
 
 ## Environments and deployment
 
+`main` is the authoritative staging branch: every merge to it deploys to staging. Production
+ships by release, as Caelestis and Svartz do: Changesets keeps a release PR open on `main`, and
+merging it deploys that exact commit to production. Feature work branches from `main` and merges
+back through reviewed PRs.
+
 The olympus k3s homelab is dev and staging. Production at `textile.cx` runs on Cloudflare: the
 site and the auth server are Workers, and Workers for Platforms (bought) is planned to run agent
 code as user Workers, with an outbound Worker as the broker and central as the dispatch Worker.
