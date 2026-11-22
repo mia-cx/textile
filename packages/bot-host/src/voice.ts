@@ -638,9 +638,11 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
 
     connection.on('stateChange', (previous, state) => {
       // A new voice server session, not a resumed one, names its people afresh with opcode 11.
+      // Networking that goes away, as when a rejoin can't be sent, ends the session as surely as
+      // networking replaced: the next one may be on another server.
       const networking = Reflect.get(state, 'networking')
       const before = Reflect.get(previous, 'networking')
-      if (before !== undefined && networking !== undefined && networking !== before) {
+      if (before !== undefined && networking !== before) {
         // The old server's SSRCs go too: the new one may hand one to someone else.
         const ssrcs: Map<number, unknown> = Reflect.get(receiver.ssrcMap, 'map')
         for (const ssrc of [...ssrcs.keys()]) receiver.ssrcMap.delete(ssrc)

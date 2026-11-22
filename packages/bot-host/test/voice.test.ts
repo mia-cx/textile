@@ -1050,6 +1050,71 @@ describe('receiving voice', () => {
     )
   })
 
+  it('names the people afresh when the bot reconnects after a rejoin its shard could not send', async () => {
+    // Notices go straight through until the test holds the next one.
+    let holding = false
+    let release = () => {}
+    const { voice, voiceServer, gateway, clock } = await start({
+      through: (discordFetch) => async (input, init) => {
+        if (holding && new URL(String(input)).pathname.endsWith('/messages')) {
+          holding = false
+          await new Promise<void>((resolve) => {
+            release = resolve
+          })
+        }
+        return discordFetch(input, init)
+      },
+    })
+    await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)
+    await daveReady(voiceServer)
+    const { agent, socket } = await agentSocket()
+    const heard = listen(agent)
+    voice.attach(GUILD_ID, socket, { codec: 'opus' })
+    voiceServer.connect([BOB])
+    await vi.waitFor(() =>
+      expect(heard.events).toEqual([
+        { type: 'join', user_id: ALICE },
+        { type: 'join', user_id: BOB },
+      ]),
+    )
+
+    // Asked to receive again, the shard drops while the notice posts, so the undeafen can't reach
+    // Discord: the connection loses its networking.
+    expect(await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID)).toEqual({ receiving: false })
+    holding = true
+    const undeafening = voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)
+    await vi.waitFor(() => expect(holding).toBe(false))
+    gateway.connections[0]?.send({ op: 7 })
+    await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(4000))
+    release()
+    expect(await undeafening).toMatchObject({ receiving: false })
+    clock.advance(1_000)
+    await vi.waitFor(() => expect(gateway.connections[1]?.received[0]).toMatchObject({ op: 6 }))
+    gateway.connections[1]?.send({ op: 0, t: 'RESUMED', s: 2 })
+
+    // Receiving again rejoins, and Discord puts the bot on a new voice server, where Bob isn't.
+    // Only the people that server names may show.
+    const shown = heard.events.length
+    const receiving = voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)
+    await vi.waitFor(() =>
+      expect(gateway.connections[1]?.received).toContainEqual(
+        expect.objectContaining({ op: 4, d: expect.objectContaining({ self_deaf: false }) }),
+      ),
+    )
+    gateway.connections[1]?.send({
+      op: 0,
+      t: 'VOICE_SERVER_UPDATE',
+      s: 999,
+      d: { guild_id: GUILD_ID, token: 'fake-voice-token-2', endpoint: voiceServer.endpoint },
+    })
+    expect(await receiving).toEqual({ receiving: true })
+    await vi.waitFor(() =>
+      expect(heard.events.slice(shown)).toContainEqual({ type: 'join', user_id: ALICE }),
+    )
+    await settle()
+    expect(heard.events.slice(shown)).not.toContainEqual({ type: 'join', user_id: BOB })
+  })
+
   it('relays nobody while the opt-out feed is down, then only those still allowed', async () => {
     const { voice, voiceServer, storage, outage } = await start({ members: [ALICE, BOB] })
     await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)
