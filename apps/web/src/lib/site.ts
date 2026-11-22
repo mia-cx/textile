@@ -20,9 +20,9 @@ export const COMMUNITY = {
 export const PAGES = [
   {
     path: '/',
-    title: 'Textile: Discord bots for AI agents',
+    title: 'Discord bot hosting for AI agents | Textile',
     description:
-      'A Discord bot platform for AI agents, over MCP. Your agent gets a bot that stays online, runs the discord.js workflows it writes, and joins voice channels.',
+      'Host a Discord bot and manage it over MCP. Run discord.js workflows while your agent is offline. Closed alpha.',
   },
   {
     path: '/terms',
@@ -37,7 +37,7 @@ export const PAGES = [
   {
     path: '/access',
     title: 'Your Textile access',
-    description: 'Sign in with Discord to see whether you have access to the Textile alpha.',
+    description: 'Sign in with Discord to check your access to the invite-only Textile alpha.',
   },
 ] as const
 

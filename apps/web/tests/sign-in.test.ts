@@ -125,7 +125,7 @@ describe('Sign in through the auth server', () => {
         Buffer.from(session?.split(/[=;]/)[1] ?? '', 'base64url').toString('latin1'),
       ).not.toContain(ACCESS_TOKEN)
       const page = await accessPage(cookiesOf(response))
-      expect(page).toContain('You’re in')
+      expect(page).toContain("You're in")
       expect(page).toContain('href="/docs/connecting/"')
       expect(page).toContain('Sign out')
       expect(auth.calls).toEqual(['/register', '/token'])
@@ -133,7 +133,7 @@ describe('Sign in through the auth server', () => {
   )
 
   // The auth server answers access_denied for its allowlist and for a cancelled sign-in alike, so neither may stick.
-  it('tells someone the auth server turned away that they don’t have access yet, and lets them sign in again', async () => {
+  it('keeps a denied or cancelled sign-in signed out and offers another attempt', async () => {
     const auth = fakeAuthServer()
     const { authorize, cookie } = await start(auth)
     const response = await callback(cookie, {
@@ -146,10 +146,10 @@ describe('Sign in through the auth server', () => {
       false,
     )
     const page = await (await request('/access?denied')).text()
-    expect(page).toContain('You don’t have access yet')
+    expect(page).toContain("You aren't signed in")
     expect(page).toContain('Join the Discord server')
     expect(page).toContain('href="/login"')
-    expect(page).not.toContain('You’re in')
+    expect(page).not.toContain("You're in")
     const again = await request('/login', { headers: { cookie: cookiesOf(response) } })
     expect(new URL(again.headers.get('location') ?? '').pathname).toBe('/authorize')
     expect(auth.calls).toEqual(['/register', '/register'])
