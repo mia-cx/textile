@@ -262,7 +262,12 @@ export const createStorage = (
       .values({ name, holder, expiresAt: now + ttlMs })
       .onConflictDoUpdate({
         target: leases.name,
-        set: { holder, expiresAt: now + ttlMs },
+        // A holder's own claims only move its expiry forward: one that started earlier and reaches
+        // Postgres later would otherwise hand the lease out while the holder still relies on it.
+        set: {
+          holder,
+          expiresAt: sql`case when ${leases.holder} = ${holder} then greatest(${leases.expiresAt}, ${now + ttlMs}) else ${now + ttlMs} end`,
+        },
         setWhere: sql`${leases.holder} = ${holder} or ${leases.expiresAt} <= ${now}`,
       })
       .returning({ holder: leases.holder, expiresAt: leases.expiresAt })
@@ -278,7 +283,8 @@ export const createStorage = (
     if (names.length === 0) return []
     const renewed = await db
       .update(leases)
-      .set({ expiresAt: now + ttlMs })
+      // Never earlier than a claim that answered first.
+      .set({ expiresAt: sql`greatest(${leases.expiresAt}, ${now + ttlMs})` })
       .where(
         and(eq(leases.holder, holder), inArray(leases.name, [...names]), gt(leases.expiresAt, now)),
       )
