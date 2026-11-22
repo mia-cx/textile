@@ -1,4 +1,4 @@
-import { catalogResources, OperationCatalog } from '@discord-mcp/discord-api'
+import { catalogResources, OperationCatalog } from '@textile/discord-api'
 import { Effect, Layer } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { allResources } from '../src/app.ts'

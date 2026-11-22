@@ -1,4 +1,4 @@
-import type { Storage, VoiceOptOutChange, VoiceOptOutScope } from '@discord-mcp/storage'
+import type { Storage, VoiceOptOutChange, VoiceOptOutScope } from '@textile/storage'
 
 /** Prefix of the custom IDs on Textile's own buttons. Clicks on them never reach workflows. */
 export const CONSENT_PREFIX = 'textile:voice:'

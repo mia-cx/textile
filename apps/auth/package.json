@@ -1,5 +1,5 @@
 {
-  "name": "@discord-mcp/auth-server",
+  "name": "@textile/auth-server",
   "version": "0.0.0",
   "private": true,
   "description": "The auth server: Textile's OAuth server, Discord sign-in, allowlist, and waitlist join, on Cloudflare Workers",
@@ -8,7 +8,7 @@
     "dev": "tsc --build ../../packages/login && wrangler dev"
   },
   "dependencies": {
-    "@discord-mcp/login": "workspace:*",
+    "@textile/login": "workspace:*",
     "effect": "4.0.0-beta.101"
   },
   "devDependencies": {

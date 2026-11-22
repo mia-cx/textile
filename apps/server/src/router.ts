@@ -14,4 +14,4 @@ export const botIdFromToken = (token: string): string | undefined => {
 }
 
 /** The bot host that owns `botId` and so its REST traffic, by rendezvous hashing. */
-export { ownerOf } from '@discord-mcp/bot-host'
+export { ownerOf } from '@textile/bot-host'

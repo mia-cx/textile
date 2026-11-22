@@ -1,8 +1,8 @@
-name: discord-mcp
+name: textile
 
 services:
   server:
-    image: ghcr.io/mia-cx/discord-mcp/server:${DISCORD_MCP_VERSION:-main}
+    image: ghcr.io/mia-cx/textile/server:${DISCORD_MCP_VERSION:-main}
     restart: unless-stopped
     read_only: true
     # Each script isolate gets a private working directory here.

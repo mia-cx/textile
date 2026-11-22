@@ -1,4 +1,3 @@
-import { defineTool, Snowflake } from '@discord-mcp/core'
 import {
   computeEffectivePermissions,
   explainMissing,
@@ -6,6 +5,7 @@ import {
   type PermissionName,
   type RoleLike,
 } from '@mia-cx/discord-catalog'
+import { defineTool, Snowflake } from '@textile/core'
 import { Effect, Schema } from 'effect'
 import { DiscordRest } from '../rest.ts'
 

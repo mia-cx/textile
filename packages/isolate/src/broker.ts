@@ -1,5 +1,5 @@
-import type { DiscordRequest, DiscordRestError } from '@discord-mcp/discord-api/relay'
 import type { OperationEntry } from '@mia-cx/discord-catalog'
+import type { DiscordRequest, DiscordRestError } from '@textile/discord-api/relay'
 import { Effect } from 'effect'
 import { EgressBlockedError, fetchPublic } from './egress.ts'
 import {

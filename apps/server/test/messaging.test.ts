@@ -1,4 +1,4 @@
-import { messageTools } from '@discord-mcp/discord-api'
+import { messageTools } from '@textile/discord-api'
 import { Effect } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { type StubbedRequest, stubRest, withClient } from './support/harness.ts'

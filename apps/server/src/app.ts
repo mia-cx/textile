@@ -1,4 +1,4 @@
-import { DiscordOAuth, oauthTools, PrincipalStore, SecretStore } from '@discord-mcp/auth'
+import { DiscordOAuth, oauthTools, PrincipalStore, SecretStore } from '@textile/auth'
 import {
   type AnyResourceDef,
   type AnyToolDef,
@@ -12,7 +12,7 @@ import {
   type Scope,
   type ToolGate,
   ValidationError,
-} from '@discord-mcp/core'
+} from '@textile/core'
 import {
   AuthProfiles,
   apiTools,
@@ -26,10 +26,10 @@ import {
   permissionsExplain,
   RateGuard,
   templateTools,
-} from '@discord-mcp/discord-api'
-import { blueprintTools } from '@discord-mcp/discord-blueprints'
-import { DiscordGateway, gatewayTools } from '@discord-mcp/discord-gateway'
-import { AuditRepository, PersistenceLayer } from '@discord-mcp/persistence'
+} from '@textile/discord-api'
+import { blueprintTools } from '@textile/discord-blueprints'
+import { DiscordGateway, gatewayTools } from '@textile/discord-gateway'
+import { AuditRepository, PersistenceLayer } from '@textile/persistence'
 import {
   CapabilityBroker,
   CapabilityServer,
@@ -44,7 +44,7 @@ import {
   WorkflowRoutes,
   workflowResources,
   workflowTools,
-} from '@discord-mcp/workflow-runtime'
+} from '@textile/workflow-runtime'
 import { Effect, Layer } from 'effect'
 import type { ServerConfig } from './config.ts'
 

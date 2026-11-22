@@ -1,5 +1,5 @@
-import { type AuthMode, ValidationError } from '@discord-mcp/core'
 import type { OperationEntry } from '@mia-cx/discord-catalog'
+import { type AuthMode, ValidationError } from '@textile/core'
 import { Ajv2020 } from 'ajv/dist/2020.js'
 import * as ajvFormats from 'ajv-formats'
 import { Effect } from 'effect'

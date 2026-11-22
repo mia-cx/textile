@@ -1,5 +1,5 @@
-import { defineTool, requestSignal, Snowflake } from '@discord-mcp/core'
-import { DiscordRest, RateGuard } from '@discord-mcp/discord-api'
+import { defineTool, requestSignal, Snowflake } from '@textile/core'
+import { DiscordRest, RateGuard } from '@textile/discord-api'
 import { Effect, Layer, ManagedRuntime, Schema } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { stdioAuthorize } from '../src/app.ts'

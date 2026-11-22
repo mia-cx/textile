@@ -1,5 +1,5 @@
-import { connectStorage, type VoiceOptOutChange } from '@discord-mcp/storage'
-import { postgresTestDatabase } from '@discord-mcp/storage/testing'
+import { connectStorage, type VoiceOptOutChange } from '@textile/storage'
+import { postgresTestDatabase } from '@textile/storage/testing'
 import { Client } from 'pg'
 import { afterAll, afterEach, expect, it, vi } from 'vitest'
 

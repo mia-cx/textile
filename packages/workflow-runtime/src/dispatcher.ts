@@ -1,4 +1,4 @@
-import type { CompiledManifest, WorkflowGrant } from '@discord-mcp/workflow-sdk'
+import type { CompiledManifest, WorkflowGrant } from '@textile/workflow-sdk'
 import { Context, Effect, Layer, Ref } from 'effect'
 import { CapabilityBroker } from './broker.ts'
 import type { CapabilityServer } from './capability-server.ts'

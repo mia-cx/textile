@@ -1,4 +1,4 @@
-import { defineTool, Snowflake, ValidationError } from '@discord-mcp/core'
+import { defineTool, Snowflake, ValidationError } from '@textile/core'
 import {
   asciiLayout,
   type ComponentsV2TopLevel,
@@ -8,8 +8,8 @@ import {
   ModalPresentation,
   validateComponentsV2,
   validateModal,
-} from '@discord-mcp/discord-presentations'
-import { ComponentBindingRepository } from '@discord-mcp/persistence'
+} from '@textile/discord-presentations'
+import { ComponentBindingRepository } from '@textile/persistence'
 import { Effect, Schema } from 'effect'
 import { DiscordRest } from '../rest.ts'
 

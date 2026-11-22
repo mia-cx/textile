@@ -1,4 +1,4 @@
-import { communityConfig, createDiscordLogin, type WaitlistStore } from '@discord-mcp/login'
+import { communityConfig, createDiscordLogin, type WaitlistStore } from '@textile/login'
 import { Config, ConfigProvider, Effect } from 'effect'
 
 /** wrangler.jsonc's vars and secrets, under the names central reads them by. */

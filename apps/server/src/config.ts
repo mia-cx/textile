@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto'
-import { decodeMasterKey } from '@discord-mcp/auth'
-import type { Toolset } from '@discord-mcp/core'
-import { ConfigurationError } from '@discord-mcp/core'
-import { restConfig } from '@discord-mcp/discord-api'
+import { decodeMasterKey } from '@textile/auth'
+import type { Toolset } from '@textile/core'
+import { ConfigurationError } from '@textile/core'
+import { restConfig } from '@textile/discord-api'
 import { Config, Effect, Redacted, SchemaIssue } from 'effect'
 import { checkPublicExposure } from './public-exposure.ts'
 

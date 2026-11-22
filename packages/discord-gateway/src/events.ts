@@ -83,17 +83,17 @@ export const normalizeEvent = (input: {
  */
 export const CLOSE_CODE_GUIDANCE: Record<number, string> = {
   4000: 'Unknown error. Discord will usually let the shard resume; no action needed unless it repeats.',
-  4001: 'An invalid opcode was sent. This is a bug in discord-mcp, not a configuration problem.',
-  4002: 'An invalid payload was sent. This is a bug in discord-mcp.',
-  4003: 'A payload was sent before identifying. This is a bug in discord-mcp.',
+  4001: 'An invalid opcode was sent. This is a bug in Textile, not a configuration problem.',
+  4002: 'An invalid payload was sent. This is a bug in Textile.',
+  4003: 'A payload was sent before identifying. This is a bug in Textile.',
   4004: 'Authentication failed: the bot token is invalid or was reset. Check DISCORD_TOKEN against the Developer Portal; the Gateway will not reconnect until it is corrected.',
-  4005: 'Already authenticated. This is a bug in discord-mcp.',
+  4005: 'Already authenticated. This is a bug in Textile.',
   4007: 'Invalid resume sequence. The shard will re-identify automatically.',
   4008: 'Rate limited on the Gateway. Slow the rate of outbound payloads.',
   4009: 'Session timed out. The shard will reconnect automatically.',
   4010: 'Invalid shard configuration.',
   4011: 'Sharding required: this bot is in too many guilds for a single shard.',
-  4012: 'Invalid API version. This is a bug in discord-mcp.',
+  4012: 'Invalid API version. This is a bug in Textile.',
   4013: 'An intent name in DISCORD_MCP_GATEWAY_INTENTS is not a real Discord intent. Check the spelling.',
   4014: 'Disallowed privileged intent. The bot requested MESSAGE_CONTENT, GUILD_MEMBERS, or GUILD_PRESENCES without enabling it. Turn it on at discord.com/developers/applications/<application-id>/bot, then restart. Discord will keep refusing the connection until you do.',
 }

@@ -1,6 +1,6 @@
-import { defineTool, McpRequestContext, ValidationError } from '@discord-mcp/core'
-import { DiscordRest } from '@discord-mcp/discord-api/relay'
 import { OperationCatalog } from '@mia-cx/discord-catalog'
+import { defineTool, McpRequestContext, ValidationError } from '@textile/core'
+import { DiscordRest } from '@textile/discord-api/relay'
 import { Context, Effect, Schema } from 'effect'
 import { type Denial, makeBroker } from './broker.ts'
 import { prepareScript, ScriptBuildError } from './bundle.ts'

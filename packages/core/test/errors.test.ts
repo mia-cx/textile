@@ -107,7 +107,7 @@ describe('renderCause', () => {
   it('tells the agent a defect is a server bug, not an argument problem', () => {
     const out = renderCause(Cause.die(new Error('boom')))
     expect(out.code).toBe('InternalError')
-    expect(out.suggestion).toMatch(/bug in discord-mcp/)
+    expect(out.suggestion).toMatch(/bug in Textile/)
     // A stack trace must never reach a remote MCP caller.
     expect(JSON.stringify(out)).not.toContain('boom')
   })

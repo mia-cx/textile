@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { decodeMasterKey, masterKeyConfig, PrincipalStore, SecretStore } from '@discord-mcp/auth'
-import { AuditRepository, PersistenceLayer } from '@discord-mcp/persistence'
 import { NodeRuntime } from '@effect/platform-node'
+import { decodeMasterKey, masterKeyConfig, PrincipalStore, SecretStore } from '@textile/auth'
+import { AuditRepository, PersistenceLayer } from '@textile/persistence'
 import { Config, Effect, Layer } from 'effect'
 import type { Services } from './commands.ts'
 import {
@@ -19,13 +19,13 @@ import {
 } from './commands.ts'
 
 /**
- * `discord-mcp` — secrets, blobs, principals, tokens, migrations, diagnostics.
+ * `textile` — secrets, blobs, principals, tokens, migrations, diagnostics.
  *
  * Separate from the server so credential administration never needs the server running, and so the
  * one process that reads local files is the one the operator invoked directly.
  */
 
-const USAGE = `discord-mcp — administration for a Discord MCP control plane
+const USAGE = `textile — administration for a Textile control plane
 
   principal create <id> <display-name> <scope>...   Create or update a principal
   principal list                                    List principals and their scopes

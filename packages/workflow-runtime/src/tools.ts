@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { countIfAvailable, defineTool, McpRequestContext, ValidationError } from '@discord-mcp/core'
-import { AuditRepository } from '@discord-mcp/persistence'
+import { countIfAvailable, defineTool, McpRequestContext, ValidationError } from '@textile/core'
+import { AuditRepository } from '@textile/persistence'
 import {
   type CompiledManifest,
   DEFAULT_GRANT,
   WORKFLOW_LIMITS,
   type WorkflowGrant,
-} from '@discord-mcp/workflow-sdk'
+} from '@textile/workflow-sdk'
 import { Effect, Schema } from 'effect'
 import { CapabilityBroker } from './broker.ts'
 import type { CapabilityServer } from './capability-server.ts'
@@ -178,7 +178,7 @@ const DraftInput = Schema.Struct({
     Schema.check(Schema.isMaxLength(WORKFLOW_LIMITS.sourceBytes)),
   ).annotate({
     description:
-      'A TypeScript module default-exporting Workflow.make({...}) from @discord-mcp/workflow-sdk.',
+      'A TypeScript module default-exporting Workflow.make({...}) from @textile/workflow-sdk.',
   }),
   dependencies: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)).annotate({
     description:

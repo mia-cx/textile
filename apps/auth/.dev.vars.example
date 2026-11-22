@@ -1,4 +1,4 @@
-# Copy to .dev.vars for `pnpm --filter @discord-mcp/auth-server dev`. Never commit .dev.vars.
+# Copy to .dev.vars for `pnpm --filter @textile/auth-server dev`. Never commit .dev.vars.
 PUBLIC_BASE_URL=http://localhost:8788
 DISCORD_OAUTH_CLIENT_ID=
 DISCORD_OAUTH_CLIENT_SECRET=

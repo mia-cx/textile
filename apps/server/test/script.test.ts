@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { DiscordRest } from '@discord-mcp/discord-api'
+import { DiscordRest } from '@textile/discord-api'
 import { Effect, Layer, Redacted } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { createRelay } from '../src/relay.ts'

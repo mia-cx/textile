@@ -1,4 +1,4 @@
-import { ConfigurationError } from '@discord-mcp/core'
+import { ConfigurationError } from '@textile/core'
 import { ConfigProvider, Effect } from 'effect'
 import { decodeProtectedHeader } from 'jose'
 import { afterEach, describe, expect, it, vi } from 'vitest'

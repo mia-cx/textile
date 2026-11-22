@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { Storage } from '@discord-mcp/storage'
+import type { Storage } from '@textile/storage'
 import type { Clock } from './clock.ts'
 
 /** How long a lease lasts without renewal: a dead host's work moves after at most this long. */

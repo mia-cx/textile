@@ -78,7 +78,7 @@ const runServer = (
 
 /** The server is ready and has written its whole answer to `tools/list`, request 2. */
 const answeredToolsList = ({ stdout, stderr }: { stdout: string; stderr: string }) =>
-  stderr.includes('discord-mcp ready on stdio') &&
+  stderr.includes('Textile ready on stdio') &&
   stdout.split('\n').some((line) => {
     try {
       return (JSON.parse(line) as { id?: number }).id === 2
@@ -122,8 +122,8 @@ describe('stdio purity', () => {
     }
 
     // The readiness log must exist, and must be on the other stream.
-    expect(stderr).toContain('discord-mcp ready on stdio')
-    expect(stdoutLines.join('\n')).not.toContain('discord-mcp ready')
+    expect(stderr).toContain('Textile ready on stdio')
+    expect(stdoutLines.join('\n')).not.toContain('Textile ready')
   }, 20_000)
 
   it('advertises the tracer-bullet tool over the real stdio transport', async () => {

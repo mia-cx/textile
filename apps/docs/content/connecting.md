@@ -17,8 +17,8 @@ application; the relay operator configures that once.
 ```sh
 git clone https://github.com/mia-cx/textile.git
 cd textile
-DISCORD_MCP_NODE="$(command -v node)"
-DISCORD_MCP_CLIENT="$(pwd)/scripts/client.mjs"
+TEXTILE_NODE="$(command -v node)"
+TEXTILE_CLIENT="$(pwd)/scripts/client.mjs"
 ```
 
 The login helper and stdio bridge have no dependencies. No build or package
@@ -76,20 +76,20 @@ machine, keeping owner-only permissions, and delete the local copy. Copy
 ## 4. Register the stdio bridge
 
 Choose your agent. These commands store paths, not credentials, in its user config.
-Run them in the same shell where you set `DISCORD_MCP_NODE` and `DISCORD_MCP_CLIENT`.
+Run them in the same shell where you set `TEXTILE_NODE` and `TEXTILE_CLIENT`.
 
 ### Claude Code
 
 ```sh
-claude mcp add --scope user --transport stdio discord-mcp -- "$DISCORD_MCP_NODE" "$DISCORD_MCP_CLIENT"
-claude mcp get discord-mcp
+claude mcp add --scope user --transport stdio textile -- "$TEXTILE_NODE" "$TEXTILE_CLIENT"
+claude mcp get textile
 ```
 
 ### Codex
 
 ```sh
-codex mcp add discord-mcp -- "$DISCORD_MCP_NODE" "$DISCORD_MCP_CLIENT"
-codex mcp get discord-mcp
+codex mcp add textile -- "$TEXTILE_NODE" "$TEXTILE_CLIENT"
+codex mcp get textile
 ```
 
 This uses the shared user configuration described in the
@@ -98,8 +98,8 @@ This uses the shared user configuration described in the
 ### Devin
 
 ```sh
-devin mcp add --scope user discord-mcp -- "$DISCORD_MCP_NODE" "$DISCORD_MCP_CLIENT"
-devin mcp get discord-mcp
+devin mcp add --scope user textile -- "$TEXTILE_NODE" "$TEXTILE_CLIENT"
+devin mcp get textile
 ```
 
 ### Cursor and other stdio MCP clients
@@ -107,7 +107,7 @@ devin mcp get discord-mcp
 Print the two absolute paths:
 
 ```sh
-printf '%s\n' "$DISCORD_MCP_NODE" "$DISCORD_MCP_CLIENT"
+printf '%s\n' "$TEXTILE_NODE" "$TEXTILE_CLIENT"
 ```
 
 For Cursor, merge this entry into `~/.cursor/mcp.json`, preserving other servers.
@@ -116,9 +116,9 @@ Replace the example paths with the printed values:
 ```json
 {
   "mcpServers": {
-    "discord-mcp": {
+    "textile": {
       "command": "/absolute/path/to/node",
-      "args": ["/absolute/path/to/discord-mcp/scripts/client.mjs"]
+      "args": ["/absolute/path/to/textile/scripts/client.mjs"]
     }
   }
 }

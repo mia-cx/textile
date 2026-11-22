@@ -31,7 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
   && rm -rf /var/lib/apt/lists/*
 
 # Run the relay as an unprivileged user.
-RUN groupadd -g 10000 discord-mcp && useradd -M -u 10001 -g discord-mcp discord-mcp
+RUN groupadd -g 10000 textile && useradd -M -u 10001 -g textile textile
 
 COPY --from=build /src/node_modules /app/node_modules
 COPY --from=build /src/packages /app/packages
@@ -43,7 +43,7 @@ ENV MCP_TRANSPORT=http
 ENV MCP_HTTP_HOST=0.0.0.0
 EXPOSE 3000
 
-USER discord-mcp:discord-mcp
+USER textile:textile
 WORKDIR /app
 
 CMD ["node", "/app/apps/server/dist/bin.js"]

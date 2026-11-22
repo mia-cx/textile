@@ -1,4 +1,4 @@
-import { WORKFLOW_LIMITS } from '@discord-mcp/workflow-sdk'
+import { WORKFLOW_LIMITS } from '@textile/workflow-sdk'
 import { Effect, ManagedRuntime } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { WorkflowQueues } from '../src/queue.ts'

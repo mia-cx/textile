@@ -1,4 +1,4 @@
-import { DiscordRest } from '@discord-mcp/discord-api'
+import { DiscordRest } from '@textile/discord-api'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { describeCloseCode, normalizeEvent } from '../src/events.ts'

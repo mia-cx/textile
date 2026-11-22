@@ -1,4 +1,4 @@
-import { canManageRole, namesToBits, type PermissionName } from '@discord-mcp/discord-api'
+import { canManageRole, namesToBits, type PermissionName } from '@textile/discord-api'
 import type { Bindings, Blueprint, BlueprintChannel, BlueprintRole } from './schema.ts'
 
 /**

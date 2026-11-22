@@ -1,4 +1,4 @@
-import { RateGuardTrippedError } from '@discord-mcp/core'
+import { RateGuardTrippedError } from '@textile/core'
 import { Context, Effect, Layer, Ref } from 'effect'
 
 /**

@@ -32,7 +32,7 @@ importers:
 
   apps/auth:
     dependencies:
-      '@discord-mcp/login':
+      '@textile/login':
         specifier: workspace:*
         version: link:../../packages/login
       effect:
@@ -45,13 +45,13 @@ importers:
 
   apps/cli:
     dependencies:
-      '@discord-mcp/auth':
+      '@textile/auth':
         specifier: workspace:*
         version: link:../../packages/auth
-      '@discord-mcp/core':
+      '@textile/core':
         specifier: workspace:*
         version: link:../../packages/core
-      '@discord-mcp/persistence':
+      '@textile/persistence':
         specifier: workspace:*
         version: link:../../packages/persistence
       '@effect/platform-node':
@@ -63,7 +63,7 @@ importers:
 
   apps/docs:
     devDependencies:
-      '@discord-mcp/web':
+      '@textile/web':
         specifier: workspace:*
         version: link:../web
       '@svartz/config':
@@ -111,40 +111,40 @@ importers:
 
   apps/server:
     dependencies:
-      '@discord-mcp/auth':
+      '@textile/auth':
         specifier: workspace:*
         version: link:../../packages/auth
-      '@discord-mcp/bot-host':
+      '@textile/bot-host':
         specifier: workspace:*
         version: link:../../packages/bot-host
-      '@discord-mcp/core':
+      '@textile/core':
         specifier: workspace:*
         version: link:../../packages/core
-      '@discord-mcp/discord-api':
+      '@textile/discord-api':
         specifier: workspace:*
         version: link:../../packages/discord-api
-      '@discord-mcp/discord-blueprints':
+      '@textile/discord-blueprints':
         specifier: workspace:*
         version: link:../../packages/discord-blueprints
-      '@discord-mcp/discord-gateway':
+      '@textile/discord-gateway':
         specifier: workspace:*
         version: link:../../packages/discord-gateway
-      '@discord-mcp/isolate':
+      '@textile/isolate':
         specifier: workspace:*
         version: link:../../packages/isolate
-      '@discord-mcp/login':
+      '@textile/login':
         specifier: workspace:*
         version: link:../../packages/login
-      '@discord-mcp/persistence':
+      '@textile/persistence':
         specifier: workspace:*
         version: link:../../packages/persistence
-      '@discord-mcp/storage':
+      '@textile/storage':
         specifier: workspace:*
         version: link:../../packages/storage
-      '@discord-mcp/workflow-runtime':
+      '@textile/workflow-runtime':
         specifier: workspace:*
         version: link:../../packages/workflow-runtime
-      '@discord-mcp/workflow-sdk':
+      '@textile/workflow-sdk':
         specifier: workspace:*
         version: link:../../packages/workflow-sdk
       '@effect/platform-node':
@@ -232,10 +232,10 @@ importers:
 
   packages/auth:
     dependencies:
-      '@discord-mcp/core':
+      '@textile/core':
         specifier: workspace:*
         version: link:../core
-      '@discord-mcp/persistence':
+      '@textile/persistence':
         specifier: workspace:*
         version: link:../persistence
       argon2:
@@ -250,7 +250,7 @@ importers:
 
   packages/bot-host:
     dependencies:
-      '@discord-mcp/storage':
+      '@textile/storage':
         specifier: workspace:*
         version: link:../storage
       '@discordjs/opus':
@@ -287,13 +287,13 @@ importers:
 
   packages/discord-api:
     dependencies:
-      '@discord-mcp/core':
+      '@textile/core':
         specifier: workspace:*
         version: link:../core
-      '@discord-mcp/discord-presentations':
+      '@textile/discord-presentations':
         specifier: workspace:*
         version: link:../discord-presentations
-      '@discord-mcp/persistence':
+      '@textile/persistence':
         specifier: workspace:*
         version: link:../persistence
       '@discordjs/rest':
@@ -314,13 +314,13 @@ importers:
 
   packages/discord-blueprints:
     dependencies:
-      '@discord-mcp/core':
+      '@textile/core':
         specifier: workspace:*
         version: link:../core
-      '@discord-mcp/discord-api':
+      '@textile/discord-api':
         specifier: workspace:*
         version: link:../discord-api
-      '@discord-mcp/persistence':
+      '@textile/persistence':
         specifier: workspace:*
         version: link:../persistence
       effect:
@@ -339,13 +339,13 @@ importers:
 
   packages/discord-gateway:
     dependencies:
-      '@discord-mcp/core':
+      '@textile/core':
         specifier: workspace:*
         version: link:../core
-      '@discord-mcp/discord-api':
+      '@textile/discord-api':
         specifier: workspace:*
         version: link:../discord-api
-      '@discord-mcp/persistence':
+      '@textile/persistence':
         specifier: workspace:*
         version: link:../persistence
       '@discordjs/rest':
@@ -363,7 +363,7 @@ importers:
 
   packages/discord-presentations:
     dependencies:
-      '@discord-mcp/core':
+      '@textile/core':
         specifier: workspace:*
         version: link:../core
       discord-api-types:
@@ -375,13 +375,13 @@ importers:
 
   packages/isolate:
     dependencies:
-      '@discord-mcp/core':
+      '@textile/core':
         specifier: workspace:*
         version: link:../core
-      '@discord-mcp/discord-api':
+      '@textile/discord-api':
         specifier: workspace:*
         version: link:../discord-api
-      '@discord-mcp/storage':
+      '@textile/storage':
         specifier: workspace:*
         version: link:../storage
       '@mia-cx/discord-catalog':
@@ -403,16 +403,16 @@ importers:
         specifier: 1.20261030.1
         version: 1.20261030.1
     devDependencies:
-      '@discord-mcp/bot-host':
+      '@textile/bot-host':
         specifier: workspace:*
         version: link:../bot-host
 
   packages/login:
     dependencies:
-      '@discord-mcp/core':
+      '@textile/core':
         specifier: workspace:*
         version: link:../core
-      '@discord-mcp/discord-api':
+      '@textile/discord-api':
         specifier: workspace:*
         version: link:../discord-api
       '@modelcontextprotocol/server':
@@ -431,7 +431,7 @@ importers:
 
   packages/persistence:
     dependencies:
-      '@discord-mcp/core':
+      '@textile/core':
         specifier: workspace:*
         version: link:../core
       '@effect/sql-sqlite-node':
@@ -462,22 +462,22 @@ importers:
 
   packages/workflow-runtime:
     dependencies:
-      '@discord-mcp/auth':
+      '@textile/auth':
         specifier: workspace:*
         version: link:../auth
-      '@discord-mcp/core':
+      '@textile/core':
         specifier: workspace:*
         version: link:../core
-      '@discord-mcp/discord-api':
+      '@textile/discord-api':
         specifier: workspace:*
         version: link:../discord-api
-      '@discord-mcp/isolate':
+      '@textile/isolate':
         specifier: workspace:*
         version: link:../isolate
-      '@discord-mcp/persistence':
+      '@textile/persistence':
         specifier: workspace:*
         version: link:../persistence
-      '@discord-mcp/workflow-sdk':
+      '@textile/workflow-sdk':
         specifier: workspace:*
         version: link:../workflow-sdk
       effect:

@@ -1,11 +1,6 @@
-import {
-  AuthProfiles,
-  DiscordRest,
-  OperationCatalog,
-  PreviewTokens,
-} from '@discord-mcp/discord-api'
-import { Database, PersistenceLayer } from '@discord-mcp/persistence'
-import { DEFAULT_GRANT, type WorkflowGrant } from '@discord-mcp/workflow-sdk'
+import { AuthProfiles, DiscordRest, OperationCatalog, PreviewTokens } from '@textile/discord-api'
+import { Database, PersistenceLayer } from '@textile/persistence'
+import { DEFAULT_GRANT, type WorkflowGrant } from '@textile/workflow-sdk'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { CapabilityBroker } from '../src/broker.ts'

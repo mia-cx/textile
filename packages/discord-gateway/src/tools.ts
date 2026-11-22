@@ -1,4 +1,4 @@
-import { defineTool, McpRequestContext, Snowflake } from '@discord-mcp/core'
+import { defineTool, McpRequestContext, Snowflake } from '@textile/core'
 import { Effect, Schema } from 'effect'
 import { DiscordGateway } from './gateway.ts'
 

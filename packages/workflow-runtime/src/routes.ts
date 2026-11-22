@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
-import type { RouteAuth, WorkflowGrant } from '@discord-mcp/workflow-sdk'
+import type { RouteAuth, WorkflowGrant } from '@textile/workflow-sdk'
 
 /**
  * Dynamic public routes.

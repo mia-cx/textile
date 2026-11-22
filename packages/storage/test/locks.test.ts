@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { connectStorage } from '@discord-mcp/storage'
-import { postgresTestDatabase } from '@discord-mcp/storage/testing'
+import { connectStorage } from '@textile/storage'
+import { postgresTestDatabase } from '@textile/storage/testing'
 import { Client } from 'pg'
 import { afterAll, afterEach, expect, it } from 'vitest'
 import { advisoryLocks } from '../src/locks.ts'

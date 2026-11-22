@@ -1,7 +1,7 @@
 import { type Effect, Schema } from 'effect'
 
 /**
- * `@discord-mcp/workflow-sdk` — the API a sandboxed workflow is written against.
+ * `@textile/workflow-sdk` — the API a sandboxed workflow is written against.
  *
  * This is the one published package, and the only one that follows semver, because workflow
  * projects depend on it directly.
@@ -281,7 +281,7 @@ export interface Workflow {
   readonly [WORKFLOW_MARKER]: true
 }
 
-export const WORKFLOW_MARKER = Symbol.for('@discord-mcp/workflow-sdk/Workflow')
+export const WORKFLOW_MARKER = Symbol.for('@textile/workflow-sdk/Workflow')
 
 export const Workflow = {
   make: (definition: WorkflowDefinition): Workflow => ({

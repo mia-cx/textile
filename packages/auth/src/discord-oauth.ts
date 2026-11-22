@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { AuthenticationError, type PersistenceError, ValidationError } from '@discord-mcp/core'
-import { Database } from '@discord-mcp/persistence'
+import { AuthenticationError, type PersistenceError, ValidationError } from '@textile/core'
+import { Database } from '@textile/persistence'
 import { Context, Effect, Layer, Redacted } from 'effect'
 import { SecretStore } from './secrets.ts'
 

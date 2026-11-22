@@ -1,5 +1,5 @@
 {
-  "name": "@discord-mcp/storage",
+  "name": "@textile/storage",
   "version": "0.1.0",
   "private": true,
   "type": "module",

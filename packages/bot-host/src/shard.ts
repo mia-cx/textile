@@ -287,7 +287,7 @@ export const startShard = ({
               token,
               intents,
               shard: [shardId, shardCount],
-              properties: { os: process.platform, browser: 'discord-mcp', device: 'discord-mcp' },
+              properties: { os: process.platform, browser: 'textile', device: 'textile' },
               presence,
             },
           })

@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createServer, type IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import type { McpServer } from '@modelcontextprotocol/server'
+import { createMcpHandler } from '@modelcontextprotocol/server'
 import {
   evaluateProxyTrust,
   makeJwks,
@@ -10,10 +12,8 @@ import {
   type ProxyTrustConfig,
   trustedClientAddress,
   verifyAccessToken,
-} from '@discord-mcp/auth'
-import { AuthenticationError, type Principal } from '@discord-mcp/core'
-import type { McpServer } from '@modelcontextprotocol/server'
-import { createMcpHandler } from '@modelcontextprotocol/server'
+} from '@textile/auth'
+import { AuthenticationError, type Principal } from '@textile/core'
 import { Effect, type ManagedRuntime } from 'effect'
 
 /**
@@ -37,7 +37,7 @@ export interface HttpConfig {
 /** The OAuth callback is read by a human in a browser, so it answers in HTML rather than JSON. */
 const html = (status: number, message: string) =>
   new Response(
-    `<!doctype html><meta charset="utf-8"><title>discord-mcp</title><p style="font-family:system-ui;padding:2rem">${message}</p>`,
+    `<!doctype html><meta charset="utf-8"><title>Textile</title><p style="font-family:system-ui;padding:2rem">${message}</p>`,
     { status, headers: { 'content-type': 'text/html; charset=utf-8' } },
   )
 
@@ -128,7 +128,7 @@ export const resolveIdentity = (
         return yield* Effect.fail(
           new AuthenticationError({
             message:
-              'The token verified, but no principal named "oauth" is configured to map it to local scopes. Create one with: discord-mcp principal create oauth "OIDC users" <scopes>',
+              'The token verified, but no principal named "oauth" is configured to map it to local scopes. Create one with: textile principal create oauth "OIDC users" <scopes>',
           }),
         )
       }

@@ -1,6 +1,6 @@
-import { manualClock } from '@discord-mcp/bot-host/testing'
-import { inMemoryStorage } from '@discord-mcp/storage/testing'
 import { OperationCatalog } from '@mia-cx/discord-catalog'
+import { manualClock } from '@textile/bot-host/testing'
+import { inMemoryStorage } from '@textile/storage/testing'
 import { Effect } from 'effect'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { withRuntime } from '../src/bundle.ts'

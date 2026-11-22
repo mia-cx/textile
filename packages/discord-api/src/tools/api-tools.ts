@@ -1,10 +1,10 @@
-import { defineTool, type RiskClass, Snowflake } from '@discord-mcp/core'
 import {
   docsUrlFor,
   OperationCatalog,
   type OperationEntry,
   requiredPermissions,
 } from '@mia-cx/discord-catalog'
+import { defineTool, type RiskClass, Snowflake } from '@textile/core'
 import { Effect, Schema } from 'effect'
 import { type AuthProfiles, dispatch, preview } from '../dispatch/dispatcher.ts'
 import type { PreviewTokens } from '../dispatch/preview.ts'

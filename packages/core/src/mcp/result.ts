@@ -132,7 +132,7 @@ export const formatSchemaError = (error: Schema.SchemaError): ReadonlyArray<stri
   })
 
 const DEFECT_SUGGESTION =
-  'This is a bug in discord-mcp, not a problem with your arguments; do not retry with different arguments. Report it with the request ID.'
+  'This is a bug in Textile, not a problem with your arguments; do not retry with different arguments. Report it with the request ID.'
 
 /**
  * Turn any failure cause into an actionable error payload.

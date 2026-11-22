@@ -1,5 +1,5 @@
 {
-  "name": "@discord-mcp/core",
+  "name": "@textile/core",
   "version": "0.1.0",
   "private": true,
   "type": "module",

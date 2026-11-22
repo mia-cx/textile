@@ -1,5 +1,5 @@
 {
-  "name": "@discord-mcp/discord-blueprints",
+  "name": "@textile/discord-blueprints",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -10,9 +10,9 @@
     }
   },
   "dependencies": {
-    "@discord-mcp/core": "workspace:*",
-    "@discord-mcp/discord-api": "workspace:*",
+    "@textile/core": "workspace:*",
+    "@textile/discord-api": "workspace:*",
     "effect": "4.0.0-beta.101",
-    "@discord-mcp/persistence": "workspace:*"
+    "@textile/persistence": "workspace:*"
   }
 }

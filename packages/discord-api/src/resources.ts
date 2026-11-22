@@ -1,5 +1,5 @@
-import { defineResource } from '@discord-mcp/core'
 import { OperationCatalog } from '@mia-cx/discord-catalog'
+import { defineResource } from '@textile/core'
 import { Effect } from 'effect'
 
 /**

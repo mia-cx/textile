@@ -4,8 +4,8 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { DiscordRest } from '@discord-mcp/discord-api/relay'
 import { toNodeHandler } from '@modelcontextprotocol/node'
+import { DiscordRest } from '@textile/discord-api/relay'
 import { Effect, Layer } from 'effect'
 import { expect, it } from 'vitest'
 import { createRelay } from '../src/relay.ts'
@@ -42,7 +42,7 @@ it('relays stdio requests with private credentials, legacy SSE, and credential r
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('Missing port')
-  const directory = await mkdtemp(join(tmpdir(), 'discord-mcp-client-'))
+  const directory = await mkdtemp(join(tmpdir(), 'textile-client-'))
   await writeFile(
     join(directory, 'login.json'),
     JSON.stringify({
@@ -108,7 +108,7 @@ it('serialises concurrent bridge refreshes into one valid login and refreshes on
   )
   handle = toNodeHandler(relay)
   const { tokens, clientId } = await login(relay, issuer)
-  const directory = await mkdtemp(join(tmpdir(), 'discord-mcp-client-'))
+  const directory = await mkdtemp(join(tmpdir(), 'textile-client-'))
   const loginFile = join(directory, 'login.json')
   const saveLogin = (login: object) => writeFile(loginFile, JSON.stringify(login), { mode: 0o600 })
   // Expiring within a day makes every bridge refresh before its first request.
@@ -185,7 +185,7 @@ it.each([
     message: 'Discord rejected the bot token or its permissions.',
   },
 ])('reports $error without leaking credentials or the server error body', async (failure) => {
-  const directory = await mkdtemp(join(tmpdir(), 'discord-mcp-client-'))
+  const directory = await mkdtemp(join(tmpdir(), 'textile-client-'))
   const server = createServer((_request, response) =>
     response
       .writeHead(failure.status, { 'content-type': 'application/json' })

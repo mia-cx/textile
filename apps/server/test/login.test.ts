@@ -1,4 +1,4 @@
-import { DiscordRest } from '@discord-mcp/discord-api/relay'
+import { DiscordRest } from '@textile/discord-api/relay'
 import { Effect, Layer } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { createRelay } from '../src/relay.ts'

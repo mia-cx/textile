@@ -1,5 +1,5 @@
 {
-  "name": "@discord-mcp/docs",
+  "name": "@textile/docs",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -12,7 +12,7 @@
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --threshold warning"
   },
   "devDependencies": {
-    "@discord-mcp/web": "workspace:*",
+    "@textile/web": "workspace:*",
     "@svartz/config": "2.2.0",
     "@svartz/theme-api-docs": "2.2.0",
     "@svartz/ui": "2.2.0",
