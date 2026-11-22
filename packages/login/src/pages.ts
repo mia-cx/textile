@@ -84,13 +84,14 @@ export const waitlistPage = (sign: SignIn & { server: string; back: string }) =>
 
 /**
  * For someone without access whose waitlist join this sign-in couldn't confirm: Discord refused or
- * didn't answer, so they may well be on it from before. `back` returns `access_denied` to the client.
+ * didn't answer, so they may well be on it from before, or not in the server at all, where a server
+ * link wouldn't open. Connecting again retries the join. `back` returns `access_denied` to the client.
  */
-export const unconfirmedPage = (sign: SignIn & { server: string; back: string }) =>
+export const unconfirmedPage = (sign: SignIn & { back: string }) =>
   page(
     "You don't have access yet",
-    `${signedIn(sign.user)} Textile couldn't confirm your place on the waitlist just now. Open the Textile Discord server to check, or sign in again later.`,
-    links({ label: 'Open the Discord server', href: sign.server }, sign.client, sign.back),
+    `${signedIn(sign.user)} Textile couldn't confirm your place on the waitlist just now. Go back and connect ${escapeHtml(sign.client)} again in a moment to try once more.`,
+    links(undefined, sign.client, sign.back),
   )
 
 /**
