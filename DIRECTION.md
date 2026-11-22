@@ -15,8 +15,10 @@ them they don't have access yet and where to follow progress.
 
 ## Access
 
-Every HTTP request supplies a relay OAuth bearer credential and a separate `X-Discord-Bot-Token`
-header. Textile validates both with Discord and acts as the supplied bot. OAuth identifies a
+Every MCP, voice, and management request supplies a relay OAuth bearer credential and a separate
+`X-Discord-Bot-Token` header. Textile validates both with Discord and acts as the supplied bot.
+Inbound workflow routes (`/workflows/<bot ID>/<name>`) are the exception: they reach the
+workflow without relay auth, and each handler authenticates its own callers. OAuth identifies a
 human; possession of the bot token determines bot access, not that human's guild permissions.
 Anyone holding relay OAuth and a bot's token manages that bot's workflows; the acting human is
 recorded.
@@ -49,8 +51,9 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   limiter, voice, the capability broker, and workflow dispatch. Gateway shards spread across bot
   hosts under leases. Each shard's resume state is stored, so another host resumes it after
   failover, with missed events replayed.
-- **Runners** execute agent code in self-hosted workerd: one workerd process per active bot, under
-  a supervisor that enforces a wall-clock deadline and kills the process on overrun. workerd has
+- **Runners** execute agent code in self-hosted workerd: one workerd process per script or workflow
+  execution, under a supervisor that enforces a wall-clock deadline and kills the process on
+  overrun. workerd has
   no per-isolate limits of its own. `globalOutbound` points at the broker, so isolates reach
   nothing else and never hold a real token.
 - **Storage** is moving from Postgres (Drizzle, CloudNativePG on olympus) to Cloudflare, pinned to
