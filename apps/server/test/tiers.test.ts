@@ -247,7 +247,7 @@ describe('central and bot-host tiers', () => {
 
   it('forwards a request whose body arrives in chunks', async () => {
     const [bot] = bots
-    const listed = new Promise<number>((resolve, reject) => {
+    const listed = new Promise<{ status: number; body: string }>((resolve, reject) => {
       const request = httpRequest(`${centrals[0]}/mcp`, {
         method: 'POST',
         headers: {
@@ -259,7 +259,13 @@ describe('central and bot-host tiers', () => {
           'x-discord-bot-token': bot?.token ?? '',
         },
       })
-      request.on('response', (response) => resolve(response.resume().statusCode ?? 0))
+      request.on('response', (response) => {
+        let body = ''
+        response.on('data', (chunk: Buffer) => {
+          body += chunk.toString()
+        })
+        response.on('end', () => resolve({ status: response.statusCode ?? 0, body }))
+      })
       request.on('error', reject)
       const body = JSON.stringify({
         jsonrpc: '2.0',
@@ -276,7 +282,11 @@ describe('central and bot-host tiers', () => {
       request.write(body.slice(0, 10))
       request.end(body.slice(10))
     })
-    expect(await listed).toBe(200)
+    // The whole request arrived: the server read the method and answered with the tools.
+    const { status, body } = await listed
+    expect(status).toBe(200)
+    const answer = JSON.parse(body) as { result?: { tools?: Array<{ name: string }> } }
+    expect(answer.result?.tools?.map((tool) => tool.name)).toContain('discord_api_read')
   })
 
   it('refuses requests that skip central or reach a host that does not own the bot', async () => {

@@ -120,6 +120,8 @@ const startServer = (env: Record<string, string>) =>
         ...inherited,
         MCP_TRANSPORT: 'http',
         MCP_HTTP_PORT: '0',
+        // One process, whatever tier the shell running the tests names.
+        DISCORD_MCP_TIER: 'all',
         DISCORD_OAUTH_CLIENT_ID: '123456789012345678',
         DISCORD_OAUTH_CLIENT_SECRET: 'test-client-secret',
         OAUTH_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),

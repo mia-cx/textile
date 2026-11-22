@@ -359,10 +359,18 @@ describe('Discord login', () => {
       expect((await server.fetch(new Request(authorize))).status).toBe(400)
     }
     expect(oauth.calls).toHaveLength(0)
-    const tooLarge = await server.fetch(
-      new Request('https://relay.test/register', { method: 'POST', body: 'x'.repeat(16_385) }),
-    )
-    expect(tooLarge.status).toBe(400)
+    // A valid registration padded with JSON whitespace: the size alone decides.
+    const registration = JSON.stringify({ redirect_uris: ['https://client.test/callback'] })
+    const register = (bytes: number) =>
+      server.fetch(
+        new Request('https://relay.test/register', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: registration + ' '.repeat(bytes - registration.length),
+        }),
+      )
+    expect((await register(16_384)).status).toBe(201)
+    expect((await register(16_385)).status).toBe(400)
   })
 })
 
@@ -434,6 +442,7 @@ describe('Joining the waitlist at sign-in', () => {
     const destination = new URL(response.headers.get('location') ?? '')
     expect(destination.searchParams.get('error')).toBe('access_denied')
     expect(destination.searchParams.get('waitlist')).toBe('joined')
+    expect(oauth.members.get(PERSON)).toEqual(new Set([WAITLIST]))
     expect(log.mock.calls.join('\n')).toContain('not all of its default roles')
   })
 
