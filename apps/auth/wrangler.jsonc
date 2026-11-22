@@ -63,8 +63,8 @@
         {
           "binding": "WAITLIST",
           "database_name": "textile-waitlist",
-          // PLACEHOLDER: replace with the ID `wrangler d1 create textile-waitlist` prints (docs/operating.md).
-          "database_id": "REPLACE-WITH-TEXTILE-WAITLIST-DATABASE-ID",
+          // Created with `wrangler d1 create textile-waitlist --location enam` (docs/operating.md).
+          "database_id": "6e6f6d22-462b-42bf-aa32-6cef24e83d5f",
           "migrations_dir": "migrations"
         }
       ],
