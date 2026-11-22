@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { isReleaseMerge, releaseValidated } from './release-merge.mjs'
+import { isReleaseMerge, newestReleaseMerge, releaseValidated } from './release-merge.mjs'
 import { parsePin, repinDirectory } from './staging-pins.mjs'
 
 const workflow = (name) =>
@@ -38,7 +38,6 @@ test('production deploys migrations, then the auth server, then the site, and on
   for (const name of ['Deploy the auth server', 'Deploy the site'])
     assert.match(step(cloudflare, name), /wrangler deploy --env production/)
   assert.match(cloudflare, /CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f/)
-  assert.match(cloudflare, /group: production-deploy\n\s+cancel-in-progress: false/)
   // Skipped checks are only ever validated checks; a failed check never deploys.
   assert.match(job(deploy, 'check'), /if: '!inputs.checks_validated'/)
   assert.match(cloudflare, /needs: check/)
@@ -69,6 +68,97 @@ test('only a release merge or an explicit retry deploys, and CI proves the tree 
     )
   assert.match(step(ci, 'Record the tested release tree'), /git rev-parse 'HEAD\^\{tree\}'/)
   assert.match(step(ci, 'Upload the tested release tree'), /name: release-check-tree/)
+})
+
+test('one lock covers checks and deploy, and only a retry deploys an older release', () => {
+  const deployCall = job(workflow('release'), 'deploy')
+  assert.match(
+    deployCall,
+    /concurrency:\n\s+group: production-deploy\n\s+cancel-in-progress: false/,
+  )
+  assert.match(deployCall, /retry: \$\{\{ inputs.retry_release_commit != '' \}\}/)
+  assert.match(deployCall, /pull-requests: read/)
+  const deploy = workflow('deploy')
+  assert.doesNotMatch(
+    deploy,
+    /concurrency:/,
+    'a lock inside deploy.yml would leave the checks outside it',
+  )
+  const cloudflare = job(deploy, 'cloudflare')
+  const guard = "Refuse a release older than main's newest"
+  const position = cloudflare.indexOf(`- name: ${guard}\n`)
+  assert.ok(position >= 0, guard)
+  assert.ok(position < cloudflare.indexOf('- name: Build deployment artifacts\n'))
+  assert.match(step(cloudflare, guard), /if: '!inputs.retry'/)
+  assert.match(
+    step(cloudflare, guard),
+    /release-merge.mjs "\$RELEASE_SHA" "\$GITHUB_REPOSITORY" newest/,
+  )
+})
+
+test('a release that lost the race to a newer one fails instead of rolling production back', () => {
+  const repository = 'mia-cx/textile'
+  const release = (sha, merged_at) => ({
+    merged_at,
+    merge_commit_sha: sha,
+    base: { ref: 'main', repo: { full_name: repository } },
+    head: { ref: 'changeset-release/main', repo: { full_name: repository } },
+  })
+  const older = release('a'.repeat(40), '2026-01-01T00:00:00Z')
+  const newer = release('b'.repeat(40), '2026-02-01T00:00:00Z')
+  const fork = {
+    ...release('c'.repeat(40), '2026-03-01T00:00:00Z'),
+    head: { ...newer.head, repo: { full_name: 'fork/textile' } },
+  }
+  const closed = { ...release('d'.repeat(40), '2026-03-01T00:00:00Z'), merged_at: null }
+  assert.equal(newestReleaseMerge([newer, older, fork, closed], repository), newer.merge_commit_sha)
+  assert.equal(newestReleaseMerge([], repository), undefined)
+
+  const script = fileURLToPath(new URL('./release-merge.mjs', import.meta.url))
+  const check = (sha, pages) =>
+    spawnSync(process.execPath, [script, sha, repository, 'newest'], {
+      input: JSON.stringify(pages),
+      encoding: 'utf8',
+    })
+  // Pages as `gh api --paginate --slurp` returns them, newest release on the second page.
+  const pages = [[older], [newer, fork, closed]]
+  const current = check(newer.merge_commit_sha, pages)
+  assert.equal(current.status, 0, current.stderr)
+  const stale = check(older.merge_commit_sha, pages)
+  assert.equal(stale.status, 1)
+  assert.match(stale.stderr, /::error::a{40} is not the newest release on main \(b{40} is\)/)
+  assert.match(stale.stderr, /retry_release_commit=a{40}/)
+  assert.equal(check(older.merge_commit_sha, []).status, 1)
+})
+
+test('the server tag waits for CI and needs its sha image to exist', () => {
+  const tag = job(workflow('release'), 'tag')
+  const verify = step(tag, 'Check the server image exists')
+  const position = tag.indexOf('- name: Check the server image exists\n')
+  assert.ok(position >= 0 && position < tag.indexOf('- name: Tag each released app\n'))
+  assert.match(verify, /if: contains\(format\(' \{0\} ', env.APPS\), ' server '\)/)
+  assert.match(verify, /gh run list --workflow ci.yml --commit "\$RELEASE_SHA" --event push/)
+  assert.match(verify, /gh run watch "\$run"/)
+  assert.match(verify, /image="ghcr.io\/\$GITHUB_REPOSITORY\/server:sha-\$RELEASE_SHA"/)
+  assert.match(verify, /if ! docker buildx imagetools inspect "\$image"[\s\S]*exit 1/)
+  assert.match(tag, /packages: read/)
+})
+
+test("staging only moves to a commit that is still main's head", () => {
+  const staging = job(workflow('ci'), 'staging')
+  const fresh = step(staging, "Check this commit is still main's head")
+  assert.match(fresh, /id: fresh/)
+  assert.match(fresh, /gh api "repos\/\$GITHUB_REPOSITORY\/commits\/main" --jq .sha/)
+  assert.match(fresh, /if \[ "\$head" = "\$GITHUB_SHA" \]/)
+  assert.match(fresh, /::notice::/)
+  assert.ok(
+    staging.indexOf("- name: Check this commit is still main's head\n") <
+      staging.indexOf('- name: Open or update the staging pull request\n'),
+  )
+  assert.match(
+    step(staging, 'Open or update the staging pull request'),
+    /if: steps.fresh.outputs.current == 'true'/,
+  )
 })
 
 test('every third-party action is pinned to a full commit SHA', () => {

@@ -147,14 +147,22 @@ jobs:
     name: Deploy the release
     needs: plan
     if: needs.plan.outputs.release == 'true' || inputs.retry_release_commit != ''
+    # One production deploy at a time, checks included, and none is abandoned halfway. GitHub
+    # keeps one waiting deploy and cancels older waiting ones, whose newer release already
+    # contains their changes. deploy.yml refuses a release that lost the race to a newer one.
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
     uses: ./.github/workflows/deploy.yml
     with:
       release_sha: ${{ needs.plan.outputs.release_sha }}
       checks_validated: ${{ needs.plan.outputs.validated == 'true' }}
+      retry: ${{ inputs.retry_release_commit != '' }}
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
     permissions:
       contents: read
+      pull-requests: read
 
   # Tags mark what production runs, so they follow a successful deploy. The server has no
   # production deploy yet; its tag names the commit whose `sha-<commit>` image is that release.
@@ -163,9 +171,11 @@ jobs:
     needs: [plan, deploy]
     if: ${{ !cancelled() && needs.deploy.result == 'success' && needs.plan.outputs.released_apps != '' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 60
     permissions:
       contents: write
+      actions: read
+      packages: read
     env:
       RELEASE_SHA: ${{ needs.plan.outputs.release_sha }}
       APPS: ${{ needs.plan.outputs.released_apps }}
@@ -175,6 +185,32 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.release_sha }}
           fetch-depth: 0
+
+      - name: Log in to GHCR
+        if: contains(format(' {0} ', env.APPS), ' server ')
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # CI's push build is the only one that publishes `sha-<commit>`, and it may still be running.
+      # A later push can also replace its queued run, so the tag waits for it and then insists the
+      # image exists.
+      - name: Check the server image exists
+        if: contains(format(' {0} ', env.APPS), ' server ')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/$GITHUB_REPOSITORY/server:sha-$RELEASE_SHA"
+          run="$(gh run list --workflow ci.yml --commit "$RELEASE_SHA" --event push --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          if [ -n "$run" ]; then
+            gh run watch "$run" --interval 30 --exit-status > /dev/null || echo "::warning::CI run $run did not succeed."
+          fi
+          if ! docker buildx imagetools inspect "$image" > /dev/null; then
+            echo "::error::$image does not exist, so no app is tagged. Re-run CI for $RELEASE_SHA${run:+ (run $run)}, then re-run this job." >&2
+            exit 1
+          fi
 
       # A retry finds its tags already there. A tag on any other commit fails the run.
       - name: Tag each released app

@@ -230,8 +230,8 @@ jobs:
           done
 
   # Staging on olympus runs what ArgoCD reads from mia-cx/yggdrasil-spec, pinned by digest. Each
-  # push to `main` moves those pins to its images on one standing pull request there,
-  # `textile-staging`, so merging it puts staging on the newest `main`.
+  # push to `main` that is still its head moves those pins to its images on one standing pull
+  # request there, `textile-staging`, so merging it puts staging on the newest `main`.
   staging:
     name: Propose staging images
     needs: manifest
@@ -271,8 +271,24 @@ jobs:
           done
           echo "pins=${pins# }" >> "$GITHUB_OUTPUT"
 
+      # A re-run of an older push must not move staging back. The `staging-pins` lock makes any
+      # newer head's job run after this one, so checking here is enough.
+      - name: Check this commit is still main's head
+        id: fresh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::main is now at $head, so staging waits for that commit's images."
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          fi
+
       # Needs YGG_STAGING_TOKEN (ops/production.md, Releasing). Without it, staging is pinned by hand.
       - name: Open or update the staging pull request
+        if: steps.fresh.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ secrets.YGG_STAGING_TOKEN }}
           PINS: ${{ steps.digests.outputs.pins }}

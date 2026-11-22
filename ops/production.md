@@ -77,13 +77,18 @@ open on `main`. The workflows are `.github/workflows/ci.yml` (images and staging
    - Account `492214885e7a580ccc1d141dfdb4dc5f`: Workers Scripts, Edit.
    - Account `492214885e7a580ccc1d141dfdb4dc5f`: D1, Edit.
    - Zone `textile.cx`: Workers Routes, Edit.
+   - Zone `textile.cx`: Zone, Read. Wrangler lists zones to find the auth server routes'
+     `zone_name`, so without it the deploy fails after the migrations have applied.
 2. Save it in this repository as the Actions secret `CLOUDFLARE_API_TOKEN`
    (Settings, Secrets and variables, Actions).
-3. Create a fine-grained GitHub token for staging. Set the resource owner to `mia-cx`, select only
+3. In Settings, Actions, General, Workflow permissions, check that "Allow GitHub Actions to create
+   and approve pull requests" is on. The Release workflow opens the release pull request with
+   `GITHUB_TOKEN`, which can't do that while this is off.
+4. Create a fine-grained GitHub token for staging. Set the resource owner to `mia-cx`, select only
    `mia-cx/yggdrasil-spec`, and give it Contents and Pull requests, both Read and write. Save it
    here as the Actions secret `YGG_STAGING_TOKEN`. The staging pull requests it opens show your
    name. Until it exists, CI warns and staging keeps its pins.
-4. Keep `main` as the default branch, and merge into it only through pull requests. Branch
+5. Keep `main` as the default branch, and merge into it only through pull requests. Branch
    protection needs GitHub Pro while the repository is private, so nothing enforces this yet.
 
 ### Day to day
@@ -92,23 +97,32 @@ open on `main`. The workflows are `.github/workflows/ci.yml` (images and staging
    ([`.changeset/README.md`](../.changeset/README.md)).
 2. Merge it. CI publishes `ghcr.io/mia-cx/textile/server` and `ghcr.io/mia-cx/textile/web`
    tagged `sha-<commit>`, then moves staging's digest pins on the `textile-staging` pull request
-   in `mia-cx/yggdrasil-spec`. Merge that pull request, and ArgoCD rolls staging on olympus.
+   in `mia-cx/yggdrasil-spec`. Merge that pull request, and ArgoCD rolls staging on olympus. Only
+   the newest commit on `main` moves the pins, so re-running an older CI run leaves them alone.
 3. The Release workflow opens or updates `chore(release): version apps`, which bumps each app's
    version and writes its `CHANGELOG.md`.
-4. To release, close and reopen that pull request once, so CI runs on it, then merge it after
-   CI passes. GitHub runs no workflows on a pull request that Actions itself pushed.
+4. To release, open that pull request and select Approve workflows to run on its pending CI run,
+   then merge it after CI passes. GitHub holds CI for approval because Actions itself pushed the
+   pull request.
 5. The merge deploys its exact commit. The deploy checks the code unless CI already passed that
    exact tree on the release pull request. Then it applies the `textile-waitlist` migrations,
    deploys the auth server, and deploys the site. Each released app gets a `<app>-v<version>` tag
    on the commit, such as `auth-v0.2.0`.
 
+Releases deploy one at a time, checks included. A release fails its deploy if a newer release has
+merged since, because the newer one already contains it and deploying the older one would roll
+production back.
+
 If a deploy fails, re-run its failed jobs from the run's page. Or run the Release workflow by hand
 with `retry_release_commit` set to the full merge commit SHA. A retry deploys that commit as it is,
-so retrying an older release rolls production back to it.
+so retrying an older release rolls production back to it. A retry is the only way to deploy a
+release older than the newest one.
 
 The server image has no production deploy yet. Its `server-v<version>` tag names the release
-commit, whose image is `sha-<commit>`. Bot hosts on GKE will deploy from `deploy.yml` after the
-Workers.
+commit, whose image is `sha-<commit>`. The tag job waits for CI to publish that image and fails if
+it doesn't exist. A newer push to `main` can replace CI's queued run for the release commit. If
+that happens, re-run the cancelled CI run, then re-run the tag job. Bot hosts on GKE will deploy
+from `deploy.yml` after the Workers.
 
 ## Staging and the old relay on olympus
 

@@ -4,6 +4,10 @@ name: Deploy production
 # already passed CI on the release pull request, then ships it to textile.cx in dependency order:
 # the waitlist database's migrations, the auth server, then the site, whose service binding needs
 # the auth server live.
+#
+# release.yml's calling job holds the `production-deploy` lock for this whole workflow, checks
+# included, so releases deploy one at a time in the order they take the lock. Only the newest
+# release on `main` deploys unless `retry` says an older one is a deliberate rollback.
 on:
   workflow_call:
     inputs:
@@ -13,6 +17,10 @@ on:
         type: string
       checks_validated:
         description: The exact release tree passed CI on the release pull request
+        type: boolean
+        default: false
+      retry:
+        description: Requested by retry_release_commit, so release_sha may be older than main's newest release
         type: boolean
         default: false
     secrets:
@@ -70,11 +78,9 @@ jobs:
     if: ${{ !cancelled() && (needs.check.result == 'success' || needs.check.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # One production deploy at a time, and none is abandoned halfway. GitHub keeps one waiting
-    # deploy and cancels older waiting ones, whose newer release already contains their changes.
-    concurrency:
-      group: production-deploy
-      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
@@ -97,6 +103,16 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      # A slow check can let a newer release deploy first. Deploying this one after it would
+      # quietly roll production back, so only an explicit retry may.
+      - name: Refuse a release older than main's newest
+        if: '!inputs.retry'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls?state=closed&base=main&head=$GITHUB_REPOSITORY_OWNER:changeset-release/main&per_page=100" --paginate --slurp |
+            node .github/scripts/release-merge.mjs "$RELEASE_SHA" "$GITHUB_REPOSITORY" newest
 
       # Fails in seconds on a missing or under-scoped token, before anything changes.
       - name: Check D1 access

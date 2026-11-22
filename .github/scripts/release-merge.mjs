@@ -5,6 +5,9 @@
 //   ... | node release-merge.mjs $SHA $REPO validated
 //     prints and writes `validated=true` to $GITHUB_OUTPUT only when CI passed on the release PR's
 //     head and tested the same tree as $SHA. Any doubt prints `validated=false`, so checks run.
+//   gh api "repos/$REPO/pulls?state=closed&base=main&head=..." --paginate --slurp |
+//     node release-merge.mjs $SHA $REPO newest
+//     fails unless $SHA is the merge of the most recently merged release PR.
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -23,17 +26,24 @@ const warn = (message) => process.stderr.write(`::warning::${message}\n`)
 export const isReleaseMerge = (pullRequests, context) =>
   Boolean(releasePullRequest(pullRequests, context))
 
+const mergedRelease = (pr, repository) =>
+  typeof pr.merged_at === 'string' &&
+  typeof pr.merge_commit_sha === 'string' &&
+  pr.base?.ref === 'main' &&
+  pr.base?.repo?.full_name === repository &&
+  pr.head?.ref === releaseBranch &&
+  pr.head?.repo?.full_name === repository
+
 /** The merged Changesets PR whose merge commit is `sha`. */
 export const releasePullRequest = (pullRequests, { sha, repository }) =>
-  pullRequests.find(
-    (pr) =>
-      typeof pr.merged_at === 'string' &&
-      pr.merge_commit_sha === sha &&
-      pr.base?.ref === 'main' &&
-      pr.base?.repo?.full_name === repository &&
-      pr.head?.ref === releaseBranch &&
-      pr.head?.repo?.full_name === repository,
-  )
+  pullRequests.find((pr) => pr.merge_commit_sha === sha && mergedRelease(pr, repository))
+
+/** The merge commit of the most recently merged Changesets PR, or undefined when there is none. */
+export const newestReleaseMerge = (pullRequests, repository) =>
+  pullRequests
+    .filter((pr) => mergedRelease(pr, repository))
+    .reduce((newest, pr) => (!newest || pr.merged_at > newest.merged_at ? pr : newest), undefined)
+    ?.merge_commit_sha
 
 const validationRun = (workflowRuns, pullRequest, workflow) =>
   workflowRuns.find(
@@ -135,6 +145,17 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const output = `validated=${validated}\n`
     process.stdout.write(output)
     if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, output)
+  } else if (mode === 'newest') {
+    const pages = JSON.parse(readFileSync(0, 'utf8'))
+    const newest = newestReleaseMerge(pages.flat(), repository)
+    if (newest === sha) {
+      process.stdout.write(`${sha} is the newest release on main.\n`)
+    } else {
+      process.stderr.write(
+        `::error::${sha} is not the newest release on main (${newest ?? 'none found'} is), so it would roll production back. To roll back on purpose, run the Release workflow with retry_release_commit=${sha}.\n`,
+      )
+      process.exitCode = 1
+    }
   } else {
     if (mode) throw new Error(`Unknown release-merge mode: ${mode}`)
     const pages = JSON.parse(readFileSync(0, 'utf8'))
