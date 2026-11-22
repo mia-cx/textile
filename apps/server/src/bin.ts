@@ -79,7 +79,7 @@ interface Placement {
 
 /**
  * Bot hosting keeps bots online, stores their tokens and Gateway sessions, and runs their
- * workflows. It starts only with a database and an allowlist naming who may use it; otherwise the
+ * workflows. It starts only with the storage Worker and an allowlist naming who may use it; otherwise the
  * process stays a plain relay.
  */
 const startBotHosting = (
@@ -88,8 +88,8 @@ const startBotHosting = (
   placement: Placement,
 ) =>
   Effect.gen(function* () {
-    const databaseUrl = yield* Config.string('DATABASE_URL').pipe(Config.withDefault(''))
-    if (databaseUrl === '') return undefined
+    const storageUrl = yield* Config.string('STORAGE_URL').pipe(Config.withDefault(''))
+    if (storageUrl === '') return undefined
     if (allowedUserIds === undefined || allowedUserIds.length === 0) {
       yield* Effect.logWarning(
         'Bot hosting is off: it needs DISCORD_OAUTH_ALLOWED_USER_IDS to list allowed users. Serving the relay only.',
@@ -108,18 +108,16 @@ const startBotHosting = (
         }),
       )
     }
+    const storageSecret = Redacted.value(yield* Config.redacted('STORAGE_SECRET'))
     const context = yield* Effect.context<never>()
     const log = (message: string) => Effect.runForkWith(context)(Effect.log(message))
     const storage = yield* Effect.acquireRelease(
       Effect.tryPromise({
-        try: () =>
-          connectStorage(databaseUrl, (error) =>
-            log(`Lost a Postgres connection; reconnecting on next use: ${error.message}`),
-          ),
+        try: () => connectStorage({ url: storageUrl, secret: storageSecret }),
         catch: (cause) =>
           new ConfigurationError({
-            variable: 'DATABASE_URL',
-            message: `DATABASE_URL: ${cause instanceof Error ? cause.message : String(cause)}`,
+            variable: 'STORAGE_URL',
+            message: `STORAGE_URL: ${cause instanceof Error ? cause.message : String(cause)}`,
           }),
       }),
       (storage) => Effect.promise(() => storage.close()),

@@ -10,7 +10,7 @@ export const LEASE_TTL_MS = 15_000
  */
 const SKEW_MARGIN_MS = 5_000
 
-/** This process's leases in Postgres, which keep each piece of work on one process at a time. */
+/** This process's leases, which keep each piece of work on one process at a time. */
 export interface Leases {
   /** This process, as lease holder. */
   readonly holder: string
@@ -20,9 +20,10 @@ export interface Leases {
   readonly holds: (name: string) => boolean
   /**
    * This process's current hold of `name`, from the claim that took it until it is lost or
-   * released; `undefined` while it holds none. Compare by identity: a later claim is a new hold.
+   * released; `undefined` while it holds none. A later claim that takes it again is a new hold,
+   * and only writes fenced with the current hold land.
    */
-  readonly tenure: (name: string) => object | undefined
+  readonly hold: (name: string) => string | undefined
   /** The names of the leases this process holds. */
   readonly names: () => ReadonlyArray<string>
   /** Extend every lease this process holds; any it lost go to `onLost`. */
@@ -52,7 +53,7 @@ export const createLeases = (
 ): Leases => {
   const holder = randomUUID()
   /** Held leases, each with the time until which it may be relied on, and its hold. */
-  const held = new Map<string, { until: number; readonly tenure: object }>()
+  const held = new Map<string, { until: number; readonly hold: string }>()
   let turns = 0
   let cancelLapse = () => {}
   let closed = false
@@ -79,7 +80,7 @@ export const createLeases = (
     claim: async (name) => {
       if (closed) return false
       const since = clock.date()
-      const claim = storage.claimLease(name, holder, since, ttlMs)
+      const claim = storage.claimLease(name, holder, since, ttlMs, held.get(name)?.hold)
       claiming.add(claim)
       const lease = await claim.finally(() => claiming.delete(claim))
       // Closed meanwhile: `close` releases what this claim took, so it holds nothing.
@@ -88,22 +89,22 @@ export const createLeases = (
       // earlier and answered later never shortens a newer one's.
       const current = held.get(name)
       held.set(name, {
-        until: Math.max(current?.until ?? 0, reliableUntil(since)),
-        tenure: current?.tenure ?? {},
+        until: Math.max(current?.hold === lease.hold ? current.until : 0, reliableUntil(since)),
+        hold: lease.hold,
       })
       // An answer slow enough to outlast the reliable window holds nothing.
       lapse()
       return held.has(name)
     },
     holds: (name) => (held.get(name)?.until ?? 0) > clock.date(),
-    tenure: (name) => held.get(name)?.tenure,
+    hold: (name) => held.get(name)?.hold,
     names: () => [...held.keys()],
     renew: async () => {
       const since = clock.date()
       const before = [...held]
       // Only these: a lease whose release failed must expire, not stay renewed with nobody on it.
-      const names = before.map(([name]) => name)
-      const renewed = new Set(await storage.renewLeases(holder, names, since, ttlMs))
+      const fences = before.map(([lease, { hold }]) => ({ lease, hold }))
+      const renewed = new Set(await storage.renewLeases(fences, since, ttlMs))
       for (const [name, lease] of before) {
         // Claimed again or released while renewing: that answer is newer than this one.
         if (held.get(name) !== lease) continue
@@ -117,9 +118,10 @@ export const createLeases = (
       lapse()
     },
     release: async (name) => {
+      const hold = held.get(name)?.hold
       held.delete(name)
       lapse()
-      await storage.releaseLease(name, holder)
+      if (hold !== undefined) await storage.releaseLease({ lease: name, hold })
     },
     take: async (name, ms) => {
       turns += 1

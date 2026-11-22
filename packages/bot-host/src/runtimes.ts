@@ -232,7 +232,7 @@ export const createBotRuntimes = ({
     }
   }
   // A click applies to this host's voices as soon as it is stored, whichever host's shard heard
-  // it. Every bot host, this one included, hears it again from Postgres. While that feed isn't
+  // it. Every bot host, this one included, hears it again from the storage Worker. While that feed isn't
   // listening, an opt-out made elsewhere would go unheard, so nobody is relayed until it is back
   // and everyone is checked.
   const consent = createConsent({
@@ -256,7 +256,7 @@ export const createBotRuntimes = ({
       },
       lost: (error) => {
         log(
-          `Lost the voice opt-out feed from Postgres; relaying nobody until it is back: ${error.message}`,
+          `Lost the voice opt-out feed from the storage Worker; relaying nobody until it is back: ${error.message}`,
         )
         feedLive = false
         recheckAll()
@@ -324,7 +324,7 @@ export const createBotRuntimes = ({
    */
   const unsaved = new Map<
     string,
-    { readonly session: ShardSession | undefined; readonly tenure: object | undefined }
+    { readonly session: ShardSession | undefined; readonly hold: string | undefined }
   >()
   /** Failed session writes waiting to retry, by bot and shard. A newer write replaces one. */
   const retries = new Map<
@@ -333,6 +333,7 @@ export const createBotRuntimes = ({
       readonly botId: string
       readonly shardId: number
       readonly session: ShardSession | undefined
+      readonly hold: string | undefined
       readonly cancel: () => void
     }
   >()
@@ -372,42 +373,49 @@ export const createBotRuntimes = ({
   // host holds the shard's lease, so a host that lost a shard never overwrites its new owner's;
   // and only within the hold they were made under, since once this host takes the shard back, a
   // session from before is older than the one its owner meanwhile saved.
-  const saveSession = (botId: string, shardId: number, session: ShardSession | undefined) => {
+  const saveSession = (
+    botId: string,
+    shardId: number,
+    session: ShardSession | undefined,
+    hold = leases.hold(shardLease(botId, shardId)),
+  ) => {
     const key = shardLease(botId, shardId)
     forgetRetry(key)
     const queued = unsaved.has(key)
-    unsaved.set(key, { session, tenure: leases.tenure(key) })
+    unsaved.set(key, { session, hold })
     if (queued) return
     let latest: ShardSession | undefined
-    let tenure: object | undefined
+    let madeUnder: string | undefined
     /**
-     * Whether the session may land under the hold this host has now. Once the hold lapses here the
-     * fence decides. A newer hold means the shard came back, and a resumable session from before
-     * may be older than its owner's since; ending one never is.
+     * The hold the session may land under. A resumable session lands only under the hold it was
+     * made under: a newer hold means the shard came back, and the session may be older than its
+     * owner's since. Ending one never is, so it lands under whichever hold this host has now.
+     * Storage drops the write once that hold is gone.
      */
-    const mayLand = () => {
-      const now = leases.tenure(key)
-      const resumable = latest !== undefined && latest.stale !== true
-      return !resumable || now === undefined || now === tenure
-    }
+    const fenceHold = () =>
+      latest !== undefined && latest.stale !== true
+        ? madeUnder
+        : (leases.hold(key) ?? madeUnder)
     write(botId, async () => {
       const next = unsaved.get(key)
       unsaved.delete(key)
       latest = next?.session
-      tenure = next?.tenure
-      if (!mayLand()) return
-      const fence = { lease: key, holder: leases.holder }
+      madeUnder = next?.hold
+      const hold = fenceHold()
+      if (hold === undefined) return
+      const fence = { lease: key, hold }
       return latest === undefined
         ? vault.clearSession(botId, shardId, fence)
         : vault.storeSession(botId, shardId, latest, fence)
     }).catch((cause) => {
       log(`Saving bot ${botId}'s shard ${shardId} Gateway session failed: ${reason(cause)}`)
       // A newer session is already queued behind this one. Without the lease it can never land.
-      if (unsaved.has(key) || !leases.holds(key) || !mayLand()) return
-      // Retry until storage recovers. A lost store can leave an online shard unresumable, since
-      // READY may be its last dispatch.
-      const cancel = clock.schedule(() => saveSession(botId, shardId, latest), RETRY_MS)
-      retries.set(key, { botId, shardId, session: latest, cancel })
+      const hold = fenceHold()
+      if (unsaved.has(key) || !leases.holds(key) || hold !== leases.hold(key)) return
+      // Retry until storage recovers, under the same hold. A lost store can leave an online shard
+      // unresumable, since READY may be its last dispatch.
+      const cancel = clock.schedule(() => saveSession(botId, shardId, latest, hold), RETRY_MS)
+      retries.set(key, { botId, shardId, session: latest, hold, cancel })
     })
   }
 
@@ -418,7 +426,7 @@ export const createBotRuntimes = ({
   const flushSessions = async (botId: string) => {
     await writes.get(botId)
     for (const retry of retries.values()) {
-      if (retry.botId === botId) saveSession(botId, retry.shardId, retry.session)
+      if (retry.botId === botId) saveSession(botId, retry.shardId, retry.session, retry.hold)
     }
     await writes.get(botId)
   }
@@ -1018,8 +1026,8 @@ export const createBotRuntimes = ({
       // Sessions only: the next agent call makes a token or online-state write again.
       await sessionWrites()
       // One last try at failed writes, so the next host starts from the newest state.
-      for (const { botId, shardId, session } of retries.values()) {
-        saveSession(botId, shardId, session)
+      for (const { botId, shardId, session, hold } of retries.values()) {
+        saveSession(botId, shardId, session, hold)
       }
       await sessionWrites()
       for (const { cancel } of retries.values()) cancel()

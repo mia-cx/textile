@@ -3,8 +3,7 @@
   "compilerOptions": {
     "rootDir": "src",
     "outDir": "dist",
-    // Drizzle's and PGlite's declarations do not typecheck under TypeScript 7 with Node-only libs.
-    // The package's exports name neither, so every other package keeps full library checks.
+    // Wrangler's declarations, which src/testing.ts imports, do not typecheck with Node-only libs.
     "skipLibCheck": true
   },
   "include": ["src/**/*", "../../types/globals.d.ts"]

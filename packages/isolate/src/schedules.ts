@@ -58,7 +58,7 @@ const dueTicks = (
 
 /**
  * Fires enabled workflows' cron schedules, once each across every bot host. Each minute it takes
- * a Postgres session advisory lock for every owned bot with schedules that is online here, and
+ * or renews the schedule lock for every owned bot with schedules that is online here, and
  * gives up the rest, so one process fires each bot's ticks however the hosts disagree about
  * ownership, and the one that can fire them gets the lock. Then it advances each workflow's cursor
  * to now and fires the ticks between, in that order: a crash in between loses those ticks rather

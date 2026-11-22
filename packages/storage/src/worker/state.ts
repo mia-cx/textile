@@ -1,0 +1,157 @@
+import type { Fence, Lease, VoiceOptOutChange } from '../index.ts'
+import { type Call, decode, encode } from '../wire.ts'
+import type { DurableObjectState, SqlStorage } from './cloudflare.ts'
+
+const OPT_OUT_LISTENERS = 'opt-outs'
+
+/**
+ * Shard leases and Gateway sessions, in the one Durable Object every bot host shares, so each
+ * claim, renewal, and fenced write runs alone. Its methods never await, so none interleave.
+ *
+ * Each claim that takes a lease, rather than extending the same holder's live hold, gets a new
+ * `hold`. A session write lands only under the hold it was made for: a holder that lost a lease and
+ * took it back cannot overwrite what the holder in between stored.
+ *
+ * It also relays voice opt-out changes to every bot host listening on a WebSocket.
+ */
+export class State {
+  private readonly sql: SqlStorage
+
+  constructor(private readonly ctx: DurableObjectState) {
+    this.sql = ctx.storage.sql
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS leases (
+      name TEXT PRIMARY KEY,
+      holder TEXT NOT NULL,
+      hold TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    )`)
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS shard_sessions (
+      bot_id TEXT NOT NULL,
+      shard_id INTEGER NOT NULL,
+      sealed_session TEXT NOT NULL,
+      PRIMARY KEY (bot_id, shard_id)
+    )`)
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'))
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    if (request.headers.get('Upgrade') === 'websocket') {
+      const { 0: client, 1: server } = new WebSocketPair()
+      this.ctx.acceptWebSocket(server, [OPT_OUT_LISTENERS])
+      return new Response(null, { status: 101, webSocket: client } as ResponseInit)
+    }
+    const { method, args } = decode(await request.text()) as Call
+    const run = this.methods[method as keyof State['methods']] as (...args: unknown[]) => unknown
+    return new Response(encode({ result: run(...args) }))
+  }
+
+  webSocketClose(socket: WebSocket, code: number, reason: string) {
+    socket.close(code, reason)
+  }
+
+  private holds = ({ lease, hold }: Fence) =>
+    this.sql.exec('SELECT 1 FROM leases WHERE name = ? AND hold = ?', lease, hold).toArray()
+      .length > 0
+
+  readonly methods = {
+    claimLease: (
+      name: string,
+      holder: string,
+      now: number,
+      ttlMs: number,
+      hold: string | null,
+    ): Lease => {
+      const [current] = this.sql
+        .exec<{ holder: string; hold: string; expires_at: number }>(
+          'SELECT holder, hold, expires_at FROM leases WHERE name = ?',
+          name,
+        )
+        .toArray()
+      const live = current !== undefined && current.expires_at > now
+      if (live && current.holder !== holder)
+        return { holder: current.holder, hold: current.hold, expiresAt: current.expires_at }
+      const kept = live && current.hold === hold ? current.hold : crypto.randomUUID()
+      this.sql.exec(
+        'INSERT OR REPLACE INTO leases (name, holder, hold, expires_at) VALUES (?, ?, ?, ?)',
+        name,
+        holder,
+        kept,
+        now + ttlMs,
+      )
+      return { holder, hold: kept, expiresAt: now + ttlMs }
+    },
+    renewLeases: (fences: ReadonlyArray<Fence>, now: number, ttlMs: number) =>
+      fences.flatMap(({ lease, hold }) =>
+        this.sql
+          .exec<{ name: string }>(
+            'UPDATE leases SET expires_at = ? WHERE name = ? AND hold = ? AND expires_at > ? RETURNING name',
+            now + ttlMs,
+            lease,
+            hold,
+            now,
+          )
+          .toArray()
+          .map(({ name }) => name),
+      ),
+    releaseLease: ({ lease, hold }: Fence) => {
+      this.sql.exec('DELETE FROM leases WHERE name = ? AND hold = ?', lease, hold)
+    },
+    releaseLeases: (holder: string) => {
+      this.sql.exec('DELETE FROM leases WHERE holder = ?', holder)
+    },
+    liveLeases: (prefix: string, now: number) =>
+      this.sql
+        .exec<{ name: string }>(
+          'SELECT name FROM leases WHERE substr(name, 1, ?) = ? AND expires_at > ? ORDER BY name',
+          prefix.length,
+          prefix,
+          now,
+        )
+        .toArray()
+        .map(({ name }) => name),
+    storeSealedSession: (botId: string, shardId: number, sealedSession: string, fence: Fence) => {
+      if (!this.holds(fence)) return
+      this.sql.exec(
+        'INSERT OR REPLACE INTO shard_sessions (bot_id, shard_id, sealed_session) VALUES (?, ?, ?)',
+        botId,
+        shardId,
+        sealedSession,
+      )
+    },
+    deleteSession: (botId: string, shardId: number, fence: Fence) => {
+      if (!this.holds(fence)) return
+      this.sql.exec(
+        'DELETE FROM shard_sessions WHERE bot_id = ? AND shard_id = ?',
+        botId,
+        shardId,
+      )
+    },
+    /** End every session of a bot that went offline or changed token. */
+    deleteSessions: (botId: string) => {
+      this.sql.exec('DELETE FROM shard_sessions WHERE bot_id = ?', botId)
+    },
+    sessions: (botIds: ReadonlyArray<string>) =>
+      this.sql
+        .exec<{ bot_id: string; shard_id: number; sealed_session: string }>(
+          `SELECT bot_id, shard_id, sealed_session FROM shard_sessions
+           WHERE bot_id IN (SELECT value FROM json_each(?)) ORDER BY bot_id, shard_id`,
+          JSON.stringify(botIds),
+        )
+        .toArray()
+        .map((row) => ({
+          botId: row.bot_id,
+          shardId: row.shard_id,
+          sealedSession: row.sealed_session,
+        })),
+    announceVoiceOptOut: (change: VoiceOptOutChange) => {
+      const message = JSON.stringify(change)
+      for (const socket of this.ctx.getWebSockets(OPT_OUT_LISTENERS)) {
+        try {
+          socket.send(message)
+        } catch {
+          // Closing; it listens again and reads opt-outs afresh.
+        }
+      }
+    },
+  }
+}
