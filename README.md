@@ -15,7 +15,7 @@ bot token. Every tool call acts as that bot under Discord's bot permissions.
 Ask your relay operator for its MCP URL and access. This repository does not
 publish a hosted endpoint.
 
-Follow [Agent setup and OAuth login](./docs/connecting.md) for Claude Code, Codex,
+Follow [Agent setup and OAuth login](./apps/docs/content/connecting.md) for Claude Code, Codex,
 Devin, Cursor, and other stdio MCP clients. One browser login and private bot-token
 file can serve all agents under the same OS account. The helpers need Node.js 24+
 but no dependency installation. They are not published to npm.
@@ -40,7 +40,7 @@ and releases the request's client. Raw Discord OAuth tokens and user-account
 tokens are not accepted as MCP bearer credentials.
 
 OAuth requests `identify`, plus `guilds.join` when a
-[community server](docs/operating.md#community-server-and-waitlist) is set. Operators can restrict access with
+[community server](./apps/docs/content/operating.md#community-server-and-waitlist) is set. Operators can restrict access with
 `DISCORD_OAUTH_ALLOWED_USER_IDS`; unlisted accounts cannot finish login or use
 previously issued credentials. Without that restriction, any Discord human may sign in.
 Login does not prove bot ownership or restrict a bot to that human's guild permissions.
@@ -114,7 +114,7 @@ disables automatic retries and rate-limit waits.
 isolate, so many Discord calls cost one tool call. Workflows are published discord.js code that
 runs as the bot on Gateway events, slash commands, cron schedules, and inbound HTTP requests while
 no agent is connected. Both declare grants: the catalog operations they may call and the hosts
-they may reach. Read [Scripts and workflows](./docs/workflows.md) for triggers, dependencies,
+they may reach. Read [Scripts and workflows](./apps/docs/content/workflows.md) for triggers, dependencies,
 state, logs, and limits. Workflow tools need [bot hosting](#bot-hosting).
 
 ## Permission metadata
@@ -204,7 +204,7 @@ Keep the environment file private. Rotating the encryption key invalidates all l
 | `DISCORD_OAUTH_CLIENT_SECRET` | Required for HTTP. The application's OAuth client secret. |
 | `DISCORD_OAUTH_ALLOWED_USER_IDS` | Optional comma-separated Discord user IDs. Unset or `*` allows any human; an empty value denies everyone. |
 | `OAUTH_ENCRYPTION_KEY` | Required for HTTP. Stable random 32-byte base64 key for AES-256-GCM credentials. |
-| `DISCORD_COMMUNITY_GUILD_ID` | Optional. The [community server](docs/operating.md#community-server-and-waitlist) that everyone who signs in joins. Set all three community settings or none. |
+| `DISCORD_COMMUNITY_GUILD_ID` | Optional. The [community server](./apps/docs/content/operating.md#community-server-and-waitlist) that everyone who signs in joins. Set all three community settings or none. |
 | `DISCORD_COMMUNITY_BOT_TOKEN` | Optional, secret. The bot token of the relay's own Discord application, which adds people to the community server. |
 | `DISCORD_COMMUNITY_WAITLIST_ROLE_ID` | Optional. The role the community server gives everyone who signs in. |
 | `DISCORD_COMMUNITY_DEFAULT_ROLE_IDS` | Optional. Comma-separated roles the community server also gives everyone who signs in. Needs the three settings above. |
@@ -235,7 +235,7 @@ resource, issuer, browser state, and one-time codes. Registrations expire after
 The same OAuth server also runs alone as a Cloudflare Worker, the auth server in
 [apps/auth](./apps/auth), so sign-in and the waitlist work without central. Deploy it, and the
 site that signs in through it, by
-[the steps in docs/operating.md](./docs/operating.md#the-auth-server-and-the-site-on-cloudflare).
+[the operating steps](./apps/docs/content/operating.md#the-auth-server-and-the-site-on-cloudflare).
 
 ### Bot hosting
 
@@ -271,7 +271,7 @@ Publishing a workflow with dependencies runs `npm` from `PATH` and needs HTTPS a
 With bot hosting on, an agent can play audio in a voice channel, as music bots do, and hear
 each person speaking, over one WebSocket in Opus or PCM16. Sending needs no notice to the
 channel; receiving always posts one first, whose buttons let anyone opt out. Read
-[Voice](./docs/voice.md) for the socket protocol, the notice, and close codes.
+[Voice](./apps/docs/content/voice.md) for the socket protocol, the notice, and close codes.
 
 ### Tiers
 
@@ -316,9 +316,9 @@ tokens.
 Logins, refreshes, and MCP requests all work on any central replica, so no sticky routing is
 needed.
 
-For agent-operated clients, use the [curl example](./docs/operating.md#curl).
+For agent-operated clients, use the [curl example](./apps/docs/content/operating.md#curl).
 For a developer-Team-derived access list, follow
-[the explicit membership sync procedure](./docs/operating.md#developer-team-allowlist).
+[the explicit membership sync procedure](./apps/docs/content/operating.md#developer-team-allowlist).
 
 Public routing lives in `mia-cx/yggdrasil-spec`. Consult
 [DIRECTION.md](./DIRECTION.md) for the live deployment and migration state.

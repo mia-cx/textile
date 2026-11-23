@@ -1,6 +1,6 @@
 /**
  * The landing page's product facts: one workflow that runs on Textile, the tool calls that publish and enable it, and
- * a one-off script. They follow docs/workflows.md and the workflow tool descriptions in packages/isolate; keep them in
+ * a one-off script. They follow apps/docs/content/workflows.md and the workflow tool descriptions in packages/isolate; keep them in
  * step with those.
  */
 

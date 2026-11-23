@@ -1,4 +1,4 @@
-This is the internal runbook for textile.cx; it lives outside `docs/`, so the docs site never publishes it.
+This is the internal runbook for textile.cx; it lives outside `apps/docs/content/`, so the docs site never publishes it.
 
 # Textile production
 
