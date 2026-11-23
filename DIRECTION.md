@@ -151,10 +151,12 @@ recovery decision. `PLAN.md` describes that historical design.
   workflows subscribe to, as HTTP, to the dispatch Worker, which runs them as user Workers.
   Delivery is at least once and deduplicated by event at the receiver (#119); a Durable Object
   per bot or guild keeps same-guild order; interactions bypass ordinary events (#108). The seam
-  runs one way: workflows call Discord from Cloudflare, never back through a bot host. Their
-  broker is a Durable Object per bot that holds the bot's REST rate limiter and its token. The
-  gateway sits behind its own seam, so it can move to Rust if measurements show per-pod cost
-  matters.
+  runs one way: every Discord API call, from MCP tools, scripts, or workflows, goes from
+  Cloudflare through a broker, a Durable Object per bot that holds the bot's REST rate limiter
+  and its token, never through a bot host. Which bots stay online is state in storage that bot
+  hosts read: an agent call records itself there instead of calling a host. Only voice
+  connects to a bot host directly. The gateway sits behind its own seam, so it can move to Rust
+  if measurements show per-pod cost matters.
 - The website at `textile.cx`: one SvelteKit app on Cloudflare Workers for marketing, docs, and
   later the dashboard, where humans manage their bots and workflows beside the agents that do so
   over MCP. Every page has a Markdown twin, served to agents by `Accept` or user agent and at
