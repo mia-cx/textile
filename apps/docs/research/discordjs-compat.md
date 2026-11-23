@@ -20,7 +20,7 @@ util 1.2.0, and voice 0.19.2.
   Multipart uploads pass through the broker. Reads from Discord's CDN are always allowed; other
   hosts need a host grant.
 - Nothing in memory survives between runs: no persistent cache, no long-lived timers, and no
-  waiting for later events. Per-workflow KV, cron schedules, and inbound HTTP routes are the
+  waiting for later events. Per-workflow KV, `schedule()`, and inbound HTTP routes are the
   durable primitives.
 - Isolates can't use voice (UDP).
 
@@ -117,15 +117,15 @@ names that listener.
 | `message.createReactionCollector`, `message.awaitReactions` | refused | `src/structures/Message.js:640,662`. | A `messageReactionAdd` listener. |
 | `createMessageComponentCollector`, `awaitMessageComponent` on channels, messages, and `InteractionResponse` | refused | `src/structures/interfaces/TextBasedChannel.js:269,289`, `src/structures/Message.js:691,722`, `src/structures/InteractionResponse.js:49`. | An `interactionCreate` listener that routes by `customId`. |
 | `interaction.awaitModalSubmit` | refused | `src/structures/interfaces/InteractionResponses.js:448`. | An `interactionCreate` listener checking `isModalSubmit()`. |
-| Collector `time` and `idle` expiry | refused | Timers on the collector (`src/structures/interfaces/Collector.js:96-97`). | Store the deadline in KV and check it on the next interaction, or edit expired messages on a schedule. |
+| Collector `time` and `idle` expiry | refused | Timers on the collector (`src/structures/interfaces/Collector.js:96-97`). | Store the deadline in KV and check it on the next interaction, or `schedule()` a handler that edits the message at the deadline. |
 
 ## Timers and sweepers
 
 | API | Verdict | Why | Under `discordjs_compat` |
 | --- | --- | --- | --- |
 | `setTimeout`, `setInterval`, `setImmediate` within a run | works | workerd runs timers while the run is open. | A run lasts at most 30 s for an event and 10 s for a route (`apps/docs/content/workflows.md`). |
-| Timers still pending when a run ends | refused | Nothing in memory survives the run. | Runtime only: the run's logs say "N timers were still pending when this run ended and will never fire. Use a schedule, or store the due time in KV." |
-| Timers in global scope | refused | workerd forbids them at load. | Publishing fails with "Start timers inside a listener; use a schedule for recurring work." |
+| Timers still pending when a run ends | refused | Nothing in memory survives the run. | Runtime only: the run's logs say "N timers were still pending when this run ended and will never fire. Use `schedule()` for later work." |
+| Timers in global scope | refused | workerd forbids them at load. | Publishing fails with "Start timers inside a listener; use `schedule()` for recurring work." |
 | Sweepers (`sweepers` option, `client.sweepers`) | replaced | `Sweepers` starts intervals (`src/util/Sweepers.js:478`). | Intervals are forced to `0` (`packages/isolate/runtime/shim.js:39-43`). Manual `client.sweepers.sweep*()` calls work on the run's cache. |
 
 ## Sharding and `@discordjs/ws`
@@ -193,12 +193,13 @@ names that listener.
   other enabled workflows of the bot also set presence.
 - **Lifecycle listeners.** A `clientReady` or shard lifecycle listener publishes with a warning.
 - **Discord's CDN.** GET requests to Discord's CDN hosts need no grant.
-
-## Open questions for Mia
-
-1. **Pending timers.** Timers that outlive a run need a durable replacement. Should it be an
-   explicit one-off schedule (a named handler, a delay, and a serialisable payload), with a
-   warning on timers still pending when a run ends?
+- **Scheduling.** `schedule(when, handler, payload)` replaces timers that outlive a run. A cron
+  string repeats; a duration or `Date` runs once. Each fire calls the handler in a fresh isolate
+  with the payload, which must be plain data, and `unschedule(id)` cancels it. TypeScript can't
+  tell an exported function from an inline one, so publishing checks instead: the handler must
+  be a top-level export, and any other handler fails the publish at its line. `textile check`
+  runs the same rule locally. Timers still pending when a run ends log a warning that points to
+  `schedule()`.
 
 ## What changes in `unsupported.ts`
 
