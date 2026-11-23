@@ -42,5 +42,5 @@ Point the site at it with `AUTH_URL=http://localhost:8788` in `apps/web/.dev.var
 
 ## Deploy
 
-Follow [the deploy steps in docs/operating.md](../../docs/operating.md#the-auth-server-and-the-site-on-cloudflare).
+Follow [the deploy steps in the operating guide](../docs/content/operating.md#the-auth-server-and-the-site-on-cloudflare).
 textile.cx's own values and release process are in [ops/production.md](../../ops/production.md).

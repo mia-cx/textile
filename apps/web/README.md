@@ -58,7 +58,7 @@ and `robots.txt` disallows everything.
 
 `textile.cx` is `env.production`, a custom domain with its `AUTH` service binding to the auth server's
 `env.production`; `workers.dev` and preview URLs are off. Deploy the auth server first, by
-[the steps in docs/operating.md](../../docs/operating.md#the-auth-server-and-the-site-on-cloudflare).
+[the steps in the operating guide](../docs/content/operating.md#the-auth-server-and-the-site-on-cloudflare).
 
 Staging runs the same build in self-hosted workerd: `docker/web.Dockerfile` bundles the Worker with
 `wrangler deploy --dry-run --env production` and serves it with `workerd/site.capnp` on port 8080, as a non-root user

@@ -3,7 +3,7 @@ This is the internal runbook for textile.cx; it lives outside `apps/docs/content
 # Textile production
 
 The generic setup, with what each setting means, is
-[docs/operating.md](../docs/operating.md#the-auth-server-and-the-site-on-cloudflare). This file holds
+[the operating guide](../apps/docs/content/operating.md#the-auth-server-and-the-site-on-cloudflare). This file holds
 the values and steps for Textile's own deployment.
 
 ## Where it runs
@@ -32,7 +32,7 @@ These steps set up production once. Run them from the repository root.
 1. Check `env.production.vars` in `apps/auth/wrangler.jsonc` against the table above.
 2. In the Discord Developer Portal, add `https://textile.cx/auth/discord/callback` to the
    application's OAuth2 redirects. Set up its bot in the Textile server as
-   [docs/operating.md](../docs/operating.md#community-server-and-waitlist) describes.
+   [the operating guide](../apps/docs/content/operating.md#community-server-and-waitlist) describes.
 3. Build: `corepack pnpm install --frozen-lockfile && corepack pnpm build && corepack pnpm site:build`.
 4. Create the waitlist database, which saves everyone who signs in with the email Discord gives:
    ```sh
