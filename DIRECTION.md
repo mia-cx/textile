@@ -77,6 +77,11 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   at most once, by a per-bot advisory lock), and inbound HTTP routes (bounded, each handler
   authenticates its own callers). Workflows keep state in a per-workflow KV store, and agents read
   their runs and logs, with tokens redacted.
+- **Scheduling.** Each run is short-lived, so code schedules later work with `schedule(when,
+  handler, payload)`: a cron string repeats, and a duration or `Date` runs once. Each fire calls
+  the handler in a fresh isolate with the plain-data payload; `unschedule(id)` cancels it. The
+  handler must be a top-level export, since closures don't survive the run. Publishing checks
+  every call and fails on any other handler, and `textile check` runs the same check locally.
 - **Grants.** Each workflow and script declares catalog operations and reachable hosts; destructive
   operations need an explicit grant. The broker matches each raw REST call to a catalog operation,
   checks the grant, and swaps in the real token. Egress reaches granted public hosts only: every
