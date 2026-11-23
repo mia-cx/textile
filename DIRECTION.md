@@ -146,12 +146,15 @@ recovery decision. `PLAN.md` describes that historical design.
 
 - Agent code on Workers for Platforms in production, in place of self-hosted runners and their
   isolation work (gVisor, NetworkPolicy, per-bot cgroup limits).
-- Bot hosts shrink to a gateway proxy beside the stateful pieces (leases, resume state, the REST
-  limiter, voice). The proxy holds the sockets and forwards only the events a bot's workflows
-  subscribe to, as HTTP, to the dispatch Worker, which runs them as user Workers. Delivery is
-  at least once and deduplicated by event at the receiver (#119); a Durable Object per bot or
-  guild keeps same-guild order; interactions bypass ordinary events (#108). The gateway sits
-  behind its own seam, so it can move to Rust if measurements show per-pod cost matters.
+- Bot hosts shrink to keeping bots online and forwarding events, plus voice, which Workers can't
+  carry. They hold the Gateway sockets, leases, and resume state, and send only the events a bot's
+  workflows subscribe to, as HTTP, to the dispatch Worker, which runs them as user Workers.
+  Delivery is at least once and deduplicated by event at the receiver (#119); a Durable Object
+  per bot or guild keeps same-guild order; interactions bypass ordinary events (#108). The seam
+  runs one way: workflows call Discord from Cloudflare, never back through a bot host. Their
+  broker is a Durable Object per bot that holds the bot's REST rate limiter and its token. The
+  gateway sits behind its own seam, so it can move to Rust if measurements show per-pod cost
+  matters.
 - The website at `textile.cx`: one SvelteKit app on Cloudflare Workers for marketing, docs, and
   later the dashboard, where humans manage their bots and workflows beside the agents that do so
   over MCP. Every page has a Markdown twin, served to agents by `Accept` or user agent and at
