@@ -17,7 +17,8 @@ util 1.2.0, and voice 0.19.2.
   subscribed event over HTTP, and the isolate's `Client` gets that one event injected.
 - Every request leaves through an outbound Worker. Discord REST calls go to a per-bot broker, a
   Durable Object that checks grants, rate-limits, and adds the bot token, so code never holds it.
-  Multipart uploads pass through the broker. Other hosts need a host grant.
+  Multipart uploads pass through the broker. Reads from Discord's CDN are always allowed; other
+  hosts need a host grant.
 - Nothing in memory survives between runs: no persistent cache, no long-lived timers, and no
   waiting for later events. Per-workflow KV, cron schedules, and inbound HTTP routes are the
   durable primitives.
@@ -51,7 +52,7 @@ repository.
 | Dispatch events (`messageCreate`, `interactionCreate`, `guildMemberAdd`, `threadCreate`, `voiceStateUpdate`, …) | works | The injected packet runs upstream's own handler (`src/client/websocket/WebSocketManager.js:336-359`). | The gateway host forwards each dispatch a workflow's intents and listeners subscribe to. Any dispatch-backed event can be subscribed, not only today's eight (`packages/isolate/src/workflows.ts:45`). |
 | `guildCreate` | replaced | Discord sends `GUILD_CREATE` for every guild on each connect, not only on joins. | The gateway host forwards only guilds that join after its session's READY. |
 | `raw` | replaced | Upstream emits `raw` before `handlePacket` (`src/client/websocket/WebSocketManager.js:233`), which the injection path skips. | The entry emits `raw` with the packet before injecting it. |
-| `clientReady` (`ready`), `shardReady`, `shardResume`, `shardDisconnect`, `shardReconnecting`, `shardError`, `invalidated` | refused | Lifecycle of a socket the gateway host owns (`src/client/websocket/WebSocketManager.js:241-300`). | Type: these keys in the client's event map are `Refused`. Publish: "Workflows never connect, so `clientReady` never fires. Register commands from a script or at deploy, and run startup work on a schedule." |
+| `clientReady` (`ready`), `shardReady`, `shardResume`, `shardDisconnect`, `shardReconnecting`, `shardError`, `invalidated` | refused | Lifecycle of a socket the gateway host owns (`src/client/websocket/WebSocketManager.js:241-300`). | Type: these keys in the client's event map are `@deprecated`, so editors strike them through without failing the build. Publish succeeds with a warning to the publisher, human or agent: "Workflows never connect, so `clientReady` never fires. Register commands from a script or at deploy, and run startup work on a schedule." |
 | `debug`, `warn`, `error` | works | Plain `EventEmitter` events on the client. | Fire for what happens inside the run. An unheard `error` throws, as in Node. |
 | `presence` client option | replaced | Upstream sends it in IDENTIFY (`src/client/Client.js:221-223`). | Publishing reads it, and the gateway host applies it. |
 | `shards`, `shardCount`, `closeTimeout`, `waitGuildTimeout`, `ws` client options | refused | They configure the Gateway connection (`src/util/Options.js`), which the gateway host owns. | Type: `Refused`. Runtime: the constructor throws "Textile's gateway host runs the bot's Gateway connection; remove `shards`." |
@@ -101,7 +102,7 @@ repository.
 | URL files and images (`files: ['https://…']`, `new AttachmentBuilder('https://…')`, `setAvatar('https://…')`, `guild.setIcon('https://…')`) | works | `resolveFile` fetches the URL (`src/util/DataResolver.js:92-95`), and the build's `undici` is global `fetch` (`packages/isolate/runtime/undici.js`). | The URL's host needs a grant; the bytes upload as multipart. |
 | Local file paths (`files: ['./a.png']`, `new AttachmentBuilder('./a.png')`) | refused | `resolveFile` falls back to `fs.stat` and `fs.readFile` (`src/util/DataResolver.js:98-102`); an isolate has none of the author's files. | Runtime only, since types can't tell a path from a URL: "Workflows have no filesystem. Pass a Buffer, or an https URL on a granted host." |
 | `DiscordAPIError`, `HTTPError`, `RateLimitError` | works | The broker answers in Discord's error shape (`packages/isolate/src/broker.ts:123-163`). | |
-| CDN helpers (`rest.cdn`, `user.displayAvatarURL()`) | works | String builders. | Fetching the URL needs a grant on the CDN host. |
+| CDN helpers (`rest.cdn`, `user.displayAvatarURL()`) | works | String builders. | Fetching the URL needs no grant: GET requests to Discord's CDN hosts are always allowed. Its URLs are signed and expire, so this reads only what the run already holds a link to. |
 
 ## Collectors and `await*`
 
@@ -185,17 +186,19 @@ names that listener.
   the event's slice with each event. If host memory grows too large at scale, the cache turns
   off. Workflows must handle a missing slice either way: the seeded guild can be absent, and
   then the manager's `fetch()` gets it over REST.
+- **Cache per bot.** Discord assigns a guild to shard `(guild_id >> 22) % shard_count`, which
+  follows the guild's creation time, not anything that groups related guilds. Each bot keeps its
+  own cache.
 - **Presence.** The latest write wins. Publishing tells the publisher, human or agent, which
   other enabled workflows of the bot also set presence.
+- **Lifecycle listeners.** A `clientReady` or shard lifecycle listener publishes with a warning.
+- **Discord's CDN.** GET requests to Discord's CDN hosts need no grant.
 
 ## Open questions for Mia
 
-1. **Lifecycle listeners.** Should a `clientReady` listener fail the publish, which breaks
-   copy-pasted bots, or keep passing silently as `SILENT_EVENTS` allows today
-   (`packages/isolate/src/workflows.ts:67`)?
-2. **Pending timers.** Should a run that ends with timers still pending log a warning or fail?
-3. **Discord's CDN.** Should Discord's CDN hosts be granted implicitly, so re-posting an
-   attachment needs no host grant?
+1. **Pending timers.** Timers that outlive a run need a durable replacement. Should it be an
+   explicit one-off schedule (a named handler, a delay, and a serialisable payload), with a
+   warning on timers still pending when a run ends?
 
 ## What changes in `unsupported.ts`
 
