@@ -13,7 +13,6 @@ COPY pnpm-workspace.yaml pnpm-lock.yaml package.json ./
 COPY patches ./patches
 COPY apps/web ./apps/web
 COPY apps/docs ./apps/docs
-COPY docs ./docs
 
 # Only the site and the docs it serves; the server's native builds stay out.
 RUN pnpm install --frozen-lockfile --filter @discord-mcp/web... --filter @discord-mcp/docs...
