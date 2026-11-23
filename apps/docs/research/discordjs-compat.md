@@ -60,7 +60,7 @@ repository.
 
 | API | Verdict | Why | Under `discordjs_compat` |
 | --- | --- | --- | --- |
-| Manager caches (`client.guilds.cache`, `guild.roles.cache`, `channel.messages.cache`, …) | replaced | `CachedManager` holds only what this isolate saw (`src/managers/CachedManager.js:42`), and the isolate ends with the event. | Each run starts with the event's own guild, channel, roles, and bot member seeded from the gateway host; the run's fetches fill the rest. A count or listing over a whole cache reflects one run; use the manager's `fetch()`. |
+| Manager caches (`client.guilds.cache`, `guild.roles.cache`, `channel.messages.cache`, …) | replaced | `CachedManager` holds only what this isolate saw (`src/managers/CachedManager.js:42`), and the isolate ends with the event. | Each run starts with the event's own guild, channel, roles, and bot member seeded from the gateway host, when the host has them; the run's fetches fill the rest. A count or listing over a whole cache reflects one run; use the manager's `fetch()`. |
 | `client.emojis` | refused | Aggregates every cached guild's emojis (`src/client/Client.js:182`), which one run never has. | Type and runtime: "Use `guild.emojis.fetch()` or `client.application.emojis.fetch()`." |
 | REST-backed manager methods (`fetch`, `create`, `edit`, `delete`, list fetches) | works | Each is a REST call through `client.rest`, e.g. `src/managers/ChannelManager.js:124`. | The broker checks each call's grant. |
 | `client.channels.fetch(id)` | replaced | Upstream drops a guild channel whose guild isn't cached unless `allowUnknownGuild` is set (`src/managers/ChannelManager.js:124-131`). | `allowUnknownGuild` defaults to `true` (`packages/isolate/runtime/shim.js:57`). |
@@ -84,7 +84,7 @@ repository.
 | Cache-derived permission getters (`member.permissions`, `manageable`, `kickable`, `bannable`, `moderatable`, `channel.permissionsFor`, `viewable`, `roles.highest`, `roles.everyone`) | replaced | Computed synchronously from role and overwrite caches (`src/structures/GuildMember.js:333-383`, `src/structures/GuildChannel.js:177`). Empty caches yield no permissions or throw `GuildUncachedMe`. | The seeded guild makes them right in the event's guild. In other guilds, fetch the guild's roles first. |
 | `message.guild`, `channel.guild` | replaced | Resolved from the guild cache (`src/structures/Message.js:585`). Today's stand-in is an unavailable guild with only an ID (`packages/isolate/runtime/entry.js:54`). | The seeded guild. |
 | `guild.shard` | refused | `client.ws.shards.get(shardId)` (`src/structures/Guild.js:142`) has no shard to return. | Type and runtime: "The gateway host holds the bot's shards." |
-| `client.user.setPresence`, `setActivity`, `setStatus`, `setAFK` | replaced | Sends opcode 3 on every shard (`src/structures/ClientPresence.js:25`). | The broker stores the presence for the gateway host to apply, since only voice reaches a bot host directly (#127). The latest write wins. |
+| `client.user.setPresence`, `setActivity`, `setStatus`, `setAFK` | replaced | Sends opcode 3 on every shard (`src/structures/ClientPresence.js:25`). | The broker stores the presence for the gateway host to apply, since only voice reaches a bot host directly (#127). The latest write wins, and publishing names the bot's other enabled workflows that set presence. |
 | `Typing`, `Presence`, `VoiceState`, and other event-built structures | works | Built from their dispatch, e.g. `src/structures/Typing.js`. | Present when the workflow subscribes to that event. |
 
 ## REST and uploads
@@ -122,7 +122,7 @@ names that listener.
 
 | API | Verdict | Why | Under `discordjs_compat` |
 | --- | --- | --- | --- |
-| `setTimeout`, `setInterval`, `setImmediate` within a run | works | workerd runs timers while the run is open. | A run lasts at most 30 s for an event and 10 s for a route (`docs/workflows.md`). |
+| `setTimeout`, `setInterval`, `setImmediate` within a run | works | workerd runs timers while the run is open. | A run lasts at most 30 s for an event and 10 s for a route (`apps/docs/content/workflows.md`). |
 | Timers still pending when a run ends | refused | Nothing in memory survives the run. | Runtime only: the run's logs say "N timers were still pending when this run ended and will never fire. Use a schedule, or store the due time in KV." |
 | Timers in global scope | refused | workerd forbids them at load. | Publishing fails with "Start timers inside a listener; use a schedule for recurring work." |
 | Sweepers (`sweepers` option, `client.sweepers`) | replaced | `Sweepers` starts intervals (`src/util/Sweepers.js:478`). | Intervals are forced to `0` (`packages/isolate/runtime/shim.js:39-43`). Manual `client.sweepers.sweep*()` calls work on the run's cache. |
@@ -141,7 +141,7 @@ names that listener.
 
 | API | Verdict | Why | Under `discordjs_compat` |
 | --- | --- | --- | --- |
-| `@discordjs/voice` (`joinVoiceChannel`, `VoiceConnection`, `createAudioPlayer`, `createAudioResource`, `VoiceReceiver`) | refused | It needs UDP, a voice WebSocket, native Opus and DAVE, and a connection that outlives the run (`@discordjs/voice/dist/index.js` requires `dgram`, `ws`, `prism-media`, `@snazzah/davey`). | Every export is `Refused`. Publishing fails: "Voice can't run in a workflow; Textile's bot hosts carry it. Use the voice WebSocket ([Voice](../voice.md))." |
+| `@discordjs/voice` (`joinVoiceChannel`, `VoiceConnection`, `createAudioPlayer`, `createAudioResource`, `VoiceReceiver`) | refused | It needs UDP, a voice WebSocket, native Opus and DAVE, and a connection that outlives the run (`@discordjs/voice/dist/index.js` requires `dgram`, `ws`, `prism-media`, `@snazzah/davey`). | Every export is `Refused`. Publishing fails: "Voice can't run in a workflow; Textile's bot hosts carry it. Use the voice WebSocket ([Voice](../content/voice.md))." |
 | `guild.voiceAdapterCreator`, `client.voice.adapters` | refused | Sends opcode 4 through `guild.shard` (`src/structures/Guild.js:1465-1478`). | Same as `@discordjs/voice`. |
 | Voice REST (`member.voice.setChannel/disconnect/setMute/setDeaf`, `guild.voiceStates.fetch`, `channel.setBitrate`, stage instances, `fetchVoiceRegions`) | works | REST calls, e.g. `src/managers/VoiceStateManager.js:48`. | |
 
@@ -179,19 +179,22 @@ names that listener.
 | `GatewayRateLimitError` | replaced | Thrown only by opcode 8 member fetches (`src/managers/GuildMemberManager.js:287`). | REST-mapped member fetches report a 429 as `RateLimitError`. The export stays for `instanceof`. |
 | `version` | works | The upstream discord.js version. | `compatibility_date` pins it per revision. |
 
+## Decisions
+
+- **Seeded caches.** The gateway host keeps each bot's guild, role, and channel cache and sends
+  the event's slice with each event. If host memory grows too large at scale, the cache turns
+  off. Workflows must handle a missing slice either way: the seeded guild can be absent, and
+  then the manager's `fetch()` gets it over REST.
+- **Presence.** The latest write wins. Publishing tells the publisher, human or agent, which
+  other enabled workflows of the bot also set presence.
+
 ## Open questions for Mia
 
-1. **Seeded caches.** Should the gateway host keep a guild, role, and channel cache and send the
-   event's slice with each event? It makes permission getters, `guild.members.me`, and
-   `message.guild` right, at the cost of host memory and payload size. The alternatives are REST
-   fetches per event, against the bot's rate limit, or empty caches and documentation.
-2. **Lifecycle listeners.** Should a `clientReady` listener fail the publish, which breaks
+1. **Lifecycle listeners.** Should a `clientReady` listener fail the publish, which breaks
    copy-pasted bots, or keep passing silently as `SILENT_EVENTS` allows today
    (`packages/isolate/src/workflows.ts:67`)?
-3. **Pending timers.** Should a run that ends with timers still pending log a warning or fail?
-4. **Presence.** When several workflows set the `presence` option or call `setPresence`, which
-   wins: the latest write, or one presence declared per bot in `textile.toml`?
-5. **Discord's CDN.** Should Discord's CDN hosts be granted implicitly, so re-posting an
+2. **Pending timers.** Should a run that ends with timers still pending log a warning or fail?
+3. **Discord's CDN.** Should Discord's CDN hosts be granted implicitly, so re-posting an
    attachment needs no host grant?
 
 ## What changes in `unsupported.ts`
