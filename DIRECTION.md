@@ -107,7 +107,22 @@ baseline, not an afterthought. Agents and people publish the same bundle format 
 deploy API; the MCP tools are one client of it, and no client sends a whole bot in one request.
 
 - **CLI.** A `wrangler`-style CLI scaffolds a bot, runs it locally, and deploys from a terminal
-  or a GitHub Actions workflow.
+  or a GitHub Actions workflow. A repo's `textile.toml` names the bot's application ID per
+  environment, its workflows, their triggers, and their grants. Each workflow publishes its source
+  and lockfile, and Textile builds the bundle, so every client produces the same revision.
+- **Trusted publishing.** `textile login` uses the same browser sign-in and consent as MCP. CI
+  holds no Textile secret: a bot trusts a repo and branch, and Actions present GitHub's OIDC
+  token, as npm and PyPI do. A scoped deploy token covers other CI. Trusting a repo sets the most
+  it may grant; a publish asking for more waits for a human on textile.cx, and the audit log
+  records the publisher as the repo and commit. An agent maintaining a repo of workflows works
+  through PRs to that branch.
+- **`discordjs_compat`.** Workflows import plain `discord.js`. As `nodejs_compat` does for
+  `node:` modules in workerd, a compatibility flag maps `discord.js` and `@discordjs/*` imports
+  to Textile's build: upstream code where it works, Workers-native versions of the Gateway client,
+  caches, and uploads, and type errors plus clear runtime errors for what can't work, such as
+  collectors. A `compatibility_date` pins the mapping and the discord.js version, so improvements
+  never change a published revision. The compat matrix in the docs lists what works, what is
+  replaced, and what is refused.
 - **Bot environments.** Dev, staging, and production per bot, each its own Discord application,
   with dev tunnels that run local code against live events and reload on save.
 - **Types and bindings.** Published TypeScript types for every hook (Gateway events, cron, HTTP
