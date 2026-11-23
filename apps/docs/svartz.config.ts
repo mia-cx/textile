@@ -2,7 +2,7 @@ import { defineConfig } from '@svartz/config'
 
 // Svartz's design tokens drawn from the site's own (apps/web/src/lib/tokens.css, loaded in the root layout), so the docs
 // share the landing page's colours, type and radii. Each value already has a light and a dark side there.
-const tokens = {
+export const tokens = {
   paper: 'var(--paper)',
   surface: 'var(--surface)',
   sunken: 'var(--sunken)',
@@ -26,8 +26,8 @@ export default defineConfig({
   vaults: [
     {
       id: 'docs',
-      // The repository's own docs: the same Markdown GitHub shows is the site's docs.
-      path: '../../docs',
+      // The published docs: the same Markdown GitHub shows is the site's docs.
+      path: './content',
       // Architecture decision records are maintainers' history, not product docs.
       exclude: ['architecture/**'],
       target: { type: 'host' },

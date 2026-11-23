@@ -3,9 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Textile's docs: a static Svartz site built from the repository's docs/ folder, served by apps/web at /docs",
+  "description": "Textile's docs: a static Svartz site built from content/, served by apps/web at /docs. research/ is never published",
   "scripts": {
     "dev": "svartz dev --vault docs --port 5179",
+    "research": "svartz dev --config svartz.research.config.ts --vault research --port 5180",
     "build": "svartz build --vault docs",
     "preview": "svartz preview --vault docs --port 4179",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --threshold warning"
