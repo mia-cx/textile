@@ -1,6 +1,6 @@
 # Staging's storage Worker (packages/storage): the code production deploys, run by wrangler's local runtime (Miniflare
 # and workerd), with its D1 and Durable Object kept under /data. Mount a persistent volume there. STORAGE_SECRET comes
-# from the environment; bot hosts reach the Worker on port 8789. See docs/operating.md.
+# from the environment; bot hosts reach the Worker on port 8789. See apps/docs/content/operating.md.
 FROM node:24.22.1-bookworm-slim
 
 RUN corepack enable

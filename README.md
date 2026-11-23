@@ -211,7 +211,7 @@ Keep the environment file private. Rotating the encryption key invalidates all l
 | `ALLOWED_HOSTS` | Comma-separated hostnames; required for non-loopback binds. |
 | `ALLOWED_ORIGINS` | Optional additional browser origins. The request origin and configured public origin are accepted. |
 | `DISCORD_MCP_REST_TIMEOUT_MS` | `15000`, applied to Discord requests. |
-| `STORAGE_URL` | Optional URL of the [storage Worker](./docs/operating.md#bot-host-storage-on-cloudflare). Turns on [bot hosting](#bot-hosting) when the allowlist names users. |
+| `STORAGE_URL` | Optional URL of the [storage Worker](./apps/docs/content/operating.md#bot-host-storage-on-cloudflare). Turns on [bot hosting](#bot-hosting) when the allowlist names users. |
 | `STORAGE_SECRET` | Required with `STORAGE_URL`. The secret the storage Worker lets bot hosts in with. |
 | `TOKEN_VAULT_KEY` | Required for bot hosting. Stable random 32-byte base64 key that encrypts stored bot tokens and Gateway sessions. |
 | `DISCORD_TOKEN` | Stdio only. Ignored by the HTTP relay. |
@@ -259,7 +259,7 @@ longer accepts a session, that shard connects afresh. A resumed bot keeps its sh
 its 24-hour timer.
 
 Set `STORAGE_URL` and `STORAGE_SECRET` for the
-[storage Worker](./docs/operating.md#bot-host-storage-on-cloudflare), `TOKEN_VAULT_KEY`
+[storage Worker](./apps/docs/content/operating.md#bot-host-storage-on-cloudflare), `TOKEN_VAULT_KEY`
 (generate it like `OAUTH_ENCRYPTION_KEY`), and a `DISCORD_OAUTH_ALLOWED_USER_IDS` list.
 Without that list, the server logs a warning and serves the plain relay. The vault key stays on
 bot hosts, so storage holds only ciphertext; back it up apart from storage: without it, stored

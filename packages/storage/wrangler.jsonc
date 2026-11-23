@@ -1,7 +1,7 @@
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   // The storage Worker: everything bot hosts store. Bot hosts call it over HTTPS with STORAGE_SECRET; see
-  // docs/operating.md. workers.dev and preview URLs are off; only `env.production` has a route.
+  // apps/docs/content/operating.md. workers.dev and preview URLs are off; only `env.production` has a route.
   "name": "textile-storage",
   // Not later than the workerd bundled with the pinned wrangler, as apps/web's.
   "compatibility_date": "2026-10-01",
@@ -37,7 +37,7 @@
         {
           "binding": "DB",
           "database_name": "textile-storage",
-          // Create with `wrangler d1 create textile-storage --location enam` and put its ID here (docs/operating.md).
+          // Create with `wrangler d1 create textile-storage --location enam` and put its ID here (apps/docs/content/operating.md).
           "database_id": "00000000-0000-0000-0000-000000000000",
           "migrations_dir": "migrations"
         }
