@@ -217,10 +217,12 @@ only bot hosts hold. Set it up from `packages/storage`:
 
    Put the `database_id` it prints in `env.production.d1_databases` in `wrangler.jsonc`.
 2. Apply the migrations: `pnpm exec wrangler d1 migrations apply textile-storage --remote --env production`.
-3. Put the secret, and give bot hosts the same value as `STORAGE_SECRET`:
+3. Generate the secret once and keep it in your deployment's secret store. Put it in the Worker,
+   and give bot hosts the same value as `STORAGE_SECRET`:
 
    ```sh
-   openssl rand -base64 32 | pnpm exec wrangler secret put STORAGE_SECRET --env production
+   STORAGE_SECRET=$(openssl rand -base64 32)
+   printf %s "$STORAGE_SECRET" | pnpm exec wrangler secret put STORAGE_SECRET --env production
    ```
 
 4. Set `env.production.routes` in `wrangler.jsonc` to the storage hostname on your domain, and
@@ -234,4 +236,16 @@ Staging runs the same Worker in wrangler's local runtime from `docker/storage.Do
 its bot hosts, with its D1 and Durable Object on a persistent volume at `/data` and
 `STORAGE_SECRET` from the environment. It applies pending migrations as it starts and listens on
 port 8789; bot hosts take `STORAGE_URL=http://<its service>:8789`. Staging's storage starts empty:
-bots come back online on their agents' next call.
+bots come back online on their agents' next call. Voice opt-outs don't, so copy any from the
+Postgres staging used before, ahead of its bot hosts receiving voice:
+
+```sh
+psql "$DATABASE_URL" -Atc "
+  SELECT format('INSERT OR IGNORE INTO voice_global_opt_outs (user_id) VALUES (%L);', user_id)
+  FROM voice_global_opt_outs UNION ALL
+  SELECT format('INSERT OR IGNORE INTO voice_opt_outs (bot_id, guild_id, user_id) VALUES (%L, %L, %L);',
+    bot_id, guild_id, user_id) FROM voice_opt_outs" > opt-outs.sql
+docker cp opt-outs.sql <storage container>:/tmp/opt-outs.sql
+docker exec <storage container> pnpm exec wrangler d1 execute textile-storage --local \
+  --persist-to /data --file /tmp/opt-outs.sql
+```

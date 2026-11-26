@@ -48,8 +48,9 @@ again switches receiving on or off. If the bot is moved to another channel, it s
 until it joins with `receive: true` there.
 
 Once a bot host knows of someone's opt-out, they never appear on it: their audio is dropped before
-it is decrypted. Every bot host applies an opt-out or undo when the storage Worker's notification
-of it arrives, usually within milliseconds, and until then it can still relay the person's audio.
+it is decrypted. The bot host handling the button click applies the change before confirming it.
+Other bot hosts apply it when the storage Worker notifies them, usually within milliseconds; until
+then, they can still relay the person's audio.
 While a bot host's notification connection is down, it relays nobody, and it checks everyone again
 once it reconnects. Opt-outs are stored as user IDs only, with the bot and server for a per-bot
 opt-out. The buttons answer while the bot is online.
