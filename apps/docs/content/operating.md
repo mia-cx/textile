@@ -237,7 +237,8 @@ its bot hosts, with its D1 and Durable Object on a persistent volume at `/data` 
 `STORAGE_SECRET` from the environment. It applies pending migrations as it starts and listens on
 port 8789; bot hosts take `STORAGE_URL=http://<its service>:8789`. Staging's storage starts empty:
 bots come back online on their agents' next call. Voice opt-outs don't, so copy any from the
-Postgres staging used before, ahead of its bot hosts receiving voice:
+Postgres staging used before. Stop its Postgres-backed bot hosts first, so no opt-out lands after
+the export, and check both tables' counts match the source before new bot hosts receive voice:
 
 ```sh
 psql "$DATABASE_URL" -Atc "
