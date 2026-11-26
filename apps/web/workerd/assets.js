@@ -4,9 +4,6 @@ import { WorkerEntrypoint } from 'cloudflare:workers'
 // door, routing as Cloudflare does; `Assets` is the Worker's ASSETS binding. Both read the build's assets directory
 // through the `DISK` service.
 
-/** Paths that reach the Worker before the assets: `assets.run_worker_first` in wrangler.jsonc. */
-const workerFirst = (pathname) => pathname === '/docs' || pathname.startsWith('/docs/')
-
 /** Files in the assets directory that configure Cloudflare rather than being served, as wrangler skips them. */
 const CONFIG_FILES = new Set(['/_headers', '/_redirects', '/_routes.json', '/_worker.js'])
 const NOT_FOUND = () => new Response('Not Found', { status: 404 })
@@ -129,8 +126,11 @@ export class Assets extends WorkerEntrypoint {
 /** Every request: a static asset when one matches, as Cloudflare serves them, and otherwise the Worker. */
 export default {
   async fetch(request, env) {
-    const path = pathOf(new URL(request.url))
-    if (path === undefined || workerFirst(path)) return env.SITE.fetch(request)
+    const url = new URL(request.url)
+    if (url.hostname === 'www.textile.cx') return env.SITE.fetch(request)
+    const path = pathOf(url)
+    if (path === undefined || path === '/docs' || path.startsWith('/docs/'))
+      return env.SITE.fetch(request)
     const asset = await serveAsset(env.DISK, request)
     return asset.status === 404 || asset.status === 405 ? env.SITE.fetch(request) : asset
   },
