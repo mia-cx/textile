@@ -672,9 +672,9 @@ export const methods = (env: Env) => {
         inState('announceVoiceOptOut', { scope, userId, optedOut } satisfies VoiceOptOutChange)
       const columns = global ? 'user_id' : 'bot_id, guild_id, user_id'
       // Hosts drop the person before an opt-out is stored, so a failed write leaves them relaying
-      // fewer people, never more, and again once it is stored. Every announcement also has them
-      // look the person up, so they end on what storage holds whatever order overlapping changes
-      // arrive in, and a retry reaches a host that missed it.
+      // fewer people, never more, and again once it is stored. Then every change has them look the
+      // person up, so they end on what storage holds whatever order overlapping changes arrive in,
+      // and a retry reaches a host that missed it.
       if (optedOut) await announce(true)
       await db
         .prepare(
@@ -684,7 +684,8 @@ export const methods = (env: Env) => {
         )
         .bind(...row.values)
         .run()
-      await announce(optedOut)
+      if (optedOut) await announce(true)
+      await announce(false)
     },
     voiceOptedOut: async (botId: string, guildId: string, userId: string) =>
       (await db

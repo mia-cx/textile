@@ -85,7 +85,7 @@ it("hears other processes' opt-outs, and listens again once its connection is cu
   expect(await reader.voiceOptedOut(scope.botId, scope.guildId, USER_ID)).toBe(true)
 })
 
-it('drops a person before their opt-out is stored and after, and announces a retry again', async () => {
+it('drops a person before their opt-out is stored and after, then has hosts look again', async () => {
   const server = await storageServer()
   cleanup.push(server.close)
   const storage = await server.connect()
@@ -111,8 +111,8 @@ it('drops a person before their opt-out is stored and after, and announces a ret
   await storage.setVoiceOptOut(scope, USER_ID, true)
   await storage.setVoiceOptOut(scope, USER_ID, false)
   await storage.setVoiceOptOut(scope, USER_ID, false)
-  await vi.waitFor(() => expect(changes).toHaveLength(4))
-  expect(changes).toEqual([drop, drop, look, look])
+  await vi.waitFor(() => expect(changes).toHaveLength(5))
+  expect(changes).toEqual([drop, drop, look, look, look])
 })
 
 it('turns away a bot host without the storage secret', async () => {
