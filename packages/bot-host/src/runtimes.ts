@@ -412,10 +412,10 @@ export const createBotRuntimes = ({
       // A newer session is already queued behind this one. Without the lease it can never land.
       const hold = fenceHold()
       if (unsaved.has(key) || !leases.holds(key) || hold !== leases.hold(key)) return
-      // Retry until storage recovers, under the same hold. A lost store can leave an online shard
-      // unresumable, since READY may be its last dispatch.
-      const cancel = clock.schedule(() => saveSession(botId, shardId, latest, hold), RETRY_MS)
-      retries.set(key, { botId, shardId, session: latest, hold, cancel })
+      // Retry until storage recovers, as made under the same hold. A lost store can leave an online
+      // shard unresumable, since READY may be its last dispatch.
+      const cancel = clock.schedule(() => saveSession(botId, shardId, latest, madeUnder), RETRY_MS)
+      retries.set(key, { botId, shardId, session: latest, hold: madeUnder, cancel })
     })
   }
 
