@@ -90,8 +90,8 @@ export type VoiceOptOutScope =
   | { readonly everywhere: true }
 
 /**
- * A person's voice opt-out in `scope` changing. `optedOut: true` drops them now; `false` has
- * hosts look them up again.
+ * A person's voice opt-out in `scope` changing. Hosts look them up again; `optedOut: true` also
+ * drops them until the answer comes.
  */
 export interface VoiceOptOutChange {
   readonly scope: VoiceOptOutScope

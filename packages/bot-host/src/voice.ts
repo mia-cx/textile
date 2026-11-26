@@ -788,7 +788,8 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
       for (const session of sessions.values()) {
         if (guildId !== undefined && session.guildId !== guildId) continue
         if (optedOut) revoke(session, userId)
-        else check(session, userId)
+        // Changes can arrive out of order, so what storage holds decides.
+        check(session, userId)
       }
     },
     recheck: () => {

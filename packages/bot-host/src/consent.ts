@@ -121,8 +121,6 @@ export const createConsent = ({
     try {
       await storage.setVoiceOptOut(scope, userId, optedOut)
       changed({ scope, userId, optedOut })
-      // And look again, in case another host changed it since.
-      if (optedOut) changed({ scope, userId, optedOut: false })
       return {
         content: Copy[id],
         components: optedOut ? [row(kind === 'all' ? 'undo:all' : 'undo:bot')] : [],
