@@ -169,7 +169,7 @@ export const methods = (env: Env) => {
       JSON.stringify(group.map((row) => [row.workflow_id, row.revision]))
     const { results: sizes } = await db
       .prepare(
-        `SELECT p.workflow_id, p.revision, sum(length(CAST(json_quote(p.data) AS BLOB))) AS bytes
+        `SELECT p.workflow_id, p.revision, sum(p.bytes) AS bytes
          FROM workflow_bundle_parts p ${BUNDLE_KEYS} GROUP BY p.workflow_id, p.revision`,
       )
       .bind(keys(rows))
@@ -233,18 +233,23 @@ export const methods = (env: Env) => {
       }
     },
     setBotOnline: async (botId: string, sealedToken: string, bot: BotOnline) => {
-      const started = await changed(
+      const offline = `id = ? AND sealed_token = ? AND online_until IS NULL AND rejected_code IS NULL`
+      const waiting = await db
+        .prepare(`SELECT 1 FROM bots WHERE ${offline}`)
+        .bind(botId, sealedToken)
+        .first()
+      if (waiting === null) return false
+      // Left by a shard that wrote after the bot went offline; Discord ended it. Ended before the
+      // bot comes online, so a shard it starts never loses its new session to this.
+      await inState('deleteSessions', botId)
+      return changed(
         db
           .prepare(
-            `UPDATE bots SET shard_count = ?, gateway_url = ?, online_until = ?
-             WHERE id = ? AND sealed_token = ? AND online_until IS NULL AND rejected_code IS NULL`,
+            `UPDATE bots SET shard_count = ?, gateway_url = ?, online_until = ? WHERE ${offline}`,
           )
           .bind(bot.shardCount, bot.gatewayUrl, bot.until, botId, sealedToken)
           .run(),
       )
-      // Left by a shard that wrote after the bot went offline; Discord ended it.
-      if (started) await inState('deleteSessions', botId)
-      return started
     },
     keepBotOnline: (botId: string, until: number) =>
       changed(
@@ -390,10 +395,10 @@ export const methods = (env: Env) => {
           (data, part) =>
             db
               .prepare(
-                `INSERT INTO workflow_bundle_parts (workflow_id, revision, part, data)
-               SELECT id, latest_revision, ?, ? ${workflow}`,
+                `INSERT INTO workflow_bundle_parts (workflow_id, revision, part, data, bytes)
+               SELECT id, latest_revision, ?, ?, ? ${workflow}`,
               )
-              .bind(part, data, botId, name),
+              .bind(part, data, bytes(JSON.stringify(data)), botId, name),
         ),
       ])
       const stored = upserted?.results[0]
@@ -664,31 +669,20 @@ export const methods = (env: Env) => {
           }
       const announce = () =>
         inState('announceVoiceOptOut', { scope, userId, optedOut } satisfies VoiceOptOutChange)
-      // Hosts hear an opt-out before it is stored and an opt-in after, so a failure in between
-      // leaves them relaying fewer people, never more. A write that changes nothing says nothing.
-      if (optedOut) {
-        const stored = await db
-          .prepare(`SELECT 1 FROM ${row.table} WHERE ${row.match}`)
-          .bind(...row.values)
-          .first()
-        if (stored !== null) return
-        await announce()
-        const columns = global ? 'user_id' : 'bot_id, guild_id, user_id'
-        await db
-          .prepare(
-            `INSERT OR IGNORE INTO ${row.table} (${columns}) VALUES (${row.values.map(() => '?').join(', ')})`,
-          )
-          .bind(...row.values)
-          .run()
-        return
-      }
-      const deleted = await changed(
-        db
-          .prepare(`DELETE FROM ${row.table} WHERE ${row.match}`)
-          .bind(...row.values)
-          .run(),
-      )
-      if (deleted) await announce()
+      const columns = global ? 'user_id' : 'bot_id, guild_id, user_id'
+      // Hosts hear an opt-out before it is stored, so a failed write leaves them relaying fewer
+      // people, never more. They hear every change again once it is stored: a host that looked the
+      // person up in between hears it then, and so does one that missed it, once the person retries.
+      if (optedOut) await announce()
+      await db
+        .prepare(
+          optedOut
+            ? `INSERT OR IGNORE INTO ${row.table} (${columns}) VALUES (${row.values.map(() => '?').join(', ')})`
+            : `DELETE FROM ${row.table} WHERE ${row.match}`,
+        )
+        .bind(...row.values)
+        .run()
+      await announce()
     },
     voiceOptedOut: async (botId: string, guildId: string, userId: string) =>
       (await db

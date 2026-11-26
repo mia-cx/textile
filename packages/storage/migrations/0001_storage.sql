@@ -48,6 +48,8 @@ CREATE TABLE workflow_bundle_parts (
   revision INTEGER NOT NULL,
   part INTEGER NOT NULL,
   data TEXT NOT NULL,
+  -- The part's size as JSON, as D1 returns it, in UTF-8 bytes.
+  bytes INTEGER NOT NULL,
   PRIMARY KEY (workflow_id, revision, part),
   FOREIGN KEY (workflow_id, revision)
     REFERENCES workflow_revisions (workflow_id, revision) ON DELETE CASCADE
