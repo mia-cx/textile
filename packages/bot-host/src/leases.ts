@@ -81,28 +81,45 @@ export const createLeases = (
     cancelLapse = clock.schedule(lapse, next - now)
   }
   const reliableUntil = (since: number) => since + ttlMs - SKEW_MARGIN_MS
+  /**
+   * Each lease's latest claim. A claim waits for the one before it, so it names the hold that one
+   * got and storage keeps it; two at once could each get a hold, and the one answered last win.
+   */
+  const pending = new Map<string, Promise<boolean>>()
+  const take = async (name: string) => {
+    if (closed) return false
+    const since = clock.date()
+    const claim = storage.claimLease(name, holder, since, ttlMs, held.get(name)?.hold)
+    claiming.add(claim)
+    const lease = await claim.finally(() => claiming.delete(claim))
+    // Closed meanwhile: `close` releases what this claim took, so it holds nothing.
+    if (closed || lease.holder !== holder) return false
+    // Extending a lease this process still holds keeps the same hold. Storage never pulls a
+    // holder's expiry back, so a claim that started earlier and answered later never shortens
+    // a newer one's; its hold is the one storage gave last.
+    held.set(name, {
+      until: Math.max(held.get(name)?.until ?? 0, reliableUntil(since)),
+      hold: lease.hold,
+    })
+    last.set(name, lease.hold)
+    // An answer slow enough to outlast the reliable window holds nothing.
+    lapse()
+    return held.has(name)
+  }
 
   return {
     holder,
-    claim: async (name) => {
-      if (closed) return false
-      const since = clock.date()
-      const claim = storage.claimLease(name, holder, since, ttlMs, held.get(name)?.hold)
-      claiming.add(claim)
-      const lease = await claim.finally(() => claiming.delete(claim))
-      // Closed meanwhile: `close` releases what this claim took, so it holds nothing.
-      if (closed || lease.holder !== holder) return false
-      // Extending a lease this process still holds keeps the same hold. Storage never pulls a
-      // holder's expiry back, so a claim that started earlier and answered later never shortens
-      // a newer one's; its hold is the one storage gave last.
-      held.set(name, {
-        until: Math.max(held.get(name)?.until ?? 0, reliableUntil(since)),
-        hold: lease.hold,
-      })
-      last.set(name, lease.hold)
-      // An answer slow enough to outlast the reliable window holds nothing.
-      lapse()
-      return held.has(name)
+    claim: (name) => {
+      const claim = (pending.get(name) ?? Promise.resolve(false))
+        .catch(() => false)
+        .then(() => take(name))
+      pending.set(name, claim)
+      claim
+        .finally(() => {
+          if (pending.get(name) === claim) pending.delete(name)
+        })
+        .catch(() => {})
+      return claim
     },
     holds: (name) => (held.get(name)?.until ?? 0) > clock.date(),
     hold: (name) => held.get(name)?.hold,

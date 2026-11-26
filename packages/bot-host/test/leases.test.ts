@@ -108,7 +108,7 @@ it('holds nothing from a claim that answers after it closed, and releases what t
   await memory.close()
 })
 
-it("keeps a newer claim's hold when an older claim answers after it", async () => {
+it('has a newer claim wait for an older one, and extend the hold it got', async () => {
   const memory = await inMemoryStorage()
   const clock = manualClock()
   const { storage, release } = heldClaim(memory)
@@ -119,15 +119,19 @@ it("keeps a newer claim's hold when an older claim answers after it", async () =
   const start = clock.date()
   const older = leases.claim(name)
   clock.stall(LEASE_TTL_MS / 3)
-  expect(await leases.claim(name)).toBe(true)
+  const newer = leases.claim(name)
   release()
   expect(await older).toBe(true)
+  const hold = leases.hold(name)
+  expect(await newer).toBe(true)
+  expect(leases.hold(name)).toBe(hold)
   // Past the older claim's reliable window, inside the newer one's.
   clock.advance(LEASE_TTL_MS / 2)
+  await leases.renew()
   expect(leases.holds(name)).toBe(true)
   expect(onLost).not.toHaveBeenCalled()
-  // Storage agrees: the older claim, written last, didn't pull the row's expiry back, so no
-  // other host takes it after the older claim's expiry and before the newer one's.
+  // Storage agrees, so no other host takes it after the older claim's expiry and before the
+  // newer one's.
   const between = start + LEASE_TTL_MS + 1
   expect(await memory.claimLease(name, 'next-host', between, 1)).toEqual(
     expect.objectContaining({ holder: leases.holder }),
