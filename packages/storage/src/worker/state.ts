@@ -150,12 +150,14 @@ export class State {
     deleteSessions: (botId: string) => {
       this.sql.exec('DELETE FROM shard_sessions WHERE bot_id = ?', botId)
     },
-    /** End a bot's sessions but those saved under the hold its lease has now: a running shard's. */
+    /** End a bot's sessions but those saved under a live hold of their lease: a running shard's. */
     deleteEndedSessions: (botId: string) => {
       this.sql.exec(
         `DELETE FROM shard_sessions WHERE bot_id = ? AND NOT EXISTS (
-           SELECT 1 FROM leases WHERE name = shard_sessions.lease AND hold = shard_sessions.hold)`,
+           SELECT 1 FROM leases WHERE name = shard_sessions.lease AND hold = shard_sessions.hold
+             AND expires_at > ?)`,
         botId,
+        Date.now(),
       )
     },
     sessions: (botIds: ReadonlyArray<string>) =>
