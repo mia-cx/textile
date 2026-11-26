@@ -389,8 +389,8 @@ export const createBotRuntimes = ({
     /**
      * The hold the session may land under. A resumable session lands only under the hold it was
      * made under: a newer hold means the shard came back, and the session may be older than its
-     * owner's since. Ending one never is, so it lands under whichever hold this host has now.
-     * Storage drops the write once that hold is gone.
+     * owner's since. Ending one never is, so it lands under whichever hold this host has now, but
+     * only over the session it ends. Storage drops the write once that hold is gone.
      */
     const fenceHold = () =>
       latest !== undefined && latest.stale !== true
@@ -403,7 +403,7 @@ export const createBotRuntimes = ({
       madeUnder = next?.hold
       const hold = fenceHold()
       if (hold === undefined) return
-      const fence = { lease: key, hold }
+      const fence = { lease: key, hold, ...(madeUnder !== undefined && { madeUnder }) }
       return latest === undefined
         ? vault.clearSession(botId, shardId, fence)
         : vault.storeSession(botId, shardId, latest, fence)

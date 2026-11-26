@@ -333,6 +333,11 @@ export interface Lease {
 export interface Fence {
   readonly lease: string
   readonly hold: string
+  /**
+   * For a write ending a session made under an earlier hold of the same holder: that hold. It
+   * lands only over the session it ends, not over one another holder saved since.
+   */
+  readonly madeUnder?: string
 }
 
 /** Where the storage Worker is, and the secret it lets bot hosts in with. */

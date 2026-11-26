@@ -48,3 +48,26 @@ it("drops an earlier hold's writes once the lease is taken again, even by the sa
   expect(await session()).toBeUndefined()
   await storage.close()
 })
+
+it('ends a session made under an earlier hold only if nobody saved one since', async () => {
+  const { storage, session } = await setup()
+  const first = { lease: LEASE, hold: (await storage.claimLease(LEASE, 'host-a', 0, 1)).hold }
+  await storage.storeSealedSession(BOT_ID, 0, 'a', first)
+  const other = { lease: LEASE, hold: (await storage.claimLease(LEASE, 'host-b', 10, 1)).hold }
+  await storage.storeSealedSession(BOT_ID, 0, 'b', other)
+  const again = { lease: LEASE, hold: (await storage.claimLease(LEASE, 'host-a', 20, 1)).hold }
+
+  // host-a's end of the session it made under its first hold, delayed until it took the lease back.
+  await storage.storeSealedSession(BOT_ID, 0, 'a-ended', { ...again, madeUnder: first.hold })
+  await storage.deleteSession(BOT_ID, 0, { ...again, madeUnder: first.hold })
+  expect((await session())?.sealedSession).toBe('b')
+
+  // With nobody in between, the end lands.
+  await storage.storeSealedSession(BOT_ID, 0, 'a-again', again)
+  const last = { lease: LEASE, hold: (await storage.claimLease(LEASE, 'host-a', 30, 1e15)).hold }
+  await storage.storeSealedSession(BOT_ID, 0, 'a-ended', { ...last, madeUnder: again.hold })
+  expect((await session())?.sealedSession).toBe('a-ended')
+  await storage.deleteSession(BOT_ID, 0, { ...last, madeUnder: last.hold })
+  expect(await session()).toBeUndefined()
+  await storage.close()
+})

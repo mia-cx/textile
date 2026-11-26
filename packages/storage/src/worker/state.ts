@@ -29,6 +29,7 @@ export class State {
       bot_id TEXT NOT NULL,
       shard_id INTEGER NOT NULL,
       sealed_session TEXT NOT NULL,
+      hold TEXT NOT NULL,
       PRIMARY KEY (bot_id, shard_id)
     )`)
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'))
@@ -49,9 +50,26 @@ export class State {
     socket.close(code, reason)
   }
 
-  private holds = ({ lease, hold }: Fence) =>
+  private holds = ({ lease, hold }: Pick<Fence, 'lease' | 'hold'>) =>
     this.sql.exec('SELECT 1 FROM leases WHERE name = ? AND hold = ?', lease, hold).toArray()
       .length > 0
+
+  /**
+   * Whether a session write may land. One ending a session its holder made under an earlier hold
+   * lands only over that session, or none: not over one another holder saved since.
+   */
+  private admits = (botId: string, shardId: number, fence: Fence) => {
+    if (!this.holds(fence)) return false
+    if (fence.madeUnder === undefined || fence.madeUnder === fence.hold) return true
+    const [stored] = this.sql
+      .exec<{ hold: string }>(
+        'SELECT hold FROM shard_sessions WHERE bot_id = ? AND shard_id = ?',
+        botId,
+        shardId,
+      )
+      .toArray()
+    return stored === undefined || stored.hold === fence.madeUnder
+  }
 
   readonly methods = {
     claimLease: (
@@ -113,16 +131,17 @@ export class State {
         .toArray()
         .map(({ name }) => name),
     storeSealedSession: (botId: string, shardId: number, sealedSession: string, fence: Fence) => {
-      if (!this.holds(fence)) return
+      if (!this.admits(botId, shardId, fence)) return
       this.sql.exec(
-        'INSERT OR REPLACE INTO shard_sessions (bot_id, shard_id, sealed_session) VALUES (?, ?, ?)',
+        'INSERT OR REPLACE INTO shard_sessions (bot_id, shard_id, sealed_session, hold) VALUES (?, ?, ?, ?)',
         botId,
         shardId,
         sealedSession,
+        fence.hold,
       )
     },
     deleteSession: (botId: string, shardId: number, fence: Fence) => {
-      if (!this.holds(fence)) return
+      if (!this.admits(botId, shardId, fence)) return
       this.sql.exec('DELETE FROM shard_sessions WHERE bot_id = ? AND shard_id = ?', botId, shardId)
     },
     /** End every session of a bot that went offline or changed token. */
