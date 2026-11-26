@@ -68,7 +68,7 @@ it("hears other processes' opt-outs, and listens again once its connection is cu
 
   await writer.setVoiceOptOut({ everywhere: true }, USER_ID, true)
   await vi.waitFor(() =>
-    expect(changes.at(-1)).toEqual({
+    expect(changes).toContainEqual({
       scope: { everywhere: true },
       userId: USER_ID,
       optedOut: true,
@@ -81,11 +81,11 @@ it("hears other processes' opt-outs, and listens again once its connection is cu
 
   const scope = { botId: '345678901234567890', guildId: '234567890123456789' }
   await writer.setVoiceOptOut(scope, USER_ID, true)
-  await vi.waitFor(() => expect(changes.at(-1)).toEqual({ scope, userId: USER_ID, optedOut: true }))
+  await vi.waitFor(() => expect(changes).toContainEqual({ scope, userId: USER_ID, optedOut: true }))
   expect(await reader.voiceOptedOut(scope.botId, scope.guildId, USER_ID)).toBe(true)
 })
 
-it('announces each opt-out and undo once stored, again on a retry', async () => {
+it('drops a person before their opt-out is stored, and has hosts look again after each change', async () => {
   const server = await storageServer()
   cleanup.push(server.close)
   const storage = await server.connect()
@@ -104,16 +104,15 @@ it('announces each opt-out and undo once stored, again on a retry', async () => 
   await vi.waitFor(() => expect(live).toBe(true))
   const scope = { botId: '345678901234567891', guildId: '234567890123456789' }
 
-  const optOut = { scope, userId: USER_ID, optedOut: true }
-  const undo = { scope, userId: USER_ID, optedOut: false }
+  const drop = { scope, userId: USER_ID, optedOut: true }
+  const look = { scope, userId: USER_ID, optedOut: false }
 
-  // An opt-out is announced before it is stored and after; an undo, after. The second undo is a
-  // retry of one whose announcement hosts never heard.
+  // The second undo is a retry of one whose announcement hosts never heard.
   await storage.setVoiceOptOut(scope, USER_ID, true)
   await storage.setVoiceOptOut(scope, USER_ID, false)
   await storage.setVoiceOptOut(scope, USER_ID, false)
   await vi.waitFor(() => expect(changes).toHaveLength(4))
-  expect(changes).toEqual([optOut, optOut, undo, undo])
+  expect(changes).toEqual([drop, look, look, look])
 })
 
 it('turns away a bot host without the storage secret', async () => {

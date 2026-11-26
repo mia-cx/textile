@@ -29,6 +29,7 @@ export class State {
       bot_id TEXT NOT NULL,
       shard_id INTEGER NOT NULL,
       sealed_session TEXT NOT NULL,
+      lease TEXT NOT NULL,
       hold TEXT NOT NULL,
       PRIMARY KEY (bot_id, shard_id)
     )`)
@@ -133,10 +134,11 @@ export class State {
     storeSealedSession: (botId: string, shardId: number, sealedSession: string, fence: Fence) => {
       if (!this.admits(botId, shardId, fence)) return
       this.sql.exec(
-        'INSERT OR REPLACE INTO shard_sessions (bot_id, shard_id, sealed_session, hold) VALUES (?, ?, ?, ?)',
+        'INSERT OR REPLACE INTO shard_sessions (bot_id, shard_id, sealed_session, lease, hold) VALUES (?, ?, ?, ?, ?)',
         botId,
         shardId,
         sealedSession,
+        fence.lease,
         fence.hold,
       )
     },
@@ -147,6 +149,14 @@ export class State {
     /** End every session of a bot that went offline or changed token. */
     deleteSessions: (botId: string) => {
       this.sql.exec('DELETE FROM shard_sessions WHERE bot_id = ?', botId)
+    },
+    /** End a bot's sessions but those saved under the hold its lease has now: a running shard's. */
+    deleteEndedSessions: (botId: string) => {
+      this.sql.exec(
+        `DELETE FROM shard_sessions WHERE bot_id = ? AND NOT EXISTS (
+           SELECT 1 FROM leases WHERE name = shard_sessions.lease AND hold = shard_sessions.hold)`,
+        botId,
+      )
     },
     sessions: (botIds: ReadonlyArray<string>) =>
       this.sql

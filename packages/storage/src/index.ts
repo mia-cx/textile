@@ -89,7 +89,10 @@ export type VoiceOptOutScope =
   | { readonly botId: string; readonly guildId: string }
   | { readonly everywhere: true }
 
-/** A person opting out of voice relay in `scope`, or back in. */
+/**
+ * A person's voice opt-out in `scope` changing. `optedOut: true` drops them now; `false` has
+ * hosts look them up again.
+ */
 export interface VoiceOptOutChange {
   readonly scope: VoiceOptOutScope
   readonly userId: string

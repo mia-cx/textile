@@ -71,3 +71,22 @@ it('ends a session made under an earlier hold only if nobody saved one since', a
   expect(await session()).toBeUndefined()
   await storage.close()
 })
+
+it("ends a bot's sessions as it comes online, but those its running shards saved", async () => {
+  const storage = await inMemoryStorage()
+  await storage.storeSealedToken(BOT_ID, TOKEN)
+  const ended = `shard:${BOT_ID}:1`
+  const before = { lease: ended, hold: (await storage.claimLease(ended, 'host-a', 0, 1)).hold }
+  await storage.storeSealedSession(BOT_ID, 1, 'ended', before)
+  await storage.claimLease(ended, 'host-b', 10, 1e15)
+  // A shard another call to bring the bot online already started.
+  const running = { lease: LEASE, hold: (await storage.claimLease(LEASE, 'host-a', 0, 1e15)).hold }
+  await storage.storeSealedSession(BOT_ID, 0, 'running', running)
+
+  await storage.setBotOnline(BOT_ID, TOKEN, { shardCount: 2, gatewayUrl: 'wss://g', until: 1e15 })
+  const sessions = (await storage.loadOnlineBots())[0]?.sessions
+  expect(sessions?.map(({ shardId, sealedSession }) => [shardId, sealedSession])).toEqual([
+    [0, 'running'],
+  ])
+  await storage.close()
+})

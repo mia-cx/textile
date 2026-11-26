@@ -240,8 +240,9 @@ export const methods = (env: Env) => {
         .first()
       if (waiting === null) return false
       // Left by a shard that wrote after the bot went offline; Discord ended it. Ended before the
-      // bot comes online, so a shard it starts never loses its new session to this.
-      await inState('deleteSessions', botId)
+      // bot comes online, sparing sessions of shards running now, so a call that loses the race to
+      // bring it online never ends the winner's.
+      await inState('deleteEndedSessions', botId)
       return changed(
         db
           .prepare(
@@ -667,13 +668,14 @@ export const methods = (env: Env) => {
             match: 'bot_id = ? AND guild_id = ? AND user_id = ?',
             values: [scope.botId, scope.guildId, userId],
           }
-      const announce = () =>
+      const announce = (optedOut: boolean) =>
         inState('announceVoiceOptOut', { scope, userId, optedOut } satisfies VoiceOptOutChange)
       const columns = global ? 'user_id' : 'bot_id, guild_id, user_id'
-      // Hosts hear an opt-out before it is stored, so a failed write leaves them relaying fewer
-      // people, never more. They hear every change again once it is stored: a host that looked the
-      // person up in between hears it then, and so does one that missed it, once the person retries.
-      if (optedOut) await announce()
+      // Hosts drop the person before an opt-out is stored, so a failed write leaves them relaying
+      // fewer people, never more. Once anything is stored, they look the person up again, so they
+      // end on what storage holds, whatever order overlapping changes arrive in, and a retry
+      // reaches a host that missed it.
+      if (optedOut) await announce(true)
       await db
         .prepare(
           optedOut
@@ -682,7 +684,7 @@ export const methods = (env: Env) => {
         )
         .bind(...row.values)
         .run()
-      await announce()
+      await announce(false)
     },
     voiceOptedOut: async (botId: string, guildId: string, userId: string) =>
       (await db
