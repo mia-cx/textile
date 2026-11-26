@@ -110,9 +110,9 @@ export const createLeases = (
   return {
     holder,
     claim: (name) => {
-      const claim = (pending.get(name) ?? Promise.resolve(false))
-        .catch(() => false)
-        .then(() => take(name))
+      const before = pending.get(name)
+      const claim =
+        before === undefined ? take(name) : before.catch(() => false).then(() => take(name))
       pending.set(name, claim)
       claim
         .finally(() => {

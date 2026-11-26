@@ -68,25 +68,25 @@ it('keeps one hold of a lease while extending it, and starts another once it is 
   await storage.close()
 })
 
-/** Storage whose next `claimLease` waits until the returned function lets it through. */
+/** Storage whose first `claimLease` waits until the returned function lets it through. */
 const heldClaim = (storage: Awaited<ReturnType<typeof inMemoryStorage>>) => {
   let release = () => {}
   const gate = new Promise<void>((resolve) => {
     release = resolve
   })
-  let first = true
+  let entered = 0
   return {
     storage: {
       ...storage,
       claimLease: async (...args: Parameters<typeof storage.claimLease>) => {
-        if (first) {
-          first = false
-          await gate
-        }
+        entered += 1
+        if (entered === 1) await gate
         return storage.claimLease(...args)
       },
     },
     release: () => release(),
+    /** How many claims reached storage. */
+    entered: () => entered,
   }
 }
 
@@ -111,7 +111,7 @@ it('holds nothing from a claim that answers after it closed, and releases what t
 it('has a newer claim wait for an older one, and extend the hold it got', async () => {
   const memory = await inMemoryStorage()
   const clock = manualClock()
-  const { storage, release } = heldClaim(memory)
+  const { storage, release, entered } = heldClaim(memory)
   const onLost = vi.fn()
   const leases = createLeases(storage, clock, onLost)
   const name = 'bot:345678901234567890'
@@ -120,6 +120,8 @@ it('has a newer claim wait for an older one, and extend the hold it got', async 
   const older = leases.claim(name)
   clock.stall(LEASE_TTL_MS / 3)
   const newer = leases.claim(name)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(entered()).toBe(1)
   release()
   expect(await older).toBe(true)
   const hold = leases.hold(name)
