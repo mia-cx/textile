@@ -127,7 +127,7 @@ export class Assets extends WorkerEntrypoint {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url)
-    if (url.hostname === 'www.textile.cx') return env.SITE.fetch(request)
+    if (url.hostname.startsWith('www.')) return env.SITE.fetch(request)
     const path = pathOf(url)
     if (path === undefined || path === '/docs' || path.startsWith('/docs/'))
       return env.SITE.fetch(request)

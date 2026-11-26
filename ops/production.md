@@ -24,6 +24,8 @@ The Discord IDs are `env.production.vars` in `apps/auth/wrangler.jsonc`, and the
 `env.production.d1_databases`. The auth server takes its OAuth paths on `textile.cx` with routes.
 The site owns every other path as a custom domain, and reaches the auth server through its `AUTH`
 service binding to `textile-auth-production`.
+The site also owns `www.textile.cx` as a custom domain; its Worker returns a 301 to `textile.cx`,
+keeping the path and query without a dashboard redirect rule.
 
 ## First deploy
 
