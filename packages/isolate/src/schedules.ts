@@ -1,4 +1,4 @@
-import type { ScheduledWorkflow, Storage } from '@discord-mcp/storage'
+import type { ScheduledWorkflow, Storage } from '@textile/storage'
 import { nextFiring, parseCron } from './cron.ts'
 import type { ScheduleTick } from './isolate-host.ts'
 

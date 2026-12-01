@@ -1,5 +1,5 @@
-import { PersistenceError } from '@discord-mcp/core'
 import { SqliteClient } from '@effect/sql-sqlite-node'
+import { PersistenceError } from '@textile/core'
 import { Context, Effect, Layer } from 'effect'
 import { SqlClient } from 'effect/unstable/sql'
 import { MIGRATIONS } from './migrations.ts'

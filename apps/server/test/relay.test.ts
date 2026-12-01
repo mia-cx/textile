@@ -1,5 +1,5 @@
-import { DiscordApiError, DiscordRateLimitError } from '@discord-mcp/core'
-import { DEFAULT_FAILURE_THRESHOLD, DiscordRest } from '@discord-mcp/discord-api'
+import { DiscordApiError, DiscordRateLimitError } from '@textile/core'
+import { DEFAULT_FAILURE_THRESHOLD, DiscordRest } from '@textile/discord-api'
 import { Effect, Layer, Redacted } from 'effect'
 import { describe, expect, it, vi } from 'vitest'
 import { createRelay } from '../src/relay.ts'

@@ -2,7 +2,8 @@ import { once } from 'node:events'
 import { createServer, type IncomingMessage } from 'node:http'
 import { type AddressInfo, connect } from 'node:net'
 import type { Duplex } from 'node:stream'
-import { createBotRuntimes, createTokenVault } from '@discord-mcp/bot-host'
+import { toNodeHandler } from '@modelcontextprotocol/node'
+import { createBotRuntimes, createTokenVault } from '@textile/bot-host'
 import {
   DAVE_MAGIC_MARKER,
   FAKE_VOICE_CHANNEL_ID,
@@ -10,10 +11,9 @@ import {
   fakeGateway,
   fakeVoiceServer,
   manualClock,
-} from '@discord-mcp/bot-host/testing'
-import { DiscordRest } from '@discord-mcp/discord-api'
-import { inMemoryStorage } from '@discord-mcp/storage/testing'
-import { toNodeHandler } from '@modelcontextprotocol/node'
+} from '@textile/bot-host/testing'
+import { DiscordRest } from '@textile/discord-api'
+import { inMemoryStorage } from '@textile/storage/testing'
 import { Effect, Layer } from 'effect'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket, WebSocketServer } from 'ws'

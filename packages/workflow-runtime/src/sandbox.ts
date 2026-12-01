@@ -1,5 +1,5 @@
-import { SandboxError } from '@discord-mcp/core'
-import type { CompiledManifest } from '@discord-mcp/workflow-sdk'
+import { SandboxError } from '@textile/core'
+import type { CompiledManifest } from '@textile/workflow-sdk'
 import { Context, Effect, Layer } from 'effect'
 
 /**

@@ -1,5 +1,5 @@
 {
-  "name": "@discord-mcp/isolate",
+  "name": "@textile/isolate",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -18,12 +18,12 @@
     }
   },
   "devDependencies": {
-    "@discord-mcp/bot-host": "workspace:*"
+    "@textile/bot-host": "workspace:*"
   },
   "dependencies": {
-    "@discord-mcp/core": "workspace:*",
-    "@discord-mcp/discord-api": "workspace:*",
-    "@discord-mcp/storage": "workspace:*",
+    "@textile/core": "workspace:*",
+    "@textile/discord-api": "workspace:*",
+    "@textile/storage": "workspace:*",
     "@mia-cx/discord-catalog": "workspace:*",
     "acorn": "8.15.0",
     "discord.js": "14.27.0",

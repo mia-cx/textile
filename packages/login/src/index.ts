@@ -5,8 +5,6 @@
  * in Node and in workerd with `nodejs_compat`.
  */
 import { createHash, randomBytes } from 'node:crypto'
-import { ConfigurationError, renderCause } from '@discord-mcp/core'
-import { createRateLimiter, DiscordRest } from '@discord-mcp/discord-api/relay'
 import {
   type AuthInfo,
   bearerAuthChallengeResponse,
@@ -15,6 +13,8 @@ import {
   oauthMetadataResponse,
   verifyBearerToken,
 } from '@modelcontextprotocol/server'
+import { ConfigurationError, renderCause } from '@textile/core'
+import { createRateLimiter, DiscordRest } from '@textile/discord-api/relay'
 import { Config, Duration, Effect, Option, Redacted, Schema } from 'effect'
 import { EncryptJWT, type JWTPayload, jwtDecrypt } from 'jose'
 import { consentPage, noAccessPage, STYLE_HASH, unconfirmedPage, waitlistPage } from './pages.ts'

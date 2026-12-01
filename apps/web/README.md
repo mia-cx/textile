@@ -1,4 +1,4 @@
-# @discord-mcp/web
+# @textile/web
 
 `textile.cx`: the landing page, the docs, sign-in, and the terms and privacy policy, as one SvelteKit app on
 Cloudflare Workers. [DESIGN.md](./DESIGN.md) covers the look.
@@ -10,11 +10,11 @@ From the repository root, after `pnpm install`:
 ```sh
 pnpm site:build                         # the docs (apps/docs), then this Worker with the docs under /docs
 cp apps/web/.dev.vars.example apps/web/.dev.vars   # then fill it in
-pnpm --filter @discord-mcp/web preview  # wrangler dev on the build, at http://localhost:8787
+pnpm --filter @textile/web preview  # wrangler dev on the build, at http://localhost:8787
 pnpm site:check                         # build, svelte-check both apps, and this app's tests
 ```
 
-`pnpm --filter @discord-mcp/web dev` runs Vite with hot reload for the site's own pages, using `.dev.vars` and the docs
+`pnpm --filter @textile/web dev` runs Vite with hot reload for the site's own pages, using `.dev.vars` and the docs
 from the last `pnpm site:build`.
 
 ## Markdown for agents
@@ -47,7 +47,7 @@ The site has no Discord application of its own. The only Discord redirect is the
 | `AUTH` | service | The auth server, which the site's `/register` and `/token` requests go through. Unset, they go out to `AUTH_URL`. |
 | `SESSION_KEY` | secret | `openssl rand -base64 32`. Rotating it signs everyone out. |
 
-On Cloudflare, set secrets with `pnpm --filter @discord-mcp/web exec wrangler secret put <NAME> --env production`. In
+On Cloudflare, set secrets with `pnpm --filter @textile/web exec wrangler secret put <NAME> --env production`. In
 the container, every setting is an environment variable of the same name, except `AUTH_URL`, which the container
 takes as `CENTRAL_URL` (see Deploy).
 

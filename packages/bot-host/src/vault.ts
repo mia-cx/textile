@@ -1,12 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
-import type {
-  BotGateway,
-  BotOnline,
-  BotRanAs,
-  Fence,
-  Storage,
-  StoredBot,
-} from '@discord-mcp/storage'
+import type { BotGateway, BotOnline, BotRanAs, Fence, Storage, StoredBot } from '@textile/storage'
 import type { ShardSession } from './shard.ts'
 
 const ALGORITHM = 'aes-256-gcm'

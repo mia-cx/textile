@@ -15,7 +15,7 @@ COPY apps/web ./apps/web
 COPY apps/docs ./apps/docs
 
 # Only the site and the docs it serves; the server's native builds stay out.
-RUN pnpm install --frozen-lockfile --filter @discord-mcp/web... --filter @discord-mcp/docs...
+RUN pnpm install --frozen-lockfile --filter @textile/web... --filter @textile/docs...
 RUN pnpm site:build
 
 # The bundle production uploads (--dry-run writes it and stops, publishing nothing), the assets beside it, and the

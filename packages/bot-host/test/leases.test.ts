@@ -1,4 +1,4 @@
-import { inMemoryStorage } from '@discord-mcp/storage/testing'
+import { inMemoryStorage } from '@textile/storage/testing'
 import { expect, it, vi } from 'vitest'
 import { createLeases, LEASE_TTL_MS } from '../src/leases.ts'
 import { manualClock } from '../src/testing.ts'

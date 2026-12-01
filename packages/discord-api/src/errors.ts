@@ -3,7 +3,7 @@ import {
   DiscordPermissionError,
   DiscordRateLimitError,
   flattenDiscordErrors,
-} from '@discord-mcp/core'
+} from '@textile/core'
 
 /** Discord's JSON error body. Only the fields we act on. */
 interface DiscordErrorBody {

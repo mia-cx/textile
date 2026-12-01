@@ -33,7 +33,7 @@ let runtime: ManagedRuntime.ManagedRuntime<Services, never>
 const run = <A, E>(effect: Effect.Effect<A, E, Services>) => runtime.runPromise(effect)
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'discord-mcp-test-'))
+  dir = mkdtempSync(join(tmpdir(), 'textile-test-'))
   runtime = ManagedRuntime.make(PersistenceLayer(join(dir, 'test.sqlite')))
 })
 

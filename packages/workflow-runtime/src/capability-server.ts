@@ -1,12 +1,12 @@
-import { countIfAvailable } from '@discord-mcp/core'
+import { countIfAvailable } from '@textile/core'
 import {
   type AuthProfiles,
   type DiscordRest,
   dispatch,
   OperationCatalog,
   type PreviewTokens,
-} from '@discord-mcp/discord-api'
-import { Database } from '@discord-mcp/persistence'
+} from '@textile/discord-api'
+import { Database } from '@textile/persistence'
 import { Context, Effect, Layer } from 'effect'
 import { CapabilityBroker, type CapabilityCredential } from './broker.ts'
 import type { CapabilityRequest, CapabilityResponse } from './capability-rpc.ts'

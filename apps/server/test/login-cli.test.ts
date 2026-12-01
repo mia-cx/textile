@@ -47,7 +47,7 @@ it('logs in through the CLI loopback callback and writes an owner-only credentia
     oauth.fetch,
   )
   handle = toNodeHandler(relay)
-  const directory = await mkdtemp(join(tmpdir(), 'discord-mcp-login-'))
+  const directory = await mkdtemp(join(tmpdir(), 'textile-login-'))
   const output = join(directory, 'login.json')
   const child = spawn(
     process.execPath,

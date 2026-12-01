@@ -1,9 +1,9 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Metrics } from '@discord-mcp/core'
-import { AuthProfiles, OperationCatalog, PreviewTokens } from '@discord-mcp/discord-api'
-import { AuditRepository } from '@discord-mcp/persistence'
+import { Metrics } from '@textile/core'
+import { AuthProfiles, OperationCatalog, PreviewTokens } from '@textile/discord-api'
+import { AuditRepository } from '@textile/persistence'
 import {
   CapabilityBroker,
   CapabilityServer,
@@ -14,8 +14,8 @@ import {
   WorkflowQueues,
   WorkflowRepository,
   workflowTools,
-} from '@discord-mcp/workflow-runtime'
-import { DEFAULT_GRANT } from '@discord-mcp/workflow-sdk'
+} from '@textile/workflow-runtime'
+import { DEFAULT_GRANT } from '@textile/workflow-sdk'
 import { Effect, Layer } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { stubRest, withClient } from './support/harness.ts'

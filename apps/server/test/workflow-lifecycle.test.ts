@@ -1,8 +1,8 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SandboxError } from '@discord-mcp/core'
-import { AuthProfiles, OperationCatalog, PreviewTokens } from '@discord-mcp/discord-api'
+import { SandboxError } from '@textile/core'
+import { AuthProfiles, OperationCatalog, PreviewTokens } from '@textile/discord-api'
 import {
   CapabilityBroker,
   CapabilityServer,
@@ -11,8 +11,8 @@ import {
   SandboxSupervisor,
   WorkflowRepository,
   workflowTools,
-} from '@discord-mcp/workflow-runtime'
-import { DEFAULT_GRANT } from '@discord-mcp/workflow-sdk'
+} from '@textile/workflow-runtime'
+import { DEFAULT_GRANT } from '@textile/workflow-sdk'
 import { Effect, Layer } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { stubRest, withClient } from './support/harness.ts'
@@ -24,7 +24,7 @@ import { stubRest, withClient } from './support/harness.ts'
  * before it is published, or published before it built. Each step exists to be refused.
  */
 
-const SOURCE = `import { Workflow, Trigger } from '@discord-mcp/workflow-sdk'
+const SOURCE = `import { Workflow, Trigger } from '@textile/workflow-sdk'
 export default Workflow.make({ name: 'greeter', triggers: [] })`
 
 const MANIFEST = {
@@ -55,7 +55,7 @@ const stubSupervisor = (options: { readonly buildFails?: boolean } = {}) =>
   })
 
 /** Real sockets, in a directory that goes away with the test run. */
-const capabilityDirectory = mkdtempSync(join(tmpdir(), 'discord-mcp-lifecycle-'))
+const capabilityDirectory = mkdtempSync(join(tmpdir(), 'textile-lifecycle-'))
 
 const stubProfiles = Layer.succeed(AuthProfiles)({
   resolve: (name: string) => Effect.succeed({ name, kind: 'bot' as const }),

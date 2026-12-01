@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { McpRequestContext, type Principal, ValidationError } from '@discord-mcp/core'
-import type { DiscordRest } from '@discord-mcp/discord-api/relay'
+import type { OperationEntry } from '@mia-cx/discord-catalog'
+import { McpRequestContext, type Principal, ValidationError } from '@textile/core'
+import type { DiscordRest } from '@textile/discord-api/relay'
 import type {
   RecordedWorkflowRun,
   ScheduledWorkflow,
@@ -8,8 +9,7 @@ import type {
   WorkflowGrants,
   WorkflowRevision,
   WorkflowRunOutcome,
-} from '@discord-mcp/storage'
-import type { OperationEntry } from '@mia-cx/discord-catalog'
+} from '@textile/storage'
 import { Effect, Redacted } from 'effect'
 import { type KvStore, makeBroker, type Presence } from './broker.ts'
 import { bundleWorkflow, ScriptBuildError, type ScriptModule, withRuntime } from './bundle.ts'

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { countIfAvailable, type RateGuardTrippedError, requestSignal } from '@discord-mcp/core'
 import { REST, RESTEvents, type RequestData, type RouteLike } from '@discordjs/rest'
+import { countIfAvailable, type RateGuardTrippedError, requestSignal } from '@textile/core'
 import { Config, Context, Effect, Layer, Redacted } from 'effect'
 import { type MappedDiscordError, mapDiscordError } from './errors.ts'
 import { isCountedRejection, RateGuard, rateGuardScope } from './rate-guard.ts'

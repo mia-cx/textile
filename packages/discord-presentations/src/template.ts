@@ -1,4 +1,4 @@
-import { ValidationError } from '@discord-mcp/core'
+import { ValidationError } from '@textile/core'
 import { Effect, Schema } from 'effect'
 import { MessagePresentation } from './schema.ts'
 

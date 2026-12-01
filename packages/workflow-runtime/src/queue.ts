@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { countIfAvailable } from '@discord-mcp/core'
-import { WORKFLOW_LIMITS } from '@discord-mcp/workflow-sdk'
+import { countIfAvailable } from '@textile/core'
+import { WORKFLOW_LIMITS } from '@textile/workflow-sdk'
 import { Context, Effect, Layer, Ref } from 'effect'
 
 /**

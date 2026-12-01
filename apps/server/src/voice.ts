@@ -6,8 +6,8 @@ import {
   MAX_VOICE_MESSAGE_BYTES,
   PCM_SAMPLE_RATES,
   parseAudioFormat,
-} from '@discord-mcp/bot-host'
-import { DiscordGatewayError, defineTool, Snowflake } from '@discord-mcp/core'
+} from '@textile/bot-host'
+import { DiscordGatewayError, defineTool, Snowflake } from '@textile/core'
 import { Effect, Schema } from 'effect'
 import { WebSocketServer } from 'ws'
 

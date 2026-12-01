@@ -2,14 +2,14 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import type { Duplex } from 'node:stream'
-import type { BotRuntimes } from '@discord-mcp/bot-host'
+import type { BotRuntimes } from '@textile/bot-host'
 import {
   type GatewayEvent,
   type RouteRequest,
   routePath,
   type WorkflowEvent,
   type WorkflowHost,
-} from '@discord-mcp/isolate'
+} from '@textile/isolate'
 import { type Execute, json, type OwnerRoutes } from './relay.ts'
 import { botIdFromToken, ownerOf } from './router.ts'
 import { NOT_FORWARDED, routeOf, type ServeRoute } from './routes.ts'

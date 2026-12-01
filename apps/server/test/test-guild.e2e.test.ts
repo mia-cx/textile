@@ -1,3 +1,5 @@
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
+import { createMcpHandler } from '@modelcontextprotocol/server'
 import {
   apiTools,
   DiscordRest,
@@ -8,9 +10,7 @@ import {
   PreviewTokens,
   permissionsExplain,
   RateGuard,
-} from '@discord-mcp/discord-api'
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { createMcpHandler } from '@modelcontextprotocol/server'
+} from '@textile/discord-api'
 import { Layer, ManagedRuntime, Redacted } from 'effect'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { stdioAuthorize } from '../src/app.ts'

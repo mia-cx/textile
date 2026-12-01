@@ -877,10 +877,10 @@ execution · 30 s default handler timeout (administrator maximum 5 min) · concu
 
 ### Public SDK
 
-`@discord-mcp/workflow-sdk` — published, semver, the one package sandboxed projects depend on.
+`@textile/workflow-sdk` — published, semver, the one package sandboxed projects depend on.
 
 ```ts
-import { Discord, Effect, Http, Schema, Trigger, Workflow } from "@discord-mcp/workflow-sdk"
+import { Discord, Effect, Http, Schema, Trigger, Workflow } from "@textile/workflow-sdk"
 
 export default Workflow.make({
   triggers: [

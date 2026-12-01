@@ -1,4 +1,4 @@
-import { ValidationError } from '@discord-mcp/core'
+import { ValidationError } from '@textile/core'
 import { Effect } from 'effect'
 import { BUTTON_STYLE, COMPONENT_TYPE, IS_COMPONENTS_V2, SEPARATOR_SPACING } from './limits.ts'
 import type {

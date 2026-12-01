@@ -1,5 +1,5 @@
-import type { Storage } from '@discord-mcp/storage'
-import { inMemoryStorage } from '@discord-mcp/storage/testing'
+import type { Storage } from '@textile/storage'
+import { inMemoryStorage } from '@textile/storage/testing'
 import { expect, it, vi } from 'vitest'
 import { shardOwner } from '../src/assign.ts'
 import type { Clock } from '../src/clock.ts'

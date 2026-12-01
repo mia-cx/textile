@@ -1,8 +1,8 @@
-import type { AnyToolDef } from '@discord-mcp/core'
-import { DiscordRest, RateGuard } from '@discord-mcp/discord-api'
-import { PersistenceLayer } from '@discord-mcp/persistence'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { createMcpHandler } from '@modelcontextprotocol/server'
+import type { AnyToolDef } from '@textile/core'
+import { DiscordRest, RateGuard } from '@textile/discord-api'
+import { PersistenceLayer } from '@textile/persistence'
 import { type Effect, Layer, ManagedRuntime, Redacted } from 'effect'
 import { stdioAuthorize } from '../../src/app.ts'
 import type { ServerConfig } from '../../src/config.ts'
@@ -18,7 +18,7 @@ export const testConfig: ServerConfig = {
   // sandbox.
   workflows: {
     enabled: true,
-    capabilityDirectory: '/tmp/discord-mcp-test-capability',
+    capabilityDirectory: '/tmp/textile-test-capability',
   },
   discordPublicKey: undefined,
   masterKey: Buffer.alloc(32),

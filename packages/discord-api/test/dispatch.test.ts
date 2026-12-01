@@ -1,5 +1,5 @@
-import { McpRequestContext, type Principal, type Scope } from '@discord-mcp/core'
 import { OperationCatalog } from '@mia-cx/discord-catalog'
+import { McpRequestContext, type Principal, type Scope } from '@textile/core'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { AuthProfiles, dispatch, preview } from '../src/dispatch/dispatcher.ts'

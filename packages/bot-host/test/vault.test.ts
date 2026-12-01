@@ -1,4 +1,4 @@
-import { inMemoryStorage } from '@discord-mcp/storage/testing'
+import { inMemoryStorage } from '@textile/storage/testing'
 import { expect, it } from 'vitest'
 import { createTokenVault } from '../src/vault.ts'
 

@@ -1,4 +1,4 @@
-# @discord-mcp/auth-server
+# @textile/auth-server
 
 The auth server: Textile's OAuth server as a Cloudflare Worker, on `textile.cx` beside the site (`apps/web`). It
 serves client registration (`/register`), the redirect to Discord (`GET /authorize`), Discord's callback

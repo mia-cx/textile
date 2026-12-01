@@ -1,4 +1,4 @@
-import { defineTool, McpRequestContext } from '@discord-mcp/core'
+import { defineTool, McpRequestContext } from '@textile/core'
 import { Effect, Schema } from 'effect'
 import { DiscordOAuth } from './discord-oauth.ts'
 

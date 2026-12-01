@@ -1,4 +1,4 @@
-import type { BotRanAs, Storage, VoiceOptOutChange } from '@discord-mcp/storage'
+import type { BotRanAs, Storage, VoiceOptOutChange } from '@textile/storage'
 import { shardOwner } from './assign.ts'
 import type { Clock } from './clock.ts'
 import { createConsent } from './consent.ts'

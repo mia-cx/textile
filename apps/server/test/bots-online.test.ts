@@ -2,10 +2,10 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { request } from 'node:http'
 import { fileURLToPath } from 'node:url'
-import { createBotRuntimes, createTokenVault } from '@discord-mcp/bot-host'
-import { fakeGateway, manualClock } from '@discord-mcp/bot-host/testing'
-import { DiscordRest } from '@discord-mcp/discord-api'
-import { inMemoryStorage } from '@discord-mcp/storage/testing'
+import { createBotRuntimes, createTokenVault } from '@textile/bot-host'
+import { fakeGateway, manualClock } from '@textile/bot-host/testing'
+import { DiscordRest } from '@textile/discord-api'
+import { inMemoryStorage } from '@textile/storage/testing'
 import { Effect, Layer } from 'effect'
 import { describe, expect, it, vi } from 'vitest'
 import { createRelay } from '../src/relay.ts'
@@ -109,7 +109,7 @@ describe('bot hosting', () => {
 
 /** The built binary: `pnpm check` builds before testing, and transpiling at startup is slow under load. */
 const BIN = fileURLToPath(new URL('../dist/bin.js', import.meta.url))
-const UNREACHABLE_DATABASE = 'postgres://discord-mcp@127.0.0.1:1/unreachable'
+const UNREACHABLE_DATABASE = 'postgres://textile@127.0.0.1:1/unreachable'
 
 /** Start the real HTTP server and resolve with its stderr once it listens or exits. */
 const startServer = (env: Record<string, string>) =>

@@ -1,4 +1,4 @@
-import { ConfigurationError } from '@discord-mcp/core'
+import { ConfigurationError } from '@textile/core'
 import { ConfigProvider, Effect } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { loadServerConfig } from '../src/config.ts'

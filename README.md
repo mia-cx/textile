@@ -1,4 +1,4 @@
-# discord-mcp
+# Textile
 
 <a href="https://0rwx.com">
   <picture>
@@ -331,7 +331,7 @@ corepack pnpm spec:check   # Catalog coverage, classification, permissions, and 
 ```
 
 After changing `packages/storage/src/schema.ts`, generate a migration with
-`corepack pnpm --filter @discord-mcp/storage generate` and commit it.
+`corepack pnpm --filter @textile/storage generate` and commit it.
 
 Integration tests cover browser/CLI login, credential bindings, code and refresh replay,
 concurrent bridge refreshes,
@@ -352,6 +352,6 @@ removed; [workflows](#scripts-and-workflows) now run in workerd.
 
 ## License
 
-Copyright © 2026 Mia and the discord-mcp contributors.
+Copyright © 2026 Mia and the Textile contributors.
 Licensed under the [MCX License v1.0](./LICENSE).
 Third-party code and specifications retain their original licenses.

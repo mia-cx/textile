@@ -1,4 +1,4 @@
-import { DEFAULT_GRANT, type WorkflowGrant } from '@discord-mcp/workflow-sdk'
+import { DEFAULT_GRANT, type WorkflowGrant } from '@textile/workflow-sdk'
 import { Effect, ManagedRuntime } from 'effect'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { CapabilityBroker } from '../src/broker.ts'

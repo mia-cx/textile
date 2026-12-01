@@ -1,4 +1,4 @@
-import { namesToBits } from '@discord-mcp/discord-api'
+import { namesToBits } from '@textile/discord-api'
 import { describe, expect, it } from 'vitest'
 import { type GuildSnapshot, planBlueprint } from '../src/plan.ts'
 import type { Blueprint } from '../src/schema.ts'

@@ -1,5 +1,5 @@
 {
-  "name": "@discord-mcp/login",
+  "name": "@textile/login",
   "version": "0.1.0",
   "private": true,
   "description": "Textile's Discord-backed OAuth server, shared by central and the auth server Worker",
@@ -14,8 +14,8 @@
     "font": "tsx scripts/font.ts"
   },
   "dependencies": {
-    "@discord-mcp/core": "workspace:*",
-    "@discord-mcp/discord-api": "workspace:*",
+    "@textile/core": "workspace:*",
+    "@textile/discord-api": "workspace:*",
     "@modelcontextprotocol/server": "2.3.1",
     "effect": "4.0.0-beta.101",
     "jose": "6.2.4"

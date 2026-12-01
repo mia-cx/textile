@@ -2,29 +2,29 @@
 import { createServer, type IncomingMessage } from 'node:http'
 import { hostname } from 'node:os'
 import type { Duplex } from 'node:stream'
+import { NodeRuntime } from '@effect/platform-node'
+import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import {
   type BotRuntimes,
   createBotRuntimes,
   createTokenVault,
   systemClock,
-} from '@discord-mcp/bot-host'
-import { ConfigurationError } from '@discord-mcp/core'
+} from '@textile/bot-host'
+import { ConfigurationError } from '@textile/core'
 import {
   DiscordRest,
   OperationCatalog,
   RateGuard,
   type RestConfig,
-} from '@discord-mcp/discord-api/relay'
+} from '@textile/discord-api/relay'
 import {
   makeIsolateHost,
   makeWorkflowHost,
   type WorkflowEvent,
   type WorkflowHost,
-} from '@discord-mcp/isolate'
-import { communityConfig } from '@discord-mcp/login'
-import { connectStorage } from '@discord-mcp/storage'
-import { NodeRuntime } from '@effect/platform-node'
-import { serveStdio } from '@modelcontextprotocol/server/stdio'
+} from '@textile/isolate'
+import { communityConfig } from '@textile/login'
+import { connectStorage } from '@textile/storage'
 import { Cause, Config, Effect, Layer, Logger, Redacted } from 'effect'
 import { checkPublicExposure } from './public-exposure.ts'
 import {
@@ -310,7 +310,7 @@ const main = Effect.gen(function* () {
       ),
       (handle) => Effect.promise(() => handle.close()),
     )
-    yield* Effect.log('discord-mcp ready on stdio')
+    yield* Effect.log('Textile ready on stdio')
     return yield* Effect.never
   }
 
@@ -336,7 +336,7 @@ const main = Effect.gen(function* () {
   // Running agent code is a platform feature, which an unrestricted relay never offers.
   const scripts = allowlist !== undefined
   const listen = (handler: Handler) =>
-    serve(handler, config.host, config.port, tier === 'all' ? 'discord-mcp' : `discord-mcp ${tier}`)
+    serve(handler, config.host, config.port, tier === 'all' ? 'textile' : `textile ${tier}`)
   /** Voice sockets for this process's bots, which bot hosting serves. */
   const voiceFor = (hosting: { readonly bots: BotRuntimes } | undefined) =>
     hosting && createVoiceUpgrade({ bots: hosting.bots, checkToken: createTokenCheck({ rest }) })

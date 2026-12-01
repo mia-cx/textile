@@ -1,13 +1,9 @@
 import { createHash } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
-import type { BotRuntimes, BotVoice } from '@discord-mcp/bot-host'
-import {
-  authorizeWithPrincipal,
-  type Principal,
-  registerTools,
-  renderCause,
-} from '@discord-mcp/core'
+import { createMcpHandler, McpServer } from '@modelcontextprotocol/server'
+import type { BotRuntimes, BotVoice } from '@textile/bot-host'
+import { authorizeWithPrincipal, type Principal, registerTools, renderCause } from '@textile/core'
 import {
   createRateLimiter,
   DEFAULT_WINDOW_MS,
@@ -17,7 +13,7 @@ import {
   type RateLimiter,
   type RestConfig,
   relayTools,
-} from '@discord-mcp/discord-api/relay'
+} from '@textile/discord-api/relay'
 import {
   type BorrowedRest,
   type IsolateHost,
@@ -28,9 +24,8 @@ import {
   type WorkflowHost,
   Workflows,
   workflowTools,
-} from '@discord-mcp/isolate'
-import { createDiscordLogin, type LoginConfig } from '@discord-mcp/login'
-import { createMcpHandler, McpServer } from '@modelcontextprotocol/server'
+} from '@textile/isolate'
+import { createDiscordLogin, type LoginConfig } from '@textile/login'
 import { Effect, Layer, ManagedRuntime, Redacted } from 'effect'
 import { botIdFromToken } from './router.ts'
 import { handleRoute, type ServeRoute } from './routes.ts'
@@ -89,7 +84,7 @@ export const buildRelayServer = (
     scopes: new Set(['mcp:read', 'mcp:write', 'mcp:destructive', 'bot:admin']),
   }
   const server = new McpServer(
-    { name: 'discord-mcp', version: '0.1.0' },
+    { name: 'textile', version: '0.1.0' },
     {
       instructions:
         'Discord API relay. Search with discord_api_search, inspect with discord_api_describe, then use the dispatcher matching the operation risk. Every call acts as the bot whose token accompanies this request. Discord permissions determine access.',

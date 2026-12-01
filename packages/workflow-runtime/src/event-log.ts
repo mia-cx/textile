@@ -1,5 +1,5 @@
-import type { PersistenceError } from '@discord-mcp/core'
-import { Database } from '@discord-mcp/persistence'
+import type { PersistenceError } from '@textile/core'
+import { Database } from '@textile/persistence'
 import { Context, Effect, Layer } from 'effect'
 
 /**

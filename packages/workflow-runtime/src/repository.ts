@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { PersistenceError } from '@discord-mcp/core'
-import { Database } from '@discord-mcp/persistence'
-import { type CompiledManifest, DEFAULT_GRANT, type WorkflowGrant } from '@discord-mcp/workflow-sdk'
+import type { PersistenceError } from '@textile/core'
+import { Database } from '@textile/persistence'
+import { type CompiledManifest, DEFAULT_GRANT, type WorkflowGrant } from '@textile/workflow-sdk'
 import { Context, Effect, Layer } from 'effect'
 
 /**

@@ -9,7 +9,7 @@ import { MIGRATED_DATA_DIR_ENV, migratedDataDir } from './packages/storage/src/t
  * test's time.
  */
 export default async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'discord-mcp-pglite-'))
+  const dir = await mkdtemp(join(tmpdir(), 'textile-pglite-'))
   const path = join(dir, 'migrated.tar')
   await writeFile(path, Buffer.from(await (await migratedDataDir()).arrayBuffer()))
   // Test workers start after this, with this process's environment.

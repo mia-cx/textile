@@ -1,13 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
+import { toNodeHandler } from '@modelcontextprotocol/node'
 import {
   ROUTE_BODY_LIMIT_BYTES,
   ROUTE_PREFIX,
   ROUTE_TIMEOUT_MS,
   type RouteRequest,
   WORKFLOW_NAME,
-} from '@discord-mcp/isolate'
-import { toNodeHandler } from '@modelcontextprotocol/node'
+} from '@textile/isolate'
 import { SNOWFLAKE } from './router.ts'
 
 /**

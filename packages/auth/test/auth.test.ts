@@ -2,8 +2,8 @@ import { randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Principal, Scope } from '@discord-mcp/core'
-import { Database, PersistenceLayer } from '@discord-mcp/persistence'
+import type { Principal, Scope } from '@textile/core'
+import { Database, PersistenceLayer } from '@textile/persistence'
 import { Effect, Layer, ManagedRuntime, Redacted } from 'effect'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { evaluateProxyTrust, isWithinCidr, narrowScopes } from '../src/http-identity.ts'
@@ -19,7 +19,7 @@ const run = <A, E>(effect: Effect.Effect<A, E, PrincipalStore | SecretStore | Da
   runtime.runPromise(effect)
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'discord-mcp-auth-'))
+  dir = mkdtempSync(join(tmpdir(), 'textile-auth-'))
   runtime = ManagedRuntime.make(
     Layer.mergeAll(PrincipalStore.layer, SecretStore.layer(KEY)).pipe(
       Layer.provideMerge(PersistenceLayer(join(dir, 'auth.sqlite'))),

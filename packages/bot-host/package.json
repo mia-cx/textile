@@ -1,5 +1,5 @@
 {
-  "name": "@discord-mcp/bot-host",
+  "name": "@textile/bot-host",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -14,7 +14,7 @@
     }
   },
   "dependencies": {
-    "@discord-mcp/storage": "workspace:*",
+    "@textile/storage": "workspace:*",
     "@discordjs/opus": "0.10.0",
     "@discordjs/voice": "0.19.2",
     "@snazzah/davey": "0.1.12",

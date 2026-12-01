@@ -1,4 +1,4 @@
-import { ComponentBindingRepository, Database } from '@discord-mcp/persistence'
+import { ComponentBindingRepository, Database } from '@textile/persistence'
 import { Effect } from 'effect'
 import {
   CALLBACK_TYPE,

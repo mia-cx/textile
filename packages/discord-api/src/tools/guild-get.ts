@@ -1,4 +1,4 @@
-import { defineTool, Snowflake } from '@discord-mcp/core'
+import { defineTool, Snowflake } from '@textile/core'
 import { Effect, Schema } from 'effect'
 import { DiscordRest } from '../rest.ts'
 

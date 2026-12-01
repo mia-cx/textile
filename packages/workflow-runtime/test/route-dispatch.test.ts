@@ -2,15 +2,10 @@ import { createHmac, randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SecretStore } from '@discord-mcp/auth'
-import {
-  AuthProfiles,
-  DiscordRest,
-  OperationCatalog,
-  PreviewTokens,
-} from '@discord-mcp/discord-api'
-import { Database, PersistenceLayer } from '@discord-mcp/persistence'
-import { DEFAULT_GRANT, type WorkflowGrant } from '@discord-mcp/workflow-sdk'
+import { SecretStore } from '@textile/auth'
+import { AuthProfiles, DiscordRest, OperationCatalog, PreviewTokens } from '@textile/discord-api'
+import { Database, PersistenceLayer } from '@textile/persistence'
+import { DEFAULT_GRANT, type WorkflowGrant } from '@textile/workflow-sdk'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { CapabilityBroker } from '../src/broker.ts'
