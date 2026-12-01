@@ -70,8 +70,10 @@ const start = async ({
   let held: Promise<void> | undefined
   let release = () => {}
   let renewing = true
+  let refusedRenewal = () => {}
   let taken: string | undefined
   let saving: Promise<void> | undefined
+  let pinsRead: Promise<void> | undefined
   let failSave = false
   const bots = createBotRuntimes({
     vault: {
@@ -87,8 +89,16 @@ const start = async ({
     },
     storage: {
       ...storage,
+      liveLeases: async (prefix, now) => {
+        const live = await storage.liveLeases(prefix, now)
+        if (prefix === 'pin:' && live.length > 0 && pinsRead !== undefined) await pinsRead
+        return live
+      },
       renewLeases: async (...args) => {
-        if (!renewing) throw new Error('Connection refused')
+        if (!renewing) {
+          refusedRenewal()
+          throw new Error('Connection refused')
+        }
         const renewed = await storage.renewLeases(...args)
         const lost = taken
         taken = undefined
@@ -141,9 +151,18 @@ const start = async ({
     },
   }
   const leases = {
-    /** Storage stops answering lease renewals. */
+    /** A pass waits after claiming voice pins until the returned function is called. */
+    holdPins: () => {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      pinsRead = promise
+      return resolve
+    },
+    /** Storage stops answering lease renewals. Resolves when the first renewal is refused. */
     cut: () => {
       renewing = false
+      const { promise, resolve } = Promise.withResolvers<void>()
+      refusedRenewal = resolve
+      return promise
     },
     restore: () => {
       renewing = true
@@ -330,17 +349,29 @@ describe('voice', () => {
   })
 
   it('ends the session of a shard that could not say the bot left, once the host loses the bot', async () => {
-    const { voice, vault, gateway, clock, leases } = await start({ leaseTtlMs: 15_000 })
+    const leaseTtlMs = 15_000
+    const { voice, vault, gateway, clock, leases, storage } = await start({ leaseTtlMs })
+    const releasePins = leases.holdPins()
+    cleanup.push(releasePins)
     await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID)
-    leases.cut()
+    await vi.waitFor(async () =>
+      expect(await storage.liveLeases('pin:', clock.date())).toHaveLength(1),
+    )
+    const renewalRefused = leases.cut()
     // The leases lapse 10 s in, while Discord has the shard reconnecting.
     clock.advance(9_500)
     gateway.connections[0]?.send({ op: 9, d: true })
     await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(4000), 10_000)
+    clock.advance(500)
+
+    // The in-flight pass finishes after losing the host lease. It must leave the shard's hold
+    // alone so the stale session write can land under it.
+    releasePins()
+    await renewalRefused
+    expect(await storage.liveLeases('shard:', leaseTtlMs)).toEqual([])
 
     // A resumed session would still have the bot in the channel, with nothing relaying.
     await vi.waitFor(async () => {
-      clock.advance(500)
       expect((await vault.loadOnline())[0]?.sessions.get(0)).toMatchObject({ stale: true })
     }, 10_000)
   })

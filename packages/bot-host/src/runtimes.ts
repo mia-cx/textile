@@ -729,6 +729,8 @@ export const createBotRuntimes = ({
   const takeOver = async (
     assigned: ReadonlyMap<string, { bot: OnlineVaultBot; shardId: number }>,
   ) => {
+    // This pass may have outlasted its host lease while reading storage or handing shards over.
+    if (!leases.holds(hostLease)) return
     const claimed = (
       await Promise.all(
         [...assigned].map(async ([name, { bot, shardId }]) =>
