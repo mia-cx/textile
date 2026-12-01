@@ -94,3 +94,28 @@ it("ends a bot's sessions as it comes online, but those its running shards saved
   ])
   await storage.close()
 })
+
+it("refuses a late save from a shard on a bot's replaced token, and its host takes the lease afresh", async () => {
+  const { storage, session } = await setup()
+  const old = { lease: LEASE, hold: (await storage.claimLease(LEASE, 'host-a', 0, 1e15)).hold }
+  await storage.storeSealedSession(BOT_ID, 0, 'old', old)
+
+  await storage.storeSealedToken(BOT_ID, 'v1.replacement')
+  // The old shard's save, delayed until after the token changed.
+  await storage.storeSealedSession(BOT_ID, 0, 'old-late', old)
+  await storage.setBotOnline(BOT_ID, 'v1.replacement', {
+    shardCount: 1,
+    gatewayUrl: 'wss://g',
+    until: 1e15,
+  })
+  expect(await session()).toBeUndefined()
+  expect(await storage.renewLeases([old], 10, 1e15)).toEqual([])
+
+  // Its holder keeps the lease, under a new hold.
+  expect((await storage.claimLease(LEASE, 'host-b', 20, 1e15)).holder).toBe('host-a')
+  const fresh = await storage.claimLease(LEASE, 'host-a', 20, 1e15, old.hold)
+  expect(fresh.hold).not.toBe(old.hold)
+  await storage.storeSealedSession(BOT_ID, 0, 'new', { lease: LEASE, hold: fresh.hold })
+  expect((await session())?.sealedSession).toBe('new')
+  await storage.close()
+})

@@ -146,9 +146,22 @@ export class State {
       if (!this.admits(botId, shardId, fence)) return
       this.sql.exec('DELETE FROM shard_sessions WHERE bot_id = ? AND shard_id = ?', botId, shardId)
     },
-    /** End every session of a bot that went offline or changed token. */
+    /** End every session of a bot that went offline. */
     deleteSessions: (botId: string) => {
       this.sql.exec('DELETE FROM shard_sessions WHERE bot_id = ?', botId)
+    },
+    /**
+     * End every session of a bot whose token changed, and give its shard leases new holds: a late
+     * write from a shard on the old token is then refused, and its host takes the lease afresh.
+     * Bot hosts name shard leases `shard:<bot>:<shard>`.
+     */
+    replaceSessions: (botId: string) => {
+      this.sql.exec('DELETE FROM shard_sessions WHERE bot_id = ?', botId)
+      const leases = this.sql
+        .exec<{ name: string }>('SELECT name FROM leases WHERE name LIKE ?', `shard:${botId}:%`)
+        .toArray()
+      for (const { name } of leases)
+        this.sql.exec('UPDATE leases SET hold = ? WHERE name = ?', crypto.randomUUID(), name)
     },
     /** End a bot's sessions but those saved under a live hold of their lease: a running shard's. */
     deleteEndedSessions: (botId: string) => {
