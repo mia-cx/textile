@@ -215,7 +215,7 @@ export const methods = (env: Env) => {
         )
         .bind(botId, sealedToken)
         .run()
-      await inState('replaceSessions', botId)
+      await inState('deleteSessions', botId)
     },
     loadBot: async (botId: string): Promise<StoredBot | undefined> => {
       const row = await db
