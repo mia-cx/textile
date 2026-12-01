@@ -95,7 +95,7 @@ it("ends a bot's sessions as it comes online, but those its running shards saved
   await storage.close()
 })
 
-it("refuses a late save from a shard on a bot's replaced token, until its lease is taken afresh", async () => {
+it("refuses a late save from a shard on a bot's replaced token, and its host takes the lease afresh", async () => {
   const { storage, session } = await setup()
   const old = { lease: LEASE, hold: (await storage.claimLease(LEASE, 'host-a', 0, 1e15)).hold }
   await storage.storeSealedSession(BOT_ID, 0, 'old', old)
@@ -109,13 +109,13 @@ it("refuses a late save from a shard on a bot's replaced token, until its lease 
     until: 1e15,
   })
   expect(await session()).toBeUndefined()
-  // The old shard keeps its lease until its host stops it.
-  expect(await storage.renewLeases([old], 10, 1e15)).toEqual([LEASE])
-  expect((await storage.claimLease(LEASE, 'host-a', 20, 1e15, old.hold)).hold).toBe(old.hold)
+  expect(await storage.renewLeases([old], 10, 1e15)).toEqual([])
 
-  await storage.releaseLease(old)
-  const fresh = { lease: LEASE, hold: (await storage.claimLease(LEASE, 'host-a', 30, 1e15)).hold }
-  await storage.storeSealedSession(BOT_ID, 0, 'new', fresh)
+  // Its holder keeps the lease, under a new hold.
+  expect((await storage.claimLease(LEASE, 'host-b', 20, 1e15)).holder).toBe('host-a')
+  const fresh = await storage.claimLease(LEASE, 'host-a', 20, 1e15, old.hold)
+  expect(fresh.hold).not.toBe(old.hold)
+  await storage.storeSealedSession(BOT_ID, 0, 'new', { lease: LEASE, hold: fresh.hold })
   expect((await session())?.sealedSession).toBe('new')
   await storage.close()
 })
