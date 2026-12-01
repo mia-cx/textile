@@ -63,7 +63,10 @@ const loginFor = (env: Env) =>
       clientId: Config.string('DISCORD_OAUTH_CLIENT_ID'),
       clientSecret: Config.redacted('DISCORD_OAUTH_CLIENT_SECRET'),
       encryptionKey: Config.redacted('OAUTH_ENCRYPTION_KEY'),
-      allowed: Config.string('DISCORD_OAUTH_ALLOWED_USER_IDS'),
+      allowed:
+        env.DISCORD_OAUTH_ALLOWED_USER_IDS === ''
+          ? Config.succeed('')
+          : Config.string('DISCORD_OAUTH_ALLOWED_USER_IDS'),
     })
     const community = yield* communityConfig
     return createDiscordLogin({

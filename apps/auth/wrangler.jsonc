@@ -24,8 +24,14 @@
       "migrations_dir": "migrations"
     }
   ],
-  // Locally, every setting comes from .dev.vars (see .dev.vars.example); on Cloudflare, secrets come from
-  // `wrangler secret put`.
+  "vars": {
+    "PUBLIC_BASE_URL": "http://localhost:8788",
+    "DISCORD_OAUTH_CLIENT_ID": "",
+    "DISCORD_COMMUNITY_GUILD_ID": "",
+    "DISCORD_COMMUNITY_WAITLIST_ROLE_ID": "",
+    "DISCORD_COMMUNITY_DEFAULT_ROLE_IDS": ""
+  },
+  // Locally from .dev.vars (see .dev.vars.example); on Cloudflare, with `wrangler secret put`.
   "secrets": {
     "required": [
       "OAUTH_ENCRYPTION_KEY",
