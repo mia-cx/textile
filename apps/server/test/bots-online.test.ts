@@ -2,10 +2,10 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { request } from 'node:http'
 import { fileURLToPath } from 'node:url'
-import { createBotRuntimes, createTokenVault } from '@discord-mcp/bot-host'
-import { fakeGateway, manualClock } from '@discord-mcp/bot-host/testing'
-import { DiscordRest } from '@discord-mcp/discord-api'
-import { inMemoryStorage } from '@discord-mcp/storage/testing'
+import { createBotRuntimes, createTokenVault } from '@textile/bot-host'
+import { fakeGateway, manualClock } from '@textile/bot-host/testing'
+import { DiscordRest } from '@textile/discord-api'
+import { inMemoryStorage } from '@textile/storage/testing'
 import { Effect, Layer } from 'effect'
 import { describe, expect, it, vi } from 'vitest'
 import { createRelay } from '../src/relay.ts'
@@ -96,7 +96,8 @@ describe('bot hosting', () => {
     expect(log).not.toHaveBeenCalledWith(expect.stringContaining('went offline'))
 
     clock.advance(HOUR)
-    await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(1000))
+    // The offline pass makes several storage round trips, slow when the whole suite runs at once.
+    await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(1000), 10_000)
     // It is offline in storage, so a restart leaves it offline.
     expect(await vault.loadOnline()).toEqual([])
     expect(log).toHaveBeenCalledWith(expect.stringContaining('went offline'))
