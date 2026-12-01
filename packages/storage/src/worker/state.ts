@@ -33,6 +33,12 @@ export class State {
       hold TEXT NOT NULL,
       PRIMARY KEY (bot_id, shard_id)
     )`)
+    // Holds whose shards run on a bot's replaced token: they keep their leases, not their sessions.
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS retired_holds (
+      lease TEXT NOT NULL,
+      hold TEXT NOT NULL,
+      PRIMARY KEY (lease, hold)
+    )`)
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'))
   }
 
@@ -61,6 +67,10 @@ export class State {
    */
   private admits = (botId: string, shardId: number, fence: Fence) => {
     if (!this.holds(fence)) return false
+    const retired = this.sql
+      .exec('SELECT 1 FROM retired_holds WHERE lease = ? AND hold = ?', fence.lease, fence.hold)
+      .toArray()
+    if (retired.length > 0) return false
     if (fence.madeUnder === undefined || fence.madeUnder === fence.hold) return true
     const [stored] = this.sql
       .exec<{ hold: string }>(
@@ -100,6 +110,7 @@ export class State {
         kept,
         expiresAt,
       )
+      if (kept !== current?.hold) this.sql.exec('DELETE FROM retired_holds WHERE lease = ?', name)
       return { holder, hold: kept, expiresAt }
     },
     renewLeases: (fences: ReadonlyArray<Fence>, now: number, ttlMs: number) =>
@@ -151,17 +162,16 @@ export class State {
       this.sql.exec('DELETE FROM shard_sessions WHERE bot_id = ?', botId)
     },
     /**
-     * End every session of a bot whose token changed, and give its shard leases new holds: a late
-     * write from a shard on the old token is then refused, and its host takes the lease afresh.
-     * Bot hosts name shard leases `shard:<bot>:<shard>`.
+     * End every session of a bot whose token changed. Its running shards keep their leases until
+     * their hosts stop them, but no session they save lands. Bot hosts name shard leases
+     * `shard:<bot>:<shard>`.
      */
     replaceSessions: (botId: string) => {
       this.sql.exec('DELETE FROM shard_sessions WHERE bot_id = ?', botId)
-      const leases = this.sql
-        .exec<{ name: string }>('SELECT name FROM leases WHERE name LIKE ?', `shard:${botId}:%`)
-        .toArray()
-      for (const { name } of leases)
-        this.sql.exec('UPDATE leases SET hold = ? WHERE name = ?', crypto.randomUUID(), name)
+      this.sql.exec(
+        'INSERT OR IGNORE INTO retired_holds (lease, hold) SELECT name, hold FROM leases WHERE name LIKE ?',
+        `shard:${botId}:%`,
+      )
     },
     /** End a bot's sessions but those saved under a live hold of their lease: a running shard's. */
     deleteEndedSessions: (botId: string) => {
