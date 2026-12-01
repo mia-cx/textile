@@ -1,9 +1,11 @@
 import type { Handle } from '@sveltejs/kit'
+import { sequence } from '@sveltejs/kit/hooks'
 import { landingMarkdown } from '$lib/landing'
 import { markdownPath, pageOf } from '$lib/markdown-paths'
 import { pageToMarkdown } from '$lib/server/convert'
 import { docsMarkdown } from '$lib/server/docs'
 import { wantsMarkdown } from '$lib/server/negotiate'
+import { redirectFromWww } from '$lib/server/redirect'
 import { readSession } from '$lib/server/session'
 import { ORIGIN } from '$lib/site'
 
@@ -74,8 +76,13 @@ const respond: Handle = async ({ event, resolve }) => {
 }
 
 /** Only textile.cx is for search engines: every other origin (staging, a preview, a local run) asks them to stay out. */
-export const handle: Handle = async (input) => {
+const applyRobotsPolicy: Handle = async (input) => {
   const response = await respond(input)
   if (input.event.url.origin !== ORIGIN) response.headers.set('x-robots-tag', 'noindex')
   return response
 }
+
+export const handle = sequence(
+  ({ event, resolve }) => redirectFromWww(event.url) ?? resolve(event),
+  applyRobotsPolicy,
+)
