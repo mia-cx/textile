@@ -10,7 +10,7 @@ import {
 } from './identify.ts'
 import { createLeases } from './leases.ts'
 import { type Presence, type Shard, type ShardSession, startShard } from './shard.ts'
-import type { OnlineVaultBot, TokenVault } from './vault.ts'
+import { type OnlineVaultBot, type TokenVault, tokenMark } from './vault.ts'
 import { type BotVoice, createVoice, JOIN_TIMEOUT_MS, type Voice } from './voice.ts'
 
 export const IDLE_TIMEOUT_MS = 24 * 60 * 60 * 1000
@@ -527,6 +527,7 @@ export const createBotRuntimes = ({
     const { botId, token, shardCount } = bot
     // The shard identifies afresh rather than resume a session with other intents, or a stale one.
     const session = bot.sessions.get(shardId)
+    const madeWith = tokenMark(token)
     const shard = startShard({
       token,
       gatewayUrl: bot.gatewayUrl,
@@ -536,7 +537,7 @@ export const createBotRuntimes = ({
       intents: intentsOf(bot),
       identifies: () => identifies(botId, token),
       ...(session && { session }),
-      onSession: (next) => saveSession(botId, shardId, next),
+      onSession: (next) => saveSession(botId, shardId, next && { ...next, madeWith }),
       onReady: () => {
         run.ready = true
         log(`Bot ${botId} is online on shard ${shardId} of ${shardCount}.`)

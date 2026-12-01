@@ -61,6 +61,8 @@ export interface ShardSession {
   readonly intents: number
   /** The next process must identify afresh rather than resume, but still brings the bot online. */
   readonly stale?: true
+  /** `tokenMark` of the token it was made on: a session never resumes on another token. */
+  readonly madeWith?: string
 }
 
 export interface ShardOptions {

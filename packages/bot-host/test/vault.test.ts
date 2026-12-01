@@ -1,6 +1,6 @@
 import { inMemoryStorage } from '@textile/storage/testing'
 import { expect, it } from 'vitest'
-import { createTokenVault } from '../src/vault.ts'
+import { createTokenVault, tokenMark } from '../src/vault.ts'
 
 const BOT_ID = '111111111111111111'
 const ONLINE = { shardCount: 1, gatewayUrl: 'wss://gateway.discord.test', until: 1_000 }
@@ -37,6 +37,7 @@ it('stores shard sessions that only the vault key can read, alongside their toke
     resumeGatewayUrl: 'wss://resume.discord.test',
     sequence: 42,
     intents: 129,
+    madeWith: tokenMark('private-bot-token'),
   }
 
   await vault.store(BOT_ID, 'private-bot-token')
@@ -73,6 +74,7 @@ it('keeps a shard’s session from a host that no longer holds its lease', async
     resumeGatewayUrl: 'wss://resume.discord.test',
     sequence: 9,
     intents: 0,
+    madeWith: tokenMark('private-bot-token'),
   }
   await vault.store(BOT_ID, 'private-bot-token')
   await vault.setOnline(BOT_ID, 'private-bot-token', ONLINE)
@@ -118,6 +120,7 @@ it('brings a bot online once, keeping the sessions its shards saved', async () =
     resumeGatewayUrl: 'wss://resume.discord.test',
     sequence: 1,
     intents: 0,
+    madeWith: tokenMark('private-bot-token'),
   }
   await vault.store(BOT_ID, 'private-bot-token')
   expect(await vault.setOnline(BOT_ID, 'private-bot-token', ONLINE)).toBe(true)
@@ -129,5 +132,27 @@ it('brings a bot online once, keeping the sessions its shards saved', async () =
   expect(await vault.setOnline(BOT_ID, 'private-bot-token', late)).toBe(false)
 
   expect(await vault.loadOnline()).toMatchObject([{ ...ONLINE, sessions: new Map([[0, session]]) }])
+  await storage.close()
+})
+
+it('never resumes a session made on a replaced token', async () => {
+  const storage = await inMemoryStorage()
+  const vault = createTokenVault(Buffer.alloc(32, 1), storage)
+  const session = {
+    sessionId: 'old-token-session',
+    resumeGatewayUrl: 'wss://resume.discord.test',
+    sequence: 5,
+    intents: 0,
+    madeWith: tokenMark('old-token'),
+  }
+  await vault.store(BOT_ID, 'old-token')
+  const FENCE = { lease: LEASE, hold: (await storage.claimLease(LEASE, 'host-a', 0, 1_000)).hold }
+
+  await vault.store(BOT_ID, 'new-token')
+  // The old token's shard saves late, while its host still holds the lease.
+  await vault.storeSession(BOT_ID, 0, session, FENCE)
+  await vault.setOnline(BOT_ID, 'new-token', ONLINE)
+
+  expect((await vault.loadOnline())[0]?.sessions).toEqual(new Map())
   await storage.close()
 })
