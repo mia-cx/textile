@@ -1,6 +1,6 @@
 import { createServer, type Socket, connect as tcp } from 'node:net'
-import { connectStorage, type VoiceOptOutChange } from '@discord-mcp/storage'
-import { storageServer } from '@discord-mcp/storage/testing'
+import { connectStorage, type VoiceOptOutChange } from '@textile/storage'
+import { storageServer } from '@textile/storage/testing'
 import { afterEach, expect, it, vi } from 'vitest'
 
 const cleanup: Array<() => unknown> = []

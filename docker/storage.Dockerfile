@@ -18,7 +18,7 @@ COPY tsconfig.base.json ./
 COPY packages/storage ./packages/storage
 
 # wrangler writes its scratch files beside the code.
-RUN pnpm install --frozen-lockfile --filter @discord-mcp/storage... \
+RUN pnpm install --frozen-lockfile --filter @textile/storage... \
   && mkdir /data && chown -R node:node /data /src/packages/storage
 
 USER node

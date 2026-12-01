@@ -1,4 +1,4 @@
-# discord-mcp
+# Textile
 
 <a href="https://0rwx.com">
   <picture>
@@ -356,6 +356,6 @@ removed; [workflows](#scripts-and-workflows) now run in workerd.
 
 ## License
 
-Copyright © 2026 Mia and the discord-mcp contributors.
+Copyright © 2026 Mia and the Textile contributors.
 Licensed under the [MCX License v1.0](./LICENSE).
 Third-party code and specifications retain their original licenses.
