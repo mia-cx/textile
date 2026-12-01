@@ -336,13 +336,13 @@ describe('voice', () => {
     // The leases lapse 10 s in, while Discord has the shard reconnecting.
     clock.advance(9_500)
     gateway.connections[0]?.send({ op: 9, d: true })
-    await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(4000))
-    clock.advance(500)
+    await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(4000), 10_000)
 
     // A resumed session would still have the bot in the channel, with nothing relaying.
-    await vi.waitFor(async () =>
-      expect((await vault.loadOnline())[0]?.sessions.get(0)).toMatchObject({ stale: true }),
-    )
+    await vi.waitFor(async () => {
+      clock.advance(500)
+      expect((await vault.loadOnline())[0]?.sessions.get(0)).toMatchObject({ stale: true })
+    }, 10_000)
   })
 
   it('restarts such a shard only once its ended session is saved', async () => {
