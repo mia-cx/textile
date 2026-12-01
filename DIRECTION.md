@@ -23,6 +23,14 @@ human; possession of the bot token determines bot access, not that human's guild
 Anyone holding relay OAuth and a bot's token manages that bot's workflows; the acting human is
 recorded.
 
+That header is being replaced by registered bots (#128), so agents never hold a bot token. A
+person registers a bot once by handing Textile its token. Textile accepts it only if Discord
+names them the application's owner or a member of its team. Textile stores the token encrypted,
+and one person can register many bots. At sign-in, the MCP client's confirm page lets them
+choose which bots the client may act as, and the relay token is bound to those application IDs.
+Each call names its bot by application ID, so agents switch bots per call. If the grant names
+exactly one bot, that bot is the default. Local stdio keeps the caller's environment token.
+
 A user-ID allowlist gates login and every authenticated request. v1 serves allowlisted friends:
 the platform features (stored tokens, workflows, scripts, voice) require a configured allowlist,
 and an unset list never opens them to every Discord user. The hosted deployment's operator-managed
