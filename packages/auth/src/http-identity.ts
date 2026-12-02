@@ -1,4 +1,4 @@
-import { AuthenticationError, type Principal, type Scope } from '@discord-mcp/core'
+import { AuthenticationError, type Principal, type Scope } from '@textile/core'
 import { Effect } from 'effect'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
 

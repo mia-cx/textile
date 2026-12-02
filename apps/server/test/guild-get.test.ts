@@ -1,4 +1,4 @@
-import { guildGet } from '@discord-mcp/discord-api'
+import { guildGet } from '@textile/discord-api'
 import { Effect } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { guildFixture, type StubbedRequest, stubRest, withClient } from './support/harness.ts'

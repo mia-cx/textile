@@ -1,4 +1,4 @@
-import type { WorkflowGrant } from '@discord-mcp/workflow-sdk'
+import type { WorkflowGrant } from '@textile/workflow-sdk'
 
 /**
  * Grant matching — what the capability broker checks on every call.

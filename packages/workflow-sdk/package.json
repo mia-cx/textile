@@ -1,5 +1,5 @@
 {
-  "name": "@discord-mcp/workflow-sdk",
+  "name": "@textile/workflow-sdk",
   "version": "0.1.0",
   "description": "The API sandboxed Discord MCP workflows are written against. Published; follows semver.",
   "license": "MIT",
@@ -8,10 +8,6 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    },
-    "./runner": {
-      "types": "./dist/runner.d.ts",
-      "default": "./dist/runner.js"
     }
   },
   "files": [

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { SecretStore } from '@discord-mcp/auth'
-import { countIfAvailable } from '@discord-mcp/core'
+import { SecretStore } from '@textile/auth'
+import { countIfAvailable } from '@textile/core'
 import { Context, Effect, Layer, Redacted } from 'effect'
 import { CapabilityBroker } from './broker.ts'
 import type { CapabilityServer } from './capability-server.ts'

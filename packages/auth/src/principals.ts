@@ -4,8 +4,8 @@ import {
   type PersistenceError,
   type Principal,
   type Scope,
-} from '@discord-mcp/core'
-import { Database } from '@discord-mcp/persistence'
+} from '@textile/core'
+import { Database } from '@textile/persistence'
 import argon2 from 'argon2'
 import { Context, Effect, Layer } from 'effect'
 
@@ -194,7 +194,7 @@ export class PrincipalStore extends Context.Service<
 
               if (candidate.expires_at <= at) {
                 return yield* reject(
-                  'This personal access token has expired. Issue a new one with `discord-mcp auth token create`.',
+                  'This personal access token has expired. Issue a new one with `textile auth token create`.',
                 )
               }
 

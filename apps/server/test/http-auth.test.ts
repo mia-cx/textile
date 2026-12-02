@@ -1,10 +1,10 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { PrincipalStore } from '@discord-mcp/auth'
-import type { Scope } from '@discord-mcp/core'
-import { DiscordRest, guildGet } from '@discord-mcp/discord-api'
-import { PersistenceLayer } from '@discord-mcp/persistence'
+import { PrincipalStore } from '@textile/auth'
+import type { Scope } from '@textile/core'
+import { DiscordRest, guildGet } from '@textile/discord-api'
+import { PersistenceLayer } from '@textile/persistence'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { httpAuthorize } from '../src/app.ts'
@@ -83,7 +83,7 @@ const initialize = {
 }
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'discord-mcp-http-'))
+  dir = mkdtempSync(join(tmpdir(), 'textile-http-'))
   runtime = ManagedRuntime.make(
     Layer.mergeAll(
       PrincipalStore.layer,
@@ -231,7 +231,7 @@ describe('host and metadata', () => {
         publicBaseUrl: 'https://mcp.example.com',
         oidc: {
           issuer: 'https://issuer.example.com',
-          audience: 'discord-mcp',
+          audience: 'textile',
           jwksUri: 'https://issuer.example.com/jwks',
         },
       }),

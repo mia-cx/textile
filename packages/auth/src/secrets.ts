@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
-import { ConfigurationError, PersistenceError } from '@discord-mcp/core'
-import { Database } from '@discord-mcp/persistence'
+import { ConfigurationError, PersistenceError } from '@textile/core'
+import { Database } from '@textile/persistence'
 import { Config, Context, Effect, Layer, Redacted } from 'effect'
 
 /**

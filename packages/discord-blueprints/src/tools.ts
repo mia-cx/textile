@@ -1,6 +1,6 @@
-import { defineTool, McpRequestContext, Snowflake, ValidationError } from '@discord-mcp/core'
-import { type DiscordRest, hashArguments, PreviewTokens } from '@discord-mcp/discord-api'
-import { AuditRepository, BlueprintRepository, RevisionRepository } from '@discord-mcp/persistence'
+import { defineTool, McpRequestContext, Snowflake, ValidationError } from '@textile/core'
+import { type DiscordRest, hashArguments, PreviewTokens } from '@textile/discord-api'
+import { AuditRepository, BlueprintRepository, RevisionRepository } from '@textile/persistence'
 import { Effect, Schema } from 'effect'
 import { applyBlueprint } from './apply.ts'
 import { planBlueprint } from './plan.ts'
@@ -354,8 +354,7 @@ export const blueprintApply = defineTool<typeof ApplyInputSchema.Type, unknown, 
         actions: plan.actions,
         snapshotDigest: snapshot.digest,
         principalId: principal.id,
-        auditLogReason:
-          args.auditLogReason ?? `discord-mcp blueprint ${args.blueprintId} r${revision}`,
+        auditLogReason: args.auditLogReason ?? `textile blueprint ${args.blueprintId} r${revision}`,
       })
 
       yield* audit.record({

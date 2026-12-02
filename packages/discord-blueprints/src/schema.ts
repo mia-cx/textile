@@ -1,4 +1,4 @@
-import { Snowflake } from '@discord-mcp/core'
+import { Snowflake } from '@textile/core'
 import { Schema } from 'effect'
 
 /**

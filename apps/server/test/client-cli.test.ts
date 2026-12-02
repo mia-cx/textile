@@ -4,12 +4,12 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { DiscordRest } from '@discord-mcp/discord-api/relay'
 import { toNodeHandler } from '@modelcontextprotocol/node'
+import { DiscordRest } from '@textile/discord-api/relay'
 import { Effect, Layer } from 'effect'
 import { expect, it } from 'vitest'
 import { createRelay } from '../src/relay.ts'
-import { config, discordOAuth, login } from './login-fixture.ts'
+import { BOT_ID, botToken, config, discordOAuth, executor, login } from './login-fixture.ts'
 
 it('relays stdio requests with private credentials, legacy SSE, and credential replacement', async () => {
   const received: Array<{ authorization: string | undefined; bot: string | string[] | undefined }> =
@@ -42,7 +42,7 @@ it('relays stdio requests with private credentials, legacy SSE, and credential r
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('Missing port')
-  const directory = await mkdtemp(join(tmpdir(), 'discord-mcp-client-'))
+  const directory = await mkdtemp(join(tmpdir(), 'textile-client-'))
   await writeFile(
     join(directory, 'login.json'),
     JSON.stringify({
@@ -98,16 +98,17 @@ it('serialises concurrent bridge refreshes into one valid login and refreshes on
   const issuer = `http://127.0.0.1:${address.port}`
   const relay = createRelay(
     { ...config, allowedHosts: ['127.0.0.1'], login: { ...config.login, publicBaseUrl: issuer } },
-    () =>
+    executor(() =>
       Layer.succeed(DiscordRest)({
         raw: undefined as never,
-        request: () => Effect.succeed({ id: '345678901234567890', bot: true }),
+        request: () => Effect.succeed({ id: BOT_ID, bot: true }),
       }),
+    ),
     oauth.fetch,
   )
   handle = toNodeHandler(relay)
   const { tokens, clientId } = await login(relay, issuer)
-  const directory = await mkdtemp(join(tmpdir(), 'discord-mcp-client-'))
+  const directory = await mkdtemp(join(tmpdir(), 'textile-client-'))
   const loginFile = join(directory, 'login.json')
   const saveLogin = (login: object) => writeFile(loginFile, JSON.stringify(login), { mode: 0o600 })
   // Expiring within a day makes every bridge refresh before its first request.
@@ -117,7 +118,7 @@ it('serialises concurrent bridge refreshes into one valid login and refreshes on
     ...tokens,
     expires_at: Math.floor(Date.now() / 1000) + 3600,
   })
-  await writeFile(join(directory, 'bot.env'), 'DISCORD_BOT_TOKEN=private-bot\n', { mode: 0o600 })
+  await writeFile(join(directory, 'bot.env'), `DISCORD_BOT_TOKEN=${botToken()}\n`, { mode: 0o600 })
   const bridges = Array.from({ length: 3 }, () => {
     const child = spawn(process.execPath, ['scripts/client.mjs'], {
       env: { ...process.env, DISCORD_MCP_CONFIG_DIR: directory },
@@ -135,9 +136,12 @@ it('serialises concurrent bridge refreshes into one valid login and refreshes on
     )
     return JSON.parse((await lines.next()).value ?? '')
   }
-  const refreshes = () =>
+  const discordRefreshes = () =>
     oauth.calls.filter((call) => String(call.init?.body).includes('grant_type=refresh_token'))
       .length
+  // Signing in already redeemed one refresh; count only the bridges' own.
+  const atSignIn = discordRefreshes()
+  const refreshes = () => discordRefreshes() - atSignIn
   try {
     // A parse-error reply shows each bridge is running, so the refreshes below overlap.
     for (const { child, lines } of bridges) {
@@ -181,7 +185,7 @@ it.each([
     message: 'Discord rejected the bot token or its permissions.',
   },
 ])('reports $error without leaking credentials or the server error body', async (failure) => {
-  const directory = await mkdtemp(join(tmpdir(), 'discord-mcp-client-'))
+  const directory = await mkdtemp(join(tmpdir(), 'textile-client-'))
   const server = createServer((_request, response) =>
     response
       .writeHead(failure.status, { 'content-type': 'application/json' })

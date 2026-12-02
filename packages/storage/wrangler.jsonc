@@ -1,0 +1,48 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // The storage Worker: everything bot hosts store. Bot hosts call it over HTTPS with STORAGE_SECRET; see
+  // apps/docs/content/operating.md. workers.dev and preview URLs are off; only `env.production` has a route.
+  "name": "textile-storage",
+  // Not later than the workerd bundled with the pinned wrangler, as apps/web's.
+  "compatibility_date": "2026-10-01",
+  // node:crypto, for the secret check.
+  "compatibility_flags": ["nodejs_compat"],
+  "main": "src/worker/index.ts",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "dev": { "port": 8789 },
+  // Leases and Gateway sessions: one object, so every claim and fenced write runs alone.
+  "durable_objects": { "bindings": [{ "name": "STATE", "class_name": "State" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["State"] }],
+  // Bots, workflows and their state, runs, and voice opt-outs. Locally it's a file under .wrangler; set it up with
+  // `pnpm exec wrangler d1 migrations apply textile-storage --local`.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "textile-storage",
+      "database_id": "local",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "secrets": { "required": ["STORAGE_SECRET"] },
+  "env": {
+    "production": {
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [{ "pattern": "storage.textile.cx", "custom_domain": true }],
+      // Environments don't inherit bindings.
+      "durable_objects": { "bindings": [{ "name": "STATE", "class_name": "State" }] },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "textile-storage",
+          // Create with `wrangler d1 create textile-storage --location enam` and put its ID here (apps/docs/content/operating.md).
+          "database_id": "00000000-0000-0000-0000-000000000000",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "secrets": { "required": ["STORAGE_SECRET"] }
+    }
+  }
+}

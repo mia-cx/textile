@@ -1,5 +1,5 @@
 {
-  "name": "@discord-mcp/discord-presentations",
+  "name": "@textile/discord-presentations",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -10,7 +10,7 @@
     }
   },
   "dependencies": {
-    "@discord-mcp/core": "workspace:*",
+    "@textile/core": "workspace:*",
     "discord-api-types": "0.38.51",
     "effect": "4.0.0-beta.101"
   }

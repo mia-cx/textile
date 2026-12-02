@@ -5,7 +5,7 @@
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/mia-cx/discord-mcp.git",
+    "url": "git+https://github.com/mia-cx/textile.git",
     "directory": "packages/discord-catalog"
   },
   "keywords": [

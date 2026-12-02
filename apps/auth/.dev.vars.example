@@ -1,0 +1,14 @@
+# Copy to .dev.vars for `pnpm --filter @textile/auth-server dev`. Never commit .dev.vars.
+PUBLIC_BASE_URL=http://localhost:8788
+DISCORD_OAUTH_CLIENT_ID=
+DISCORD_OAUTH_CLIENT_SECRET=
+# openssl rand -base64 32
+OAUTH_ENCRYPTION_KEY=
+# Comma-separated Discord user IDs. Empty lets nobody in.
+DISCORD_OAUTH_ALLOWED_USER_IDS=
+# All three, or none to sign in without joining the waitlist.
+DISCORD_COMMUNITY_GUILD_ID=
+DISCORD_COMMUNITY_BOT_TOKEN=
+DISCORD_COMMUNITY_WAITLIST_ROLE_ID=
+# Optional, with the three above: comma-separated role IDs everyone also gets when they join.
+DISCORD_COMMUNITY_DEFAULT_ROLE_IDS=

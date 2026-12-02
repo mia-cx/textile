@@ -1,5 +1,5 @@
-import { DiscordGateway, type NormalizedEvent } from '@discord-mcp/discord-gateway'
-import { EventLog, WorkflowDispatcher } from '@discord-mcp/workflow-runtime'
+import { DiscordGateway, type NormalizedEvent } from '@textile/discord-gateway'
+import { EventLog, WorkflowDispatcher } from '@textile/workflow-runtime'
 import { Effect, Schedule } from 'effect'
 
 /**

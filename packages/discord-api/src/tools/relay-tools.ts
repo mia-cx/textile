@@ -1,6 +1,6 @@
-import { defineTool, type RiskClass, ValidationError } from '@discord-mcp/core'
 import type { OperationEntry } from '@mia-cx/discord-catalog'
 import { OperationCatalog, requiredPermissions } from '@mia-cx/discord-catalog'
+import { defineTool, type RiskClass, ValidationError } from '@textile/core'
 import { Effect, Schema } from 'effect'
 import {
   buildRoute,

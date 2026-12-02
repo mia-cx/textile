@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import type { PersistenceError } from '@discord-mcp/core'
-import { Database } from '@discord-mcp/persistence'
-import type { RouteAuth } from '@discord-mcp/workflow-sdk'
+import type { PersistenceError } from '@textile/core'
+import { Database } from '@textile/persistence'
+import type { RouteAuth } from '@textile/workflow-sdk'
 import { Context, Effect, Layer } from 'effect'
 import { mountPath } from './routes.ts'
 

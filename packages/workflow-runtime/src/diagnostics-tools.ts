@@ -1,5 +1,5 @@
-import { defineTool, Metrics } from '@discord-mcp/core'
-import { AuditRepository } from '@discord-mcp/persistence'
+import { defineTool, Metrics } from '@textile/core'
+import { AuditRepository } from '@textile/persistence'
 import { Effect, Schema } from 'effect'
 import { EventLog } from './event-log.ts'
 import { WorkflowQueues } from './queue.ts'

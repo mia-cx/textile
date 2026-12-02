@@ -1,8 +1,8 @@
-import type { AnyToolDef } from '@discord-mcp/core'
-import { DiscordRest, RateGuard } from '@discord-mcp/discord-api'
-import { PersistenceLayer } from '@discord-mcp/persistence'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { createMcpHandler } from '@modelcontextprotocol/server'
+import type { AnyToolDef } from '@textile/core'
+import { DiscordRest, RateGuard } from '@textile/discord-api'
+import { PersistenceLayer } from '@textile/persistence'
 import { type Effect, Layer, ManagedRuntime, Redacted } from 'effect'
 import { stdioAuthorize } from '../../src/app.ts'
 import type { ServerConfig } from '../../src/config.ts'
@@ -14,14 +14,11 @@ export const testConfig: ServerConfig = {
   // `off` so the tool suite never opens a socket; gateway-gated tools stay unregistered, which is
   // exactly what a deployment with the Gateway disabled sees.
   gateway: { mode: 'off', intents: [], bufferSize: 10, maxWaitMs: 1000 },
-  // Enabled, so the workflow-gated tools are registered and the suite exercises them. No container
-  // is ever started: the tests provide a stub supervisor.
+  // Enabled, so the workflow-gated tools are registered and the suite exercises them against a stub
+  // sandbox.
   workflows: {
     enabled: true,
-    supervisorSocket: '/nonexistent/supervisor.sock',
-    supervisorCredential: 'test-credential',
-    supervisorTimeoutMs: 1000,
-    capabilityDirectory: '/tmp/discord-mcp-test-capability',
+    capabilityDirectory: '/tmp/textile-test-capability',
   },
   discordPublicKey: undefined,
   masterKey: Buffer.alloc(32),

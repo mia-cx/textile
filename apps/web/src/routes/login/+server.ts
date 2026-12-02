@@ -1,0 +1,30 @@
+import { redirect } from '@sveltejs/kit'
+import {
+  authorizeUrl,
+  FAILED,
+  FLOW_COOKIE,
+  FLOW_SECONDS,
+  signInConfig,
+  startFlow,
+} from '$lib/server/auth'
+import { cookieOptions, seal } from '$lib/server/session'
+import type { RequestHandler } from './$types'
+
+/** Sends the person to the auth server to sign in, unless they already are. The flow waits in a short sealed cookie. */
+export const GET: RequestHandler = async ({ url, cookies, locals }) => {
+  if (locals.session) redirect(303, '/access')
+  const { issuer, sessionKey } = signInConfig(locals.env)
+  // An auth server that can't register the sign-in leaves nothing to send the person to. The log names the stage only:
+  // never the URL, cookies, or the error, which may quote the request.
+  const flow = await startFlow(locals.env, issuer, url.origin).catch(() => {
+    // biome-ignore lint/suspicious/noConsole: Workers Logs is where an operator sees the auth server failing.
+    console.error('Sign-in failed: the auth server did not register the client.')
+  })
+  if (flow === undefined) redirect(303, FAILED)
+  cookies.set(FLOW_COOKIE, await seal(sessionKey, FLOW_COOKIE, flow, FLOW_SECONDS), {
+    ...cookieOptions(url),
+    path: '/auth',
+    maxAge: FLOW_SECONDS,
+  })
+  redirect(303, await authorizeUrl(issuer, url.origin, flow))
+}

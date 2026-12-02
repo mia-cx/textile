@@ -1,14 +1,14 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { McpRequestContext, type Principal, type Scope } from '@discord-mcp/core'
-import { DiscordRest, PreviewTokens } from '@discord-mcp/discord-api'
+import { McpRequestContext, type Principal, type Scope } from '@textile/core'
+import { DiscordRest, PreviewTokens } from '@textile/discord-api'
 import {
   AuditRepository,
   BlueprintRepository,
   PersistenceLayer,
   type RevisionRepository,
-} from '@discord-mcp/persistence'
+} from '@textile/persistence'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
@@ -117,7 +117,7 @@ const baseGuild = (): Guild => ({
   roles: [
     { id: GUILD, name: '@everyone', permissions: '0', position: 0 },
     // The bot's own role, high enough to manage everything the blueprint asks for.
-    { id: BOT_ROLE, name: 'discord-mcp', permissions: '8', position: 50 },
+    { id: BOT_ROLE, name: 'textile', permissions: '8', position: 50 },
   ],
   channels: [],
 })
@@ -131,7 +131,7 @@ const blueprint = {
 }
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'discord-mcp-bp-'))
+  dir = mkdtempSync(join(tmpdir(), 'textile-bp-'))
 })
 afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
@@ -335,7 +335,7 @@ describe('lifecycle guards', () => {
     // Bot role demoted below the role the blueprint wants to manage.
     guild.roles = [
       { id: GUILD, name: '@everyone', permissions: '0', position: 0 },
-      { id: BOT_ROLE, name: 'discord-mcp', permissions: '8', position: 1 },
+      { id: BOT_ROLE, name: 'textile', permissions: '8', position: 1 },
       { id: '900000000000000009', name: 'Moderators', permissions: '0', position: 40 },
     ]
     const runtime = makeRuntime(scriptedDiscord(guild).layer)

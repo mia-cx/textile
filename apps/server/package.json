@@ -1,28 +1,32 @@
 {
-  "name": "@discord-mcp/server",
-  "version": "0.1.0",
+  "name": "@textile/server",
+  "version": "0.0.0",
   "private": true,
   "type": "module",
   "bin": {
-    "discord-mcp-server": "./dist/bin.js"
+    "textile-server": "./dist/bin.js"
   },
   "dependencies": {
-    "@discord-mcp/core": "workspace:*",
-    "@discord-mcp/discord-api": "workspace:*",
+    "@textile/core": "workspace:*",
+    "@textile/discord-api": "workspace:*",
+    "@textile/isolate": "workspace:*",
     "@effect/platform-node": "4.0.0-beta.101",
     "@modelcontextprotocol/server": "2.3.1",
     "@modelcontextprotocol/node": "2.1.1",
     "effect": "4.0.0-beta.101",
-    "jose": "6.2.4",
-    "@discord-mcp/discord-blueprints": "workspace:*",
-    "@discord-mcp/persistence": "workspace:*",
-    "@discord-mcp/discord-gateway": "workspace:*",
-    "@discord-mcp/auth": "workspace:*",
-    "@discord-mcp/workflow-runtime": "workspace:*",
-    "@discord-mcp/sandbox-supervisor": "workspace:*",
-    "@discord-mcp/workflow-sdk": "workspace:*"
+    "@textile/discord-blueprints": "workspace:*",
+    "@textile/persistence": "workspace:*",
+    "@textile/discord-gateway": "workspace:*",
+    "@textile/auth": "workspace:*",
+    "@textile/workflow-runtime": "workspace:*",
+    "@textile/workflow-sdk": "workspace:*",
+    "@textile/bot-host": "workspace:*",
+    "@textile/storage": "workspace:*",
+    "ws": "8.22.0",
+    "@textile/login": "workspace:*"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "2.3.1"
+    "@modelcontextprotocol/client": "2.3.1",
+    "@types/ws": "8.18.2"
   }
 }

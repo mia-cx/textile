@@ -1,4 +1,4 @@
-import { selectTools } from '@discord-mcp/core'
+import { selectTools } from '@textile/core'
 import { Effect } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { allTools, selectionFor } from '../src/app.ts'
