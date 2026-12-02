@@ -211,7 +211,8 @@ Keep the environment file private. Rotating the encryption key invalidates all l
 | `ALLOWED_HOSTS` | Comma-separated hostnames; required for non-loopback binds. |
 | `ALLOWED_ORIGINS` | Optional additional browser origins. The request origin and configured public origin are accepted. |
 | `DISCORD_MCP_REST_TIMEOUT_MS` | `15000`, applied to Discord requests. |
-| `DATABASE_URL` | Optional Postgres URL. Turns on [bot hosting](#bot-hosting) when the allowlist names users. |
+| `STORAGE_URL` | Optional URL of the [storage Worker](./apps/docs/content/operating.md#bot-host-storage-on-cloudflare). Turns on [bot hosting](#bot-hosting) when the allowlist names users. |
+| `STORAGE_SECRET` | Required with `STORAGE_URL`. The secret the storage Worker lets bot hosts in with. |
 | `TOKEN_VAULT_KEY` | Required for bot hosting. Stable random 32-byte base64 key that encrypts stored bot tokens and Gateway sessions. |
 | `DISCORD_TOKEN` | Stdio only. Ignored by the HTTP relay. |
 | `DISCORD_MCP_TIER` | `all` runs both tiers in one process; `central` or `bot-host` runs one. See [Tiers](#tiers). |
@@ -240,10 +241,10 @@ site that signs in through it, by
 ### Bot hosting
 
 Bot hosting keeps agents' bots online. An agent's first call for a bot stores its token,
-encrypted, in Postgres and connects the bot to Discord's Gateway with an online presence.
-Each later call restarts a 24-hour timer; when it runs out, the bot disconnects and shows
-offline, unless it has enabled [workflows](#scripts-and-workflows). Startup applies pending database
-migrations and brings every bot with enabled workflows online.
+encrypted, in the storage Worker and connects the bot to Discord's Gateway with an online
+presence. Each later call restarts a 24-hour timer; when it runs out, the bot disconnects and
+shows offline, unless it has enabled [workflows](#scripts-and-workflows). Startup brings every
+bot with enabled workflows online.
 
 A bot runs as many shards as Discord recommends. Shards identify as fast as Discord's
 `max_concurrency` allows, and spend at most half the Identifies Discord says the bot has left
@@ -253,16 +254,16 @@ count.
 
 A restart keeps bots online. Each shard's Gateway session is stored encrypted alongside the
 bot's token, and the next process resumes it, so Discord replays the events sent while the
-server was down. Resuming needs only the database, not Discord's REST API. If Discord no
+server was down. Resuming needs only storage, not Discord's REST API. If Discord no
 longer accepts a session, that shard connects afresh. A resumed bot keeps its shard count and
 its 24-hour timer.
 
-Set `DATABASE_URL`, `TOKEN_VAULT_KEY` (generate it like `OAUTH_ENCRYPTION_KEY`), and a
-`DISCORD_OAUTH_ALLOWED_USER_IDS` list. Without that list, the server logs a warning and
-serves the plain relay. `DATABASE_URL` must reach the Postgres primary directly, with no
-pooler such as PgBouncer in between: each bot's schedules fire only on the process holding
-its session advisory lock, on a connection that sets its own TCP keepalives. Back up the
-vault key apart from the database: without it, stored tokens cannot be decrypted.
+Set `STORAGE_URL` and `STORAGE_SECRET` for the
+[storage Worker](./apps/docs/content/operating.md#bot-host-storage-on-cloudflare), `TOKEN_VAULT_KEY`
+(generate it like `OAUTH_ENCRYPTION_KEY`), and a `DISCORD_OAUTH_ALLOWED_USER_IDS` list.
+Without that list, the server logs a warning and serves the plain relay. The vault key stays on
+bot hosts, so storage holds only ciphertext; back it up apart from storage: without it, stored
+tokens cannot be decrypted.
 Publishing a workflow with dependencies runs `npm` from `PATH` and needs HTTPS access to
 `registry.npmjs.org`.
 
@@ -284,8 +285,8 @@ as many replicas as it needs:
   way. A workflow route names its bot in its path and is forwarded without a login. Central
   holds no bot tokens and calls Discord only to check logins.
 - **Bot hosts** check each bot token with Discord and run its requests. All requests for one
-  bot share one rate limiter, whichever central replica received them. `DATABASE_URL` and
-  `TOKEN_VAULT_KEY` go on bot hosts, and scripts and workflows run there, sharing the bot's
+  bot share one rate limiter, whichever central replica received them. `STORAGE_URL`,
+  `STORAGE_SECRET` and `TOKEN_VAULT_KEY` go on bot hosts, and scripts and workflows run there, sharing the bot's
   rate limiter. A bot host starts bot hosting and offers `discord_script_run` and the workflow
   tools by the same `DISCORD_OAUTH_ALLOWED_USER_IDS` rules as the single process. Central
   enforces that allowlist and tells the bot host which human made each request, for the
@@ -295,15 +296,18 @@ Give both tiers the same `BOT_HOSTS` and `BOT_HOST_SECRET`. A bot's REST traffic
 one bot host, chosen by rendezvous hashing over `BOT_HOSTS`, so every replica agrees on it, and
 adding or removing a host moves only the bots that host gains or loses. A host answers 503 with
 `Retry-After: 1` for a bot its list says it does not own, so a central still on an old list
-costs a retry. A host also holds each bot it serves under a lease in Postgres, so while hosts
+costs a retry. A host also holds each bot it serves under a lease in storage, so while hosts
 disagree on the list, a bot's new owner answers 503 until its old owner restarts. Change
 `BOT_HOSTS` with a rolling restart; centrals can update in any order.
 
 A bot's shards spread across the bot hosts that are running, each shard on one host at a time.
-Each host renews its leases in Postgres every five seconds. When a host stops, the others
+Each host renews its leases in storage every five seconds. When a host stops, the others
 resume its shards within five seconds; when one dies, within about 20, once its leases expire.
-Discord replays the events sent in between. A host that cannot reach Postgres stops its shards
-before its leases expire, so another host never runs them at the same time. Bot hosts compare
+Discord replays the events sent in between. A host that cannot reach storage stops its shards
+before its leases expire, so another host never runs them at the same time. Each take of a lease
+is its own hold, and storage keeps a session write only while the hold it was made under has the
+lease, so a late write from a host, or from an earlier hold on the same host, never replaces the
+session of whoever holds the shard now. Bot hosts compare
 lease times across machines, so keep their clocks in sync, as NTP does. Each host spends only
 its share of a bot's daily Identifies, and Identifies keep to Discord's `max_concurrency`
 across hosts. A bot's workflows, schedules, routes, and voice run on the host that holds its REST
@@ -330,8 +334,8 @@ corepack pnpm check        # Formatting, TypeScript build, and ordinary tests
 corepack pnpm spec:check   # Catalog coverage, classification, permissions, and determinism
 ```
 
-After changing `packages/storage/src/schema.ts`, generate a migration with
-`corepack pnpm --filter @textile/storage generate` and commit it.
+After changing the storage Worker's D1 tables, add a migration to `packages/storage/migrations/`
+and commit it.
 
 Integration tests cover browser/CLI login, credential bindings, code and refresh replay,
 concurrent bridge refreshes,

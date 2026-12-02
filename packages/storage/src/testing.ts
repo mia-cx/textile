@@ -1,84 +1,55 @@
-import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-import { PGlite } from '@electric-sql/pglite'
-import { drizzle } from 'drizzle-orm/pglite'
-import { migrate } from 'drizzle-orm/pglite/migrator'
-import { Client } from 'pg'
-import type { Storage } from './index.ts'
-import { advisoryLocks } from './locks.ts'
-import * as schema from './schema.ts'
-import { createStorage, migrationsFolder } from './store.ts'
+import { randomBytes } from 'node:crypto'
+import { readdir, readFile } from 'node:fs/promises'
+import { unstable_splitSqlQuery, unstable_startWorker } from 'wrangler'
+import { connectStorage, type Storage, type StorageConnection } from './index.ts'
+
+const CONFIG = new URL('../wrangler.jsonc', import.meta.url).pathname
+const MIGRATIONS = new URL('../migrations/', import.meta.url)
 
 /**
- * The data directory of a freshly migrated database. A new PGlite runs initdb in WebAssembly,
- * about five times the cost of loading a data directory, and seconds of CPU on a busy machine.
+ * The storage Worker as wrangler bundles it, running in a local workerd with an empty D1 and
+ * Durable Object, as staging runs it. Bot hosts in other processes reach it at `connection`.
  */
-export const migratedDataDir = async (): Promise<Blob> => {
-  const client = new PGlite()
-  await migrate(drizzle(client, { schema }), { migrationsFolder })
-  const dump = await client.dumpDataDir('none')
-  await client.close()
-  return dump
-}
-
-/** A file holding `migratedDataDir()`, which a test run's global setup writes once for all. */
-export const MIGRATED_DATA_DIR_ENV = 'DISCORD_MCP_TEST_PGLITE_DATA_DIR'
-
-let template: Promise<Blob> | undefined
-
-/** The run's migrated data directory, or else this process's own, made once. */
-const migrated = () =>
-  (template ??= (async () => {
-    const path = process.env[MIGRATED_DATA_DIR_ENV]
-    return path === undefined ? migratedDataDir() : new Blob([await readFile(path)])
-  })())
-
-/**
- * A migrated in-process Postgres (PGlite) for tests. Each call is a fresh, empty database. PGlite
- * has one session, which holds every advisory lock it takes.
- */
-export const inMemoryStorage = async (): Promise<Storage> => {
-  const client = new PGlite({ loadDataDir: await migrated() })
-  const db = drizzle(client, { schema })
-  const locks = advisoryLocks(async () => ({
-    query: async (text, values) =>
-      (await client.query<Record<string, unknown>>(text, [...values])).rows,
-    close: async () => {},
-  }))
-  return createStorage(
-    db,
-    locks,
-    () => client.close(),
-    async (channel, { payload, listening }) => {
-      const unlisten = await client.listen(channel, payload)
-      listening()
-      return () => unlisten()
+export const storageServer = async () => {
+  const secret = randomBytes(16).toString('hex')
+  const worker = await unstable_startWorker({
+    config: CONFIG,
+    bindings: { STORAGE_SECRET: { type: 'secret_text', value: secret } },
+    dev: {
+      persist: false,
+      server: { hostname: '127.0.0.1', port: 0 },
+      inspector: false,
+      watch: false,
+      logLevel: 'none',
     },
-  )
+  })
+  // Wrangler starts Miniflare, which holds the D1, as the first request comes in.
+  await worker.fetch('http://storage/')
+  const mf = worker.raw.runtimes.find((runtime) => runtime.mf !== undefined)?.mf
+  if (mf === undefined) throw new Error('The storage Worker is not running locally')
+  const db = await mf.getD1Database('DB')
+  for (const migration of (await readdir(MIGRATIONS)).sort())
+    for (const statement of unstable_splitSqlQuery(
+      await readFile(new URL(migration, MIGRATIONS), 'utf8'),
+    ))
+      await db.prepare(statement).run()
+  const connection: StorageConnection = { url: (await worker.url).href, secret }
+  return {
+    connection,
+    connect: () => connectStorage(connection),
+    close: () => worker.dispose(),
+  }
 }
 
-/**
- * A fresh, empty database on the Postgres server at `TEST_DATABASE_URL`, for behaviour PGlite's one
- * session can't show, such as two processes contending for a lock. Undefined when it is unset.
- */
-export const postgresTestDatabase = async () => {
-  const server = process.env.TEST_DATABASE_URL
-  if (server === undefined || server === '') return undefined
-  const name = `test_${randomUUID().replaceAll('-', '')}`
-  const admin = async (statement: string) => {
-    const client = new Client({ connectionString: server })
-    await client.connect()
-    try {
-      await client.query(statement)
-    } finally {
-      await client.end()
-    }
-  }
-  await admin(`create database ${name}`)
-  const url = new URL(server)
-  url.pathname = `/${name}`
+/** A fresh, empty storage Worker for tests, which its connection's `close` stops. */
+export const inMemoryStorage = async (): Promise<Storage> => {
+  const server = await storageServer()
+  const storage = await server.connect()
   return {
-    url: url.href,
-    drop: () => admin(`drop database ${name} with (force)`),
+    ...storage,
+    close: async () => {
+      await storage.close()
+      await server.close()
+    },
   }
 }

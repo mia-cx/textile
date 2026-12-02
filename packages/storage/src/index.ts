@@ -1,9 +1,5 @@
-import { drizzle } from 'drizzle-orm/node-postgres'
-import { migrate } from 'drizzle-orm/node-postgres/migrator'
-import { Client, Pool } from 'pg'
-import { advisoryLocks } from './locks.ts'
-import * as schema from './schema.ts'
-import { createStorage, type Listen, migrationsFolder, rootMessage } from './store.ts'
+import { randomUUID } from 'node:crypto'
+import { decode, encode, OPT_OUTS_PATH, RPC_PATH } from './wire.ts'
 
 /** What a workflow revision may do: catalog operation IDs, operation families, outbound hosts. */
 export interface WorkflowGrants {
@@ -93,7 +89,10 @@ export type VoiceOptOutScope =
   | { readonly botId: string; readonly guildId: string }
   | { readonly everywhere: true }
 
-/** A person opting out of voice relay in `scope`, or back in. */
+/**
+ * A person's voice opt-out in `scope` changing. `optedOut: true` drops them now; `false` has
+ * hosts look them up again.
+ */
 export interface VoiceOptOutChange {
   readonly scope: VoiceOptOutScope
   readonly userId: string
@@ -137,9 +136,9 @@ export interface ScheduledWorkflow {
 }
 
 /**
- * The platform's Postgres tables. Callers get plain functions; Drizzle stays inside this package.
- * Every workflow change records its actor in the same transaction. Times are milliseconds since
- * the epoch on the caller's clock.
+ * What bot hosts store, in the storage Worker on Cloudflare: leases and Gateway sessions in its
+ * Durable Object, the rest in D1. Every workflow change records its actor in the same transaction.
+ * Times are milliseconds since the epoch on the caller's clock.
  */
 export interface Storage {
   /**
@@ -184,18 +183,25 @@ export interface Storage {
   /** Delete a shard's session, unless `fence` no longer holds. */
   readonly deleteSession: (botId: string, shardId: number, fence: Fence) => Promise<void>
   /**
-   * Claim a lease for `ttlMs` unless another holder's lease on it is live. A holder's own lease is
-   * extended. Resolves the lease as it stands afterwards.
+   * Claim a lease for `ttlMs` unless another holder's lease on it is live. A holder's own live
+   * lease is extended, keeping its hold when `hold` names it; otherwise the claim is a new hold.
+   * Resolves the lease as it stands afterwards.
    */
-  readonly claimLease: (name: string, holder: string, now: number, ttlMs: number) => Promise<Lease>
-  /** Extend the live leases among `names` that `holder` has, resolving their names. */
-  readonly renewLeases: (
+  readonly claimLease: (
+    name: string,
     holder: string,
-    names: ReadonlyArray<string>,
+    now: number,
+    ttlMs: number,
+    hold?: string,
+  ) => Promise<Lease>
+  /** Extend the live holds among `fences`, resolving their lease names. */
+  readonly renewLeases: (
+    fences: ReadonlyArray<Fence>,
     now: number,
     ttlMs: number,
   ) => Promise<ReadonlyArray<string>>
-  readonly releaseLease: (name: string, holder: string) => Promise<void>
+  /** Release a lease, if `fence`'s hold still has it. */
+  readonly releaseLease: (fence: Fence) => Promise<void>
   /** Release every lease `holder` has. */
   readonly releaseLeases: (holder: string) => Promise<void>
   /** The names of live leases that start with `prefix`. */
@@ -238,9 +244,9 @@ export interface Storage {
     to: Date,
   ) => Promise<boolean>
   /**
-   * Take the Postgres session advisory lock that lets one process fire a bot's schedules. True
-   * while this process holds it, until `unlockSchedules`, `close`, or a lost connection releases
-   * it. Lock one bot at a time.
+   * Take or renew the lock that lets one process fire a bot's schedules. True while this
+   * connection holds it, until `unlockSchedules` or `close` releases it, or 90 seconds pass
+   * without another call. Lock one bot at a time.
    */
   readonly lockSchedules: (botId: string) => Promise<boolean>
   readonly unlockSchedules: (botId: string) => Promise<void>
@@ -276,7 +282,7 @@ export interface Storage {
   /** Whether a person opted out of relay by this bot in this server, or by every bot. */
   readonly voiceOptedOut: (botId: string, guildId: string, userId: string) => Promise<boolean>
   /**
-   * Hear every voice opt-out change any process sharing this database makes, this one included,
+   * Hear every voice opt-out change any process sharing this storage makes, this one included,
    * once it commits. Resolves to a function that stops listening.
    */
   readonly watchVoiceOptOuts: (watcher: OptOutWatcher) => Promise<() => Promise<void>>
@@ -321,149 +327,203 @@ export interface OnlineBot extends BotOnline, BotGateway {
 
 export interface Lease {
   readonly holder: string
+  /** This hold of the lease: the same while its holder extends it, new each time it is taken. */
+  readonly hold: string
   readonly expiresAt: number
 }
 
-/** A write lands only while `holder` holds the lease named `lease`. */
+/** A write lands only while the lease named `lease` is still held by the hold `hold`. */
 export interface Fence {
   readonly lease: string
-  readonly holder: string
+  readonly hold: string
+  /**
+   * For a write ending a session made under an earlier hold of the same holder: that hold. It
+   * lands only over the session it ends, not over one another holder saved since.
+   */
+  readonly madeUnder?: string
 }
 
-const CONNECT_TIMEOUT_MS = 10_000
-const QUERY_TIMEOUT_MS = 30_000
-/** The lock session's TCP keepalives: idle seconds before probing, and probes before giving up. */
-const KEEPALIVE_IDLE_S = 10
-const KEEPALIVE_PROBES = 3
+/** Where the storage Worker is, and the secret it lets bot hosts in with. */
+export interface StorageConnection {
+  readonly url: string
+  readonly secret: string
+}
 
-/** How long a lost listening connection waits before reconnecting. */
+const REQUEST_TIMEOUT_MS = 30_000
+/** How long a schedule lock lasts unrenewed. The scheduler renews it every minute. */
+const SCHEDULE_LOCK_TTL_MS = 90_000
+/** How long a lost opt-out listener waits before listening again. */
 const RELISTEN_MS = 1_000
-/** How often the listening connection proves it is alive; a dead one is noticed within this plus the query timeout. */
+/** How often the opt-out listener proves its connection is alive; a dead one is noticed within twice this. */
 const LISTEN_HEARTBEAT_MS = 15_000
 
-/**
- * Listen on its own connection, since a pooled one goes back to other queries. A connection that
- * fails, first or later, is retried until stopped, and `resumed` fires once listening works again.
- */
-const listenOn =
-  (url: string): Listen =>
-  async (channel, { payload, listening, lost: onLost }) => {
-    let stopped = false
-    let current: Client | undefined
-    let retry: ReturnType<typeof setTimeout> | undefined
-    const open = () => {
-      if (stopped) return
-      const client = new Client({
-        connectionString: url,
-        connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
-        query_timeout: CONNECT_TIMEOUT_MS,
-      })
-      current = client
-      let lost = false
-      let heartbeat: ReturnType<typeof setInterval> | undefined
-      const reopen = (error: Error) => {
-        clearInterval(heartbeat)
-        if (lost || stopped) return
-        lost = true
-        onLost(error)
-        void client.end().catch(() => {})
-        retry = setTimeout(open, RELISTEN_MS)
-      }
-      client.on('error', reopen)
-      client.on('end', () => reopen(new Error('The listening connection to Postgres ended.')))
-      client.on('notification', (message) => {
-        if (message.channel === channel && message.payload !== undefined) payload(message.payload)
-      })
-      client
-        .connect()
-        .then(() => client.query(`listen "${channel}"`))
-        .then(() => {
-          if (lost || stopped) return
-          // A connection dropped without a FIN or RST reports nothing, so ask it something.
-          heartbeat = setInterval(
-            () => void client.query('select 1').catch(reopen),
-            LISTEN_HEARTBEAT_MS,
-          )
-          listening()
-        }, reopen)
-    }
-    open()
-    return async () => {
-      stopped = true
-      clearTimeout(retry)
-      await current?.end().catch(() => {})
-    }
-  }
+type Remote = Omit<Storage, 'lockSchedules' | 'unlockSchedules' | 'watchVoiceOptOuts' | 'close'>
 
-/** The session advisory lock every process takes to migrate. */
-const MIGRATION_LOCK = 'textile:migrations'
+/** Every operation the Worker runs. */
+const REMOTE = {
+  storeSealedToken: true,
+  loadBot: true,
+  setBotOnline: true,
+  keepBotOnline: true,
+  setBotPresence: true,
+  setBotOffline: true,
+  loadOnlineBots: true,
+  storeSealedSession: true,
+  deleteSession: true,
+  claimLease: true,
+  renewLeases: true,
+  releaseLease: true,
+  releaseLeases: true,
+  liveLeases: true,
+  publishWorkflow: true,
+  listWorkflows: true,
+  loadWorkflowRevision: true,
+  setEnabledRevision: true,
+  deleteWorkflow: true,
+  enabledRevisions: true,
+  workflowChanges: true,
+  scheduledWorkflows: true,
+  advanceScheduleCursor: true,
+  loadWorkflowValue: true,
+  storeWorkflowValue: true,
+  deleteWorkflowValue: true,
+  recordWorkflowRun: true,
+  workflowRuns: true,
+  pruneWorkflowRuns: true,
+  setVoiceOptOut: true,
+  voiceOptedOut: true,
+} satisfies Record<keyof Remote, true>
 
-/**
- * Connect to Postgres and apply pending migrations before anything reads or writes.
- * `onError` hears connection failures outside a query, such as Postgres restarting; the pool
- * replaces the lost connection on next use. `url` must reach the primary directly, with no pooler:
- * the scheduler's session locks need a session of their own, which sets its own keepalives.
- */
-export const connectStorage = async (
-  url: string,
-  onError: (error: Error) => void,
-): Promise<Storage> => {
-  const options = {
-    connectionString: url,
-    connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
-    query_timeout: QUERY_TIMEOUT_MS,
-  }
-  const pool = new Pool(options)
-  pool.on('error', onError)
-  const db = drizzle(pool, { schema })
+const rootMessage = (error: unknown): string =>
+  error instanceof Error && error.cause !== undefined ? rootMessage(error.cause) : String(error)
+
+/** The Worker's error message from a failed answer, when it gave one. */
+const errorIn = (text: string) => {
   try {
-    // A connection of its own, never returned to the pool: ending its session releases the lock,
-    // and Drizzle keeps a pooled client checked out when its BEGIN fails, which `pool.end()` would
-    // wait on forever.
-    const client = await pool.connect()
-    // Checked out, it has no pool listener. A connection lost mid-wait rejects its query, which
-    // fails startup below, and also emits `error`, which unheard would end the process first.
-    client.on('error', onError)
-    try {
-      // Bot hosts start together; one at a time reads the journal and applies what is pending.
-      await client.query('select pg_advisory_lock(hashtextextended($1, 0))', [MIGRATION_LOCK])
-      await migrate(drizzle(client, { schema }), { migrationsFolder })
-    } finally {
-      client.release(true)
-    }
+    return (JSON.parse(text) as { error?: string }).error ?? text
+  } catch {
+    return text
+  }
+}
+
+/**
+ * Connect to the storage Worker (src/worker), failing unless it lets this process in. Each call
+ * is one HTTPS request; voice opt-out changes arrive on a WebSocket of their own.
+ */
+export const connectStorage = async ({ url, secret }: StorageConnection): Promise<Storage> => {
+  const headers = { Authorization: `Bearer ${secret}` }
+  const request = async (path: string, init: RequestInit = {}) => {
+    const response = await fetch(new URL(path, url), {
+      ...init,
+      headers,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    })
+    const text = await response.text()
+    if (!response.ok) throw new Error(`${response.status} ${errorIn(text)}`)
+    return text
+  }
+  try {
+    await request('/')
   } catch (cause) {
-    await pool.end()
-    throw new Error(`Could not connect to Postgres or apply migrations: ${rootMessage(cause)}`, {
+    throw new Error(`Could not reach the storage Worker at ${url}: ${rootMessage(cause)}`, {
       cause,
     })
   }
-  const locks = advisoryLocks(async (onLost) => {
-    // Keepalives on both ends notice a dead connection within a minute. Postgres then ends the
-    // session and releases its locks, so another bot host can fire the bots this one held. The
-    // server's are set on the session, leaving DATABASE_URL to mean what it means to the pool.
-    const client = new Client({
-      ...options,
-      keepAlive: true,
-      keepAliveInitialDelayMillis: KEEPALIVE_IDLE_S * 1000,
-    })
-    client.on('error', (error) => {
-      onError(error)
-      onLost()
-    })
-    client.on('end', onLost)
-    await client.connect()
-    try {
-      await client.query(
-        `set tcp_keepalives_idle = ${KEEPALIVE_IDLE_S}; set tcp_keepalives_interval = ${KEEPALIVE_IDLE_S}; set tcp_keepalives_count = ${KEEPALIVE_PROBES}`,
+
+  const rpc =
+    (method: string) =>
+    async (...args: ReadonlyArray<unknown>) => {
+      try {
+        const text = await request(RPC_PATH, { method: 'POST', body: encode({ method, args }) })
+        return (decode(text) as { result?: unknown }).result
+      } catch (cause) {
+        throw new Error(`Storage ${method} failed: ${rootMessage(cause)}`, { cause })
+      }
+    }
+  const remote = Object.fromEntries(
+    Object.keys(REMOTE).map((method) => [method, rpc(method)]),
+  ) as unknown as Remote
+
+  // Schedule locks are leases this connection holds, so a host that dies frees its bots' schedules.
+  const holder = randomUUID()
+  const scheduleHolds = new Map<string, string>()
+  const scheduleLease = (botId: string) => `schedules:${botId}`
+
+  const listenUrl = new URL(OPT_OUTS_PATH, url)
+  listenUrl.protocol = listenUrl.protocol === 'https:' ? 'wss:' : 'ws:'
+
+  return {
+    ...remote,
+    lockSchedules: async (botId) => {
+      const lease = await remote.claimLease(
+        scheduleLease(botId),
+        holder,
+        Date.now(),
+        SCHEDULE_LOCK_TTL_MS,
+        scheduleHolds.get(botId),
       )
-    } catch (error) {
-      await client.end()
-      throw error
-    }
-    return {
-      query: async (text, values) => (await client.query(text, [...values])).rows,
-      close: () => client.end(),
-    }
-  })
-  return createStorage(db, locks, () => pool.end(), listenOn(url))
+      if (lease.holder === holder) scheduleHolds.set(botId, lease.hold)
+      else scheduleHolds.delete(botId)
+      return lease.holder === holder
+    },
+    unlockSchedules: async (botId) => {
+      const hold = scheduleHolds.get(botId)
+      if (hold === undefined) return
+      scheduleHolds.delete(botId)
+      await remote.releaseLease({ lease: scheduleLease(botId), hold })
+    },
+    watchVoiceOptOuts: async ({ changed, live, lost }) => {
+      let stopped = false
+      let current: WebSocket | undefined
+      let retry: ReturnType<typeof setTimeout> | undefined
+      const open = () => {
+        if (stopped) return
+        // Node's WebSocket (undici) takes headers beside the standard protocols.
+        const socket = new WebSocket(listenUrl, { headers } as unknown as string[])
+        current = socket
+        let ended = false
+        let answered = true
+        let heartbeat: ReturnType<typeof setInterval> | undefined
+        const reopen = (error: Error) => {
+          clearInterval(heartbeat)
+          if (ended || stopped) return
+          ended = true
+          lost(error)
+          socket.close()
+          retry = setTimeout(open, RELISTEN_MS)
+        }
+        socket.addEventListener('open', () => {
+          if (ended || stopped) return
+          // A connection dropped without a FIN or RST reports nothing, so ask it something.
+          heartbeat = setInterval(() => {
+            if (!answered) return reopen(new Error('The opt-out listener stopped hearing back.'))
+            answered = false
+            socket.send('ping')
+          }, LISTEN_HEARTBEAT_MS)
+          live()
+        })
+        socket.addEventListener('message', ({ data }) => {
+          if (data === 'pong') answered = true
+          else changed(JSON.parse(String(data)) as VoiceOptOutChange)
+        })
+        socket.addEventListener('error', () =>
+          reopen(new Error("The opt-out listener's connection to the storage Worker failed.")),
+        )
+        socket.addEventListener('close', () =>
+          reopen(new Error("The opt-out listener's connection to the storage Worker closed.")),
+        )
+      }
+      open()
+      return async () => {
+        stopped = true
+        clearTimeout(retry)
+        current?.close()
+      }
+    },
+    close: async () => {
+      if (scheduleHolds.size === 0) return
+      scheduleHolds.clear()
+      await remote.releaseLeases(holder)
+    },
+  }
 }

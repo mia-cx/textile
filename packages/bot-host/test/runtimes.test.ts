@@ -312,9 +312,9 @@ it('resumes a multi-shard bot with its stored shard count, before Discord says i
   await before.close()
   // Shard 1's session is gone, so it identifies afresh.
   const lease = `shard:${BOT_ID}:1`
-  await storage.claimLease(lease, 'test', clock.date(), 1)
-  await createTokenVault(KEY, storage).clearSession(BOT_ID, 1, { lease, holder: 'test' })
-  await storage.releaseLease(lease, 'test')
+  const { hold } = await storage.claimLease(lease, 'test', clock.date(), 1)
+  await createTokenVault(KEY, storage).clearSession(BOT_ID, 1, { lease, hold })
+  await storage.releaseLease({ lease, hold })
 
   // The bot grew meanwhile, and Discord's REST API answers only after a minute.
   const discordFetch = vi
@@ -514,7 +514,7 @@ it('stops the shards of a host that cannot renew its leases before another host 
 
   expect(stranded.length).toBeGreaterThan(0)
 
-  // Host a loses Postgres. It stops relying on its leases five seconds before they expire.
+  // Host a loses storage. It stops relying on its leases five seconds before they expire.
   reachable = false
   clock.advance(RECONCILE_MS)
   await new Promise((resolve) => setTimeout(resolve, 100))
@@ -728,7 +728,7 @@ it('skips an Identify turn whose claim answered too late to keep it', async () =
   const bots = startHost(
     {
       ...storage,
-      // Postgres takes two seconds to grant the first turn, which ends four seconds later.
+      // Storage takes two seconds to grant the first turn, which ends four seconds later.
       claimLease: async (name, ...rest) => {
         if (name.startsWith('identify:') && slow) {
           slow = false
@@ -1037,7 +1037,7 @@ it('takes a bot offline once for all the shards Discord closed, even if that pas
     setBotOffline: (...args) => {
       offlineCalls += 1
       if (offlineCalls !== 2) return storage.setBotOffline(...args)
-      // Postgres drops the connection after the first write, and the next pass waits on it.
+      // Storage drops the connection after the first write, and the next pass waits on it.
       pause()
       return Promise.reject(new Error('Connection terminated unexpectedly'))
     },
@@ -1096,7 +1096,7 @@ it('takes a bot offline once when Discord closes its shards one at a time', asyn
     releaseLease: (...args) => {
       if (!armed) return storage.releaseLease(...args)
       armed = false
-      // Postgres hangs on the release, then drops the connection.
+      // Storage hangs on the release, then drops the connection.
       return new Promise((_, reject) => {
         releasing = { fail: () => reject(new Error('Connection terminated unexpectedly')) }
       })
@@ -1148,27 +1148,22 @@ it('takes a shard back from the session its last owner saved, not a write that f
   const bots = startHost(
     {
       ...storage,
-      renewLeases: async (holder, names, ...rest) => {
-        if (!handOver) return storage.renewLeases(holder, names, ...rest)
+      renewLeases: async (fences, ...rest) => {
+        if (!handOver) return storage.renewLeases(fences, ...rest)
         handOver = false
         // Another host takes the shard, resumes it, and saves a newer sequence, then lets go.
         const renewed = await storage.renewLeases(
-          holder,
-          names.filter((name) => name !== lease),
+          fences.filter((fence) => fence.lease !== lease),
           ...rest,
         )
-        await storage.releaseLease(lease, holder)
-        await storage.claimLease(lease, 'host-b', clock.date(), HOUR)
+        const ours = fences.find((fence) => fence.lease === lease)
+        if (ours !== undefined) await storage.releaseLease(ours)
+        const { hold } = await storage.claimLease(lease, 'host-b', clock.date(), HOUR)
         const [bot] = await vault.loadOnline()
         const session = bot?.sessions.get(0)
         if (session === undefined) throw new Error('no stored session')
-        await vault.storeSession(
-          BOT_ID,
-          0,
-          { ...session, sequence: 9 },
-          { lease, holder: 'host-b' },
-        )
-        await storage.releaseLease(lease, 'host-b')
+        await vault.storeSession(BOT_ID, 0, { ...session, sequence: 9 }, { lease, hold })
+        await storage.releaseLease({ lease, hold })
         return renewed
       },
     },
@@ -1272,27 +1267,22 @@ it('retries no session write that fails after the host took its shard back', asy
   const bots = startHost(
     {
       ...storage,
-      renewLeases: async (holder, names, ...rest) => {
-        if (!handOver) return storage.renewLeases(holder, names, ...rest)
+      renewLeases: async (fences, ...rest) => {
+        if (!handOver) return storage.renewLeases(fences, ...rest)
         handOver = false
         // Another host takes the shard, resumes it, and saves a newer sequence, then lets go.
         const renewed = await storage.renewLeases(
-          holder,
-          names.filter((name) => name !== lease),
+          fences.filter((fence) => fence.lease !== lease),
           ...rest,
         )
-        await storage.releaseLease(lease, holder)
-        await storage.claimLease(lease, 'host-b', clock.date(), HOUR)
+        const ours = fences.find((fence) => fence.lease === lease)
+        if (ours !== undefined) await storage.releaseLease(ours)
+        const { hold } = await storage.claimLease(lease, 'host-b', clock.date(), HOUR)
         const [bot] = await vault.loadOnline()
         const session = bot?.sessions.get(0)
         if (session === undefined) throw new Error('no stored session')
-        await vault.storeSession(
-          BOT_ID,
-          0,
-          { ...session, sequence: 9 },
-          { lease, holder: 'host-b' },
-        )
-        await storage.releaseLease(lease, 'host-b')
+        await vault.storeSession(BOT_ID, 0, { ...session, sequence: 9 }, { lease, hold })
+        await storage.releaseLease({ lease, hold })
         return renewed
       },
     },
@@ -1304,7 +1294,7 @@ it('retries no session write that fails after the host took its shard back', asy
         storeSession: (...args) => {
           if (!holdSave) return vault.storeSession(...args)
           holdSave = false
-          // Postgres takes its time over this write, then drops the connection.
+          // Storage takes its time over this write, then drops the connection.
           return new Promise((_, reject) => {
             failing = { fail: () => reject(new Error('Connection terminated unexpectedly')) }
           })

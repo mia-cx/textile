@@ -86,6 +86,26 @@ describe('workflow state', () => {
   })
 })
 
+describe('workflow revisions', () => {
+  it('keep a bundle larger than a D1 row, whole', async () => {
+    const { storage } = await setup()
+    // Surrogate pairs and three-byte characters across every part boundary.
+    const bundle = `${'a'.repeat(599_999)}😀${'€'.repeat(700_000)}${'b'.repeat(2_000_000)}`
+    await storage.publishWorkflow({
+      botId: BOT,
+      name: 'big',
+      source: '',
+      bundle,
+      grants,
+      events: ['messageCreate'],
+      intents: 0,
+      actorId: HUMAN,
+    })
+    const stored = await storage.loadWorkflowRevision(BOT, 'big', null)
+    expect(stored?.bundle === bundle).toBe(true)
+  })
+})
+
 describe('workflow runs', () => {
   const run = (workflowId: string, at: number, overrides: Partial<WorkflowRun> = {}) => ({
     workflowId,

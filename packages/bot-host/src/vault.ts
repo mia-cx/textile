@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import type { BotGateway, BotOnline, BotRanAs, Fence, Storage, StoredBot } from '@textile/storage'
 import type { ShardSession } from './shard.ts'
 
@@ -6,6 +6,9 @@ const ALGORITHM = 'aes-256-gcm'
 const IV_BYTES = 12
 const TAG_BYTES = 16
 const VERSION = 'v1'
+
+/** Marks a token's sessions, so none outlives it: a replaced token's late saves never resume. */
+export const tokenMark = (token: string) => createHash('sha256').update(token).digest('base64url')
 
 /** A stored bot, its token opened. */
 export interface VaultBot extends Omit<StoredBot, 'sealedToken'> {
@@ -109,18 +112,29 @@ export const createTokenVault = (key: Buffer, storage: Storage): TokenVault => {
       ),
     clearSession: (botId, shardId, fence) => storage.deleteSession(botId, shardId, fence),
     loadOnline: async () =>
-      (await storage.loadOnlineBots()).map(({ sealedToken, sessions, ...bot }) => ({
-        ...bot,
-        token: open(bot.botId, sealedToken),
-        sessions: new Map(
-          sessions.map(({ shardId, sealedSession }) => {
-            // Sessions sealed before they carried intents read without them, and so resume nothing.
-            const { sessionId, resumeGatewayUrl, sequence, intents, stale }: ShardSession =
-              JSON.parse(open(sessionContext(bot.botId, shardId), sealedSession))
-            const session = { sessionId, resumeGatewayUrl, sequence, intents }
-            return [shardId, stale === true ? { ...session, stale } : session]
-          }),
-        ),
-      })),
+      (await storage.loadOnlineBots()).map(({ sealedToken, sessions, ...bot }) => {
+        const token = open(bot.botId, sealedToken)
+        const madeWith = tokenMark(token)
+        return {
+          ...bot,
+          token,
+          sessions: new Map(
+            sessions.flatMap(({ shardId, sealedSession }) => {
+              // Sessions sealed before they carried intents read without them, and so resume nothing.
+              const {
+                sessionId,
+                resumeGatewayUrl,
+                sequence,
+                intents,
+                stale,
+                ...made
+              }: ShardSession = JSON.parse(open(sessionContext(bot.botId, shardId), sealedSession))
+              if (made.madeWith !== madeWith) return []
+              const session = { sessionId, resumeGatewayUrl, sequence, intents, madeWith }
+              return [[shardId, stale === true ? { ...session, stale } : session]]
+            }),
+          ),
+        }
+      }),
   }
 }

@@ -249,7 +249,7 @@ export const routeDispatches = (
 /**
  * A bot host's internal endpoint. It answers only central and other bot hosts, and only for bots
  * it owns, so one bot's REST traffic, its workflows' included, always meets one rate limiter.
- * With `bots`, it also holds each bot's lease in Postgres while serving it, so two hosts on
+ * With `bots`, it also holds each bot's lease in storage while serving it, so two hosts on
  * different lists never both serve one bot. With `workflows`, it runs the workflow events other
  * hosts' shards forward to `/dispatch`. `upgrade` takes over voice sockets for those bots, and
  * `route` runs their workflow routes.

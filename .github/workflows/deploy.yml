@@ -47,15 +47,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    # The same Postgres as CI's check job, for the scheduler's advisory-lock tests.
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_PASSWORD: test
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
     outputs:
       sha: ${{ steps.target.outputs.sha }}
     # The API token goes only to the steps that run Wrangler, so the checks and builds never see it.
@@ -117,8 +108,6 @@ jobs:
 
       - name: Check code
         if: steps.target.outputs.checked != 'true'
-        env:
-          TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres
         run: |
           pnpm check
           pnpm spec:check

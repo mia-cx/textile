@@ -63,15 +63,17 @@ const start = async ({
   )
   const clock = manualClock()
   const vault = createTokenVault(Buffer.alloc(32, 1), storage)
-  // The opt-out feed from Postgres, which a test can cut and restore, and opt-out lookups, which
+  // The opt-out feed from storage, which a test can cut and restore, and opt-out lookups, which
   // it can hold.
   let feed: OptOutWatcher | undefined
   let cut = false
   let held: Promise<void> | undefined
   let release = () => {}
   let renewing = true
+  let refusedRenewal = () => {}
   let taken: string | undefined
   let saving: Promise<void> | undefined
+  let pinsRead: Promise<void> | undefined
   let failSave = false
   const bots = createBotRuntimes({
     vault: {
@@ -87,8 +89,16 @@ const start = async ({
     },
     storage: {
       ...storage,
+      liveLeases: async (prefix, now) => {
+        const live = await storage.liveLeases(prefix, now)
+        if (prefix === 'pin:' && live.length > 0 && pinsRead !== undefined) await pinsRead
+        return live
+      },
       renewLeases: async (...args) => {
-        if (!renewing) throw new Error('Connection refused')
+        if (!renewing) {
+          refusedRenewal()
+          throw new Error('Connection refused')
+        }
         const renewed = await storage.renewLeases(...args)
         const lost = taken
         taken = undefined
@@ -141,9 +151,18 @@ const start = async ({
     },
   }
   const leases = {
-    /** Postgres stops answering lease renewals. */
+    /** A pass waits after claiming voice pins until the returned function is called. */
+    holdPins: () => {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      pinsRead = promise
+      return resolve
+    },
+    /** Storage stops answering lease renewals. Resolves when the first renewal is refused. */
     cut: () => {
       renewing = false
+      const { promise, resolve } = Promise.withResolvers<void>()
+      refusedRenewal = resolve
+      return promise
     },
     restore: () => {
       renewing = true
@@ -330,19 +349,31 @@ describe('voice', () => {
   })
 
   it('ends the session of a shard that could not say the bot left, once the host loses the bot', async () => {
-    const { voice, vault, gateway, clock, leases } = await start({ leaseTtlMs: 15_000 })
+    const leaseTtlMs = 15_000
+    const { voice, vault, gateway, clock, leases, storage } = await start({ leaseTtlMs })
+    const releasePins = leases.holdPins()
+    cleanup.push(releasePins)
     await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID)
-    leases.cut()
+    await vi.waitFor(async () =>
+      expect(await storage.liveLeases('pin:', clock.date())).toHaveLength(1),
+    )
+    const renewalRefused = leases.cut()
     // The leases lapse 10 s in, while Discord has the shard reconnecting.
     clock.advance(9_500)
     gateway.connections[0]?.send({ op: 9, d: true })
-    await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(4000))
+    await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(4000), 10_000)
     clock.advance(500)
 
+    // The in-flight pass finishes after losing the host lease. It must leave the shard's hold
+    // alone so the stale session write can land under it.
+    releasePins()
+    await renewalRefused
+    expect(await storage.liveLeases('shard:', leaseTtlMs)).toEqual([])
+
     // A resumed session would still have the bot in the channel, with nothing relaying.
-    await vi.waitFor(async () =>
-      expect((await vault.loadOnline())[0]?.sessions.get(0)).toMatchObject({ stale: true }),
-    )
+    await vi.waitFor(async () => {
+      expect((await vault.loadOnline())[0]?.sessions.get(0)).toMatchObject({ stale: true })
+    }, 10_000)
   })
 
   it('restarts such a shard only once its ended session is saved', async () => {
@@ -369,7 +400,7 @@ describe('voice', () => {
   it('restarts such a shard afresh when it takes the shard back before the end is saved', async () => {
     const { voice, gateway, clock, leases } = await start({ leaseTtlMs: 15_000 })
     await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID)
-    // Postgres holds a session write, then stops renewing leases.
+    // Storage holds a session write, then stops renewing leases.
     const saved = leases.holdSessions()
     gateway.connections[0]?.send({ op: 0, t: 'MESSAGE_CREATE', s: 20, d: {} })
     leases.cut()
@@ -379,7 +410,7 @@ describe('voice', () => {
     await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(4000))
     clock.advance(500)
 
-    // Postgres recovers, the host takes its shard back, and then the held writes land, but for
+    // Storage recovers, the host takes its shard back, and then the held writes land, but for
     // the session's end, which fails once.
     leases.restore()
     clock.advance(5_000)
@@ -400,7 +431,7 @@ describe('voice', () => {
     clock.advance(4_500)
     gateway.connections[0]?.send({ op: 9, d: true })
     await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(4000))
-    // Postgres drops the write that ends the session; the shard's lease outlives it.
+    // Storage drops the write that ends the session; the shard's lease outlives it.
     leases.failSession()
     leases.lose(`bot:${BOT_ID}`)
     clock.advance(500)
@@ -962,7 +993,7 @@ describe('receiving voice', () => {
     const receiving = voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true).catch(() => undefined)
     await vi.waitFor(() => expect(asked).toContain('/api/v10/applications/@me'))
 
-    // This host loses Postgres, its REST lease expires, and another host takes the bot.
+    // This host loses storage, its REST lease expires, and another host takes the bot.
     leases.cut()
     clock.advance(15_000)
     const successor = await storage.claimLease(`bot:${BOT_ID}`, 'host-b', clock.date(), 15_000)

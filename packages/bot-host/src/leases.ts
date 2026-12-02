@@ -10,7 +10,7 @@ export const LEASE_TTL_MS = 15_000
  */
 const SKEW_MARGIN_MS = 5_000
 
-/** This process's leases in Postgres, which keep each piece of work on one process at a time. */
+/** This process's leases, which keep each piece of work on one process at a time. */
 export interface Leases {
   /** This process, as lease holder. */
   readonly holder: string
@@ -20,9 +20,15 @@ export interface Leases {
   readonly holds: (name: string) => boolean
   /**
    * This process's current hold of `name`, from the claim that took it until it is lost or
-   * released; `undefined` while it holds none. Compare by identity: a later claim is a new hold.
+   * released; `undefined` while it holds none. A later claim that takes it again is a new hold,
+   * and only writes fenced with the current hold land.
    */
-  readonly tenure: (name: string) => object | undefined
+  readonly hold: (name: string) => string | undefined
+  /**
+   * The hold this process last had of `name`, held still or lost here, until it releases it. A
+   * write under a hold lost here lands only while no claim has taken the lease since.
+   */
+  readonly lastHold: (name: string) => string | undefined
   /** The names of the leases this process holds. */
   readonly names: () => ReadonlyArray<string>
   /** Extend every lease this process holds; any it lost go to `onLost`. */
@@ -52,7 +58,9 @@ export const createLeases = (
 ): Leases => {
   const holder = randomUUID()
   /** Held leases, each with the time until which it may be relied on, and its hold. */
-  const held = new Map<string, { until: number; readonly tenure: object }>()
+  const held = new Map<string, { until: number; readonly hold: string }>()
+  /** The hold this process last had of each lease it has not released. */
+  const last = new Map<string, string>()
   let turns = 0
   let cancelLapse = () => {}
   let closed = false
@@ -73,37 +81,56 @@ export const createLeases = (
     cancelLapse = clock.schedule(lapse, next - now)
   }
   const reliableUntil = (since: number) => since + ttlMs - SKEW_MARGIN_MS
+  /**
+   * Each lease's latest claim. A claim waits for the one before it, so it names the hold that one
+   * got and storage keeps it; two at once could each get a hold, and the one answered last win.
+   */
+  const pending = new Map<string, Promise<boolean>>()
+  const take = async (name: string) => {
+    if (closed) return false
+    const since = clock.date()
+    const claim = storage.claimLease(name, holder, since, ttlMs, held.get(name)?.hold)
+    claiming.add(claim)
+    const lease = await claim.finally(() => claiming.delete(claim))
+    // Closed meanwhile: `close` releases what this claim took, so it holds nothing.
+    if (closed || lease.holder !== holder) return false
+    // Extending a lease this process still holds keeps the same hold. Storage never pulls a
+    // holder's expiry back, so a claim that started earlier and answered later never shortens
+    // a newer one's; its hold is the one storage gave last.
+    held.set(name, {
+      until: Math.max(held.get(name)?.until ?? 0, reliableUntil(since)),
+      hold: lease.hold,
+    })
+    last.set(name, lease.hold)
+    // An answer slow enough to outlast the reliable window holds nothing.
+    lapse()
+    return held.has(name)
+  }
 
   return {
     holder,
-    claim: async (name) => {
-      if (closed) return false
-      const since = clock.date()
-      const claim = storage.claimLease(name, holder, since, ttlMs)
-      claiming.add(claim)
-      const lease = await claim.finally(() => claiming.delete(claim))
-      // Closed meanwhile: `close` releases what this claim took, so it holds nothing.
-      if (closed || lease.holder !== holder) return false
-      // Extending a lease this process still holds keeps the same hold. A claim that started
-      // earlier and answered later never shortens a newer one's.
-      const current = held.get(name)
-      held.set(name, {
-        until: Math.max(current?.until ?? 0, reliableUntil(since)),
-        tenure: current?.tenure ?? {},
-      })
-      // An answer slow enough to outlast the reliable window holds nothing.
-      lapse()
-      return held.has(name)
+    claim: (name) => {
+      const before = pending.get(name)
+      const claim =
+        before === undefined ? take(name) : before.catch(() => false).then(() => take(name))
+      pending.set(name, claim)
+      claim
+        .finally(() => {
+          if (pending.get(name) === claim) pending.delete(name)
+        })
+        .catch(() => {})
+      return claim
     },
     holds: (name) => (held.get(name)?.until ?? 0) > clock.date(),
-    tenure: (name) => held.get(name)?.tenure,
+    hold: (name) => held.get(name)?.hold,
+    lastHold: (name) => last.get(name),
     names: () => [...held.keys()],
     renew: async () => {
       const since = clock.date()
       const before = [...held]
       // Only these: a lease whose release failed must expire, not stay renewed with nobody on it.
-      const names = before.map(([name]) => name)
-      const renewed = new Set(await storage.renewLeases(holder, names, since, ttlMs))
+      const fences = before.map(([lease, { hold }]) => ({ lease, hold }))
+      const renewed = new Set(await storage.renewLeases(fences, since, ttlMs))
       for (const [name, lease] of before) {
         // Claimed again or released while renewing: that answer is newer than this one.
         if (held.get(name) !== lease) continue
@@ -117,9 +144,11 @@ export const createLeases = (
       lapse()
     },
     release: async (name) => {
+      const hold = held.get(name)?.hold
       held.delete(name)
+      last.delete(name)
       lapse()
-      await storage.releaseLease(name, holder)
+      if (hold !== undefined) await storage.releaseLease({ lease: name, hold })
     },
     take: async (name, ms) => {
       turns += 1
@@ -133,6 +162,7 @@ export const createLeases = (
       closed = true
       cancelLapse()
       held.clear()
+      last.clear()
       // A claim answered after the release would write its lease back.
       await Promise.allSettled(claiming)
       await storage.releaseLeases(holder)

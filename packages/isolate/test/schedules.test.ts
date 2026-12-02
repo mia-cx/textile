@@ -1,7 +1,7 @@
 import { OperationCatalog } from '@mia-cx/discord-catalog'
 import { manualClock } from '@textile/bot-host/testing'
-import { connectStorage, type Storage } from '@textile/storage'
-import { inMemoryStorage, postgresTestDatabase } from '@textile/storage/testing'
+import type { Storage } from '@textile/storage'
+import { inMemoryStorage, storageServer } from '@textile/storage/testing'
 import { Effect } from 'effect'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { IsolateHost, ScriptExecution } from '../src/isolate-host.ts'
@@ -17,8 +17,6 @@ const MINUTE = 60_000
 const START = Date.parse('2026-11-02T08:58:30.000Z')
 
 const catalog = await Effect.runPromise(Effect.provide(OperationCatalog, OperationCatalog.layer))
-/** Real Postgres, for the lock PGlite's one session can't contend for. CI provides it. */
-const database = await postgresTestDatabase()
 const cleanup: Array<() => unknown> = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
@@ -289,77 +287,69 @@ describe('workflow schedules', () => {
     })
   })
 
-  it.skipIf(database === undefined)(
-    'fire on the one bot host that holds the bot’s lock, and move when it stops',
-    async () => {
-      if (database === undefined) return
-      cleanup.push(database.drop)
-      // Both hosts believe they own the bot, as when their BOT_HOSTS lists disagree.
-      const storageA = await connectStorage(database.url, () => {})
-      const storageB = await connectStorage(database.url, () => {})
-      let stopped = false
-      cleanup.push(
-        () => storageB.close(),
-        () => stopped || storageA.close(),
-      )
-      const a = botHost(storageA)
-      const b = botHost(storageB)
-      await a.start()
-      await enableSchedules(storageA, a.host, ['*/5 * * * *'])
-      // A's 08:59 sync takes the bot's lock.
-      await a.nextMinute()
-      await b.start()
+  it('fire on the one bot host that holds the bot’s lock, and move when it stops', async () => {
+    const server = await storageServer()
+    cleanup.push(server.close)
+    // Both hosts believe they own the bot, as when their BOT_HOSTS lists disagree.
+    const storageA = await server.connect()
+    const storageB = await server.connect()
+    let stopped = false
+    cleanup.push(
+      () => storageB.close(),
+      () => stopped || storageA.close(),
+    )
+    const a = botHost(storageA)
+    const b = botHost(storageB)
+    await a.start()
+    await enableSchedules(storageA, a.host, ['*/5 * * * *'])
+    // A's 08:59 sync takes the bot's lock.
+    await a.nextMinute()
+    await b.start()
 
-      // B reaches 09:00 first, but A holds the bot's lock.
-      for (let minute = 0; minute < 3; minute += 1) await b.nextMinute()
-      for (let minute = 0; minute < 2; minute += 1) await a.nextMinute()
-      await vi.waitFor(() =>
-        expect(a.ticks()).toEqual([tick('*/5 * * * *', '2026-11-02T09:00:00.000Z')]),
-      )
-      // A stops; its session ends and Postgres releases its lock.
-      await a.host.close()
-      await storageA.close()
-      stopped = true
-      for (let minute = 0; minute < 5; minute += 1) await b.nextMinute()
+    // B reaches 09:00 first, but A holds the bot's lock.
+    for (let minute = 0; minute < 3; minute += 1) await b.nextMinute()
+    for (let minute = 0; minute < 2; minute += 1) await a.nextMinute()
+    await vi.waitFor(() =>
+      expect(a.ticks()).toEqual([tick('*/5 * * * *', '2026-11-02T09:00:00.000Z')]),
+    )
+    // A stops and releases its lock.
+    await a.host.close()
+    await storageA.close()
+    stopped = true
+    for (let minute = 0; minute < 5; minute += 1) await b.nextMinute()
 
-      await vi.waitFor(() =>
-        expect(b.ticks()).toEqual([tick('*/5 * * * *', '2026-11-02T09:05:00.000Z')]),
-      )
-      expect(a.ticks()).toHaveLength(1)
-    },
-  )
+    await vi.waitFor(() =>
+      expect(b.ticks()).toEqual([tick('*/5 * * * *', '2026-11-02T09:05:00.000Z')]),
+    )
+    expect(a.ticks()).toHaveLength(1)
+  })
 
-  it.skipIf(database === undefined)(
-    'leave the bot’s lock to the bot host that can fire for it',
-    async () => {
-      // Its own database: the test above drops the shared one.
-      const own = await postgresTestDatabase()
-      if (own === undefined) return
-      cleanup.push(own.drop)
-      const storageA = await connectStorage(own.url, () => {})
-      const storageB = await connectStorage(own.url, () => {})
-      cleanup.push(
-        () => storageB.close(),
-        () => storageA.close(),
-      )
-      // Both believe they own the bot, but only A holds its REST traffic, so only A can fire.
-      const a = botHost(storageA)
-      const b = botHost(storageB)
-      b.setOnline(false)
-      await b.start()
-      await enableSchedules(storageB, b.host, ['*/5 * * * *'])
-      // B syncs first, at 08:59, and would take the lock for a bot it can't fire for.
+  it('leave the bot’s lock to the bot host that can fire for it', async () => {
+    const server = await storageServer()
+    cleanup.push(server.close)
+    const storageA = await server.connect()
+    const storageB = await server.connect()
+    cleanup.push(
+      () => storageB.close(),
+      () => storageA.close(),
+    )
+    // Both believe they own the bot, but only A holds its REST traffic, so only A can fire.
+    const a = botHost(storageA)
+    const b = botHost(storageB)
+    b.setOnline(false)
+    await b.start()
+    await enableSchedules(storageB, b.host, ['*/5 * * * *'])
+    // B syncs first, at 08:59, and would take the lock for a bot it can't fire for.
+    await b.nextMinute()
+    await a.start()
+
+    for (let minute = 0; minute < 3; minute += 1) {
       await b.nextMinute()
-      await a.start()
-
-      for (let minute = 0; minute < 3; minute += 1) {
-        await b.nextMinute()
-        await a.nextMinute()
-      }
-      await vi.waitFor(() =>
-        expect(a.ticks()).toEqual([tick('*/5 * * * *', '2026-11-02T09:00:00.000Z')]),
-      )
-      expect(b.ticks()).toEqual([])
-    },
-  )
+      await a.nextMinute()
+    }
+    await vi.waitFor(() =>
+      expect(a.ticks()).toEqual([tick('*/5 * * * *', '2026-11-02T09:00:00.000Z')]),
+    )
+    expect(b.ticks()).toEqual([])
+  })
 })
