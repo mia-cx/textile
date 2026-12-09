@@ -1,5 +1,5 @@
-import { type McpSchema, toMcpInputJsonSchema } from '@discord-mcp/core'
 import { OperationCatalog } from '@mia-cx/discord-catalog'
+import { type McpSchema, toMcpInputJsonSchema } from '@textile/core'
 import { Effect, ManagedRuntime } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { apiTools } from '../src/tools/api-tools.ts'

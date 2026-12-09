@@ -1,0 +1,31 @@
+{
+  "changelog": "@changesets/cli/changelog",
+  "commit": false,
+  "fixed": [],
+  "linked": [],
+  "access": "restricted",
+  "baseBranch": "main",
+  "updateInternalDependencies": "patch",
+  "ignore": [
+    "@textile/auth",
+    "@textile/bot-host",
+    "@textile/cli",
+    "@textile/core",
+    "@textile/discord-api",
+    "@textile/discord-blueprints",
+    "@textile/discord-gateway",
+    "@textile/discord-presentations",
+    "@textile/docs",
+    "@textile/isolate",
+    "@textile/login",
+    "@textile/persistence",
+    "@textile/storage",
+    "@textile/workflow-runtime",
+    "@textile/workflow-sdk",
+    "@mia-cx/discord-catalog"
+  ],
+  "privatePackages": {
+    "version": true,
+    "tag": false
+  }
+}

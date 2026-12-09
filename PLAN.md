@@ -2,6 +2,8 @@
 
 > Historical design. The project now targets a stateless bot-token API relay.
 > See DIRECTION.md and README.md for the current scope.
+> The sandbox supervisor and workflow containers described here are no longer in the workspace;
+> Textile's workerd runners replace them.
 
 A self-hosted Discord automation platform driven by an AI agent through MCP.
 
@@ -875,10 +877,10 @@ execution · 30 s default handler timeout (administrator maximum 5 min) · concu
 
 ### Public SDK
 
-`@discord-mcp/workflow-sdk` — published, semver, the one package sandboxed projects depend on.
+`@textile/workflow-sdk` — published, semver, the one package sandboxed projects depend on.
 
 ```ts
-import { Discord, Effect, Http, Schema, Trigger, Workflow } from "@discord-mcp/workflow-sdk"
+import { Discord, Effect, Http, Schema, Trigger, Workflow } from "@textile/workflow-sdk"
 
 export default Workflow.make({
   triggers: [

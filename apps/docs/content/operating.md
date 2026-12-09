@@ -1,0 +1,252 @@
+---
+title: Operating the relay
+description: Run your own relay from source or containers, call it with curl, recover from failures, and keep its access list.
+order: 5
+---
+
+Configure one relay-owned Discord OAuth application as described in the
+[README](https://github.com/mia-cx/textile#deploy).
+HTTP fails closed if its OAuth settings are missing. Each caller logs in with
+Discord and supplies a separate bot credential on every MCP request.
+
+## Source and containers
+
+```sh
+corepack pnpm install --frozen-lockfile
+corepack pnpm build
+corepack pnpm start
+```
+
+For containers, fill `docker/.env.example` into a private `.env`, then run
+`docker compose --env-file .env up -d` from `docker/`. Use one server process
+and TLS termination. There is no database or state volume.
+
+Local stdio uses `MCP_TRANSPORT=stdio DISCORD_TOKEN=...` and does not require OAuth.
+Never expose a local stdio process as an unauthenticated network proxy.
+
+## Curl
+
+Run `node scripts/login.mjs https://YOUR_HOST/mcp` on the machine with your browser.
+It saves the relay credential in `~/.config/discord-mcp/login.json`.
+Agents can prepare the command; the human approves the Discord login.
+
+Set `DISCORD_BOT_TOKEN` privately in your environment. This example supplies
+headers through curl's stdin, keeping credentials out of its argument list:
+
+```sh
+MCP_ACCESS_TOKEN="$(node -p 'JSON.parse(require("node:fs").readFileSync(require("node:path").join(require("node:os").homedir(), ".config/discord-mcp/login.json"), "utf8")).access_token')"
+curl --silent --show-error --fail-with-body --config - <<EOF
+url = "https://YOUR_HOST/mcp"
+request = "POST"
+header = "Authorization: Bearer $MCP_ACCESS_TOKEN"
+header = "X-Discord-Bot-Token: $DISCORD_BOT_TOKEN"
+header = "Content-Type: application/json"
+header = "MCP-Method: tools/list"
+header = "MCP-Protocol-Version: 2026-07-28"
+data = "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":1,\\"method\\":\\"tools/list\\",\\"params\\":{\\"_meta\\":{\\"io.modelcontextprotocol/protocolVersion\\":\\"2026-07-28\\",\\"io.modelcontextprotocol/clientCapabilities\\":{}}}}"
+EOF
+unset MCP_ACCESS_TOKEN
+```
+
+Disable shell tracing when handling credentials. Do not print the credential
+file, record headers in logs, or put tokens in URLs. Signed JWT claims are readable;
+the relay uses encrypted JWTs for OAuth grants and never embeds a bot token.
+
+## Failures and recovery
+
+- HTTP 401 means login is missing, invalid, expired, or revoked. Run the helper with `--replace`.
+- HTTP 403 `access_denied` means the human is not on this relay's allowlist. Ask the operator to update it.
+- HTTP 403 `invalid_bot_token` means fix `X-Discord-Bot-Token`; another login will not fix it.
+- HTTP 429 means Discord rate-limited validation. Honor `Retry-After`.
+- HTTP 502 means Discord validation or request processing is unavailable.
+
+Discord permission failures appear in MCP tool results. Use
+`discord_permissions_explain` to inspect the bot's effective permissions.
+OAuth identity does not prove bot ownership. Bot-token possession grants authority.
+
+No bot credential, authentication result, or Discord response is cached.
+A reset bot token or revoked Discord login stops working on its next request.
+Preserve the relay's OAuth client settings and encryption key outside the container.
+Changing the key invalidates all issued credentials. A server restart keeps both completed
+logins and logins in progress.
+
+## Developer-Team allowlist
+
+Set `DISCORD_OAUTH_ALLOWED_USER_IDS` to a comma-separated list of Discord user IDs.
+The relay checks it after validating the human's Discord grant on every request,
+including credentials issued before the restriction. Unlisted accounts cannot
+complete new logins. An unset value or `*` allows any human; an empty value denies everyone.
+Malformed IDs stop startup rather than silently disabling the restriction.
+
+To derive the list from the relay application's developer Team:
+
+1. Read `GET /applications/@me` using that application's bot token on a trusted
+   operator machine. Confirm the returned application ID matches `DISCORD_OAUTH_CLIENT_ID`.
+2. Take `team.members[].user.id` only where `membership_state` is `2` (accepted),
+   with `team_id` matching that Team. Pending invitations do not grant access.
+3. Save those IDs privately as `DISCORD_OAUTH_ALLOWED_USER_IDS`, then restart the
+   relay. For Kubernetes, store the value in a Secret referenced by the Deployment.
+
+This is an explicit membership snapshot, not an automatic Discord Team sync.
+Repeat all three steps after adding or removing Team members. An empty Team or
+failed lookup must not turn into `*` or an unset restriction. Keep the existing
+restriction until a complete replacement is verified.
+
+Operators can also approve additional Discord accounts directly. Preserve those
+explicit additions when resyncing Team membership; Team membership is not a
+requirement for an account the operator has separately approved. Keep the full
+access list private rather than publishing user IDs in deployment manifests.
+
+The Team lookup does not require keeping its bot token on the relay. Team
+membership details and this restriction remain operator-side, outside Git.
+See Discord's [application](https://docs.discord.com/developers/resources/application#get-current-application)
+and [Team](https://docs.discord.com/developers/topics/teams#data-models) documentation.
+
+## Community server and waitlist
+
+The relay can add everyone who signs in to a Discord server and give them a Waitlist role.
+The role's members are the waitlist. Granting access still goes through the allowlist above.
+Set all three settings to turn this on. Partial settings or malformed IDs stop startup.
+
+| Setting | Value |
+| --- | --- |
+| `DISCORD_COMMUNITY_GUILD_ID` | The server's ID. |
+| `DISCORD_COMMUNITY_BOT_TOKEN` | The bot token of the relay's own Discord application. Keep it in a Secret. |
+| `DISCORD_COMMUNITY_WAITLIST_ROLE_ID` | The Waitlist role's ID. |
+| `DISCORD_COMMUNITY_DEFAULT_ROLE_IDS` | Optional. Comma-separated IDs of roles everyone also gets when they join, such as the server's divider roles. It needs the three settings above. |
+
+Discord adds a person to a server only through the bot of the application they signed in to,
+so the bot must belong to the application named by `DISCORD_OAUTH_CLIENT_ID`. Set it up once:
+
+1. Add the application's bot to the server with the Create Instant Invite and Manage Roles
+   permissions.
+2. In the server's role list, drag the bot's role above the Waitlist role and the default roles.
+
+With the settings on, login asks Discord for `identify` and `guilds.join`. After Discord's
+callback, the relay adds the person with the Waitlist role and the default roles, or gives
+each role to someone already in the server. It does this for everyone, before the allowlist check. The join gets
+five seconds, rate-limit waits included. A failed or unfinished join never blocks a listed
+person's sign-in. The relay logs the failure, with the person's Discord
+user ID and Discord's error, but no credentials. A person the allowlist doesn't name goes back
+to their client with `error=access_denied`, plus `waitlist=joined` when the join worked.
+
+## The auth server and the site on Cloudflare
+
+Sign-in can run without central: the auth server (`apps/auth`) is a Cloudflare Worker serving
+the OAuth routes above, the allowlist, and the waitlist join, from the same code central uses
+(`packages/login`). Its routes take `/register`, `/authorize`, `/token`,
+`/auth/discord/callback`, and `/.well-known/oauth-authorization-server` on your domain. The site
+(`apps/web`) owns every other path, and reaches `/register` and `/token` through a service
+binding. Your domain must be a zone in your Cloudflare account.
+
+Both Workers deploy as their `env.production`, so wrangler names them `<name>-production`, where
+`<name>` is the top-level `name` in each `wrangler.jsonc`. Set these in the two files first:
+
+| File | Field | Value |
+| --- | --- | --- |
+| `apps/auth/wrangler.jsonc` | `env.production.routes` | The five paths above, on `<your domain>`, with `zone_name` set to it. |
+| `apps/auth/wrangler.jsonc` | `env.production.vars.PUBLIC_BASE_URL` | `https://<your domain>`. |
+| `apps/auth/wrangler.jsonc` | `env.production.vars.DISCORD_OAUTH_CLIENT_ID` | `<your Discord application ID>`. |
+| `apps/auth/wrangler.jsonc` | `env.production.vars.DISCORD_COMMUNITY_*` | `<your Discord server ID>`, `<your Waitlist role ID>`, and `<your default role IDs>`, as [above](#community-server-and-waitlist). |
+| `apps/auth/wrangler.jsonc` | `env.production.d1_databases` | `<your waitlist database name>` and the ID step 4 prints. |
+| `apps/web/wrangler.jsonc` | `env.production.routes` | `<your domain>` as a custom domain. |
+| `apps/web/wrangler.jsonc` | `env.production.vars.AUTH_URL` | `https://<your domain>`. |
+| `apps/web/wrangler.jsonc` | `env.production.services` | The `AUTH` binding to `<your auth Worker name>`. |
+
+Then deploy from the repository root:
+
+1. In the Discord Developer Portal, add `https://<your domain>/auth/discord/callback` to your
+   application's OAuth2 redirects, and set up its bot in your server as
+   [above](#community-server-and-waitlist).
+2. Build: `corepack pnpm install --frozen-lockfile && corepack pnpm build`.
+3. Build the site, with the docs under `/docs`: `corepack pnpm site:build`.
+4. Create the waitlist database, which saves everyone who signs in with the email Discord gives:
+   ```sh
+   cd apps/auth
+   pnpm exec wrangler d1 create <your waitlist database name>
+   ```
+   Put the `database_id` it prints in `env.production.d1_databases` in `wrangler.jsonc`, then set
+   up its table:
+   ```sh
+   pnpm exec wrangler d1 migrations apply <your waitlist database name> --remote --env production
+   ```
+5. Put the auth server's secrets, still in `apps/auth`. Each command prompts for the value; the
+   first offers to create the Worker.
+   ```sh
+   openssl rand -base64 32 | pnpm exec wrangler secret put OAUTH_ENCRYPTION_KEY --env production
+   pnpm exec wrangler secret put DISCORD_OAUTH_CLIENT_SECRET --env production
+   pnpm exec wrangler secret put DISCORD_OAUTH_ALLOWED_USER_IDS --env production
+   pnpm exec wrangler secret put DISCORD_COMMUNITY_BOT_TOKEN --env production
+   ```
+6. Deploy the auth server, still in `apps/auth`: `pnpm exec wrangler deploy --env production`.
+7. Put the site's secret and deploy it, which needs the auth server live for its service binding:
+   ```sh
+   cd ../web
+   openssl rand -base64 32 | pnpm exec wrangler secret put SESSION_KEY --env production
+   pnpm exec wrangler deploy --env production
+   ```
+8. Open `https://<your domain>/login` and sign in.
+
+To update a deployment, apply any new migrations in `apps/auth/migrations/` with the same
+`migrations apply` command, then deploy the auth server and the site again, in that order.
+
+`DISCORD_OAUTH_ALLOWED_USER_IDS` is a comma-separated list of Discord user IDs. An empty list
+lets nobody in, and `*` is refused. Change it with `wrangler secret put` again, which deploys
+it at once.
+
+Two keys sign people out, each from a different place. Rotating the auth server's
+`OAUTH_ENCRYPTION_KEY` voids every relay credential, so MCP clients must sign in again. The
+website keeps its own sessions, sealed with its `SESSION_KEY`, and doesn't check them against the
+auth server, so signing everyone out of the site takes rotating `SESSION_KEY` too.
+
+## Bot-host storage on Cloudflare
+
+Bot hosts keep everything they store in the storage Worker (`packages/storage`): leases and each
+shard's Gateway session in one Durable Object, which runs every claim and fenced write alone, and
+bots, workflows, workflow state, runs, and voice opt-outs in D1. Both are pinned to eastern North
+America, next to the bot hosts in `us-east1`. Bot hosts call it at `STORAGE_URL` with
+`Authorization: Bearer $STORAGE_SECRET`; voice opt-out changes reach every bot host over a
+WebSocket from the Durable Object. Tokens and sessions arrive sealed with `TOKEN_VAULT_KEY`, which
+only bot hosts hold. Set it up from `packages/storage`:
+
+1. Create the database in eastern North America:
+
+   ```sh
+   pnpm exec wrangler d1 create textile-storage --location enam
+   ```
+
+   Put the `database_id` it prints in `env.production.d1_databases` in `wrangler.jsonc`.
+2. Apply the migrations: `pnpm exec wrangler d1 migrations apply textile-storage --remote --env production`.
+3. Generate the secret once and keep it in your deployment's secret store. Put it in the Worker,
+   and give bot hosts the same value as `STORAGE_SECRET`:
+
+   ```sh
+   STORAGE_SECRET=$(openssl rand -base64 32)
+   printf %s "$STORAGE_SECRET" | pnpm exec wrangler secret put STORAGE_SECRET --env production
+   ```
+
+4. Set `env.production.routes` in `wrangler.jsonc` to the storage hostname on your domain, and
+   deploy: `pnpm exec wrangler deploy --env production`. Bot hosts then take
+   `STORAGE_URL=https://<that hostname>`.
+
+A later migration in `migrations/` goes out with `wrangler d1 migrations apply` before the deploy
+that needs it.
+
+Staging runs the same Worker in wrangler's local runtime from `docker/storage.Dockerfile`
+(published by CI as `ghcr.io/mia-cx/textile/storage`), beside its bot hosts, with its D1 and Durable Object on a persistent volume at `/data` and
+`STORAGE_SECRET` from the environment. It applies pending migrations as it starts and listens on
+port 8789; bot hosts take `STORAGE_URL=http://<its service>:8789`. Staging's storage starts empty:
+bots come back online on their agents' next call. Voice opt-outs don't, so copy any from the
+Postgres staging used before. Stop its Postgres-backed bot hosts first, so no opt-out lands after
+the export, and check both tables' counts match the source before new bot hosts receive voice:
+
+```sh
+psql "$DATABASE_URL" -Atc "
+  SELECT format('INSERT OR IGNORE INTO voice_global_opt_outs (user_id) VALUES (%L);', user_id)
+  FROM voice_global_opt_outs UNION ALL
+  SELECT format('INSERT OR IGNORE INTO voice_opt_outs (bot_id, guild_id, user_id) VALUES (%L, %L, %L);',
+    bot_id, guild_id, user_id) FROM voice_opt_outs" > opt-outs.sql
+docker cp opt-outs.sql <storage container>:/tmp/opt-outs.sql
+docker exec <storage container> pnpm exec wrangler d1 execute textile-storage --local \
+  --persist-to /data --file /tmp/opt-outs.sql
+```

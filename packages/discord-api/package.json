@@ -1,5 +1,5 @@
 {
-  "name": "@discord-mcp/discord-api",
+  "name": "@textile/discord-api",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -18,9 +18,9 @@
     }
   },
   "dependencies": {
-    "@discord-mcp/core": "workspace:*",
-    "@discord-mcp/discord-presentations": "workspace:*",
-    "@discord-mcp/persistence": "workspace:*",
+    "@textile/core": "workspace:*",
+    "@textile/discord-presentations": "workspace:*",
+    "@textile/persistence": "workspace:*",
     "@mia-cx/discord-catalog": "workspace:*",
     "@discordjs/rest": "2.6.3",
     "ajv": "8.20.0",

@@ -1,0 +1,673 @@
+import type {
+  BotOnline,
+  BotRanAs,
+  EnabledRevision,
+  Fence,
+  Lease,
+  OnlineBot,
+  PublishWorkflow,
+  RecordedWorkflowRun,
+  ScheduledWorkflow,
+  StoredBot,
+  VoiceOptOutChange,
+  VoiceOptOutScope,
+  WorkflowChange,
+  WorkflowRevision,
+  WorkflowRun,
+  WorkflowRunQuery,
+  WorkflowSummary,
+} from '../index.ts'
+import { decode, encode } from '../wire.ts'
+import type { D1Database, DurableObjectNamespace } from './cloudflare.ts'
+import type { State } from './state.ts'
+
+export interface Env {
+  readonly DB: D1Database
+  readonly STATE: DurableObjectNamespace
+  readonly STORAGE_SECRET: string
+}
+
+type StateMethods = State['methods']
+
+/** The one State object, placed in eastern North America beside the bot hosts and D1. */
+export const state = (env: Env) =>
+  env.STATE.get(env.STATE.idFromName('state'), { locationHint: 'enam' })
+
+const call =
+  (env: Env) =>
+  async <Method extends keyof StateMethods>(
+    method: Method,
+    ...args: Parameters<StateMethods[Method]>
+  ): Promise<ReturnType<StateMethods[Method]>> => {
+    const response = await state(env).fetch('https://state/rpc', {
+      method: 'POST',
+      body: encode({ method, args }),
+    })
+    return (decode(await response.text()) as { result: ReturnType<StateMethods[Method]> }).result
+  }
+
+/** A bot's enabled workflows keep it online. */
+const HELD = `EXISTS (
+  SELECT 1 FROM workflows w WHERE w.bot_id = bots.id AND w.enabled_revision IS NOT NULL
+)`
+/** Every enabled workflow's intents, OR-ed together a bit at a time, since SQLite has no bit_or. */
+const INTENTS = `coalesce((
+  WITH RECURSIVE bits(v) AS (SELECT 1 UNION ALL SELECT v * 2 FROM bits WHERE v < 1073741824)
+  SELECT sum(bit) FROM (
+    SELECT max(r.intents & bits.v) AS bit FROM bits
+    JOIN workflows w ON w.bot_id = bots.id AND w.enabled_revision IS NOT NULL
+    JOIN workflow_revisions r ON r.workflow_id = w.id AND r.revision = w.enabled_revision
+    GROUP BY bits.v
+  )
+), 0)`
+const BOT_COLUMNS = `bots.*, ${HELD} AS held, ${INTENTS} AS intents`
+
+interface BotRow {
+  id: string
+  sealed_token: string
+  shard_count: number | null
+  gateway_url: string | null
+  online_until: number | null
+  rejected_code: number | null
+  presence: string | null
+  held: number
+  intents: number
+}
+
+const online = (row: BotRow): BotOnline | undefined =>
+  row.shard_count === null || row.gateway_url === null || row.online_until === null
+    ? undefined
+    : { shardCount: row.shard_count, gatewayUrl: row.gateway_url, until: row.online_until }
+
+/** A revision's columns but its source, which `enabledRevisions` leaves out with the bundle. */
+const ENABLED_COLUMNS = `w.id AS workflow_id, w.bot_id, w.name, r.revision, r.packages, r.grants,
+  r.events, r.intents, r.route, r.schedules, r.published_by, r.published_at`
+const REVISION_COLUMNS = `${ENABLED_COLUMNS}, r.source`
+
+interface EnabledRow {
+  workflow_id: string
+  bot_id: string
+  name: string
+  revision: number
+  packages: string
+  grants: string
+  events: string
+  intents: number
+  route: number
+  schedules: string
+  published_by: string
+  published_at: number
+}
+
+interface RevisionRow extends EnabledRow {
+  source: string
+}
+
+const revision = (row: EnabledRow): EnabledRevision => ({
+  workflowId: row.workflow_id,
+  botId: row.bot_id,
+  name: row.name,
+  revision: row.revision,
+  packages: JSON.parse(row.packages),
+  grants: JSON.parse(row.grants),
+  events: JSON.parse(row.events),
+  intents: row.intents,
+  route: row.route === 1,
+  schedules: JSON.parse(row.schedules),
+  publishedBy: row.published_by,
+  publishedAt: new Date(row.published_at),
+})
+
+/** A D1 row holds at most 2 MB, and a JavaScript character is at most 3 UTF-8 bytes. */
+const BUNDLE_PART_CHARS = 600_000
+
+/** A bundle in pieces that each fit a D1 row, never splitting a surrogate pair. */
+const bundleParts = (bundle: string): ReadonlyArray<string> => {
+  const parts: string[] = []
+  let start = 0
+  do {
+    let end = Math.min(start + BUNDLE_PART_CHARS, bundle.length)
+    const last = bundle.charCodeAt(end - 1)
+    if (end < bundle.length && last >= 0xd800 && last <= 0xdbff) end -= 1
+    parts.push(bundle.slice(start, end))
+    start = end
+  } while (start < bundle.length)
+  return parts
+}
+
+const bytes = (text: string) => new TextEncoder().encode(text).length
+
+/**
+ * Every storage operation the Worker serves, by name. D1 holds bots, workflows, and opt-outs;
+ * the State object holds leases and sessions. An operation that changes both changes D1 first,
+ * then the sessions it ends.
+ */
+export const methods = (env: Env) => {
+  const { DB: db } = env
+  const inState = call(env)
+  const changed = async (statement: Promise<{ meta: { changes: number } }>) =>
+    (await statement).meta.changes > 0
+  const change = (
+    botId: string,
+    { workflowName, action, revision, actorId }: Omit<WorkflowChange, 'at'>,
+  ) =>
+    db
+      .prepare(
+        `INSERT INTO workflow_changes (bot_id, workflow_name, action, revision, actor_id, at)
+         SELECT ?, ?, ?, ?, ?, ? WHERE changes() > 0`,
+      )
+      .bind(botId, workflowName, action, revision, actorId, Date.now())
+  /**
+   * A revision with its bundle put back together, or null when it has no parts. One bundle is at
+   * most the 10 MiB publish limit, well under D1's 50 MB result limit, so one query reads it.
+   */
+  const withBundle = async (row: RevisionRow): Promise<WorkflowRevision> => {
+    const { results } = await db
+      .prepare(
+        'SELECT data FROM workflow_bundle_parts WHERE workflow_id = ? AND revision = ? ORDER BY part',
+      )
+      .bind(row.workflow_id, row.revision)
+      .all<{ data: string }>()
+    const bundle = results.length === 0 ? null : results.map(({ data }) => data).join('')
+    return { ...revision(row), source: row.source, bundle }
+  }
+
+  return {
+    storeSealedToken: async (botId: string, sealedToken: string) => {
+      const through = await inState('lastSessionSave')
+      await db
+        .prepare(
+          `INSERT INTO bots (id, sealed_token) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET
+           sealed_token = excluded.sealed_token, shard_count = NULL, gateway_url = NULL,
+           online_until = NULL, presence = NULL, rejected_code = NULL`,
+        )
+        .bind(botId, sealedToken)
+        .run()
+      await inState('deleteSessions', botId, through)
+    },
+    loadBot: async (botId: string): Promise<StoredBot | undefined> => {
+      const row = await db
+        .prepare(`SELECT ${BOT_COLUMNS} FROM bots WHERE id = ?`)
+        .bind(botId)
+        .first<BotRow>()
+      if (row === null) return undefined
+      return {
+        sealedToken: row.sealed_token,
+        intents: row.intents,
+        held: row.held === 1,
+        presence: row.presence,
+        rejectedCode: row.rejected_code,
+        online: online(row),
+      }
+    },
+    setBotOnline: async (botId: string, sealedToken: string, bot: BotOnline) => {
+      const offline = `id = ? AND sealed_token = ? AND online_until IS NULL AND rejected_code IS NULL`
+      const waiting = await db
+        .prepare(`SELECT 1 FROM bots WHERE ${offline}`)
+        .bind(botId, sealedToken)
+        .first()
+      if (waiting === null) return false
+      // Left by a shard that wrote after the bot went offline; Discord ended it. Ended before the
+      // bot comes online, sparing sessions of shards running now, so a call that loses the race to
+      // bring it online never ends the winner's.
+      await inState('deleteEndedSessions', botId)
+      return changed(
+        db
+          .prepare(
+            `UPDATE bots SET shard_count = ?, gateway_url = ?, online_until = ? WHERE ${offline}`,
+          )
+          .bind(bot.shardCount, bot.gatewayUrl, bot.until, botId, sealedToken)
+          .run(),
+      )
+    },
+    keepBotOnline: (botId: string, until: number) =>
+      changed(
+        db
+          .prepare('UPDATE bots SET online_until = ? WHERE id = ? AND online_until IS NOT NULL')
+          .bind(until, botId)
+          .run(),
+      ),
+    setBotPresence: (botId: string, presence: string) =>
+      changed(
+        db
+          .prepare('UPDATE bots SET presence = ? WHERE id = ? AND online_until IS NOT NULL')
+          .bind(presence, botId)
+          .run(),
+      ),
+    setBotOffline: async (
+      botId: string,
+      options: {
+        readonly idleAt?: number
+        readonly rejectedCode?: number
+        readonly sealedToken?: string
+        readonly ranAs?: BotRanAs
+      } | null,
+    ) => {
+      const { idleAt, rejectedCode, sealedToken, ranAs } = options ?? {}
+      const conditions: string[] = ['id = ?']
+      const values: Array<string | number | null> = [rejectedCode || null, botId]
+      if (idleAt !== undefined) {
+        conditions.push(`NOT ${HELD} AND online_until <= ?`)
+        values.push(idleAt)
+      }
+      if (sealedToken !== undefined) {
+        conditions.push('sealed_token = ?')
+        values.push(sealedToken)
+      }
+      if (ranAs?.shardCount !== undefined) {
+        conditions.push('shard_count = ?')
+        values.push(ranAs.shardCount)
+      }
+      if (ranAs?.intents !== undefined) {
+        conditions.push(`${INTENTS} = ?`)
+        values.push(ranAs.intents)
+      }
+      // Marked before the update: the bot can only come back online after it, so every session
+      // saved once it does comes later and survives the cleanup below, however late that runs.
+      const through = await inState('lastSessionSave')
+      const ended = await changed(
+        db
+          .prepare(
+            `UPDATE bots SET shard_count = NULL, gateway_url = NULL, online_until = NULL,
+             presence = NULL, rejected_code = coalesce(?, rejected_code)
+             WHERE ${conditions.join(' AND ')}`,
+          )
+          .bind(...values)
+          .run(),
+      )
+      if (ended) await inState('deleteSessions', botId, through)
+      return ended
+    },
+    loadOnlineBots: async (): Promise<ReadonlyArray<OnlineBot>> => {
+      const { results } = await db
+        .prepare(`SELECT ${BOT_COLUMNS} FROM bots WHERE online_until IS NOT NULL`)
+        .all<BotRow>()
+      const sessions = await inState(
+        'sessions',
+        results.map(({ id }) => id),
+      )
+      return results.flatMap((row) => {
+        const bot = online(row)
+        if (bot === undefined) return []
+        return [
+          {
+            botId: row.id,
+            sealedToken: row.sealed_token,
+            intents: row.intents,
+            held: row.held === 1,
+            presence: row.presence,
+            ...bot,
+            sessions: sessions
+              .filter((session) => session.botId === row.id)
+              .map(({ shardId, sealedSession }) => ({ shardId, sealedSession })),
+          },
+        ]
+      })
+    },
+    storeSealedSession: (botId: string, shardId: number, sealedSession: string, fence: Fence) =>
+      inState('storeSealedSession', botId, shardId, sealedSession, fence),
+    deleteSession: (botId: string, shardId: number, fence: Fence) =>
+      inState('deleteSession', botId, shardId, fence),
+    claimLease: (
+      name: string,
+      holder: string,
+      now: number,
+      ttlMs: number,
+      hold: string | null,
+    ): Promise<Lease> => inState('claimLease', name, holder, now, ttlMs, hold ?? null),
+    renewLeases: (fences: ReadonlyArray<Fence>, now: number, ttlMs: number) =>
+      inState('renewLeases', fences, now, ttlMs),
+    releaseLease: (fence: Fence) => inState('releaseLease', fence),
+    releaseLeases: (holder: string) => inState('releaseLeases', holder),
+    liveLeases: (prefix: string, now: number) => inState('liveLeases', prefix, now),
+
+    publishWorkflow: async ({
+      actorId,
+      botId,
+      name,
+      ...published
+    }: PublishWorkflow): Promise<WorkflowRevision> => {
+      const publishedAt = Date.now()
+      const workflow = 'FROM workflows WHERE bot_id = ? AND name = ?'
+      // One transaction, so concurrent publishes number their revisions in turn.
+      const [upserted] = await db.batch<{ id: string; latest_revision: number }>([
+        db
+          .prepare(
+            `INSERT INTO workflows (id, bot_id, name, latest_revision) VALUES (?, ?, ?, 1)
+             ON CONFLICT (bot_id, name) DO UPDATE SET latest_revision = latest_revision + 1
+             RETURNING id, latest_revision`,
+          )
+          .bind(crypto.randomUUID(), botId, name),
+        db
+          .prepare(
+            `INSERT INTO workflow_revisions (workflow_id, revision, source, packages, grants,
+             events, intents, route, schedules, published_by, published_at)
+             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
+          )
+          .bind(
+            published.source,
+            JSON.stringify(published.packages ?? []),
+            JSON.stringify(published.grants),
+            JSON.stringify(published.events),
+            published.intents,
+            published.route === true ? 1 : 0,
+            JSON.stringify(published.schedules ?? []),
+            actorId,
+            publishedAt,
+            botId,
+            name,
+          ),
+        db
+          .prepare(
+            `INSERT INTO workflow_changes (bot_id, workflow_name, action, revision, actor_id, at)
+             SELECT bot_id, name, 'publish', latest_revision, ?, ? ${workflow}`,
+          )
+          .bind(actorId, publishedAt, botId, name),
+        ...(typeof published.bundle === 'string' ? bundleParts(published.bundle) : []).map(
+          (data, part) =>
+            db
+              .prepare(
+                `INSERT INTO workflow_bundle_parts (workflow_id, revision, part, data, bytes)
+               SELECT id, latest_revision, ?, ?, ? ${workflow}`,
+              )
+              .bind(part, data, bytes(JSON.stringify(data)), botId, name),
+        ),
+      ])
+      const stored = upserted?.results[0]
+      if (stored === undefined) throw new Error(`Publishing workflow ${name} stored nothing.`)
+      return {
+        workflowId: stored.id,
+        botId,
+        name,
+        revision: stored.latest_revision,
+        publishedBy: actorId,
+        publishedAt: new Date(publishedAt),
+        ...published,
+      }
+    },
+    listWorkflows: async (botId: string): Promise<ReadonlyArray<WorkflowSummary>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT name, latest_revision, enabled_revision FROM workflows WHERE bot_id = ?
+           ORDER BY name`,
+        )
+        .bind(botId)
+        .all<{ name: string; latest_revision: number; enabled_revision: number | null }>()
+      return results.map((row) => ({
+        name: row.name,
+        latestRevision: row.latest_revision,
+        enabledRevision: row.enabled_revision,
+      }))
+    },
+    loadWorkflowRevision: async (botId: string, name: string, number: number | null) => {
+      const row = await db
+        .prepare(
+          `SELECT ${REVISION_COLUMNS} FROM workflow_revisions r
+           JOIN workflows w ON w.id = r.workflow_id
+           WHERE w.bot_id = ? AND w.name = ? AND r.revision = coalesce(?, w.latest_revision)`,
+        )
+        .bind(botId, name, number ?? null)
+        .first<RevisionRow>()
+      return row === null ? undefined : withBundle(row)
+    },
+    setEnabledRevision: async (
+      botId: string,
+      name: string,
+      enabled: number | null,
+      actorId: string,
+      at: Date,
+    ) => {
+      const [updated] = await db.batch([
+        db
+          .prepare(
+            `UPDATE workflows SET enabled_revision = ?1, schedule_cursor = ?2
+             WHERE bot_id = ?3 AND name = ?4 AND (?1 IS NULL OR ?1 BETWEEN 1 AND latest_revision)`,
+          )
+          .bind(enabled, enabled === null ? null : at.getTime(), botId, name),
+        change(botId, {
+          workflowName: name,
+          action: enabled === null ? 'disable' : 'enable',
+          revision: enabled,
+          actorId,
+        }),
+      ])
+      return (updated?.meta.changes ?? 0) > 0
+    },
+    deleteWorkflow: async (botId: string, name: string, actorId: string) => {
+      const [deleted] = await db.batch([
+        db.prepare('DELETE FROM workflows WHERE bot_id = ? AND name = ?').bind(botId, name),
+        change(botId, { workflowName: name, action: 'delete', revision: null, actorId }),
+      ])
+      return (deleted?.meta.changes ?? 0) > 0
+    },
+    enabledRevisions: async (botId: string | null): Promise<ReadonlyArray<EnabledRevision>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT ${ENABLED_COLUMNS} FROM workflow_revisions r
+           JOIN workflows w ON w.id = r.workflow_id AND w.enabled_revision = r.revision
+           WHERE ?1 IS NULL OR w.bot_id = ?1 ORDER BY w.bot_id, w.name`,
+        )
+        .bind(botId ?? null)
+        .all<EnabledRow>()
+      return results.map(revision)
+    },
+    workflowChanges: async (
+      botId: string,
+      limit: number,
+    ): Promise<ReadonlyArray<WorkflowChange>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT workflow_name, action, revision, actor_id, at FROM workflow_changes
+           WHERE bot_id = ? ORDER BY id DESC LIMIT ?`,
+        )
+        .bind(botId, limit)
+        .all<{
+          workflow_name: string
+          action: WorkflowChange['action']
+          revision: number | null
+          actor_id: string
+          at: number
+        }>()
+      return results.map((row) => ({
+        workflowName: row.workflow_name,
+        action: row.action,
+        revision: row.revision,
+        actorId: row.actor_id,
+        at: new Date(row.at),
+      }))
+    },
+    scheduledWorkflows: async (): Promise<ReadonlyArray<ScheduledWorkflow>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT w.bot_id, w.name, r.revision, r.schedules, w.schedule_cursor
+           FROM workflow_revisions r
+           JOIN workflows w ON w.id = r.workflow_id AND w.enabled_revision = r.revision
+           WHERE json_array_length(r.schedules) > 0 AND w.schedule_cursor IS NOT NULL
+           ORDER BY w.bot_id, w.name`,
+        )
+        .all<{
+          bot_id: string
+          name: string
+          revision: number
+          schedules: string
+          schedule_cursor: number
+        }>()
+      return results.map((row) => ({
+        botId: row.bot_id,
+        name: row.name,
+        revision: row.revision,
+        schedules: JSON.parse(row.schedules),
+        cursor: new Date(row.schedule_cursor),
+      }))
+    },
+    advanceScheduleCursor: (
+      { botId, name, revision }: Pick<ScheduledWorkflow, 'botId' | 'name' | 'revision'>,
+      from: Date,
+      to: Date,
+    ) =>
+      changed(
+        db
+          .prepare(
+            `UPDATE workflows SET schedule_cursor = ? WHERE bot_id = ? AND name = ?
+             AND enabled_revision = ? AND schedule_cursor = ?`,
+          )
+          .bind(to.getTime(), botId, name, revision, from.getTime())
+          .run(),
+      ),
+
+    loadWorkflowValue: async (workflowId: string, key: string) => {
+      const row = await db
+        .prepare('SELECT value FROM workflow_kv WHERE workflow_id = ? AND key = ?')
+        .bind(workflowId, key)
+        .first<{ value: string }>()
+      return row?.value
+    },
+    storeWorkflowValue: async (
+      workflowId: string,
+      key: string,
+      value: string,
+      limitBytes: number,
+    ) => {
+      const others = `SELECT coalesce(sum(length(CAST(key AS BLOB)) + length(CAST(value AS BLOB))), 0)
+        FROM workflow_kv WHERE workflow_id = ?1 AND key <> ?2`
+      const own = bytes(key) + bytes(value)
+      // One transaction, so concurrent writes to a workflow each see the others' bytes.
+      const [counted, stored] = await db
+        .batch<{ bytes: number }>([
+          db.prepare(others.replace('FROM', 'AS bytes FROM')).bind(workflowId, key),
+          db
+            .prepare(
+              `INSERT INTO workflow_kv (workflow_id, key, value) SELECT ?1, ?2, ?3
+               WHERE (${others}) + ?4 <= ?5
+               ON CONFLICT (workflow_id, key) DO UPDATE SET value = excluded.value`,
+            )
+            .bind(workflowId, key, value, own, limitBytes),
+        ])
+        .catch((error: unknown) => {
+          if (String(error).includes('FOREIGN KEY'))
+            throw new Error(`Workflow ${workflowId} no longer exists.`)
+          throw error
+        })
+      return {
+        stored: (stored?.meta.changes ?? 0) > 0,
+        bytes: (counted?.results[0]?.bytes ?? 0) + own,
+      }
+    },
+    deleteWorkflowValue: async (workflowId: string, key: string) => {
+      await db
+        .prepare('DELETE FROM workflow_kv WHERE workflow_id = ? AND key = ?')
+        .bind(workflowId, key)
+        .run()
+    },
+    recordWorkflowRun: async (run: WorkflowRun, keep: number) => {
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO workflow_runs (workflow_id, revision, event, outcome, error, logs,
+             received_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            run.workflowId,
+            run.revision,
+            run.event,
+            run.outcome,
+            run.error,
+            JSON.stringify(run.logs),
+            run.receivedAt.getTime(),
+            run.finishedAt.getTime(),
+          ),
+        // The run ranked `keep + 1`, newest first, and every older one go.
+        db
+          .prepare(
+            `DELETE FROM workflow_runs WHERE workflow_id = ?1 AND id <= (
+               SELECT id FROM workflow_runs WHERE workflow_id = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2
+             )`,
+          )
+          .bind(run.workflowId, keep),
+      ])
+    },
+    workflowRuns: async (
+      botId: string,
+      { name, failed, since, limit }: WorkflowRunQuery,
+    ): Promise<ReadonlyArray<RecordedWorkflowRun>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT r.id, w.name, r.revision, r.event, r.outcome, r.error, r.logs, r.received_at,
+           r.finished_at FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id
+           WHERE w.bot_id = ?1 AND (?2 IS NULL OR w.name = ?2)
+           AND (?3 = 0 OR r.outcome <> 'completed') AND r.finished_at >= ?4
+           ORDER BY r.id DESC LIMIT ?5`,
+        )
+        .bind(botId, name ?? null, failed ? 1 : 0, since.getTime(), limit)
+        .all<{
+          id: number
+          name: string
+          revision: number
+          event: string
+          outcome: WorkflowRun['outcome']
+          error: string | null
+          logs: string
+          received_at: number
+          finished_at: number
+        }>()
+      return results.map((row) => ({
+        id: row.id,
+        workflowName: row.name,
+        revision: row.revision,
+        event: row.event,
+        outcome: row.outcome,
+        error: row.error,
+        logs: JSON.parse(row.logs),
+        receivedAt: new Date(row.received_at),
+        finishedAt: new Date(row.finished_at),
+      }))
+    },
+    pruneWorkflowRuns: async (before: Date) =>
+      (
+        await db
+          .prepare('DELETE FROM workflow_runs WHERE finished_at < ?')
+          .bind(before.getTime())
+          .run()
+      ).meta.changes,
+
+    setVoiceOptOut: async (scope: VoiceOptOutScope, userId: string, optedOut: boolean) => {
+      const global = 'everywhere' in scope
+      const row = global
+        ? { table: 'voice_global_opt_outs', match: 'user_id = ?', values: [userId] }
+        : {
+            table: 'voice_opt_outs',
+            match: 'bot_id = ? AND guild_id = ? AND user_id = ?',
+            values: [scope.botId, scope.guildId, userId],
+          }
+      const announce = (optedOut: boolean) =>
+        inState('announceVoiceOptOut', { scope, userId, optedOut } satisfies VoiceOptOutChange)
+      const columns = global ? 'user_id' : 'bot_id, guild_id, user_id'
+      // Hosts drop the person before an opt-out is stored, so a failed write leaves them relaying
+      // fewer people, never more, and again once it is stored. Then every change has them look the
+      // person up, so they end on what storage holds whatever order overlapping changes arrive in,
+      // and a retry reaches a host that missed it.
+      if (optedOut) await announce(true)
+      await db
+        .prepare(
+          optedOut
+            ? `INSERT OR IGNORE INTO ${row.table} (${columns}) VALUES (${row.values.map(() => '?').join(', ')})`
+            : `DELETE FROM ${row.table} WHERE ${row.match}`,
+        )
+        .bind(...row.values)
+        .run()
+      if (optedOut) await announce(true)
+      await announce(false)
+    },
+    voiceOptedOut: async (botId: string, guildId: string, userId: string) =>
+      (await db
+        .prepare(
+          `SELECT 1 FROM voice_global_opt_outs WHERE user_id = ?1 UNION ALL
+           SELECT 1 FROM voice_opt_outs WHERE bot_id = ?2 AND guild_id = ?3 AND user_id = ?1
+           LIMIT 1`,
+        )
+        .bind(userId, botId, guildId)
+        .first()) !== null,
+  }
+}
+
+export type Methods = ReturnType<typeof methods>

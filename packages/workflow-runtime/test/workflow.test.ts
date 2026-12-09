@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { type Database, PersistenceLayer } from '@discord-mcp/persistence'
+import { type Database, PersistenceLayer } from '@textile/persistence'
 import {
   compileManifest,
   DEFAULT_GRANT,
@@ -9,7 +9,7 @@ import {
   Trigger,
   WORKFLOW_LIMITS,
   Workflow,
-} from '@discord-mcp/workflow-sdk'
+} from '@textile/workflow-sdk'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
@@ -32,7 +32,7 @@ const run = <A, E>(effect: Effect.Effect<A, E, WorkflowRepository | Database>) =
   runtime.runPromise(effect)
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'discord-mcp-workflow-'))
+  dir = mkdtempSync(join(tmpdir(), 'textile-workflow-'))
   runtime = ManagedRuntime.make(
     WorkflowRepository.layer.pipe(Layer.provideMerge(PersistenceLayer(join(dir, 'w.sqlite')))),
   )

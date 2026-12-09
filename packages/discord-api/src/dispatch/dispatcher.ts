@@ -1,11 +1,6 @@
-import {
-  type AuthMode,
-  McpRequestContext,
-  type RiskClass,
-  ValidationError,
-} from '@discord-mcp/core'
 import type { OperationEntry } from '@mia-cx/discord-catalog'
 import { OperationCatalog } from '@mia-cx/discord-catalog'
+import { type AuthMode, McpRequestContext, type RiskClass, ValidationError } from '@textile/core'
 import { Context, Effect, Layer } from 'effect'
 import { DiscordRest } from '../rest.ts'
 import { hashArguments, PreviewTokens } from './preview.ts'

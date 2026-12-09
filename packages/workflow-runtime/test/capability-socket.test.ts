@@ -2,14 +2,9 @@ import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  AuthProfiles,
-  DiscordRest,
-  OperationCatalog,
-  PreviewTokens,
-} from '@discord-mcp/discord-api'
-import { PersistenceLayer } from '@discord-mcp/persistence'
-import { DEFAULT_GRANT, type WorkflowGrant } from '@discord-mcp/workflow-sdk'
+import { AuthProfiles, DiscordRest, OperationCatalog, PreviewTokens } from '@textile/discord-api'
+import { PersistenceLayer } from '@textile/persistence'
+import { DEFAULT_GRANT, type WorkflowGrant } from '@textile/workflow-sdk'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { CapabilityBroker } from '../src/broker.ts'

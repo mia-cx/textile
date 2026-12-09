@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto'
-import { DEFAULT_GRANT, type WorkflowGrant } from '@discord-mcp/workflow-sdk'
+import { DEFAULT_GRANT, type WorkflowGrant } from '@textile/workflow-sdk'
 import { describe, expect, it } from 'vitest'
 import {
   authenticateRoute,

@@ -1,0 +1,243 @@
+import { createHash } from 'node:crypto'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { COMMUNITY } from '../src/lib/site.ts'
+import { AUTH_ORIGIN, cookiesOf, env, ORIGIN, request } from './server.ts'
+
+const CLIENT_ID = 'registered-client'
+const ACCESS_TOKEN = 'auth-server-access-token'
+
+/**
+ * The auth server's registration and token endpoints, faked as `scripts/login.mjs` meets them. The token endpoint
+ * accepts only the code it issued, with the verifier behind the challenge `/authorize` received. Any other request
+ * fails. The site reaches it over the internet, or through the `AUTH` service binding when `binding` is set, as in
+ * production; then nothing may go over the internet.
+ */
+function fakeAuthServer({ binding = false } = {}) {
+  const calls: Array<string> = []
+  let challenge: string | undefined
+  const answer = async (input: Request | URL | string, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : input)
+    calls.push(url.pathname)
+    if (url.origin !== AUTH_ORIGIN) throw new Error(`Unexpected request to ${url}`)
+    if (url.pathname === '/register') {
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        redirect_uris: [`${ORIGIN}/auth/callback`],
+        token_endpoint_auth_method: 'none',
+      })
+      return Response.json({ client_id: CLIENT_ID }, { status: 201 })
+    }
+    if (url.pathname === '/token') {
+      const body = new URLSearchParams(String(init?.body))
+      const verifier = body.get('code_verifier') ?? ''
+      const bound =
+        body.get('grant_type') === 'authorization_code' &&
+        body.get('code') === 'the-code' &&
+        body.get('client_id') === CLIENT_ID &&
+        body.get('redirect_uri') === `${ORIGIN}/auth/callback` &&
+        body.get('resource') === `${AUTH_ORIGIN}/mcp` &&
+        createHash('sha256').update(verifier).digest('base64url') === challenge
+      if (!bound) return Response.json({ error: 'invalid_grant' }, { status: 400 })
+      return Response.json({
+        access_token: ACCESS_TOKEN,
+        refresh_token: 'auth-server-refresh-token',
+        token_type: 'Bearer',
+        expires_in: 3600,
+        scope: 'mcp',
+      })
+    }
+    return new Response(null, { status: 404 })
+  }
+  if (binding) {
+    env.AUTH = { fetch: answer }
+    vi.stubGlobal('fetch', (input: unknown) => {
+      throw new Error(`Unexpected request over the internet to ${input}`)
+    })
+  } else vi.stubGlobal('fetch', answer)
+  return {
+    calls,
+    /** What the auth server's `/authorize` would remember from the browser's visit. */
+    authorized: (location: URL) => {
+      challenge = location.searchParams.get('code_challenge') ?? undefined
+    },
+  }
+}
+
+/** Starts signing in at /login, as a browser does; returns where it was sent and the flow cookie. */
+async function start(auth: ReturnType<typeof fakeAuthServer>) {
+  const response = await request('/login')
+  expect(response.status).toBe(303)
+  const authorize = new URL(response.headers.get('location') ?? '')
+  auth.authorized(authorize)
+  return { authorize, cookie: cookiesOf(response) }
+}
+
+/** The auth server's redirect back to the site, with the given answer. */
+const callback = (cookie: string, params: Record<string, string>) =>
+  request(`/auth/callback?${new URLSearchParams(params)}`, { headers: { cookie } })
+
+const accessPage = async (cookie: string) =>
+  (await request('/access', { headers: { cookie } })).text()
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  delete env.AUTH
+})
+
+describe('Sign in through the auth server', () => {
+  it('sends people to the auth server with a registered client, S256 PKCE, and the mcp scope and resource', async () => {
+    const { authorize, cookie } = await start(fakeAuthServer())
+    expect(authorize.origin + authorize.pathname).toBe(`${AUTH_ORIGIN}/authorize`)
+    expect(Object.fromEntries(authorize.searchParams)).toMatchObject({
+      response_type: 'code',
+      client_id: CLIENT_ID,
+      redirect_uri: `${ORIGIN}/auth/callback`,
+      code_challenge_method: 'S256',
+      scope: 'mcp',
+      resource: `${AUTH_ORIGIN}/mcp`,
+    })
+    expect(authorize.searchParams.get('code_challenge')).toMatch(/^[A-Za-z0-9_-]{43}$/)
+    // The state and verifier wait sealed, so the cookie names neither.
+    expect(cookie).toMatch(/^textile_oauth=/)
+    expect(cookie).not.toContain(authorize.searchParams.get('state'))
+  })
+
+  it.each([
+    ['over the internet', false],
+    ['through its service binding', true],
+  ])(
+    'lets in whoever the auth server lets in, reached %s, keeping its token in a sealed cookie',
+    async (_, binding) => {
+      const auth = fakeAuthServer({ binding })
+      const { authorize, cookie } = await start(auth)
+      const response = await callback(cookie, {
+        code: 'the-code',
+        state: authorize.searchParams.get('state') ?? '',
+        iss: AUTH_ORIGIN,
+      })
+      expect(response.status).toBe(303)
+      expect(response.headers.get('location')).toBe('/access')
+      const session = response.headers.getSetCookie().find((c) => c.startsWith('textile_session='))
+      expect(session).toMatch(/HttpOnly/i)
+      expect(session).toMatch(/Secure/i)
+      expect(session).toMatch(/SameSite=Lax/i)
+      expect(session).toMatch(/Max-Age=3600/i)
+      expect(
+        Buffer.from(session?.split(/[=;]/)[1] ?? '', 'base64url').toString('latin1'),
+      ).not.toContain(ACCESS_TOKEN)
+      const page = await accessPage(cookiesOf(response))
+      expect(page).toContain("You're in")
+      expect(page).toContain('href="/docs/connecting/"')
+      expect(page).toContain('Sign out')
+      expect(auth.calls).toEqual(['/register', '/token'])
+    },
+  )
+
+  // The auth server answers access_denied for its allowlist and for a cancelled sign-in alike, so neither may stick.
+  it('keeps a denied or cancelled sign-in signed out and offers another attempt', async () => {
+    const auth = fakeAuthServer()
+    const { authorize, cookie } = await start(auth)
+    const response = await callback(cookie, {
+      error: 'access_denied',
+      state: authorize.searchParams.get('state') ?? '',
+      iss: AUTH_ORIGIN,
+    })
+    expect(response.headers.get('location')).toBe('/access?denied')
+    expect(response.headers.getSetCookie().some((c) => c.startsWith('textile_session='))).toBe(
+      false,
+    )
+    const page = await (await request('/access?denied')).text()
+    expect(page).toContain("You aren't signed in")
+    expect(page).toContain('Join the Discord server')
+    expect(page).toContain('href="/login"')
+    expect(page).not.toContain("You're in")
+    const again = await request('/login', { headers: { cookie: cookiesOf(response) } })
+    expect(new URL(again.headers.get('location') ?? '').pathname).toBe('/authorize')
+    expect(auth.calls).toEqual(['/register', '/register'])
+  })
+
+  it('tells someone the auth server turned away after adding them to the waitlist that they’re in the server', async () => {
+    const { authorize, cookie } = await start(fakeAuthServer())
+    const response = await callback(cookie, {
+      error: 'access_denied',
+      waitlist: 'joined',
+      state: authorize.searchParams.get('state') ?? '',
+      iss: AUTH_ORIGIN,
+    })
+    expect(response.headers.get('location')).toBe('/access?waitlist')
+    const page = await (await request('/access?waitlist')).text()
+    expect(page).toContain("You're on the waitlist")
+    expect(page).toContain(`href="${COMMUNITY.server}"`)
+    expect(page).not.toContain('Join the Discord server')
+  })
+
+  // The auth server sends these when Discord fails after the person authorized; its code, if any, never arrives.
+  it.each([
+    ['Discord was unavailable', { error: 'temporarily_unavailable' }],
+    ['the auth server failed', { error: 'server_error' }],
+    ['the code won’t redeem', { code: 'not-the-code' }],
+  ])('tells someone whose sign-in didn’t finish because %s to try again', async (_, params) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { authorize, cookie } = await start(fakeAuthServer())
+    const response = await callback(cookie, {
+      ...params,
+      state: authorize.searchParams.get('state') ?? '',
+      iss: AUTH_ORIGIN,
+    })
+    expect(response.headers.get('location')).toBe('/access?failed')
+    expect(response.headers.getSetCookie().some((c) => c.startsWith('textile_session='))).toBe(
+      false,
+    )
+    const page = await (await request('/access?failed')).text()
+    expect(page).toContain("Sign-in didn't finish")
+    expect(page).toContain('href="/login"')
+    expect(page).not.toContain("You aren't signed in")
+    // A code that won't redeem is the site's to report; the auth server logs its own errors. The code stays out.
+    const logged = log.mock.calls.flat().join('\n')
+    expect(logged).toBe(
+      'code' in params ? 'Sign-in failed: the auth server did not redeem the code.' : '',
+    )
+  })
+
+  it('tells someone to try again when the auth server can’t start their sign-in, and logs it', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 503 }))
+    const response = await request('/login')
+    expect(response.status).toBe(303)
+    expect(response.headers.get('location')).toBe('/access?failed')
+    expect(log).toHaveBeenCalledWith('Sign-in failed: the auth server did not register the client.')
+  })
+
+  // Proves a callback this browser didn't start, or that the auth server didn't send, signs nobody in and redeems nothing.
+  it.each([
+    ['a state this browser didn’t start', { state: 'forged', iss: AUTH_ORIGIN }],
+    ['another issuer', { iss: 'https://evil.test' }],
+  ])('refuses a callback with %s', async (_, params) => {
+    const auth = fakeAuthServer()
+    const { authorize, cookie } = await start(auth)
+    const response = await callback(cookie, {
+      code: 'the-code',
+      state: authorize.searchParams.get('state') ?? '',
+      ...params,
+    })
+    expect(response.status).toBe(303)
+    expect(response.headers.get('location')).toBe('/access')
+    expect(await accessPage(cookiesOf(response))).toContain('Sign in to Textile')
+    expect(auth.calls).toEqual(['/register'])
+  })
+
+  it('treats a tampered session cookie as signed out', async () => {
+    const auth = fakeAuthServer()
+    const { authorize, cookie } = await start(auth)
+    const response = await callback(cookie, {
+      code: 'the-code',
+      state: authorize.searchParams.get('state') ?? '',
+      iss: AUTH_ORIGIN,
+    })
+    const value = cookiesOf(response).match(/textile_session=([^;]+)/)?.[1] ?? ''
+    const middle = Math.floor(value.length / 2)
+    const flipped = value[middle] === 'A' ? 'B' : 'A'
+    const tampered = `textile_session=${value.slice(0, middle)}${flipped}${value.slice(middle + 1)}`
+    expect(await accessPage(tampered)).toContain('Sign in to Textile')
+  })
+})

@@ -1,5 +1,5 @@
 {
-  "name": "@discord-mcp/persistence",
+  "name": "@textile/persistence",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -10,7 +10,7 @@
     }
   },
   "dependencies": {
-    "@discord-mcp/core": "workspace:*",
+    "@textile/core": "workspace:*",
     "effect": "4.0.0-beta.101",
     "@effect/sql-sqlite-node": "4.0.0-beta.101"
   }

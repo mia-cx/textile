@@ -1,19 +1,23 @@
-import { spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { toNodeHandler } from '@modelcontextprotocol/node'
 import { expect, it } from 'vitest'
 import { createRelay } from '../src/relay.ts'
-import { config, discordOAuth } from './login-fixture.ts'
+import { config, discordOAuth, executor } from './login-fixture.ts'
 
-it('requires an operator-supplied relay URL before starting login', () => {
-  const child = spawnSync(process.execPath, ['scripts/login.mjs', '--no-open'], {
-    encoding: 'utf8',
-    timeout: 1000,
-  })
-  expect(child.status).toBe(1)
+it('requires an operator-supplied relay URL before starting login', async () => {
+  const child = await promisify(execFile)(process.execPath, [
+    'scripts/login.mjs',
+    '--no-open',
+  ]).then(
+    () => ({ code: 0, stdout: '', stderr: '' }),
+    (failure: { code: number; stdout: string; stderr: string }) => failure,
+  )
+  expect(child.code).toBe(1)
   expect(child.stdout).toBe('')
   expect(child.stderr).toContain('Ask your relay operator for its MCP URL.')
   expect(child.stderr).toContain('Usage: node scripts/login.mjs https://HOST/mcp')
@@ -39,11 +43,11 @@ it('logs in through the CLI loopback callback and writes an owner-only credentia
   const issuer = `http://127.0.0.1:${address.port}`
   const relay = createRelay(
     { ...config, allowedHosts: ['127.0.0.1'], login: { ...config.login, publicBaseUrl: issuer } },
-    undefined,
+    executor(),
     oauth.fetch,
   )
   handle = toNodeHandler(relay)
-  const directory = await mkdtemp(join(tmpdir(), 'discord-mcp-login-'))
+  const directory = await mkdtemp(join(tmpdir(), 'textile-login-'))
   const output = join(directory, 'login.json')
   const child = spawn(
     process.execPath,
@@ -64,24 +68,24 @@ it('logs in through the CLI loopback callback and writes an owner-only credentia
         if (url !== undefined) resolve(url)
       })
     })
-    const consent = await fetch(authorization)
-    const cookie = consent.headers.get('set-cookie')?.split(';')[0] ?? ''
-    const flow = /name="flow" value="([^"]+)"/.exec(await consent.text())?.[1] ?? ''
-    const approved = await fetch(`${issuer}/authorize`, {
-      method: 'POST',
-      redirect: 'manual',
-      headers: { cookie, origin: issuer },
-      body: new URLSearchParams({ flow, decision: 'allow' }),
-    })
-    const discord = new URL(approved.headers.get('location') ?? '')
+    const started = await fetch(authorization, { redirect: 'manual' })
+    const cookie = started.headers.get('set-cookie')?.split(';')[0] ?? ''
+    const discord = new URL(started.headers.get('location') ?? '')
     const callback = new URL(`${issuer}/auth/discord/callback`)
     callback.search = new URLSearchParams({
       state: discord.searchParams.get('state') ?? '',
       code: 'discord-code',
       iss: 'https://discord.com',
     }).toString()
-    const completed = await fetch(callback, { headers: { cookie }, redirect: 'manual' })
-    const received = await fetch(completed.headers.get('location') ?? '')
+    const consent = await fetch(callback, { headers: { cookie }, redirect: 'manual' })
+    const grant = /name="grant" value="([^"]+)"/.exec(await consent.text())?.[1] ?? ''
+    const connected = await fetch(`${issuer}/authorize`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { cookie, origin: issuer },
+      body: new URLSearchParams({ grant, decision: 'allow' }),
+    })
+    const received = await fetch(connected.headers.get('location') ?? '')
     expect(received.status).toBe(200)
     expect(await exited).toBe(0)
     expect(stdout).toBe('')

@@ -2,11 +2,7 @@ import { generateKeyPairSync, sign as signEd25519 } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  ComponentBindingRepository,
-  type Database,
-  PersistenceLayer,
-} from '@discord-mcp/persistence'
+import { ComponentBindingRepository, type Database, PersistenceLayer } from '@textile/persistence'
 import { Effect, ManagedRuntime } from 'effect'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { routeInteraction, storableInteraction } from '../src/interactions/router.ts'
@@ -58,7 +54,7 @@ const route = (
 }
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'discord-mcp-interactions-'))
+  dir = mkdtempSync(join(tmpdir(), 'textile-interactions-'))
   runtime = ManagedRuntime.make(PersistenceLayer(join(dir, 'i.sqlite')))
 })
 

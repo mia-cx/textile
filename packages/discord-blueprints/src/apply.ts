@@ -1,5 +1,5 @@
-import { DiscordRest, namesToBits, type PermissionName } from '@discord-mcp/discord-api'
-import { BlueprintRepository } from '@discord-mcp/persistence'
+import { DiscordRest, namesToBits, type PermissionName } from '@textile/discord-api'
+import { BlueprintRepository } from '@textile/persistence'
 import { Effect } from 'effect'
 import { CHANNEL_TYPE, type PlannedAction } from './plan.ts'
 import type { Blueprint, BlueprintChannel, BlueprintRole, PermissionOverwrite } from './schema.ts'

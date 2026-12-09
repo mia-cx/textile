@@ -1,5 +1,5 @@
-import { defineTool, McpRequestContext, Snowflake, ValidationError } from '@discord-mcp/core'
 import { namesToBits, type PermissionName } from '@mia-cx/discord-catalog'
+import { defineTool, McpRequestContext, Snowflake, ValidationError } from '@textile/core'
 import { Effect, Schema } from 'effect'
 import { hashArguments, PreviewTokens } from '../dispatch/preview.ts'
 import { DiscordRest } from '../rest.ts'

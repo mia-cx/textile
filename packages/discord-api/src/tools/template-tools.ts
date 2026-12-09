@@ -1,11 +1,11 @@
-import { defineTool, McpRequestContext, ValidationError } from '@discord-mcp/core'
+import { defineTool, McpRequestContext, ValidationError } from '@textile/core'
 import {
   asciiLayout,
   encodePresentation,
   MessageTemplate,
   renderTemplate,
-} from '@discord-mcp/discord-presentations'
-import { AuditRepository, RevisionRepository } from '@discord-mcp/persistence'
+} from '@textile/discord-presentations'
+import { AuditRepository, RevisionRepository } from '@textile/persistence'
 import { Effect, Schema } from 'effect'
 
 /**

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Database, PersistenceLayer } from '@discord-mcp/persistence'
+import { Database, PersistenceLayer } from '@textile/persistence'
 import { Effect, Layer, ManagedRuntime, Redacted } from 'effect'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DiscordOAuth } from '../src/discord-oauth.ts'
@@ -51,7 +51,7 @@ const makeRuntime = () => {
 }
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'discord-mcp-oauth-'))
+  dir = mkdtempSync(join(tmpdir(), 'textile-oauth-'))
   exchanges = []
   nextResponse = {
     access_token: 'access-1',

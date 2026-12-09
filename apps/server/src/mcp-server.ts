@@ -1,16 +1,16 @@
+import { McpServer } from '@modelcontextprotocol/server'
 import {
   type AnyResourceDef,
   type AnyToolDef,
   type Authorize,
   registerResources,
   registerTools,
-} from '@discord-mcp/core'
-import { McpServer } from '@modelcontextprotocol/server'
+} from '@textile/core'
 import type { ManagedRuntime } from 'effect'
 import { allResources, allTools, selectionFor } from './app.ts'
 import type { ServerConfig } from './config.ts'
 
-export const SERVER_NAME = 'discord-mcp'
+export const SERVER_NAME = 'textile'
 export const SERVER_VERSION = '0.1.0'
 
 /**

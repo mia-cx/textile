@@ -1,4 +1,4 @@
-import { ConfigurationError } from '@discord-mcp/core'
+import { ConfigurationError } from '@textile/core'
 import { Effect } from 'effect'
 
 /**

@@ -127,7 +127,7 @@ const store = async (credentials, replace = false) => {
     const client = await post(
       '/register',
       JSON.stringify({
-        client_name: 'discord-mcp login helper',
+        client_name: 'Textile login helper',
         redirect_uris: [redirect],
         token_endpoint_auth_method: 'none',
         grant_types: ['authorization_code', 'refresh_token'],

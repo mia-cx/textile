@@ -1,0 +1,42 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  // workers.dev and preview URLs are off. textile.cx is `env.production`; staging runs this build in self-hosted workerd
+  // (workerd/site.capnp).
+  "name": "textile-web",
+  // Not later than the workerd bundled with the pinned wrangler. workerd/site.capnp names the same date.
+  "compatibility_date": "2026-10-01",
+  "main": ".svelte-kit/cloudflare/_worker.js",
+  // The Worker canonicalizes the host before any files are served, including the docs build under /docs.
+  "assets": {
+    "binding": "ASSETS",
+    "directory": ".svelte-kit/cloudflare",
+    "run_worker_first": true
+  },
+  "workers_dev": false,
+  "preview_urls": false,
+  // Logs keep no query strings: the sign-in callback's carries a one-time code and its state.
+  "observability": { "enabled": true, "redact_query_string": true },
+  // Locally from .dev.vars (see .dev.vars.example); on Cloudflare, with `wrangler secret put`.
+  "secrets": { "required": ["SESSION_KEY"] },
+  // Declared so `wrangler dev` takes .dev.vars's AUTH_URL: with `secrets` set, it loads only the keys the config names.
+  // This default is apps/auth under `wrangler dev`.
+  "vars": { "AUTH_URL": "http://localhost:8788" },
+  "env": {
+    // textile.cx. The auth server (apps/auth) takes its OAuth paths there with routes, which run before this custom
+    // domain; the site owns every other path.
+    "production": {
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [
+        { "pattern": "textile.cx", "custom_domain": true },
+        { "pattern": "www.textile.cx", "custom_domain": true }
+      ],
+      "vars": { "AUTH_URL": "https://textile.cx" },
+      // The site's own calls to /register and /token reach the auth Worker directly, not over the internet.
+      // `textile-auth-production` is apps/auth's `env.production`.
+      "services": [{ "binding": "AUTH", "service": "textile-auth-production" }],
+      // Environments don't inherit secrets, so they repeat here.
+      "secrets": { "required": ["SESSION_KEY"] }
+    }
+  }
+}

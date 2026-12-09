@@ -1,0 +1,536 @@
+import { randomUUID } from 'node:crypto'
+import { decode, encode, OPT_OUTS_PATH, RPC_PATH } from './wire.ts'
+
+/** What a workflow revision may do: catalog operation IDs, operation families, outbound hosts. */
+export interface WorkflowGrants {
+  readonly operations: ReadonlyArray<string>
+  readonly families: ReadonlyArray<string>
+  readonly hosts: ReadonlyArray<string>
+}
+
+/** One immutable revision of a bot's workflow. */
+export interface WorkflowRevision {
+  /** Stable across revisions; a workflow deleted and published again gets a new one. */
+  readonly workflowId: string
+  readonly botId: string
+  readonly name: string
+  readonly revision: number
+  readonly source: string
+  /** The source bundled with its dependencies; null for revisions stored before bundles were. */
+  readonly bundle: string | null
+  /** Every npm package the bundle was built with, as `name@version`, sorted. */
+  readonly packages: ReadonlyArray<string>
+  readonly grants: WorkflowGrants
+  /** The discord.js events its clients listen for. */
+  readonly events: ReadonlyArray<string>
+  /** The Gateway intents its clients declare, as a bitfield. */
+  readonly intents: number
+  /** Whether it answers its inbound HTTP route. */
+  readonly route: boolean
+  /** The cron expressions its clients declare, in UTC. */
+  readonly schedules: ReadonlyArray<string>
+  /** The Discord user ID of the human who published it. */
+  readonly publishedBy: string
+  readonly publishedAt: Date
+}
+
+/** An enabled revision as `enabledRevisions` lists it: everything but its source and bundle. */
+export type EnabledRevision = Omit<WorkflowRevision, 'source' | 'bundle'>
+
+export interface WorkflowSummary {
+  readonly name: string
+  readonly latestRevision: number
+  readonly enabledRevision: number | null
+}
+
+/** A recorded workflow change and the Discord user who made it. */
+export interface WorkflowChange {
+  readonly workflowName: string
+  readonly action: 'publish' | 'enable' | 'disable' | 'delete'
+  readonly revision: number | null
+  readonly actorId: string
+  readonly at: Date
+}
+
+/** How a workflow run ended. `skipped` runs never started, as when no process slot freed in time. */
+export type WorkflowRunOutcome = 'completed' | 'threw' | 'timed_out' | 'crashed' | 'skipped'
+
+/** One run of a workflow on one event. */
+export interface WorkflowRun {
+  readonly workflowId: string
+  readonly revision: number
+  /**
+   * What it ran for: a Gateway dispatch, such as MESSAGE_CREATE, `schedule <cron>`, or `HTTP POST`
+   * for a route request.
+   */
+  readonly event: string
+  readonly outcome: WorkflowRunOutcome
+  readonly error: string | null
+  readonly logs: ReadonlyArray<string>
+  readonly receivedAt: Date
+  readonly finishedAt: Date
+}
+
+/** A recorded run, as an agent reads it back. */
+export interface RecordedWorkflowRun extends Omit<WorkflowRun, 'workflowId'> {
+  readonly id: number
+  readonly workflowName: string
+}
+
+export interface WorkflowRunQuery {
+  /** One workflow's runs; every workflow's when omitted. */
+  readonly name?: string
+  /** Only runs that did not complete. */
+  readonly failed?: boolean
+  /** Runs that finished before this are expired, even before pruning removes them. */
+  readonly since: Date
+  readonly limit: number
+}
+
+/** Where a voice opt-out applies: one bot in one server, or every bot everywhere. */
+export type VoiceOptOutScope =
+  | { readonly botId: string; readonly guildId: string }
+  | { readonly everywhere: true }
+
+/**
+ * A person's voice opt-out in `scope` changing. `optedOut: true` drops them now; `false` has
+ * hosts look them up again.
+ */
+export interface VoiceOptOutChange {
+  readonly scope: VoiceOptOutScope
+  readonly userId: string
+  readonly optedOut: boolean
+}
+
+/** Hears voice opt-out changes as they commit. */
+export interface OptOutWatcher {
+  readonly changed: (change: VoiceOptOutChange) => void
+  /**
+   * Listening started, first or after `lost`. Changes made before it were not heard; changes
+   * from now on are, until `lost`.
+   */
+  readonly live: () => void
+  /** Listening stopped: why its connection failed or dropped. It retries on its own. */
+  readonly lost: (error: Error) => void
+}
+
+export interface PublishWorkflow {
+  readonly botId: string
+  readonly name: string
+  readonly source: string
+  readonly bundle: string
+  readonly packages: ReadonlyArray<string>
+  readonly grants: WorkflowGrants
+  readonly events: ReadonlyArray<string>
+  readonly intents: number
+  readonly route: boolean
+  readonly schedules: ReadonlyArray<string>
+  readonly actorId: string
+}
+
+/** An enabled workflow revision that runs on schedules, and how far they have fired. */
+export interface ScheduledWorkflow {
+  readonly botId: string
+  readonly name: string
+  readonly revision: number
+  readonly schedules: ReadonlyArray<string>
+  /** Every tick up to this instant has fired, or fell before the revision was enabled. */
+  readonly cursor: Date
+}
+
+/**
+ * What bot hosts store, in the storage Worker on Cloudflare: leases and Gateway sessions in its
+ * Durable Object, the rest in D1. Every workflow change records its actor in the same transaction.
+ * Times are milliseconds since the epoch on the caller's clock.
+ */
+export interface Storage {
+  /**
+   * Insert or replace a bot's token vault envelope. A replaced token ends the bot's sessions and
+   * takes it offline, since Discord ends them too.
+   */
+  readonly storeSealedToken: (botId: string, sealedToken: string) => Promise<void>
+  readonly loadBot: (botId: string) => Promise<StoredBot | undefined>
+  /**
+   * Bring an offline, unrefused bot online until `online.until`, with no sessions to resume, if
+   * its token is still `sealedToken`. Resolves whether it changed.
+   */
+  readonly setBotOnline: (botId: string, sealedToken: string, online: BotOnline) => Promise<boolean>
+  /** Extend an online bot's time online. Resolves `false` when the bot is offline. */
+  readonly keepBotOnline: (botId: string, until: number) => Promise<boolean>
+  /** Set an online bot's presence, as JSON. Resolves `false` when the bot is offline. */
+  readonly setBotPresence: (botId: string, presence: string) => Promise<boolean>
+  /**
+   * Take a bot offline and end its sessions. With `idleAt`, only if it has no enabled workflows
+   * and its time online ended by then; with `rejectedCode`, it stays offline until its token is stored again;
+   * with `sealedToken`, only if that is still its token; with `ranAs`, only while it is online
+   * with the shard count and workflow intents given there. Resolves whether it changed.
+   */
+  readonly setBotOffline: (
+    botId: string,
+    options?: {
+      readonly idleAt?: number
+      readonly rejectedCode?: number
+      readonly sealedToken?: string
+      readonly ranAs?: BotRanAs
+    },
+  ) => Promise<boolean>
+  /** Every online bot with its sealed token and stored sessions. */
+  readonly loadOnlineBots: () => Promise<ReadonlyArray<OnlineBot>>
+  /** Insert or replace a shard's sealed Gateway session, unless `fence` no longer holds. */
+  readonly storeSealedSession: (
+    botId: string,
+    shardId: number,
+    sealedSession: string,
+    fence: Fence,
+  ) => Promise<void>
+  /** Delete a shard's session, unless `fence` no longer holds. */
+  readonly deleteSession: (botId: string, shardId: number, fence: Fence) => Promise<void>
+  /**
+   * Claim a lease for `ttlMs` unless another holder's lease on it is live. A holder's own live
+   * lease is extended, keeping its hold when `hold` names it; otherwise the claim is a new hold.
+   * Resolves the lease as it stands afterwards.
+   */
+  readonly claimLease: (
+    name: string,
+    holder: string,
+    now: number,
+    ttlMs: number,
+    hold?: string,
+  ) => Promise<Lease>
+  /** Extend the live holds among `fences`, resolving their lease names. */
+  readonly renewLeases: (
+    fences: ReadonlyArray<Fence>,
+    now: number,
+    ttlMs: number,
+  ) => Promise<ReadonlyArray<string>>
+  /** Release a lease, if `fence`'s hold still has it. */
+  readonly releaseLease: (fence: Fence) => Promise<void>
+  /** Release every lease `holder` has. */
+  readonly releaseLeases: (holder: string) => Promise<void>
+  /** The names of live leases that start with `prefix`. */
+  readonly liveLeases: (prefix: string, now: number) => Promise<ReadonlyArray<string>>
+  /** Store the workflow's next revision, creating the workflow on its first. */
+  readonly publishWorkflow: (input: PublishWorkflow) => Promise<WorkflowRevision>
+  readonly listWorkflows: (botId: string) => Promise<ReadonlyArray<WorkflowSummary>>
+  /** A revision, or the latest when `revision` is omitted. */
+  readonly loadWorkflowRevision: (
+    botId: string,
+    name: string,
+    revision?: number,
+  ) => Promise<WorkflowRevision | undefined>
+  /**
+   * Run `revision`, or nothing when null, with its schedules owing every tick after `at`, the
+   * time of the change. False when the workflow or revision does not exist.
+   */
+  readonly setEnabledRevision: (
+    botId: string,
+    name: string,
+    revision: number | null,
+    actorId: string,
+    at: Date,
+  ) => Promise<boolean>
+  /** Delete a workflow and its revisions. False when it does not exist. */
+  readonly deleteWorkflow: (botId: string, name: string, actorId: string) => Promise<boolean>
+  /**
+   * The enabled revision of every workflow, for one bot or for all of them, without sources or
+   * bundles: together they can outgrow D1's result limit and the Worker's memory, so read each
+   * with `loadWorkflowRevision`.
+   */
+  readonly enabledRevisions: (botId?: string) => Promise<ReadonlyArray<EnabledRevision>>
+  /** A bot's most recent workflow changes, newest first, deleted workflows included. */
+  readonly workflowChanges: (botId: string, limit: number) => Promise<ReadonlyArray<WorkflowChange>>
+  /** Every bot's enabled revisions with schedules. */
+  readonly scheduledWorkflows: () => Promise<ReadonlyArray<ScheduledWorkflow>>
+  /**
+   * Move a scheduled workflow's cursor from `from` to `to`. False, changing nothing, when its
+   * cursor is no longer `from` or another revision runs: someone else fired those ticks.
+   */
+  readonly advanceScheduleCursor: (
+    workflow: Pick<ScheduledWorkflow, 'botId' | 'name' | 'revision'>,
+    from: Date,
+    to: Date,
+  ) => Promise<boolean>
+  /**
+   * Take or renew the lock that lets one process fire a bot's schedules. True while this
+   * connection holds it, until `unlockSchedules` or `close` releases it, or 90 seconds pass
+   * without another call. Lock one bot at a time.
+   */
+  readonly lockSchedules: (botId: string) => Promise<boolean>
+  readonly unlockSchedules: (botId: string) => Promise<void>
+  /** A workflow's stored value for `key`, as JSON text. */
+  readonly loadWorkflowValue: (workflowId: string, key: string) => Promise<string | undefined>
+  /**
+   * Store `value`, JSON text, under `key`, unless the workflow's keys and values would then take
+   * more than `limitBytes`. Writes to one workflow take turns, so concurrent ones cannot overshoot.
+   * `bytes` is what the workflow's state takes with the value stored, or would have taken.
+   */
+  readonly storeWorkflowValue: (
+    workflowId: string,
+    key: string,
+    value: string,
+    limitBytes: number,
+  ) => Promise<{ readonly stored: boolean; readonly bytes: number }>
+  readonly deleteWorkflowValue: (workflowId: string, key: string) => Promise<void>
+  /** Record a run, then delete all but its workflow's newest `keep`. */
+  readonly recordWorkflowRun: (run: WorkflowRun, keep: number) => Promise<void>
+  /** A bot's most recent workflow runs, newest first. */
+  readonly workflowRuns: (
+    botId: string,
+    query: WorkflowRunQuery,
+  ) => Promise<ReadonlyArray<RecordedWorkflowRun>>
+  /** Delete runs that finished before `before`. Resolves to how many were deleted. */
+  readonly pruneWorkflowRuns: (before: Date) => Promise<number>
+  /** Opt a person out of voice relay, or back in, in `scope`. Repeating either changes nothing. */
+  readonly setVoiceOptOut: (
+    scope: VoiceOptOutScope,
+    userId: string,
+    optedOut: boolean,
+  ) => Promise<void>
+  /** Whether a person opted out of relay by this bot in this server, or by every bot. */
+  readonly voiceOptedOut: (botId: string, guildId: string, userId: string) => Promise<boolean>
+  /**
+   * Hear every voice opt-out change any process sharing this storage makes, this one included,
+   * once it commits. Resolves to a function that stops listening.
+   */
+  readonly watchVoiceOptOuts: (watcher: OptOutWatcher) => Promise<() => Promise<void>>
+  readonly close: () => Promise<void>
+}
+
+export interface BotOnline {
+  readonly shardCount: number
+  readonly gatewayUrl: string
+  readonly until: number
+}
+
+/** What an online bot ran with, as a shard Discord closed saw it. Each given part must still hold. */
+export interface BotRanAs {
+  readonly shardCount?: number
+  /** Its enabled workflows' intents. */
+  readonly intents?: number
+}
+
+/** How every host runs a bot's shards while it is online. */
+export interface BotGateway {
+  /** The Gateway intents its shards identify with: every enabled workflow's, as a bitfield. */
+  readonly intents: number
+  /** It has enabled workflows, so it stays online without agent calls. */
+  readonly held: boolean
+  /** Its presence as JSON, or null for plain online. */
+  readonly presence: string | null
+}
+
+export interface StoredBot extends BotGateway {
+  readonly sealedToken: string
+  readonly online: BotOnline | undefined
+  /** The close code Discord refused the token with, or null. */
+  readonly rejectedCode: number | null
+}
+
+export interface OnlineBot extends BotOnline, BotGateway {
+  readonly botId: string
+  readonly sealedToken: string
+  readonly sessions: ReadonlyArray<{ readonly shardId: number; readonly sealedSession: string }>
+}
+
+export interface Lease {
+  readonly holder: string
+  /** This hold of the lease: the same while its holder extends it, new each time it is taken. */
+  readonly hold: string
+  readonly expiresAt: number
+}
+
+/** A write lands only while the lease named `lease` is still held by the hold `hold`. */
+export interface Fence {
+  readonly lease: string
+  readonly hold: string
+  /**
+   * For a write ending a session made under an earlier hold of the same holder: that hold. It
+   * lands only over the session it ends, not over one another holder saved since.
+   */
+  readonly madeUnder?: string
+}
+
+/** Where the storage Worker is, and the secret it lets bot hosts in with. */
+export interface StorageConnection {
+  readonly url: string
+  readonly secret: string
+}
+
+const REQUEST_TIMEOUT_MS = 30_000
+/** How long a schedule lock lasts unrenewed. The scheduler renews it every minute. */
+const SCHEDULE_LOCK_TTL_MS = 90_000
+/** How long a lost opt-out listener waits before listening again. */
+const RELISTEN_MS = 1_000
+/** How often the opt-out listener proves its connection is alive; a dead one is noticed within twice this. */
+const LISTEN_HEARTBEAT_MS = 15_000
+
+type Remote = Omit<Storage, 'lockSchedules' | 'unlockSchedules' | 'watchVoiceOptOuts' | 'close'>
+
+/** Every operation the Worker runs. */
+const REMOTE = {
+  storeSealedToken: true,
+  loadBot: true,
+  setBotOnline: true,
+  keepBotOnline: true,
+  setBotPresence: true,
+  setBotOffline: true,
+  loadOnlineBots: true,
+  storeSealedSession: true,
+  deleteSession: true,
+  claimLease: true,
+  renewLeases: true,
+  releaseLease: true,
+  releaseLeases: true,
+  liveLeases: true,
+  publishWorkflow: true,
+  listWorkflows: true,
+  loadWorkflowRevision: true,
+  setEnabledRevision: true,
+  deleteWorkflow: true,
+  enabledRevisions: true,
+  workflowChanges: true,
+  scheduledWorkflows: true,
+  advanceScheduleCursor: true,
+  loadWorkflowValue: true,
+  storeWorkflowValue: true,
+  deleteWorkflowValue: true,
+  recordWorkflowRun: true,
+  workflowRuns: true,
+  pruneWorkflowRuns: true,
+  setVoiceOptOut: true,
+  voiceOptedOut: true,
+} satisfies Record<keyof Remote, true>
+
+const rootMessage = (error: unknown): string =>
+  error instanceof Error && error.cause !== undefined ? rootMessage(error.cause) : String(error)
+
+/** The Worker's error message from a failed answer, when it gave one. */
+const errorIn = (text: string) => {
+  try {
+    return (JSON.parse(text) as { error?: string }).error ?? text
+  } catch {
+    return text
+  }
+}
+
+/**
+ * Connect to the storage Worker (src/worker), failing unless it lets this process in. Each call
+ * is one HTTPS request; voice opt-out changes arrive on a WebSocket of their own.
+ */
+export const connectStorage = async ({ url, secret }: StorageConnection): Promise<Storage> => {
+  const headers = { Authorization: `Bearer ${secret}` }
+  const request = async (path: string, init: RequestInit = {}) => {
+    const response = await fetch(new URL(path, url), {
+      ...init,
+      headers,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    })
+    const text = await response.text()
+    if (!response.ok) throw new Error(`${response.status} ${errorIn(text)}`)
+    return text
+  }
+  try {
+    await request('/')
+  } catch (cause) {
+    throw new Error(`Could not reach the storage Worker at ${url}: ${rootMessage(cause)}`, {
+      cause,
+    })
+  }
+
+  const rpc =
+    (method: string) =>
+    async (...args: ReadonlyArray<unknown>) => {
+      try {
+        const text = await request(RPC_PATH, { method: 'POST', body: encode({ method, args }) })
+        return (decode(text) as { result?: unknown }).result
+      } catch (cause) {
+        throw new Error(`Storage ${method} failed: ${rootMessage(cause)}`, { cause })
+      }
+    }
+  const remote = Object.fromEntries(
+    Object.keys(REMOTE).map((method) => [method, rpc(method)]),
+  ) as unknown as Remote
+
+  // Schedule locks are leases this connection holds, so a host that dies frees its bots' schedules.
+  const holder = randomUUID()
+  const scheduleHolds = new Map<string, string>()
+  const scheduleLease = (botId: string) => `schedules:${botId}`
+
+  const listenUrl = new URL(OPT_OUTS_PATH, url)
+  listenUrl.protocol = listenUrl.protocol === 'https:' ? 'wss:' : 'ws:'
+
+  return {
+    ...remote,
+    lockSchedules: async (botId) => {
+      const lease = await remote.claimLease(
+        scheduleLease(botId),
+        holder,
+        Date.now(),
+        SCHEDULE_LOCK_TTL_MS,
+        scheduleHolds.get(botId),
+      )
+      if (lease.holder === holder) scheduleHolds.set(botId, lease.hold)
+      else scheduleHolds.delete(botId)
+      return lease.holder === holder
+    },
+    unlockSchedules: async (botId) => {
+      const hold = scheduleHolds.get(botId)
+      if (hold === undefined) return
+      scheduleHolds.delete(botId)
+      await remote.releaseLease({ lease: scheduleLease(botId), hold })
+    },
+    watchVoiceOptOuts: async ({ changed, live, lost }) => {
+      let stopped = false
+      let current: WebSocket | undefined
+      let retry: ReturnType<typeof setTimeout> | undefined
+      const open = () => {
+        if (stopped) return
+        // Node's WebSocket (undici) takes headers beside the standard protocols.
+        const socket = new WebSocket(listenUrl, { headers } as unknown as string[])
+        current = socket
+        let ended = false
+        let answered = true
+        let heartbeat: ReturnType<typeof setInterval> | undefined
+        const reopen = (error: Error) => {
+          clearInterval(heartbeat)
+          if (ended || stopped) return
+          ended = true
+          lost(error)
+          socket.close()
+          retry = setTimeout(open, RELISTEN_MS)
+        }
+        socket.addEventListener('open', () => {
+          if (ended || stopped) return
+          // A connection dropped without a FIN or RST reports nothing, so ask it something.
+          heartbeat = setInterval(() => {
+            if (!answered) return reopen(new Error('The opt-out listener stopped hearing back.'))
+            answered = false
+            socket.send('ping')
+          }, LISTEN_HEARTBEAT_MS)
+          live()
+        })
+        socket.addEventListener('message', ({ data }) => {
+          if (data === 'pong') answered = true
+          else changed(JSON.parse(String(data)) as VoiceOptOutChange)
+        })
+        socket.addEventListener('error', () =>
+          reopen(new Error("The opt-out listener's connection to the storage Worker failed.")),
+        )
+        socket.addEventListener('close', () =>
+          reopen(new Error("The opt-out listener's connection to the storage Worker closed.")),
+        )
+      }
+      open()
+      return async () => {
+        stopped = true
+        clearTimeout(retry)
+        current?.close()
+      }
+    },
+    close: async () => {
+      if (scheduleHolds.size === 0) return
+      scheduleHolds.clear()
+      await remote.releaseLeases(holder)
+    },
+  }
+}

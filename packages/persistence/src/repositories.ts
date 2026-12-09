@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { PersistenceError, type Scope } from '@discord-mcp/core'
+import { PersistenceError, type Scope } from '@textile/core'
 import { Context, Effect, Layer } from 'effect'
 import { Database } from './database.ts'
 import { MAX_EVENTS_PER_WORKFLOW, RETENTION_MS } from './migrations.ts'

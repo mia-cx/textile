@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { countIfAvailable, defineTool, McpRequestContext, ValidationError } from '@discord-mcp/core'
-import { AuditRepository } from '@discord-mcp/persistence'
+import { countIfAvailable, defineTool, McpRequestContext, ValidationError } from '@textile/core'
+import { AuditRepository } from '@textile/persistence'
 import {
   type CompiledManifest,
   DEFAULT_GRANT,
   WORKFLOW_LIMITS,
   type WorkflowGrant,
-} from '@discord-mcp/workflow-sdk'
+} from '@textile/workflow-sdk'
 import { Effect, Schema } from 'effect'
 import { CapabilityBroker } from './broker.ts'
 import type { CapabilityServer } from './capability-server.ts'
@@ -178,7 +178,7 @@ const DraftInput = Schema.Struct({
     Schema.check(Schema.isMaxLength(WORKFLOW_LIMITS.sourceBytes)),
   ).annotate({
     description:
-      'A TypeScript module default-exporting Workflow.make({...}) from @discord-mcp/workflow-sdk.',
+      'A TypeScript module default-exporting Workflow.make({...}) from @textile/workflow-sdk.',
   }),
   dependencies: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)).annotate({
     description:
@@ -451,7 +451,6 @@ const registerRoutes = (input: {
     // Defensive `?? []`: the manifest arrives as JSON from the supervisor, so a version skew shows
     // up as a missing field rather than a type error. Treating that as "declares nothing" is safe;
     // crashing the enable is not.
-    const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis)
     for (const schedule of manifest.schedules ?? []) {
       const parsed = parseCron(schedule.expression)
       if ('reason' in parsed) {
@@ -463,7 +462,7 @@ const registerRoutes = (input: {
         )
       }
 
-      const tooFrequent = checkScheduleFloor(parsed, new Date(now))
+      const tooFrequent = checkScheduleFloor(parsed)
       if (tooFrequent !== undefined) {
         return yield* Effect.fail(
           new ValidationError({

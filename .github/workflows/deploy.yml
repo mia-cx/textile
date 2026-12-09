@@ -1,0 +1,163 @@
+name: Deploy production
+
+# Called by release.yml when a release merges or a retry asks for one. Ships the newest release
+# merge on `main`, so whichever release run survives GitHub's queue leaves production on the
+# newest release. A retry ships exactly its commit, which rolls production back when that commit
+# is older.
+#
+# One job resolves the release, checks it unless CI already passed its exact tree on the release
+# pull request, and ships it to textile.cx in dependency order: the waitlist database's
+# migrations, the auth server, then the site, whose service binding needs the auth server live.
+# Keeping it one job means every attempt, re-runs included, resolves the newest release afresh
+# and checks what it deploys.
+#
+# release.yml's calling job holds the `production-deploy` lock for this whole workflow, so no
+# other deploy runs between resolving the release and shipping it.
+on:
+  workflow_call:
+    inputs:
+      release_sha:
+        description: Merged Changesets commit that started this deploy
+        required: true
+        type: string
+      checks_validated:
+        description: The exact tree of release_sha passed CI on the release pull request
+        type: boolean
+        default: false
+      retry:
+        description: Requested by retry_release_commit, so deploy release_sha itself even if it is older
+        type: boolean
+        default: false
+    outputs:
+      deployed_sha:
+        description: The release commit production now runs
+        value: ${{ jobs.cloudflare.outputs.sha }}
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  cloudflare:
+    name: Deploy to Cloudflare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
+    # The API token goes only to the steps that run Wrangler, so the checks and builds never see it.
+    env:
+      CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
+    steps:
+      - name: Check out the release tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: release-tooling
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      # The release PR's checks vouch only for release_sha's tree, not for a newer release.
+      - name: Resolve the release to deploy
+        id: target
+        # `bash` here means `bash -eo pipefail`: a `gh api` that fails partway must fail the step, not hand
+        # release-merge.mjs a partial list it would pick a release from.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_SHA: ${{ inputs.release_sha }}
+          RETRY: ${{ inputs.retry }}
+          CHECKS_VALIDATED: ${{ inputs.checks_validated }}
+        run: |
+          sha="$REQUESTED_SHA"
+          if [ "$RETRY" != true ]; then
+            sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=closed&base=main&head=$GITHUB_REPOSITORY_OWNER:changeset-release/main&per_page=100" --paginate --slurp |
+              node release-tooling/.github/scripts/release-merge.mjs "$REQUESTED_SHA" "$GITHUB_REPOSITORY" newest)"
+          fi
+          # An empty ref would check out the default branch instead.
+          if ! [[ "$sha" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::Resolved '$sha', which is not a commit SHA." >&2
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$CHECKS_VALIDATED" = true ] && [ "$sha" = "$REQUESTED_SHA" ]; then
+            echo "checked=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "RELEASE_SHA=$sha" >> "$GITHUB_ENV"
+
+      - name: Check out the release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.target.outputs.sha }}
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check code
+        if: steps.target.outputs.checked != 'true'
+        run: |
+          pnpm check
+          pnpm spec:check
+
+      # Fails in seconds on a missing or under-scoped token, before anything changes.
+      - name: Check D1 access
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: pnpm --dir apps/auth exec wrangler d1 migrations list textile-waitlist --remote --env production
+
+      - name: Build deployment artifacts
+        run: |
+          pnpm build
+          pnpm site:build
+
+      - name: Apply waitlist database migrations
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: pnpm --dir apps/auth exec wrangler d1 migrations apply textile-waitlist --remote --env production
+
+      # Each Worker Version carries its app's version and the release commit, so the Cloudflare
+      # dashboard shows which release is live.
+      - name: Deploy the auth server
+        working-directory: apps/auth
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: >-
+          pnpm exec wrangler deploy --env production
+          --tag "v$(node -p "require('./package.json').version")"
+          --message "Release $RELEASE_SHA"
+
+      - name: Deploy the site
+        working-directory: apps/web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: >-
+          pnpm exec wrangler deploy --env production
+          --tag "v$(node -p "require('./package.json').version")"
+          --message "Release $RELEASE_SHA"
+
+      - name: Report what was deployed
+        env:
+          REQUESTED_SHA: ${{ inputs.release_sha }}
+        run: |
+          echo "Production runs \`$RELEASE_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RELEASE_SHA" != "$REQUESTED_SHA" ]; then
+            echo "This run started for \`$REQUESTED_SHA\`, which that newer release contains." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # Bot hosts on GKE deploy here once they exist: a job that needs `cloudflare`, so central's
+  # dispatch Worker never routes to hosts older than it expects, and pins
+  # `ghcr.io/mia-cx/textile/server@<digest>` from the `sha-<release_sha>` image CI published
+  # for this commit.

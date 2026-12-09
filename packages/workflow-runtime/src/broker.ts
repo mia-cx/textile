@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { WORKFLOW_LIMITS, type WorkflowGrant } from '@discord-mcp/workflow-sdk'
+import { WORKFLOW_LIMITS, type WorkflowGrant } from '@textile/workflow-sdk'
 import { Context, Effect, Layer, Ref } from 'effect'
 import {
   type ActionBudget,

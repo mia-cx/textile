@@ -1,0 +1,6 @@
+# Copy to .dev.vars for `pnpm preview`. Never commit .dev.vars.
+# The auth server's origin: apps/auth under `wrangler dev` (http://localhost:8788), a local central (`pnpm start` with
+# MCP_TRANSPORT=http, http://localhost:3000), or a deployed one.
+AUTH_URL=http://localhost:8788
+# openssl rand -base64 32
+SESSION_KEY=

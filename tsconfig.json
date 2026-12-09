@@ -29,7 +29,16 @@
       "path": "./packages/discord-blueprints"
     },
     {
+      "path": "./packages/isolate"
+    },
+    {
+      "path": "./packages/login"
+    },
+    {
       "path": "./apps/server"
+    },
+    {
+      "path": "./apps/auth"
     },
     {
       "path": "./apps/cli"
@@ -38,7 +47,10 @@
       "path": "./packages/workflow-runtime"
     },
     {
-      "path": "./apps/sandbox-supervisor"
+      "path": "./packages/storage"
+    },
+    {
+      "path": "./packages/bot-host"
     }
   ]
 }

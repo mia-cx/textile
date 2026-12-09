@@ -1,5 +1,5 @@
-import { defineResource } from '@discord-mcp/core'
-import { AuditRepository } from '@discord-mcp/persistence'
+import { defineResource } from '@textile/core'
+import { AuditRepository } from '@textile/persistence'
 import { Effect } from 'effect'
 import { WorkflowRepository } from './repository.ts'
 

@@ -1,4 +1,4 @@
-import type { CompiledManifest, WorkflowGrant } from '@discord-mcp/workflow-sdk'
+import type { CompiledManifest, WorkflowGrant } from '@textile/workflow-sdk'
 import { Context, Effect, Layer, Ref } from 'effect'
 import { CapabilityBroker } from './broker.ts'
 import type { CapabilityServer } from './capability-server.ts'
@@ -335,7 +335,7 @@ const compileSchedules = (manifest: CompiledManifest): ActiveWorkflow['schedules
   for (const schedule of manifest.schedules ?? []) {
     const parsed = parseCron(schedule.expression)
     if ('reason' in parsed) continue
-    if (checkScheduleFloor(parsed, new Date(0)) !== undefined) continue
+    if (checkScheduleFloor(parsed) !== undefined) continue
     compiled.push({ parsed, triggerIndex: schedule.triggerIndex })
   }
 

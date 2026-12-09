@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
-import { PrincipalStore, SecretStore } from '@discord-mcp/auth'
-import type { Scope } from '@discord-mcp/core'
-import { AuditRepository, Database } from '@discord-mcp/persistence'
+import { PrincipalStore, SecretStore } from '@textile/auth'
+import type { Scope } from '@textile/core'
+import { AuditRepository, Database } from '@textile/persistence'
 import { Effect } from 'effect'
 
 /**

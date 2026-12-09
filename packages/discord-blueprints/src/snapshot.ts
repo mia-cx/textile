@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { DiscordRest, permissionNames, toBigInt } from '@discord-mcp/discord-api'
+import { DiscordRest, permissionNames, toBigInt } from '@textile/discord-api'
 import { Effect, Schema } from 'effect'
 import type { ActualChannel, ActualRole, GuildSnapshot } from './plan.ts'
 
