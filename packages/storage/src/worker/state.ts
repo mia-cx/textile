@@ -34,6 +34,11 @@ export class State {
       saved INTEGER NOT NULL,
       PRIMARY KEY (bot_id, shard_id)
     )`)
+    // A table made before saves were numbered gets the column; its sessions count as save 0, so
+    // the next offline or token change ends them.
+    const columns = this.sql.exec<{ name: string }>('PRAGMA table_info(shard_sessions)').toArray()
+    if (!columns.some(({ name }) => name === 'saved'))
+      this.sql.exec('ALTER TABLE shard_sessions ADD COLUMN saved INTEGER NOT NULL DEFAULT 0')
     // Numbers session saves in order, never reusing one, unlike rowids.
     this.sql.exec('CREATE TABLE IF NOT EXISTS session_saves (n INTEGER NOT NULL)')
     this.sql.exec(

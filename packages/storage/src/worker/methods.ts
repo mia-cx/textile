@@ -79,15 +79,16 @@ const online = (row: BotRow): BotOnline | undefined =>
     ? undefined
     : { shardCount: row.shard_count, gatewayUrl: row.gateway_url, until: row.online_until }
 
-const REVISION_COLUMNS = `w.id AS workflow_id, w.bot_id, w.name, r.revision, r.source, r.packages,
-  r.grants, r.events, r.intents, r.route, r.schedules, r.published_by, r.published_at`
+/** A revision's columns but its source, which `enabledRevisions` leaves out with the bundle. */
+const ENABLED_COLUMNS = `w.id AS workflow_id, w.bot_id, w.name, r.revision, r.packages, r.grants,
+  r.events, r.intents, r.route, r.schedules, r.published_by, r.published_at`
+const REVISION_COLUMNS = `${ENABLED_COLUMNS}, r.source`
 
-interface RevisionRow {
+interface EnabledRow {
   workflow_id: string
   bot_id: string
   name: string
   revision: number
-  source: string
   packages: string
   grants: string
   events: string
@@ -98,12 +99,15 @@ interface RevisionRow {
   published_at: number
 }
 
-const revision = (row: RevisionRow): EnabledRevision => ({
+interface RevisionRow extends EnabledRow {
+  source: string
+}
+
+const revision = (row: EnabledRow): EnabledRevision => ({
   workflowId: row.workflow_id,
   botId: row.bot_id,
   name: row.name,
   revision: row.revision,
-  source: row.source,
   packages: JSON.parse(row.packages),
   grants: JSON.parse(row.grants),
   events: JSON.parse(row.events),
@@ -165,7 +169,7 @@ export const methods = (env: Env) => {
       .bind(row.workflow_id, row.revision)
       .all<{ data: string }>()
     const bundle = results.length === 0 ? null : results.map(({ data }) => data).join('')
-    return { ...revision(row), bundle }
+    return { ...revision(row), source: row.source, bundle }
   }
 
   return {
@@ -439,12 +443,12 @@ export const methods = (env: Env) => {
     enabledRevisions: async (botId: string | null): Promise<ReadonlyArray<EnabledRevision>> => {
       const { results } = await db
         .prepare(
-          `SELECT ${REVISION_COLUMNS} FROM workflow_revisions r
+          `SELECT ${ENABLED_COLUMNS} FROM workflow_revisions r
            JOIN workflows w ON w.id = r.workflow_id AND w.enabled_revision = r.revision
            WHERE ?1 IS NULL OR w.bot_id = ?1 ORDER BY w.bot_id, w.name`,
         )
         .bind(botId ?? null)
-        .all<RevisionRow>()
+        .all<EnabledRow>()
       return results.map(revision)
     },
     workflowChanges: async (
