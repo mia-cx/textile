@@ -34,6 +34,9 @@ export interface WorkflowRevision {
   readonly publishedAt: Date
 }
 
+/** An enabled revision as `enabledRevisions` lists it: everything but its bundle. */
+export type EnabledRevision = Omit<WorkflowRevision, 'bundle'>
+
 export interface WorkflowSummary {
   readonly name: string
   readonly latestRevision: number
@@ -228,8 +231,11 @@ export interface Storage {
   ) => Promise<boolean>
   /** Delete a workflow and its revisions. False when it does not exist. */
   readonly deleteWorkflow: (botId: string, name: string, actorId: string) => Promise<boolean>
-  /** The enabled revision of every workflow, for one bot or for all of them. */
-  readonly enabledRevisions: (botId?: string) => Promise<ReadonlyArray<WorkflowRevision>>
+  /**
+   * The enabled revision of every workflow, for one bot or for all of them, without bundles:
+   * together they can outgrow the Worker's memory, so read each with `loadWorkflowRevision`.
+   */
+  readonly enabledRevisions: (botId?: string) => Promise<ReadonlyArray<EnabledRevision>>
   /** A bot's most recent workflow changes, newest first, deleted workflows included. */
   readonly workflowChanges: (botId: string, limit: number) => Promise<ReadonlyArray<WorkflowChange>>
   /** Every bot's enabled revisions with schedules. */

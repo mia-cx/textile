@@ -31,8 +31,14 @@ export class State {
       sealed_session TEXT NOT NULL,
       lease TEXT NOT NULL,
       hold TEXT NOT NULL,
+      saved INTEGER NOT NULL,
       PRIMARY KEY (bot_id, shard_id)
     )`)
+    // Numbers session saves in order, never reusing one, unlike rowids.
+    this.sql.exec('CREATE TABLE IF NOT EXISTS session_saves (n INTEGER NOT NULL)')
+    this.sql.exec(
+      'INSERT INTO session_saves (n) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM session_saves)',
+    )
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'))
   }
 
@@ -133,22 +139,33 @@ export class State {
         .map(({ name }) => name),
     storeSealedSession: (botId: string, shardId: number, sealedSession: string, fence: Fence) => {
       if (!this.admits(botId, shardId, fence)) return
+      const [save] = this.sql
+        .exec<{ n: number }>('UPDATE session_saves SET n = n + 1 RETURNING n')
+        .toArray()
       this.sql.exec(
-        'INSERT OR REPLACE INTO shard_sessions (bot_id, shard_id, sealed_session, lease, hold) VALUES (?, ?, ?, ?, ?)',
+        `INSERT OR REPLACE INTO shard_sessions (bot_id, shard_id, sealed_session, lease, hold, saved)
+         VALUES (?, ?, ?, ?, ?, ?)`,
         botId,
         shardId,
         sealedSession,
         fence.lease,
         fence.hold,
+        save?.n ?? 0,
       )
     },
+    /** The last session save so far, for `deleteSessions` to end only what came before it. */
+    lastSessionSave: () =>
+      this.sql.exec<{ n: number }>('SELECT n FROM session_saves').toArray()[0]?.n ?? 0,
     deleteSession: (botId: string, shardId: number, fence: Fence) => {
       if (!this.admits(botId, shardId, fence)) return
       this.sql.exec('DELETE FROM shard_sessions WHERE bot_id = ? AND shard_id = ?', botId, shardId)
     },
-    /** End every session of a bot that went offline or changed token. */
-    deleteSessions: (botId: string) => {
-      this.sql.exec('DELETE FROM shard_sessions WHERE bot_id = ?', botId)
+    /**
+     * End the sessions of a bot that went offline or changed token, saved up to `through`, the
+     * last save before that change began. A session the bot saved once back online survives.
+     */
+    deleteSessions: (botId: string, through: number) => {
+      this.sql.exec('DELETE FROM shard_sessions WHERE bot_id = ? AND saved <= ?', botId, through)
     },
     /** End a bot's sessions but those saved under a live hold of their lease: a running shard's. */
     deleteEndedSessions: (botId: string) => {

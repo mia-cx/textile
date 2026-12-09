@@ -3,6 +3,7 @@ import type { OperationEntry } from '@mia-cx/discord-catalog'
 import { McpRequestContext, type Principal, ValidationError } from '@textile/core'
 import type { DiscordRest } from '@textile/discord-api/relay'
 import type {
+  EnabledRevision,
   RecordedWorkflowRun,
   ScheduledWorkflow,
   Storage,
@@ -329,7 +330,7 @@ const refuseAll = async () =>
   )
 
 interface Enabled {
-  readonly revision: WorkflowRevision
+  readonly revision: EnabledRevision
   /** Replaced when compiling fails, so the next event compiles it again. */
   modules: Promise<ReadonlyArray<ScriptModule>>
   /** Aborted once the revision stops running: its queued runs never start, running ones end. */
@@ -338,12 +339,17 @@ interface Enabled {
 
 /**
  * Load a revision's modules for later events; a failure is reported by the event that awaits it.
- * Revisions stored before bundles were are bundled from their source here.
+ * Each revision's bundle is read on its own, so no single storage read holds every bundle a bot
+ * runs. Revisions stored before bundles were are bundled from their source here.
  */
-const compile = ({ source, bundle }: WorkflowRevision) => {
-  const modules = (bundle === null ? bundleWorkflow(source) : Promise.resolve(bundle)).then(
-    withRuntime,
-  )
+const compile = (storage: Storage, { botId, name, revision }: EnabledRevision) => {
+  const modules = storage
+    .loadWorkflowRevision(botId, name, revision)
+    .then((stored) => {
+      if (stored === undefined) throw new Error('the revision no longer exists')
+      return stored.bundle ?? bundleWorkflow(stored.source)
+    })
+    .then(withRuntime)
   modules.catch(() => {})
   return modules
 }
@@ -375,11 +381,11 @@ const buildRevision = async (
 }
 
 /** Identifies a revision across a delete and a republish under the same name. */
-const revisionKey = ({ name, revision, publishedAt }: WorkflowRevision) =>
+const revisionKey = ({ name, revision, publishedAt }: EnabledRevision) =>
   `${name}:${revision}:${publishedAt.getTime()}`
 
 /** Names a revision in operator logs. */
-const labelOf = ({ botId, name, revision }: WorkflowRevision) =>
+const labelOf = ({ botId, name, revision }: EnabledRevision) =>
   `Workflow ${name} (revision ${revision}) of bot ${botId}`
 
 /** A bare error status for a route's anonymous caller. */
@@ -421,7 +427,7 @@ const WORKFLOW_PRINCIPAL: Principal = { id: 'workflow', kind: 'discord-bot', sco
  * What a revision may see of an event: nothing outside its own intents, and in a guild, no
  * message content without MessageContent, as Discord applies it.
  */
-const visibleTo = (revision: WorkflowRevision, kind: WorkflowEventKind, event: WorkflowEvent) => {
+const visibleTo = (revision: EnabledRevision, kind: WorkflowEventKind, event: WorkflowEvent) => {
   const { d } = event.dispatch
   const inGuild = d.guild_id !== undefined
   const needed = inGuild ? kind.guild : kind.direct
@@ -533,7 +539,7 @@ export const makeWorkflowHost = ({
         (revision) =>
           kept.get(revisionKey(revision)) ?? {
             revision,
-            modules: compile(revision),
+            modules: compile(storage, revision),
             stop: new AbortController(),
           },
       ),
@@ -596,7 +602,7 @@ export const makeWorkflowHost = ({
   const modulesOf = (workflow: Enabled) =>
     workflow.modules.catch((error: unknown) => {
       log(`${labelOf(workflow.revision)} did not compile: ${String(error)}`)
-      workflow.modules = compile(workflow.revision)
+      workflow.modules = compile(storage, workflow.revision)
       return undefined
     })
 
@@ -644,7 +650,7 @@ export const makeWorkflowHost = ({
    * context; `redact` keeps the run's secrets out of KV failures.
    */
   const brokerFor = (
-    revision: WorkflowRevision,
+    revision: EnabledRevision,
     client: DiscordRest['Service'],
     trigger: string,
     redact: (text: string) => string,
@@ -679,7 +685,7 @@ export const makeWorkflowHost = ({
    */
   const recorder =
     (
-      revision: WorkflowRevision,
+      revision: EnabledRevision,
       event: string,
       receivedAt: Date,
       redact: (text: string) => string,
