@@ -232,8 +232,8 @@ only bot hosts hold. Set it up from `packages/storage`:
 A later migration in `migrations/` goes out with `wrangler d1 migrations apply` before the deploy
 that needs it.
 
-Staging runs the same Worker in wrangler's local runtime from `docker/storage.Dockerfile`, beside
-its bot hosts, with its D1 and Durable Object on a persistent volume at `/data` and
+Staging runs the same Worker in wrangler's local runtime from `docker/storage.Dockerfile`
+(published by CI as `ghcr.io/mia-cx/textile/storage`), beside its bot hosts, with its D1 and Durable Object on a persistent volume at `/data` and
 `STORAGE_SECRET` from the environment. It applies pending migrations as it starts and listens on
 port 8789; bot hosts take `STORAGE_URL=http://<its service>:8789`. Staging's storage starts empty:
 bots come back online on their agents' next call. Voice opt-outs don't, so copy any from the

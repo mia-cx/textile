@@ -604,14 +604,15 @@ esac
       PUBLISHED: published.join(' '),
       ...env,
     })
-  const headImages = [image('server', head), image('web', head)]
-  const headPins = `head=${head}\npins=${pin('server', head)} ${pin('web', head)}\n`
+  const images = ['server', 'web', 'storage']
+  const headImages = images.map((name) => image(name, head))
+  const headPins = `head=${head}\npins=${images.map((name) => pin(name, head)).join(' ')}\n`
 
   const current = resolve(head, headImages)
   assert.equal(current.status, 0, current.stderr)
   assert.equal(current.output, headPins)
   // A re-run of an old push, or one that displaced the head's staging job, proposes the head.
-  const stale = resolve(old, [...headImages, image('server', old), image('web', old)])
+  const stale = resolve(old, [...headImages, ...images.map((name) => image(name, old))])
   assert.equal(stale.status, 0)
   assert.equal(stale.output, headPins)
   // Until the head's images exist, its own CI run proposes them.

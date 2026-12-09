@@ -106,8 +106,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # One server image runs every tier; `web` is textile.cx's site in workerd.
-        image: [server, web]
+        # One server image runs every tier; `web` is textile.cx's site in workerd; `storage` is
+        # staging's storage Worker in wrangler's local runtime.
+        image: [server, web, storage]
         # Native runners rather than QEMU: argon2 compiles from source, and emulating that turns a
         # two-minute build into a twenty-minute one.
         platform:
@@ -171,7 +172,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [server, web]
+        image: [server, web, storage]
     steps:
       - name: Download the digests
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -262,7 +263,7 @@ jobs:
           head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
           pins=''
           error="$(mktemp)"
-          for image in server web; do
+          for image in server web storage; do
             name="${REGISTRY}/${GITHUB_REPOSITORY}/${image}"
             if ! manifest="$(docker buildx imagetools inspect "${name}:sha-${head}" --format '{{json .Manifest}}' 2> "$error")"; then
               cat "$error" >&2
