@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { readdir, readFile } from 'node:fs/promises'
 import { unstable_splitSqlQuery, unstable_startWorker } from 'wrangler'
 import { connectStorage, type Storage, type StorageConnection } from './index.ts'
+import { decode, encode } from './wire.ts'
 
 const CONFIG = new URL('../wrangler.jsonc', import.meta.url).pathname
 const MIGRATIONS = new URL('../migrations/', import.meta.url)
@@ -34,9 +35,20 @@ export const storageServer = async () => {
     ))
       await db.prepare(statement).run()
   const connection: StorageConnection = { url: (await worker.url).href, secret }
+  const states = await mf.getDurableObjectNamespace('STATE')
   return {
     connection,
     connect: () => connectStorage(connection),
+    /**
+     * Calls one of the Durable Object's own methods, as the Worker does between its D1 writes, so
+     * a test can run a step of a storage call late.
+     */
+    state: async (method: string, ...args: unknown[]): Promise<unknown> => {
+      const response = await states
+        .get(states.idFromName('state'))
+        .fetch('https://state/rpc', { method: 'POST', body: encode({ method, args }) })
+      return (decode(await response.text()) as { result: unknown }).result
+    },
     close: () => worker.dispose(),
   }
 }

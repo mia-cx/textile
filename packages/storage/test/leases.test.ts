@@ -1,4 +1,4 @@
-import { inMemoryStorage } from '@textile/storage/testing'
+import { inMemoryStorage, storageServer } from '@textile/storage/testing'
 import { expect, it } from 'vitest'
 
 const BOT_ID = '345678901234567890'
@@ -93,4 +93,26 @@ it("ends a bot's sessions as it comes online, but those its running shards saved
     [0, 'running'],
   ])
   await storage.close()
+})
+
+it('keeps a session saved once the bot is back online from a late offline cleanup', async () => {
+  const server = await storageServer()
+  const storage = await server.connect()
+  await storage.storeSealedToken(BOT_ID, TOKEN)
+  await storage.setBotOnline(BOT_ID, TOKEN, { shardCount: 1, gatewayUrl: 'wss://g', until: 1e15 })
+  const before = { lease: LEASE, hold: (await storage.claimLease(LEASE, 'host-a', 0, 1)).hold }
+  await storage.storeSealedSession(BOT_ID, 0, 'before', before)
+
+  // setBotOffline marks the last save, then its D1 update lands; its cleanup is delayed.
+  const through = await server.state('lastSessionSave')
+  await storage.setBotOffline(BOT_ID, null)
+  await storage.setBotOnline(BOT_ID, TOKEN, { shardCount: 1, gatewayUrl: 'wss://g', until: 1e15 })
+  const after = { lease: LEASE, hold: (await storage.claimLease(LEASE, 'host-b', 10, 1e15)).hold }
+  await storage.storeSealedSession(BOT_ID, 0, 'after', after)
+  await server.state('deleteSessions', BOT_ID, through)
+
+  const sessions = (await storage.loadOnlineBots())[0]?.sessions
+  expect(sessions?.map(({ sealedSession }) => sealedSession)).toEqual(['after'])
+  await storage.close()
+  await server.close()
 })
