@@ -25,5 +25,6 @@ USER node
 WORKDIR /src/packages/storage
 VOLUME /data
 EXPOSE 8789
-# Pending migrations apply before the Worker starts.
-CMD ["sh", "-c", "pnpm exec wrangler d1 migrations apply textile-storage --local --persist-to /data && exec pnpm exec wrangler dev --ip 0.0.0.0 --port 8789 --persist-to /data --no-show-interactive-dev-session"]
+# Pending migrations apply before the Worker starts. wrangler runs straight from node_modules: through pnpm, corepack
+# would download pnpm into the node user's home on every start.
+CMD ["sh", "-c", "node_modules/.bin/wrangler d1 migrations apply textile-storage --local --persist-to /data && exec node_modules/.bin/wrangler dev --ip 0.0.0.0 --port 8789 --persist-to /data --no-show-interactive-dev-session"]
