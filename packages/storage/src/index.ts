@@ -483,6 +483,11 @@ const REMOTE = {
   voiceOptedOut: true,
 } satisfies Record<keyof Remote, true>
 
+const declaring = <R extends EnabledRevision>(revision: R): R => ({
+  ...revision,
+  secrets: revision.secrets ?? [],
+})
+
 const rootMessage = (error: unknown): string =>
   error instanceof Error && error.cause !== undefined ? rootMessage(error.cause) : String(error)
 
@@ -553,6 +558,14 @@ export const connectStorage = async ({
 
   return {
     ...remote,
+    // A storage Worker from before secret declarations leaves them out, so a bot host that rolls
+    // out first reads its revisions as declaring none.
+    publishWorkflow: async (input) => declaring(await remote.publishWorkflow(input)),
+    loadWorkflowRevision: async (...args) => {
+      const revision = await remote.loadWorkflowRevision(...args)
+      return revision && declaring(revision)
+    },
+    enabledRevisions: async (botId) => (await remote.enabledRevisions(botId)).map(declaring),
     lockSchedules: async (botId) => {
       const lease = await remote.claimLease(
         scheduleLease(botId),
