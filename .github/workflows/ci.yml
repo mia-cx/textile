@@ -434,7 +434,8 @@ jobs:
         run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
 
   # Staging's broker, which the dispatch Worker and central both bind. It deploys in this job alone,
-  # one at a time, before either of them, so neither ever runs against an older broker than its own.
+  # one at a time, before either of them, and they deploy the commit it deployed, never a newer
+  # one, so neither runs against an older broker than its own.
   staging-broker:
     name: Deploy staging broker
     needs: check
@@ -447,6 +448,8 @@ jobs:
     permissions:
       contents: read
       checks: read
+    outputs:
+      sha: ${{ steps.head.outputs.sha }}
     env:
       CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
     steps:
@@ -500,8 +503,8 @@ jobs:
         run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
 
   # Staging's workflows on Workers for Platforms: the dispatch Worker, after the broker its bindings
-  # name. Off until the repository variable WORKFLOW_DISPATCH is `on`, once their secrets and the
-  # namespace token exist (ops/production.md). Follows main's head as staging's storage Worker does.
+  # name, at the commit the broker job deployed. Off until the repository variable
+  # WORKFLOW_DISPATCH is `on`, once their secrets and the namespace token exist (ops/production.md).
   staging-workflows:
     name: Deploy staging workflows
     needs: [check, staging-broker]
@@ -517,20 +520,12 @@ jobs:
     env:
       CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
     steps:
-      - name: Resolve main's checked head
+      # Empty when the broker job left main's head to its own run, and then this job deploys nothing.
+      - name: Take the broker's commit
         id: head
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
-          if [ "$head" != "$GITHUB_SHA" ]; then
-            passed="$(gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=Check" --jq 'any(.check_runs[]; .conclusion == "success")')"
-            if [ "$passed" != true ]; then
-              echo "::notice::main is at $head, which hasn't passed its checks, so its own CI run deploys staging's workflows."
-              exit 0
-            fi
-          fi
-          echo "sha=$head" >> "$GITHUB_OUTPUT"
+          SHA: ${{ needs.staging-broker.outputs.sha }}
+        run: echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
       - name: Check out repository
         if: steps.head.outputs.sha != ''
@@ -569,7 +564,8 @@ jobs:
 
   # Staging's central on Cloudflare: the auth server Worker's `env.staging`, which serves sign-in, `/mcp`, `/voice`,
   # and `/workflows/*` on staging.textile.cx and forwards them to bot hosts through the Tunnel
-  # (apps/docs/research/central-on-workers.md). It deploys only while the repository variable CENTRAL_WORKER is `on`.
+  # (apps/docs/research/central-on-workers.md), at the commit the broker job deployed. It deploys only while the
+  # repository variable CENTRAL_WORKER is `on`.
   staging-central:
     name: Deploy staging central
     needs: [check, staging-broker]
@@ -585,20 +581,12 @@ jobs:
     env:
       CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
     steps:
-      - name: Resolve main's checked head
+      # Empty when the broker job left main's head to its own run, and then this job deploys nothing.
+      - name: Take the broker's commit
         id: head
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
-          if [ "$head" != "$GITHUB_SHA" ]; then
-            passed="$(gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=Check" --jq 'any(.check_runs[]; .conclusion == "success")')"
-            if [ "$passed" != true ]; then
-              echo "::notice::main is at $head, which hasn't passed its checks, so its own CI run deploys staging's central."
-              exit 0
-            fi
-          fi
-          echo "sha=$head" >> "$GITHUB_OUTPUT"
+          SHA: ${{ needs.staging-broker.outputs.sha }}
+        run: echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
       - name: Check out repository
         if: steps.head.outputs.sha != ''

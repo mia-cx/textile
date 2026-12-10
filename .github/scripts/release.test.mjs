@@ -722,33 +722,41 @@ const checkStagingWorkerJob = (t, name, steps, wrangler, condition = '', needs =
   )
   assert.match(deploy, /permissions:\n\s+contents: read\n\s+checks: read\n/)
 
-  const directory = mkdtempSync(join(tmpdir(), `textile-${name}-`))
-  t.after(() => rmSync(directory, { recursive: true, force: true }))
-  fakeGh(directory)
-  const head = 'b'.repeat(40)
-  const old = 'a'.repeat(40)
-  const resolve = (sha, headChecked) =>
-    runStep(step(deploy, "Resolve main's checked head"), directory, {
-      GH_LOG: join(directory, 'gh-log'),
-      MAIN_HEAD: head,
-      GITHUB_SHA: sha,
-      HEAD_CHECKED: headChecked,
-    })
-  // The head's own run deploys it; its `needs: check` already proved it.
-  const current = resolve(head, 'false')
-  assert.equal(current.status, 0, current.stderr)
-  assert.equal(current.output, `sha=${head}\n`)
-  // A run main moved past, holding the lock, deploys the head in place of the head's own job,
-  // which it may have displaced from GitHub's single pending slot.
-  const stale = resolve(old, 'true')
-  assert.equal(stale.status, 0, stale.stderr)
-  assert.equal(stale.output, `sha=${head}\n`)
-  // A head still being checked, or failed, is left to its own run.
-  const unchecked = resolve(old, 'false')
-  assert.equal(unchecked.status, 0, unchecked.stderr)
-  assert.equal(unchecked.output, '')
+  // A Worker binding the broker deploys the very commit the broker job deployed, never a newer
+  // head, so it never runs against an older broker than its own.
+  const first = needs === 'check' ? "Resolve main's checked head" : "Take the broker's commit"
+  if (first === "Take the broker's commit") {
+    assert.match(step(deploy, first), /SHA: \$\{\{ needs\.staging-broker\.outputs\.sha \}\}\n/)
+    assert.doesNotMatch(deploy, /gh api/)
+  } else {
+    const directory = mkdtempSync(join(tmpdir(), `textile-${name}-`))
+    t.after(() => rmSync(directory, { recursive: true, force: true }))
+    fakeGh(directory)
+    const head = 'b'.repeat(40)
+    const old = 'a'.repeat(40)
+    const resolve = (sha, headChecked) =>
+      runStep(step(deploy, first), directory, {
+        GH_LOG: join(directory, 'gh-log'),
+        MAIN_HEAD: head,
+        GITHUB_SHA: sha,
+        HEAD_CHECKED: headChecked,
+      })
+    // The head's own run deploys it; its `needs: check` already proved it.
+    const current = resolve(head, 'false')
+    assert.equal(current.status, 0, current.stderr)
+    assert.equal(current.output, `sha=${head}\n`)
+    // A run main moved past, holding the lock, deploys the head in place of the head's own job,
+    // which it may have displaced from GitHub's single pending slot.
+    const stale = resolve(old, 'true')
+    assert.equal(stale.status, 0, stale.stderr)
+    assert.equal(stale.output, `sha=${head}\n`)
+    // A head still being checked, or failed, is left to its own run.
+    const unchecked = resolve(old, 'false')
+    assert.equal(unchecked.status, 0, unchecked.stderr)
+    assert.equal(unchecked.output, '')
+  }
 
-  const order = ["Resolve main's checked head", ...steps]
+  const order = [first, ...steps]
   const positions = order.map((step) => deploy.indexOf(`- name: ${step}\n`))
   assert.ok(
     positions.every((position, i) => position >= 0 && (i === 0 || position > positions[i - 1])),
@@ -817,6 +825,8 @@ test("staging's broker deploys main's head after its checks, in one job, once ei
   // No other job deploys it, so an older broker never lands after a newer Worker that binds it.
   const ci = workflow('ci')
   assert.equal(ci.match(/working-directory: apps\/broker\n/g)?.length, 1)
+  // The commit it deployed, which the Workers binding it deploy in turn.
+  assert.match(broker, /outputs:\n\s+sha: \$\{\{ steps\.head\.outputs\.sha \}\}\n/)
 })
 
 test("staging's workflow Workers deploy main's head after its checks and the broker, once switched on", (t) => {
