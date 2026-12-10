@@ -93,8 +93,9 @@ bot's own messages and typing are not delivered. Grants work as for scripts.
 
 `voiceStateUpdate`'s first argument, the state before, is always empty: no event knows the one
 before it, so a workflow that times voice sessions keeps each member's join in KV and settles it
-on the next update. The channel is a voice channel standing in for the real one, which may be a
-stage; fetch it for its details. Typing fires every few seconds while someone types, and each
+on the next update. Its `channel` is null, since the event doesn't say whether the channel is a
+voice channel or a stage: read `channelId`, and `client.channels.fetch(channelId)` for the
+channel itself. Typing fires every few seconds while someone types, and each
 event runs a workflow, so listen for it only when you need it. A workflow may also set the bot's presence, and answer the
 interaction it is handling (`reply`, `deferReply`, `editReply`, `followUp`) with the
 `interaction` and `webhook` families:

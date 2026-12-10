@@ -317,13 +317,15 @@ for (const name of ['messageCreate', 'messageUpdate', 'messageDelete', 'messageR
     expect(outcome).toEqual({ outcome: 'completed', result: null, logs: [name] })
   })
 
-  it('hands voice states a voice channel, and typing its user, channel and time', async () => {
+  it("hands voice states the channel's ID to fetch, and typing its user, channel and time", async () => {
     const host = makeIsolateHost()
     const modules = await prepareScript(`
 import { Client } from 'discord.js'
 const client = new Client({ intents: [] })
-client.on('voiceStateUpdate', (before, after) =>
-  console.log(before.channelId, after.channel?.type ?? null, after.selfMute, after.member.user.username))
+client.on('voiceStateUpdate', async (before, after) => {
+  const channel = after.channelId === null ? null : await client.channels.fetch(after.channelId)
+  console.log(before.channelId, after.channel, channel?.type ?? null, channel?.topic ?? null, after.selfMute, after.member.user.username)
+})
 client.on('typingStart', (typing) =>
   console.log(typing.user.id, typing.channel.id, typing.startedTimestamp, typing.inGuild()))
 `)
@@ -335,16 +337,18 @@ client.on('typingStart', (typing) =>
         modules,
         timeoutMs: 10_000,
         input: { event },
-        broker: async () => new Response(null, { status: 404 }),
+        // The channel the member joined is a stage.
+        broker: async () =>
+          Response.json({ id: CHANNEL, guild_id: GUILD, type: 13, name: 'stage', topic: 'Q&A' }),
       })
 
     // An isolate keeps no cache, so the state before is always empty: track sessions in KV. The
-    // channel is a voice channel (type 2) standing in for the real one, which may be a stage.
+    // channel is fetched, so a stage comes back as one (type 13), never a voice stand-in.
     expect((await run({ t: 'VOICE_STATE_UPDATE', d: voiceState(CHANNEL) })).logs).toEqual([
-      'null 2 true mia',
+      'null null 13 Q&A true mia',
     ])
     expect((await run({ t: 'VOICE_STATE_UPDATE', d: voiceState(null) })).logs).toEqual([
-      'null null true mia',
+      'null null null null true mia',
     ])
     expect(
       (await run({ t: 'TYPING_START', d: { ...typing, guild_id: GUILD, member } })).logs,

@@ -44,8 +44,11 @@ const settle = async () => {
 
 /**
  * discord.js drops an event for a guild or channel it has not cached, and an isolate caches
- * nothing between events. So each event brings a stand-in for its own guild and channel. A voice
- * state's channel stands in as a voice channel; one that left voice names no channel.
+ * nothing between events. So each event brings a stand-in for its own guild and channel.
+ *
+ * A voice state gets no channel: discord.js delivers it for a cached guild alone, and its channel
+ * may be a voice channel or a stage. A stand-in of either kind would stay cached with the wrong
+ * type even after a fetch, so `client.channels.fetch(state.channelId)` reads the real one.
  */
 const seed = (client, { t, d: data }) => {
   if (data.guild_id === undefined) {
@@ -53,10 +56,12 @@ const seed = (client, { t, d: data }) => {
     return
   }
   const guild = client.guilds._add({ id: data.guild_id, unavailable: true })
-  const kind = t === 'VOICE_STATE_UPDATE' ? ChannelType.GuildVoice : ChannelType.GuildText
+  if (t === 'VOICE_STATE_UPDATE') return
   const channel =
     data.channel ??
-    (data.channel_id == null ? undefined : { id: data.channel_id, type: data.channel_type ?? kind })
+    (data.channel_id === undefined
+      ? undefined
+      : { id: data.channel_id, type: data.channel_type ?? ChannelType.GuildText })
   if (channel !== undefined) client.channels._add({ ...channel, guild_id: data.guild_id }, guild)
 }
 
