@@ -183,8 +183,14 @@ recovery decision. `PLAN.md` describes that historical design.
   scripts, or workflows, goes from Cloudflare through a broker, a Durable Object per bot that
   holds the bot's REST rate limiter and its token, never through a bot host. Which bots stay
   online is state in storage that bot hosts read: an agent call records itself there instead of
-  calling a host. Only voice connects to a bot host directly. The gateway sits behind its own
-  seam, so it can move to Rust if measurements show per-pod cost matters.
+  calling a host, and the storage Durable Object pushes each change to bot hosts over the
+  WebSocket they already hold for voice opt-outs; a host that reconnects reads the whole list
+  again. Only voice connects to a bot host directly, through a Cloudflare Tunnel the cluster
+  dials out. The gateway sits behind its own seam, so it can move to Rust if measurements show
+  per-pod cost matters.
+- Bot hosts never bundle: the CLI bundles locally, and a publish that sends only source, as an
+  agent does over MCP, is bundled by a Worker on Cloudflare. So nothing on GKE builds user code,
+  and the Tunnel carries voice alone.
 - Each bot gets its own D1 database, bound to every user Worker its workflows run as, so a bot's
   real data (tables, ledgers) lives beside its per-workflow KV, through D1's own API. Textile
   creates it the first time a workflow declares it, and agents query and migrate it over MCP
