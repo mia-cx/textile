@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { unstable_readConfig } from 'wrangler'
 import { COMMUNITY } from '../src/lib/site.ts'
 import { AUTH_ORIGIN, cookiesOf, env, ORIGIN, request } from './server.ts'
 
@@ -288,5 +290,17 @@ describe('Sign in through the auth server', () => {
       expect(cookie).toMatch(/; Path=\/(;|$)/i)
       expect(cookie).not.toMatch(/; Domain=/i)
     }
+  })
+
+  // A fetch to the site's own zone skips Worker routes for the zone's origin, so on Cloudflare sign-in needs the binding.
+  it.each([
+    ['production', 'textile-auth-production'],
+    ['staging', 'textile-auth-staging'],
+  ])('binds the auth Worker on %s, so sign-in reaches it directly', (environment, service) => {
+    const config = unstable_readConfig({
+      config: fileURLToPath(new URL('../wrangler.jsonc', import.meta.url)),
+      env: environment,
+    })
+    expect(config.services).toContainEqual({ binding: 'AUTH', service })
   })
 })

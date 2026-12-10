@@ -157,9 +157,9 @@ Central's paths, `/mcp`, `/voice*`, `/register`, `/authorize*`, `/token`, `/auth
 `/.well-known/*`, `/workflows/*` and `/health/*`, have Worker routes with no Worker, so they go to
 the tunnel. Route patterns match the query string too, so `/voice` and `/authorize`, which carry
 one, end in `*`. Everything else goes to the site, which signs people in through central's OAuth on the
-same hostname: its calls to `/register` and `/token` go out to `staging.textile.cx` with the Access
-service token. Access admits the owner by login and MCP clients by service token, and bypasses
-`/workflows/*`.
+same hostname: its calls to `/register` and `/token` go to `textile-auth-staging` through its `AUTH`
+service binding, since a fetch to its own zone would skip Worker routes. Access admits the owner
+by login and MCP clients by service token, and bypasses `/workflows/*`.
 
 The Secret Manager secrets, each mounted as the file its variable is named after:
 
@@ -460,6 +460,60 @@ Do these once, after the switches above:
 
 Production repeats these for `activities.textile.cx` once production runs workflows on Workers for
 Platforms.
+
+### Central on Cloudflare
+
+Central moves from the `textile-central` Deployment to the auth server Worker, as
+[the design](../apps/docs/research/central-on-workers.md) describes. On staging it is
+`textile-auth-staging` (`apps/auth`, `env.staging`): it serves `/mcp`, `/voice`, sign-in, and
+`/health/*`, and reaches each bot host through the Tunnel at a hostname of its own:
+
+| Bot host | Tunnel hostname | Service |
+| --- | --- | --- |
+| `textile-bot-host-0` | `staging-bot-host-0.textile.cx` | `http://textile-bot-host-0.textile-bot-host.textile-staging.svc.cluster.local:3000` |
+| `textile-bot-host-1` | `staging-bot-host-1.textile.cx` | `http://textile-bot-host-1.textile-bot-host.textile-staging.svc.cluster.local:3000` |
+
+`staging-central` in `ci.yml` deploys it on every push to `main` while the repository variable
+`CENTRAL_WORKER` is `on`. It has no routes until the cutover, so MCP clients keep reaching the
+Deployment. The site's sign-in goes through it from the start, through the site's `AUTH` binding,
+and the site's staging deploy fails while `textile-auth-staging` doesn't exist. So these come
+first, once, in order:
+
+1. In Cloudflare Access, create a service token for central, and an application covering both
+   Tunnel hostnames above that admits only it. Save its ID and secret in Secret Manager as
+   `textile-staging-central-access-client-id` and `textile-staging-central-access-client-secret`.
+2. Give tunnel `textile-staging` both public hostnames, each with its service from the table. Bot
+   hosts already let `cloudflared` in. Without the service token, Access answers 403; with it, a
+   bot host answers 401 to a request without `BOT_HOST_SECRET`:
+   ```sh
+   curl -s -o /dev/null -w '%{http_code}\n' \
+     -H "CF-Access-Client-Id: $(gcloud secrets versions access latest --secret textile-staging-central-access-client-id --project textile-515510)" \
+     -H "CF-Access-Client-Secret: $(gcloud secrets versions access latest --secret textile-staging-central-access-client-secret --project textile-515510)" \
+     -X POST https://staging-bot-host-0.textile.cx/mcp   # 401
+   ```
+   The Worker's own requests take this same public path, Access included, because it runs with
+   `global_fetch_strictly_public`; without the flag, a fetch to its own zone would go straight to
+   the Tunnel and skip Access.
+3. Put the Worker's secrets, from `apps/auth` after `pnpm install && pnpm build`. Wrangler refuses
+   a first deploy without them, so they go first; `wrangler secret put` creates the Worker as an
+   empty draft that holds them:
+   ```sh
+   for pair in OAUTH_ENCRYPTION_KEY:oauth-encryption-key DISCORD_OAUTH_CLIENT_SECRET:oauth-client-secret \
+     DISCORD_OAUTH_ALLOWED_USER_IDS:allowed-user-ids DISCORD_COMMUNITY_BOT_TOKEN:community-bot-token \
+     DISCORD_COMMUNITY_GUILD_ID:community-guild-id DISCORD_COMMUNITY_WAITLIST_ROLE_ID:community-waitlist-role-id \
+     BOT_HOST_SECRET:bot-host-secret STORAGE_SECRET:storage-secret \
+     BOT_HOST_ACCESS_CLIENT_ID:central-access-client-id BOT_HOST_ACCESS_CLIENT_SECRET:central-access-client-secret; do
+     gcloud secrets versions access latest --secret "textile-staging-${pair#*:}" --project textile-515510 \
+       | pnpm exec wrangler secret put "${pair%%:*}" --env staging
+   done
+   ```
+   `OAUTH_ENCRYPTION_KEY` is the Deployment's own, so relay tokens it issued keep working after the
+   cutover.
+4. Deploy it once by hand, `pnpm exec wrangler deploy --env staging`, then set the repository
+   variable `CENTRAL_WORKER` to `on` (Settings, Secrets and variables, Actions, Variables), so CI
+   keeps it on `main`. Once the site deploys with its `AUTH` binding, sign in at
+   `https://staging.textile.cx/access`: registration and the code's redemption both go through
+   the Worker.
 
 ## The old relay on olympus
 

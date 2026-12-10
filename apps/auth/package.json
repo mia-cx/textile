@@ -2,16 +2,19 @@
   "name": "@textile/auth-server",
   "version": "0.0.0",
   "private": true,
-  "description": "The auth server: Textile's OAuth server, Discord sign-in, allowlist, and waitlist join, on Cloudflare Workers",
+  "description": "The auth server: Textile's OAuth server, Discord sign-in, allowlist, and waitlist join, on Cloudflare Workers; with bot hosts, central's MCP and voice front too",
   "type": "module",
   "scripts": {
-    "dev": "tsc --build ../../packages/login && wrangler dev"
+    "dev": "tsc --build ../../packages/login ../../packages/storage && wrangler dev"
   },
   "dependencies": {
     "@textile/login": "workspace:*",
+    "@textile/storage": "workspace:*",
     "effect": "4.0.0-beta.101"
   },
   "devDependencies": {
+    "@textile/bot-host": "workspace:*",
+    "miniflare": "5.20261001.0-alpha",
     "wrangler": "4.147.0"
   }
 }

@@ -4,11 +4,18 @@ The auth server: Textile's OAuth server as a Cloudflare Worker, on `textile.cx` 
 serves client registration (`/register`), the redirect to Discord (`GET /authorize`), Discord's callback
 (`/auth/discord/callback`), where a third-party client's person confirms it (`POST /authorize`), `/token`, and `/.well-known/oauth-authorization-server`. It checks the allowlist and puts
 everyone who signs in on the waitlist in the Textile Discord server. It also saves each of them in the `WAITLIST`
-database with the email Discord gives, so Textile can email them once when they get access. Everything else answers 404: `/mcp` and its
-protected-resource metadata belong to central, which checks the relay tokens this Worker issues.
+database with the email Discord gives, so Textile can email them once when they get access. Everything else answers 404.
 
-The sign-in itself is `packages/login`, the same code central serves on staging. Its tests run there, and
-`test/auth-server.test.ts` runs this Worker in workerd, as wrangler bundles it, with Discord faked.
+With `BOT_HOSTS` set, it is central too: it serves `/mcp`, its protected-resource metadata, `/voice`, and
+`/health/*`. Each `/mcp` request and voice socket is checked as central checks it (the relay token, the allowlist,
+`Origin`, and the bot token's shape), recorded in storage so bot hosts bring the bot online, and forwarded through the
+Cloudflare Tunnel to the bot host that owns the bot. A voice socket's upgrade is answered by that host, and its
+WebSocket is joined to the agent's as it is. The Worker holds no bot tokens.
+[Central on Workers](../docs/research/central-on-workers.md) has the design.
+
+The sign-in itself is `packages/login`, the same code central serves on staging. Its tests run there.
+`test/auth-server.test.ts` runs this Worker in workerd, as wrangler bundles it, with Discord faked, and
+`test/central.test.ts` runs its staging build with fake bot hosts behind it.
 
 ## Settings
 
@@ -23,10 +30,20 @@ The sign-in itself is `packages/login`, the same code central serves on staging.
 | `OAUTH_ENCRYPTION_KEY` | secret | `openssl rand -base64 32`. Rotating it voids every relay credential, so MCP clients sign in again. The website's sessions use the site's own `SESSION_KEY`; rotate that to sign everyone out of the site. |
 | `DISCORD_OAUTH_ALLOWED_USER_IDS` | secret | Comma-separated Discord user IDs. Empty lets nobody in. A secret, so user IDs stay out of Git. |
 | `DISCORD_COMMUNITY_BOT_TOKEN` | secret | The bot token of the same Discord application, which adds people to the server. |
-| `WAITLIST` | D1 binding | The `textile-waitlist` database: each person's Discord user ID, the email Discord gave (or null), and when they first signed in. `migrations/` sets it up. A failed write is logged, without the email, and never blocks sign-in. |
+| `WAITLIST` | D1 binding | Optional. The `textile-waitlist` database: each person's Discord user ID, the email Discord gave (or null), and when they first signed in. `migrations/` sets it up. A failed write is logged, without the email, and never blocks sign-in. Without it, sign-in saves no emails. |
 
 The community settings go together: all three, or none to sign people in without the waitlist. The default roles
 are optional and need all three.
+
+Central's settings, all optional; `BOT_HOSTS` turns central on:
+
+| Setting | Kind | Purpose |
+| --- | --- | --- |
+| `BOT_HOSTS` | var | A JSON object: each bot host's name, exactly as the bot hosts' own `BOT_HOSTS` lists it, to the URL this Worker reaches it at through the Tunnel. Both sides hash the same names, so they agree on each bot's owner. |
+| `BOT_HOST_SECRET` | secret | Required with `BOT_HOSTS`: the secret bot hosts check central's requests by. |
+| `BOT_HOST_ACCESS_CLIENT_ID`, `BOT_HOST_ACCESS_CLIENT_SECRET` | secret | Together: the Cloudflare Access service token guarding the bot hosts' Tunnel hostnames. |
+| `ALLOWED_ORIGINS` | var | Comma-separated browser origins, besides `PUBLIC_BASE_URL`'s, that may call `/mcp` and `/voice`. |
+| `STORAGE`, `STORAGE_SECRET` | service binding, secret | Together: the storage Worker, where each agent call is recorded so bot hosts bring its bot online. |
 
 ## Run it
 

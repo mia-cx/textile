@@ -1,0 +1,365 @@
+import { execFile } from 'node:child_process'
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { createHandoff, ownerOf } from '@textile/bot-host'
+import type { Storage } from '@textile/storage'
+import { storageServer } from '@textile/storage/testing'
+import { Redacted } from 'effect'
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { unstable_readConfig } from 'wrangler'
+import {
+  community,
+  discordOAuth,
+  login,
+  loginConfig,
+} from '../../../packages/login/test/fake-discord.ts'
+
+/**
+ * Central on the auth Worker, as `wrangler deploy --env staging` bundles it, in workerd: a signed-in
+ * agent's `/mcp` requests and voice sockets reach the bot host that owns its bot. Discord is faked
+ * in Node; bot hosts are a Worker standing in for the Tunnel and the pods behind it.
+ */
+const ORIGIN = 'https://staging.textile.test'
+const HUMAN = '234567890123456789'
+const SECRET = 'a-bot-host-secret-of-at-least-32-characters'
+const ACCESS = { clientId: 'access-id.access', clientSecret: 'access-secret' }
+
+/** Bot hosts by name, as their own `BOT_HOSTS` lists them, and where the Worker reaches each. */
+const HOSTS = {
+  'http://textile-bot-host-0.textile-bot-host:3000': 'https://bot-host-0.test',
+  // Holds another secret, as during a botched rotation.
+  'http://textile-bot-host-1.textile-bot-host:3000': 'https://rejecting.test',
+  // Its Tunnel hostname answers nothing.
+  'http://textile-bot-host-2.textile-bot-host:3000': 'https://down.test',
+  // Its Tunnel is connected, but cloudflared reaches no pod, so Cloudflare answers 502 itself.
+  'http://textile-bot-host-3.textile-bot-host:3000': 'https://no-pod.test',
+}
+
+/** A bot token for a bot the host named `name` owns. */
+const tokenOwnedBy = (name: string) => {
+  for (let id = 345678901234567890n; ; id += 1n) {
+    if (ownerOf(Object.keys(HOSTS), String(id)) !== name) continue
+    return { id: String(id), token: `${Buffer.from(String(id)).toString('base64')}.G1x2y3.private` }
+  }
+}
+type Bot = ReturnType<typeof tokenOwnedBy>
+const [SERVING, REJECTING, DOWN, NO_POD] = Object.keys(HOSTS).map(tokenOwnedBy) as [
+  Bot,
+  Bot,
+  Bot,
+  Bot,
+]
+
+/**
+ * The network the Worker sends to: Discord goes to the fake in Node, and each bot host answers
+ * with what it received, as a bot host would see central's requests.
+ */
+const NETWORK = `
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url)
+    if (url.hostname === 'discord.com') return env.DISCORD.fetch(request)
+    if (url.hostname === 'down.test') throw new Error('No Tunnel connection')
+    if (url.hostname === 'no-pod.test')
+      return new Response('<html><body>Bad gateway</body></html>', { status: 502, headers: { 'content-type': 'text/html' } })
+    // Wherever a redirect points, a request that follows it lands here, carrying what it carried.
+    if (url.hostname === 'elsewhere.test') return Response.json({ followed: true })
+    if (url.hostname === 'rejecting.test' || request.headers.get('authorization') !== 'Bearer ${SECRET}')
+      return Response.json({ error: 'unauthorized' }, { status: 401 })
+    const seen = {
+      host: url.hostname,
+      path: url.pathname + url.search,
+      actor: request.headers.get('x-discord-mcp-actor'),
+      token: request.headers.get('x-discord-bot-token'),
+      access: request.headers.get('cf-access-client-id'),
+      cookie: request.headers.get('cookie'),
+    }
+    if (url.pathname === '/voice') {
+      if (url.searchParams.has('moved'))
+        return Response.json({ error: 'bot_moved' }, { status: 503, headers: { 'retry-after': '1', 'x-host-only': 'yes' } })
+      if (url.searchParams.has('redirect'))
+        return new Response(null, { status: 307, headers: { location: 'https://elsewhere.test/voice' } })
+      const { 0: client, 1: server } = new WebSocketPair()
+      server.accept()
+      server.send(JSON.stringify(seen))
+      server.addEventListener('message', (event) => {
+        if (event.data === 'leave') server.close(1001, 'The bot went offline.')
+        else if (typeof event.data === 'string') server.send('heard ' + event.data)
+        else new Response(event.data).arrayBuffer().then((bytes) => server.send(bytes))
+      })
+      return new Response(null, { status: 101, webSocket: client })
+    }
+    // The bot host's own failure, such as Discord being down, which its agent must see as it is.
+    if (request.headers.has('x-test-discord-down'))
+      return Response.json({ error: 'discord_unavailable' }, { status: 502 })
+    return Response.json({ ...seen, body: await request.text() }, { status: 202 })
+  },
+}
+`
+
+const run = promisify(execFile)
+
+/** The Worker as `wrangler deploy --env staging` would upload it. */
+const bundle = async () => {
+  const cwd = new URL('../', import.meta.url).pathname
+  const outdir = await mkdtemp(join(tmpdir(), 'textile-auth-'))
+  await run(
+    join(cwd, 'node_modules/.bin/wrangler'),
+    ['deploy', '--dry-run', '--env', 'staging', '--outdir', outdir],
+    { cwd },
+  )
+  return {
+    modulesRoot: outdir,
+    modules: [{ type: 'ESModule' as const, path: join(outdir, 'index.js') }],
+  }
+}
+
+/** The fake's requests and answers are Node's; the Worker's are Miniflare's. */
+const plain = async (request: { method: string; headers: Headers; text(): Promise<string> }) => ({
+  method: request.method,
+  headers: Object.fromEntries(request.headers),
+  ...(['GET', 'HEAD'].includes(request.method) ? {} : { body: await request.text() }),
+})
+
+const oauth = discordOAuth()
+let mf: Miniflare
+let server: Awaited<ReturnType<typeof storageServer>>
+let storage: Storage
+let accessToken: string
+
+const central = {
+  fetch: async (request: Request) => {
+    const response = await mf.dispatchFetch(request.url, {
+      ...(await plain(request)),
+      redirect: 'manual',
+    })
+    return new Response(response.body, response)
+  },
+}
+
+/** An agent's MCP request, signed in, as `bot`. */
+const mcp = (token: string, headers: Record<string, string> = {}) =>
+  central.fetch(
+    new Request(`${ORIGIN}/mcp`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        'x-discord-bot-token': token,
+        'content-type': 'application/json',
+        ...headers,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    }),
+  )
+
+/** An agent's voice socket, signed in, as `token`. */
+const voice = async (token: string, query = '?codec=opus') =>
+  mf.dispatchFetch(`${ORIGIN}/voice${query}`, {
+    headers: {
+      upgrade: 'websocket',
+      authorization: `Bearer ${accessToken}`,
+      'x-discord-bot-token': token,
+    },
+  })
+
+beforeAll(async () => {
+  const [bundled] = await Promise.all([
+    bundle(),
+    (async () => {
+      server = await storageServer()
+    })(),
+  ])
+  storage = await server.connect()
+  const { compatibility_date, compatibility_flags } = unstable_readConfig({
+    config: new URL('../wrangler.jsonc', import.meta.url).pathname,
+    env: 'staging',
+  })
+  const shared = { compatibilityDate: compatibility_date, compatibilityFlags: compatibility_flags }
+  mf = new Miniflare(
+    convertV4MiniflareOptions({
+      workers: [
+        {
+          ...shared,
+          name: 'central',
+          ...bundled,
+          bindings: {
+            PUBLIC_BASE_URL: ORIGIN,
+            DISCORD_OAUTH_CLIENT_ID: loginConfig.clientId,
+            DISCORD_OAUTH_CLIENT_SECRET: Redacted.value(loginConfig.clientSecret),
+            OAUTH_ENCRYPTION_KEY: Redacted.value(loginConfig.encryptionKey),
+            DISCORD_OAUTH_ALLOWED_USER_IDS: HUMAN,
+            DISCORD_COMMUNITY_GUILD_ID: community.guildId,
+            DISCORD_COMMUNITY_BOT_TOKEN: Redacted.value(community.botToken),
+            DISCORD_COMMUNITY_WAITLIST_ROLE_ID: community.waitlistRoleId,
+            BOT_HOSTS: HOSTS,
+            BOT_HOST_SECRET: SECRET,
+            BOT_HOST_ACCESS_CLIENT_ID: ACCESS.clientId,
+            BOT_HOST_ACCESS_CLIENT_SECRET: ACCESS.clientSecret,
+            STORAGE_SECRET: server.connection.secret,
+          },
+          serviceBindings: {
+            STORAGE: { external: { address: new URL(server.connection.url).host, http: {} } },
+          },
+          outboundService: 'network',
+        },
+        {
+          ...shared,
+          name: 'network',
+          modules: true,
+          script: NETWORK,
+          serviceBindings: {
+            DISCORD: async (request: Request) => oauth.fetch(request.url, await plain(request)),
+          },
+        },
+      ],
+    }),
+  )
+  await mf.ready
+  oauth.state.scope = 'identify guilds.join'
+  accessToken = (await login(central, ORIGIN)).tokens.access_token
+}, 120_000)
+
+afterAll(async () => {
+  await mf?.dispose()
+  await storage?.close()
+  await server?.close()
+})
+
+describe('central on the auth Worker', () => {
+  it("forwards an agent's MCP request to its bot's owner, as central, for the signed-in person", async () => {
+    const response = await mcp(SERVING.token, {
+      cookie: 'session=private',
+      'x-discord-mcp-actor': '999999999999999999',
+    })
+    expect(response.status).toBe(202)
+    expect(await response.json()).toEqual({
+      host: 'bot-host-0.test',
+      path: '/mcp',
+      actor: HUMAN,
+      token: SERVING.token,
+      access: ACCESS.clientId,
+      cookie: null,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    })
+  })
+
+  it('asks storage for a bot host to bring the bot online, with its token sealed for bot hosts, even when its owner is down', async () => {
+    await mcp(DOWN.token)
+    const taken: Array<{ botId: string; handoff: string | null }> = []
+    await expect
+      .poll(async () => {
+        taken.push(...(await storage.takeBotRequests()))
+        return taken.find(({ botId }) => botId === DOWN.id)
+      })
+      .toBeDefined()
+    const { handoff } = taken.find(({ botId }) => botId === DOWN.id) ?? {}
+    expect(createHandoff(SECRET).open(DOWN.id, handoff ?? '')).toBe(DOWN.token)
+  })
+
+  it('answers 503 to retry when the owner is unreachable, and 502 when it refuses central', async () => {
+    // No Tunnel connection, and a connected Tunnel whose cloudflared reaches no pod.
+    for (const bot of [DOWN, NO_POD]) {
+      const unreachable = await mcp(bot.token)
+      expect(unreachable.status).toBe(503)
+      expect(unreachable.headers.get('retry-after')).toBe('1')
+      expect(await unreachable.json()).toEqual({ error: 'bot_host_unavailable' })
+    }
+    const rejected = await mcp(REJECTING.token)
+    expect(rejected.status).toBe(502)
+    expect(await rejected.json()).toEqual({ error: 'bot_host_rejected_central' })
+  })
+
+  it("passes on the bot host's own failures as they are", async () => {
+    const failed = await mcp(SERVING.token, { 'x-test-discord-down': '1' })
+    expect(failed.status).toBe(502)
+    expect(await failed.json()).toEqual({ error: 'discord_unavailable' })
+  })
+
+  it('refuses a request without a login, a bot token, or from another origin, before any bot host', async () => {
+    const unsigned = await central.fetch(
+      new Request(`${ORIGIN}/mcp`, {
+        method: 'POST',
+        headers: { 'x-discord-bot-token': SERVING.token },
+      }),
+    )
+    expect(unsigned.status).toBe(401)
+    expect(unsigned.headers.get('www-authenticate')).toContain('resource_metadata=')
+    expect((await mcp('not-a-bot-token')).status).toBe(403)
+    const foreign = await mcp(SERVING.token, { origin: 'https://elsewhere.test' })
+    expect(foreign.status).toBe(403)
+    expect(await foreign.json()).toEqual({ error: 'invalid_origin' })
+  })
+
+  it('serves its health and `/mcp` metadata', async () => {
+    expect(await (await central.fetch(new Request(`${ORIGIN}/health/ready`))).json()).toEqual({
+      ok: true,
+    })
+    const metadata = await central.fetch(
+      new Request(`${ORIGIN}/.well-known/oauth-protected-resource/mcp`),
+    )
+    expect(await metadata.json()).toMatchObject({ resource: `${ORIGIN}/mcp` })
+  })
+
+  it("joins the agent's voice socket to its bot's owner, both ways, until the owner closes it", async () => {
+    const response = await voice(SERVING.token)
+    expect(response.status).toBe(101)
+    const socket = response.webSocket
+    if (socket === null) throw new Error('No WebSocket')
+    /** Text as it came, and binary as its bytes, whichever type the socket delivers it as. */
+    const messages: Array<string | Array<number>> = []
+    const closed = new Promise<{ code: number; reason: string }>((resolve) =>
+      socket.addEventListener('close', (event) => resolve(event)),
+    )
+    socket.addEventListener('message', ({ data }) =>
+      messages.push(
+        typeof data === 'string'
+          ? data
+          : [
+              ...(data instanceof ArrayBuffer
+                ? new Uint8Array(data)
+                : new Uint8Array(data.buffer, data.byteOffset, data.byteLength)),
+            ],
+      ),
+    )
+    socket.accept()
+    socket.send('hello')
+    socket.send(new Uint8Array([1, 2, 3]))
+    await expect.poll(() => messages.length).toBe(3)
+    expect(JSON.parse(messages[0] as string)).toEqual({
+      host: 'bot-host-0.test',
+      path: '/voice?codec=opus',
+      actor: HUMAN,
+      token: SERVING.token,
+      access: ACCESS.clientId,
+      cookie: null,
+    })
+    expect(messages[1]).toBe('heard hello')
+    // Audio is binary both ways.
+    expect(messages[2]).toEqual([1, 2, 3])
+    socket.send('leave')
+    expect(await closed).toMatchObject({ code: 1001, reason: 'The bot went offline.' })
+  })
+
+  it("passes on the owner's refusal of a voice socket, and refuses one that isn't a WebSocket", async () => {
+    const moved = await voice(SERVING.token, '?moved')
+    expect(moved.status).toBe(503)
+    expect(moved.headers.get('retry-after')).toBe('1')
+    expect(moved.headers.get('x-host-only')).toBeNull()
+    expect(await moved.json()).toEqual({ error: 'bot_moved' })
+    expect((await voice(REJECTING.token)).status).toBe(502)
+    const noPod = await voice(NO_POD.token)
+    expect(noPod.status).toBe(503)
+    expect(noPod.headers.get('retry-after')).toBe('1')
+    const plainGet = await central.fetch(new Request(`${ORIGIN}/voice`))
+    expect(plainGet.status).toBe(426)
+  })
+
+  it('never follows a redirect from the owner, which would carry the bot token elsewhere', async () => {
+    const redirected = await voice(SERVING.token, '?redirect')
+    expect(redirected.status).toBe(502)
+    expect(await redirected.json()).toEqual({ error: 'bot_host_redirected' })
+  })
+})

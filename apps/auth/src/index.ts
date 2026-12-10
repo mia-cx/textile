@@ -1,5 +1,7 @@
 import { communityConfig, createDiscordLogin, type WaitlistStore } from '@textile/login'
+import { connectStorage, type Storage } from '@textile/storage'
 import { Config, ConfigProvider, Effect } from 'effect'
+import { createCentral, recordAgentCalls } from './central.ts'
 
 /** wrangler.jsonc's vars and secrets, under the names central reads them by. */
 const SETTINGS = [
@@ -24,15 +26,37 @@ interface D1 {
 }
 
 /**
+ * Central's settings, which turn on `/mcp`, `/voice`, and `/health/*`. Without `BOT_HOSTS`, as in
+ * production until it has bot hosts, those paths answer 404.
+ */
+export interface CentralEnv {
+  /**
+   * Each bot host's name, exactly as the bot hosts' `BOT_HOSTS` lists it, mapped to the URL this
+   * Worker reaches it at through the Cloudflare Tunnel.
+   */
+  readonly BOT_HOSTS?: Readonly<Record<string, string>>
+  /** The secret bot hosts check central's requests by. Required with `BOT_HOSTS`. */
+  readonly BOT_HOST_SECRET?: string
+  /** The Cloudflare Access service token guarding the bot hosts' Tunnel hostnames. */
+  readonly BOT_HOST_ACCESS_CLIENT_ID?: string
+  readonly BOT_HOST_ACCESS_CLIENT_SECRET?: string
+  /** Comma-separated browser origins, besides this one, that may call `/mcp` and `/voice`. */
+  readonly ALLOWED_ORIGINS?: string
+  /** The storage Worker, where agent calls are recorded so bot hosts bring bots online. */
+  readonly STORAGE?: Fetcher
+  readonly STORAGE_SECRET?: string
+}
+
+/**
  * The Worker's bindings. The allowlist is required: an empty list lets nobody in, and only Discord
  * user IDs are accepted, so the auth server never opens to every Discord account. `WAITLIST` is the
- * D1 database `migrations/` sets up.
+ * D1 database `migrations/` sets up; without it, sign-in saves no emails.
  */
 export type Env = {
   readonly [Setting in Exclude<(typeof SETTINGS)[number], OptionalSetting>]: string
 } & { readonly [Setting in OptionalSetting]?: string } & {
-  readonly WAITLIST: D1
-}
+  readonly WAITLIST?: D1
+} & CentralEnv
 
 /**
  * Saves a person on their first sign-in. A later one changes only their email, when Discord gives
@@ -50,11 +74,23 @@ const d1Waitlist =
       .run()
   }
 
-/** What this Worker serves, as its production routes list it. `/mcp` and its metadata are central's. */
+/** What this Worker serves, as its production routes list it. */
 const PATHS = ['/register', '/authorize', '/token', '/auth/discord/callback']
 const ISSUER_METADATA = '/.well-known/oauth-authorization-server'
+/** `/mcp`'s metadata, which only central serves. */
+const RESOURCE_METADATA = '/.well-known/oauth-protected-resource'
 
 const notFound = () => Response.json({ error: 'not_found' }, { status: 404 })
+
+/** Operator-facing. Never receives a token. */
+// biome-ignore lint/suspicious/noConsole: a Worker logs to the console, which Workers Logs collects.
+const log = (message: string) => console.warn(message)
+
+const csv = (value: string) =>
+  value
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)
 
 const loginFor = (env: Env) =>
   Effect.gen(function* () {
@@ -71,14 +107,10 @@ const loginFor = (env: Env) =>
     const community = yield* communityConfig
     return createDiscordLogin({
       ...settings,
-      allowedUserIds: allowed
-        .split(',')
-        .map((id) => id.trim())
-        .filter(Boolean),
+      allowedUserIds: csv(allowed),
       ...(community === undefined ? {} : { community }),
-      waitlistStore: d1Waitlist(env.WAITLIST),
-      // biome-ignore lint/suspicious/noConsole: a Worker logs to the console, which Workers Logs collects.
-      log: (message) => console.warn(message),
+      ...(env.WAITLIST === undefined ? {} : { waitlistStore: d1Waitlist(env.WAITLIST) }),
+      log,
     })
   }).pipe(
     Effect.provide(
@@ -91,29 +123,114 @@ const loginFor = (env: Env) =>
     Effect.runSync,
   )
 
-/**
- * One login per isolate, so concurrent sign-ins share the community bot's rate-limit queue. Cloudflare
- * can keep an isolate across a deployment that changes only bindings, so the login is rebuilt when any
- * setting or the D1 binding differs from the ones it was built from: a removed allowlist entry or a
- * rotated key applies on the next request. A bad setting throws on the first request that sees it,
- * and the logs name it.
- */
-let current:
-  | { readonly settings: string; readonly db: D1; readonly login: ReturnType<typeof loginFor> }
-  | undefined
-
-const loginOf = (env: Env) => {
-  const settings = JSON.stringify(SETTINGS.map((setting) => env[setting]))
-  if (current?.settings !== settings || current.db !== env.WAITLIST)
-    current = { settings, db: env.WAITLIST, login: loginFor(env) }
-  return current.login
+/** A storage connection made once and shared, then forgotten on failure, so the next call retries. */
+const storageFor = (binding: Fetcher, secret: string) => {
+  let connection: Promise<Storage> | undefined
+  return () => {
+    if (connection !== undefined) return connection
+    const made = connectStorage({
+      url: 'https://storage.internal/',
+      secret,
+      fetch: (request) => binding.fetch(request),
+    })
+    connection = made
+    made.catch(() => {
+      if (connection === made) connection = undefined
+    })
+    return made
+  }
 }
 
-/** The auth server: Textile's OAuth routes on `textile.cx`, beside the site that owns the rest. */
+/** Central, when `BOT_HOSTS` names any bot host. A missing secret throws, and the logs name it. */
+const centralFor = (env: Env, login: ReturnType<typeof loginFor>) => {
+  const hosts = env.BOT_HOSTS ?? {}
+  if (Object.keys(hosts).length === 0) return undefined
+  if (!env.BOT_HOST_SECRET) throw new Error('BOT_HOSTS is set, so BOT_HOST_SECRET must be too.')
+  const clientId = env.BOT_HOST_ACCESS_CLIENT_ID ?? ''
+  const clientSecret = env.BOT_HOST_ACCESS_CLIENT_SECRET ?? ''
+  if ((clientId === '') !== (clientSecret === ''))
+    throw new Error('BOT_HOST_ACCESS_CLIENT_ID and BOT_HOST_ACCESS_CLIENT_SECRET go together.')
+  if ((env.STORAGE === undefined) !== !env.STORAGE_SECRET)
+    throw new Error('STORAGE and STORAGE_SECRET go together.')
+  return createCentral({
+    hosts,
+    secret: env.BOT_HOST_SECRET,
+    ...(clientId !== '' && { access: { clientId, clientSecret } }),
+    allowedOrigins: [...csv(env.ALLOWED_ORIGINS ?? ''), new URL(env.PUBLIC_BASE_URL).origin],
+    authorize: login.authorize,
+    ...(env.STORAGE !== undefined &&
+      env.STORAGE_SECRET && {
+        record: recordAgentCalls(
+          storageFor(env.STORAGE, env.STORAGE_SECRET),
+          env.BOT_HOST_SECRET,
+          log,
+        ),
+      }),
+  })
+}
+
+/** Every binding that shapes the login or central, so a change rebuilds them. */
+const KEYED = [
+  ...SETTINGS,
+  'BOT_HOSTS',
+  'BOT_HOST_SECRET',
+  'BOT_HOST_ACCESS_CLIENT_ID',
+  'BOT_HOST_ACCESS_CLIENT_SECRET',
+  'ALLOWED_ORIGINS',
+  'STORAGE_SECRET',
+] as const
+
+/**
+ * One login and central per isolate, so concurrent sign-ins share the community bot's rate-limit
+ * queue and agent calls share a storage connection. Cloudflare can keep an isolate across a
+ * deployment that changes only bindings, so both are rebuilt when any setting or binding differs
+ * from the ones they were built from: a removed allowlist entry or a rotated key applies on the
+ * next request. A bad setting throws on the first request that sees it, and the logs name it.
+ */
+let current:
+  | {
+      readonly settings: string
+      readonly db: D1 | undefined
+      readonly storage: Fetcher | undefined
+      readonly login: ReturnType<typeof loginFor>
+      readonly central: ReturnType<typeof centralFor>
+    }
+  | undefined
+
+const servingOf = (env: Env) => {
+  const settings = JSON.stringify(KEYED.map((setting) => env[setting]))
+  if (
+    current?.settings !== settings ||
+    current.db !== env.WAITLIST ||
+    current.storage !== env.STORAGE
+  ) {
+    const login = loginFor(env)
+    current = {
+      settings,
+      db: env.WAITLIST,
+      storage: env.STORAGE,
+      login,
+      central: centralFor(env, login),
+    }
+  }
+  return current
+}
+
+/**
+ * The auth server: Textile's OAuth routes, beside the site that owns the rest. With `BOT_HOSTS`, it
+ * is central too: `/mcp`, its metadata, `/voice`, and `/health/*`.
+ */
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const { login, central } = servingOf(env)
+    const answered = await central?.fetch(request, (promise) => ctx.waitUntil(promise))
+    if (answered !== undefined) return answered
     const { pathname } = new URL(request.url)
-    if (!PATHS.includes(pathname) && !pathname.startsWith(ISSUER_METADATA)) return notFound()
-    return (await loginOf(env).fetch(request)) ?? notFound()
+    const served =
+      PATHS.includes(pathname) ||
+      pathname.startsWith(ISSUER_METADATA) ||
+      (central !== undefined && pathname.startsWith(RESOURCE_METADATA))
+    if (!served) return notFound()
+    return (await login.fetch(request)) ?? notFound()
   },
 }
