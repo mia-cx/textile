@@ -200,9 +200,10 @@ To update a deployment, apply any new migrations in `apps/auth/migrations/` with
 lets nobody in, and `*` is refused. Change it with `wrangler secret put` again, which deploys
 it at once.
 
-The site can also sign people in through central instead of the auth server, as when both share
-one hostname: set its `AUTH_URL` to central's origin and leave out the `AUTH` binding, so `/register`
-and `/token` go out over the internet. When Cloudflare Access guards that hostname, give the site an
+The site can also sign people in through a central that isn't a Worker in its zone, such as one
+self-hosted: set its `AUTH_URL` to central's origin and leave out the `AUTH` binding, so `/register`
+and `/token` go out over the internet. Central on Cloudflare, sharing the site's hostname, needs
+the binding instead, as [below](#bot-hosts-on-gke-central-on-cloudflare). When Cloudflare Access guards that hostname, give the site an
 Access service token with `wrangler secret put ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`; it sends
 them on both requests.
 
@@ -349,12 +350,16 @@ Set it up once:
    application on those hostnames that admits only central's service token.
 5. Deploy central: the auth server's Worker with `BOT_HOSTS` mapping each bot host's name, exactly
    as the bot hosts' `BOT_HOSTS` lists it, to its tunnel hostname, a `STORAGE` service binding, and
-   its secrets. Give it Worker routes on `<your domain>` for `/mcp`, `/voice*`, `/register`,
+   its secrets. Its `global_fetch_strictly_public` flag sends its requests to those hostnames in
+   through Cloudflare's front door, so Access checks them; a Worker's fetch to its own zone would
+   otherwise skip Access. Give it Worker routes on `<your domain>` for `/mcp`, `/voice*`, `/register`,
    `/authorize*`, `/token`, `/auth/discord/*`, `/.well-known/*`, `/workflows/*`, and `/health/*`.
    Route patterns match the query string too, so the paths that carry one end in `*`.
 6. Deploy the site's Worker on `<your domain>/*` as a route, with `AUTH_URL` set to
-   `https://<your domain>`, no `AUTH` binding, and the Access service token, as
-   [above](#the-auth-server-and-the-site-on-cloudflare).
+   `https://<your domain>`, the `AUTH` binding to central's Worker, and the Access service token, as
+   [above](#the-auth-server-and-the-site-on-cloudflare). The binding matters: a Worker's fetch to
+   its own zone skips Worker routes and goes to the zone's origin, so without it the site's
+   `/register` and `/token` calls would never reach central.
 
 Check it: `https://<your domain>/health/ready` answers central's `{"ok":true}` with the service
 token's headers and Access's sign-in without them, and `node scripts/login.mjs https://<your domain>/mcp`

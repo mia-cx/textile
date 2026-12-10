@@ -1,5 +1,7 @@
+import { fileURLToPath } from 'node:url'
 import { Redacted } from 'effect'
 import { expect, it } from 'vitest'
+import { unstable_readConfig } from 'wrangler'
 import { community, loginConfig } from '../../../packages/login/test/fake-discord.ts'
 import worker, { type Env } from '../src/index.ts'
 
@@ -33,6 +35,19 @@ it('rebuilds its login when a binding changes in the same isolate', async () => 
   expect(await issuer(env('https://textile.cx'))).toBe('https://textile.cx')
   expect(await issuer(env('https://auth.test'))).toBe('https://auth.test')
 })
+
+// Bot hosts' Tunnel hostnames are in the Worker's own zone, where a fetch would otherwise go straight to the origin
+// and skip the Access application that checks central's service token.
+it.each(['staging', 'production'])(
+  'sends its fetches in through Cloudflare’s front door on %s',
+  (environment) => {
+    const config = unstable_readConfig({
+      config: fileURLToPath(new URL('../wrangler.jsonc', import.meta.url)),
+      env: environment,
+    })
+    expect(config.compatibility_flags).toContain('global_fetch_strictly_public')
+  },
+)
 
 it('serves issuer metadata with an explicitly empty allowlist', async () => {
   const origin = 'http://localhost:8788'

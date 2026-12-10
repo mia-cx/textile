@@ -6,8 +6,11 @@
   "name": "textile-auth",
   // Not later than the workerd bundled with the pinned wrangler, as apps/web's.
   "compatibility_date": "2026-10-01",
-  // node:crypto, node:async_hooks, and Buffer, which the sign-in (packages/login) uses.
-  "compatibility_flags": ["nodejs_compat"],
+  // nodejs_compat: node:crypto, node:async_hooks, and Buffer, which the sign-in (packages/login) uses.
+  // global_fetch_strictly_public: central's requests to bot hosts' Tunnel hostnames, which are in this Worker's own zone,
+  // go in through Cloudflare's front door, so Access checks their service token. Without it, a same-zone fetch goes
+  // straight to the origin, skipping Access. Every environment inherits both.
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "main": "src/index.ts",
   "workers_dev": false,
   "preview_urls": false,
