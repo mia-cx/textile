@@ -7,6 +7,12 @@ import { decode, encode } from './wire.ts'
 const CONFIG = new URL('../wrangler.jsonc', import.meta.url).pathname
 const MIGRATIONS = new URL('../migrations/', import.meta.url)
 
+/** The storage Durable Object's namespace, as far as `state` below calls it. */
+interface StateNamespace {
+  idFromName(name: string): unknown
+  get(id: unknown): { fetch(url: string, init: RequestInit): Promise<Response> }
+}
+
 /**
  * The storage Worker as wrangler bundles it, running in a local workerd with an empty D1 and
  * Durable Object, as staging runs it. Bot hosts in other processes reach it at `connection`.
@@ -35,7 +41,10 @@ export const storageServer = async () => {
     ))
       await db.prepare(statement).run()
   const connection: StorageConnection = { url: (await worker.url).href, secret }
-  const states = await mf.getDurableObjectNamespace('STATE')
+  // Typed by the two methods used here: Miniflare's own type comes from
+  // `@cloudflare/workers-types`, an optional peer that a partial install (a deploy job's
+  // `pnpm install --filter`) leaves out, which turns `get` into a type error there.
+  const states = (await mf.getDurableObjectNamespace('STATE')) as unknown as StateNamespace
   return {
     connection,
     connect: () => connectStorage(connection),
