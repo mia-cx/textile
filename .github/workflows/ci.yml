@@ -221,6 +221,67 @@ jobs:
             echo "- \`${tag}\`" >> "$GITHUB_STEP_SUMMARY"
           done
 
+  # Staging's storage Worker runs on Cloudflare at staging-storage.textile.cx, as production's does,
+  # and follows main's head. Deploys take turns; one whose commit main has moved past skips, so a
+  # slow or re-run push never rolls staging back.
+  staging-storage:
+    name: Deploy staging storage
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: staging-storage
+      cancel-in-progress: false
+    # The API token goes only to the steps that run Wrangler, as in deploy.yml.
+    env:
+      CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      # Only wrangler is needed; `check` already tested this commit.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --filter @textile/storage
+
+      # Inside the lock, so no newer deploy can land between this check and the deploy.
+      - name: Check main's head
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice::main is at $head, so its own CI run deploys staging's storage."
+            exit 0
+          fi
+          echo "current=true" >> "$GITHUB_OUTPUT"
+
+      - name: Apply storage database migrations
+        if: steps.head.outputs.current == 'true'
+        working-directory: packages/storage
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: pnpm exec wrangler d1 migrations apply textile-storage-staging --remote --env staging
+
+      - name: Deploy the storage Worker
+        if: steps.head.outputs.current == 'true'
+        working-directory: packages/storage
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: pnpm exec wrangler deploy --env staging --message "main $GITHUB_SHA"
+
   # Staging on olympus runs what ArgoCD reads from mia-cx/yggdrasil-spec, pinned by digest. Each
   # push to `main` moves those pins to the images of `main`'s head on one standing pull request
   # there, `textile-staging`, so merging it puts staging on the newest `main`.

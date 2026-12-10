@@ -1,7 +1,7 @@
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   // The storage Worker: everything bot hosts store. Bot hosts call it over HTTPS with STORAGE_SECRET; see
-  // apps/docs/content/operating.md. workers.dev and preview URLs are off; only `env.production` has a route.
+  // apps/docs/content/operating.md. workers.dev and preview URLs are off; only `env.production` and `env.staging` have routes.
   "name": "textile-storage",
   // Not later than the workerd bundled with the pinned wrangler, as apps/web's.
   "compatibility_date": "2026-10-01",
@@ -42,6 +42,24 @@
           "migrations_dir": "migrations"
         }
       ],
+      "secrets": { "required": ["STORAGE_SECRET"] }
+    },
+    // CI deploys it on every push to `main`. Cloudflare Access lets in only bot hosts' service token.
+    "staging": {
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [{ "pattern": "staging-storage.textile.cx/*", "zone_name": "textile.cx" }],
+      "durable_objects": { "bindings": [{ "name": "STATE", "class_name": "State" }] },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["State"] }],
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "textile-storage-staging",
+          "database_id": "5d6046e0-2a5b-440b-a81e-6afbe2c11ccb",
+          "migrations_dir": "migrations"
+        }
+      ],
+      // Put by hand before the first deploy, which creates the Worker (apps/docs/content/operating.md).
       "secrets": { "required": ["STORAGE_SECRET"] }
     }
   }

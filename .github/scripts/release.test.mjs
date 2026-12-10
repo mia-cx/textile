@@ -637,6 +637,58 @@ esac
   assert.doesNotMatch(update, /GITHUB_SHA/)
 })
 
+test("staging's storage Worker deploys main's head after its checks, migrations first", (t) => {
+  const storage = job(workflow('ci'), 'staging-storage')
+  assert.match(storage, /\n {4}needs: check\n/)
+  assert.match(
+    storage,
+    /\n {4}if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'\n/,
+  )
+  assert.match(storage, /concurrency:\n\s+group: staging-storage\n\s+cancel-in-progress: false/)
+
+  const directory = mkdtempSync(join(tmpdir(), 'textile-staging-storage-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  fakeGh(directory)
+  const head = 'b'.repeat(40)
+  const check = (sha) =>
+    runStep(step(storage, "Check main's head"), directory, {
+      GH_LOG: join(directory, 'gh-log'),
+      MAIN_HEAD: head,
+      GITHUB_SHA: sha,
+    })
+  const current = check(head)
+  assert.equal(current.status, 0, current.stderr)
+  assert.equal(current.output, 'current=true\n')
+  // A run main moved past skips, so it can't put an older Worker over the head's.
+  const stale = check('a'.repeat(40))
+  assert.equal(stale.status, 0, stale.stderr)
+  assert.equal(stale.output, '')
+
+  const wrangler = ['Apply storage database migrations', 'Deploy the storage Worker']
+  const positions = ["Check main's head", ...wrangler].map((name) =>
+    storage.indexOf(`- name: ${name}\n`),
+  )
+  assert.ok(
+    positions.every((position, i) => position >= 0 && (i === 0 || position > positions[i - 1])),
+    `staging storage steps out of order: ${positions}`,
+  )
+  for (const name of wrangler)
+    assert.match(step(storage, name), /if: steps.head.outputs.current == 'true'\n/, name)
+  assert.match(
+    step(storage, wrangler[0]),
+    /wrangler d1 migrations apply textile-storage-staging --remote --env staging/,
+  )
+  assert.match(step(storage, wrangler[1]), /wrangler deploy --env staging/)
+  // Only Wrangler sees the token.
+  const tokenSteps = storage
+    .split('\n      - name: ')
+    .slice(1)
+    .filter((body) => body.includes('secrets.CLOUDFLARE_API_TOKEN'))
+    .map((body) => body.slice(0, body.indexOf('\n')))
+  assert.deepEqual(tokenSteps, wrangler)
+  assert.equal(storage.match(/secrets\.CLOUDFLARE_API_TOKEN/g).length, wrangler.length)
+})
+
 test('every third-party action is pinned to a full commit SHA', () => {
   const directory = fileURLToPath(new URL('../workflows/', import.meta.url))
   // Pullfrog's installer owns its workflow file.

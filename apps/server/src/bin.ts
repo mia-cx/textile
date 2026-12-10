@@ -109,11 +109,31 @@ const startBotHosting = (
       )
     }
     const storageSecret = Redacted.value(yield* Config.redacted('STORAGE_SECRET'))
+    // The Cloudflare Access service token, where Access guards the storage Worker.
+    const clientId = yield* Config.string('STORAGE_ACCESS_CLIENT_ID').pipe(Config.withDefault(''))
+    const clientSecret = Redacted.value(
+      yield* Config.redacted('STORAGE_ACCESS_CLIENT_SECRET').pipe(
+        Config.withDefault(Redacted.make('')),
+      ),
+    )
+    if ((clientId === '') !== (clientSecret === '')) {
+      return yield* Effect.fail(
+        new ConfigurationError({
+          variable: clientId === '' ? 'STORAGE_ACCESS_CLIENT_ID' : 'STORAGE_ACCESS_CLIENT_SECRET',
+          message: 'STORAGE_ACCESS_CLIENT_ID and STORAGE_ACCESS_CLIENT_SECRET go together.',
+        }),
+      )
+    }
     const context = yield* Effect.context<never>()
     const log = (message: string) => Effect.runForkWith(context)(Effect.log(message))
     const storage = yield* Effect.acquireRelease(
       Effect.tryPromise({
-        try: () => connectStorage({ url: storageUrl, secret: storageSecret }),
+        try: () =>
+          connectStorage({
+            url: storageUrl,
+            secret: storageSecret,
+            ...(clientId !== '' && { access: { clientId, clientSecret } }),
+          }),
         catch: (cause) =>
           new ConfigurationError({
             variable: 'STORAGE_URL',

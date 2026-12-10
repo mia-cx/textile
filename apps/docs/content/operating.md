@@ -232,12 +232,32 @@ only bot hosts hold. Set it up from `packages/storage`:
 A later migration in `migrations/` goes out with `wrangler d1 migrations apply` before the deploy
 that needs it.
 
-Staging runs the same Worker in wrangler's local runtime from `docker/storage.Dockerfile`
+Staging's storage Worker runs on Cloudflare too, from `env.staging` in `wrangler.jsonc`, at
+`https://staging-storage.textile.cx`, with its own D1, `textile-storage-staging`, and its own
+Durable Object. CI applies its migrations and deploys it on every push to `main`. A Cloudflare
+Access application on the hostname admits only a service token, so a request needs both that token
+and staging's `STORAGE_SECRET`. Set it up once, from `packages/storage`:
+
+1. Put staging's secret before CI's first deploy, which fails without it. When the Worker doesn't
+   exist yet, this creates it:
+
+   ```sh
+   STORAGE_SECRET=$(openssl rand -base64 32)
+   printf %s "$STORAGE_SECRET" | pnpm exec wrangler secret put STORAGE_SECRET --env staging
+   ```
+
+2. Give staging's bot hosts `STORAGE_URL=https://staging-storage.textile.cx`, the same
+   `STORAGE_SECRET`, and the Access service token's Client ID and Client Secret as
+   `STORAGE_ACCESS_CLIENT_ID` and `STORAGE_ACCESS_CLIENT_SECRET`. The bot host sends them as the
+   `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers on every request, the voice opt-out
+   WebSocket included.
+
+The same Worker also runs in wrangler's local runtime from `docker/storage.Dockerfile`
 (published by CI as `ghcr.io/mia-cx/textile/storage`), beside its bot hosts, with its D1 and Durable Object on a persistent volume at `/data` and
 `STORAGE_SECRET` from the environment. It applies pending migrations as it starts and listens on
-port 8789; bot hosts take `STORAGE_URL=http://<its service>:8789`. Staging's storage starts empty:
+port 8789; bot hosts take `STORAGE_URL=http://<its service>:8789`. Its storage starts empty:
 bots come back online on their agents' next call. Voice opt-outs don't, so copy any from the
-Postgres staging used before. Stop its Postgres-backed bot hosts first, so no opt-out lands after
+Postgres the bot hosts used before. Stop the Postgres-backed bot hosts first, so no opt-out lands after
 the export, and check both tables' counts match the source before new bot hosts receive voice:
 
 ```sh
