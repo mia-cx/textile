@@ -100,7 +100,10 @@ export interface ScriptExecution {
    * so it never waits behind ordinary runs.
    */
   readonly urgent?: boolean
-  /** Skipped, rejecting, when no slot frees within this long, as for an answer that would be late. */
+  /**
+   * Skipped, rejecting, when it can't start within this long of being run, waiting for its queue
+   * and then a slot, as for an answer that would be late.
+   */
   readonly admitWithinMs?: number
   readonly timeoutMs: number
   readonly broker: Broker
@@ -377,10 +380,7 @@ const slots = (size: number) => {
         const timer =
           withinMs === undefined
             ? undefined
-            : setTimeout(
-                () => withdraw(new Error(`No process slot freed within ${withinMs} ms.`)),
-                withinMs,
-              )
+            : setTimeout(() => withdraw(new Error('No process slot freed in time.')), withinMs)
         signal?.addEventListener('abort', abandon, { once: true })
         waiting.set(botId, [...(waiting.get(botId) ?? []), admit])
       })
@@ -415,9 +415,15 @@ export const makeIsolateHost = (
     run: (execution) => {
       const previous = queues.get(execution.queue) ?? Promise.resolve()
       const pool = execution.urgent ? urgent : ordinary
+      const { admitWithinMs } = execution
+      const deadline = admitWithinMs === undefined ? undefined : Date.now() + admitWithinMs
       const current = previous.then(async () => {
         execution.signal?.throwIfAborted()
-        await pool.acquire(execution.botId, execution.admitWithinMs, execution.signal)
+        const left = deadline === undefined ? undefined : deadline - Date.now()
+        if (left !== undefined && left <= 0) {
+          throw new Error(`It could not start within ${admitWithinMs} ms.`)
+        }
+        await pool.acquire(execution.botId, left, execution.signal)
         try {
           execution.signal?.throwIfAborted()
           return await execute(execution)
