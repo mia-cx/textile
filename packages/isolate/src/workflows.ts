@@ -342,11 +342,13 @@ interface Enabled {
  * Each revision's bundle is read on its own, so no single storage read holds every bundle a bot
  * runs. Revisions stored before bundles were are bundled from their source here.
  */
-const compile = (storage: Storage, { botId, name, revision }: EnabledRevision) => {
+const compile = (storage: Storage, { workflowId, botId, name, revision }: EnabledRevision) => {
   const modules = storage
     .loadWorkflowRevision(botId, name, revision)
     .then((stored) => {
-      if (stored === undefined) throw new Error('the revision no longer exists')
+      // A workflow deleted and published again under the same name reuses revision numbers, but
+      // not its ID: its code must never run under the grants listed for the one before.
+      if (stored?.workflowId !== workflowId) throw new Error('the revision no longer exists')
       return stored.bundle ?? bundleWorkflow(stored.source)
     })
     .then(withRuntime)
