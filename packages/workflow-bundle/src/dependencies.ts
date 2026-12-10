@@ -224,7 +224,7 @@ const registryPlacements = async (
   const packument = (name: string) => {
     let fetched = packuments.get(name)
     if (fetched === undefined) {
-      fetched = fetch(new URL(name.replace('/', '%2f'), registry), {
+      fetched = fetch(new URL(name.replaceAll('/', '%2f'), registry), {
         headers: { accept: 'application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8' },
         signal,
       }).then((response) =>
