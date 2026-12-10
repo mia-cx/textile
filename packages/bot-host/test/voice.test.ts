@@ -75,6 +75,8 @@ const start = async ({
   let saving: Promise<void> | undefined
   let pinsRead: Promise<void> | undefined
   let failSave = false
+  /** Leases this host claimed, each with the time it claimed it at. */
+  const claims: Array<{ readonly name: string; readonly at: number }> = []
   const bots = createBotRuntimes({
     vault: {
       ...vault,
@@ -93,6 +95,12 @@ const start = async ({
         const live = await storage.liveLeases(prefix, now)
         if (prefix === 'pin:' && live.length > 0 && pinsRead !== undefined) await pinsRead
         return live
+      },
+      claimLease: async (...args) => {
+        const [name, holder, at] = args
+        const lease = await storage.claimLease(...args)
+        if (lease.holder === holder) claims.push({ name, at })
+        return lease
       },
       renewLeases: async (...args) => {
         if (!renewing) {
@@ -167,6 +175,9 @@ const start = async ({
     restore: () => {
       renewing = true
     },
+    /** Resolves once this host has claimed `name` at the current time, as in taking it back. */
+    claimed: (name: string) =>
+      vi.waitFor(() => expect(claims).toContainEqual({ name, at: clock.date() })),
     /** The next renewal keeps every lease but those named `prefix…`, which another host took. */
     lose: (prefix: string) => {
       taken = prefix
@@ -386,7 +397,7 @@ describe('voice', () => {
     const saved = leases.holdSessions()
     leases.lose(`bot:${BOT_ID}`)
     clock.advance(500)
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    await vi.waitFor(() => expect(voice.joined(GUILD_ID)).toBe(false))
     saved()
 
     // It waits out the turn of the Identify that started the session it replaces.
@@ -414,7 +425,7 @@ describe('voice', () => {
     // the session's end, which fails once.
     leases.restore()
     clock.advance(5_000)
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    await leases.claimed(`shard:${BOT_ID}:0`)
     leases.failSession()
     saved()
 
@@ -435,6 +446,9 @@ describe('voice', () => {
     leases.failSession()
     leases.lose(`bot:${BOT_ID}`)
     clock.advance(500)
+    // The pass hears another host took the bot, closing its voice here, before the shard's own
+    // reconnect comes due.
+    await vi.waitFor(() => expect(voice.joined(GUILD_ID)).toBe(false))
 
     await vi.waitFor(() => {
       clock.advance(1_000)
@@ -773,6 +787,17 @@ const listen = (agent: WebSocket) => {
   return { events, audio, from }
 }
 
+/**
+ * The agent heard exactly these people join, in any order: each join waits on that person's own
+ * opt-out lookup, and storage answers them in any order.
+ */
+const joinedAll = (events: ReadonlyArray<VoiceEvent>, ...userIds: string[]) => {
+  expect(events).toHaveLength(userIds.length)
+  expect(events).toEqual(
+    expect.arrayContaining(userIds.map((user_id) => ({ type: 'join', user_id }))),
+  )
+}
+
 /** Distinct Opus-shaped packets, none of them the plaintext silence frame. */
 const speech = (count: number, tag: number) =>
   Array.from({ length: count }, (_, index) => Buffer.from([0xfc, tag, index, 1, 2, 3]))
@@ -856,12 +881,7 @@ describe('receiving voice', () => {
     await vi.waitFor(() =>
       expect(voiceStates(gateway).at(-1)).toMatchObject({ d: { self_deaf: false } }),
     )
-    await vi.waitFor(() =>
-      expect(heard.events).toEqual([
-        { type: 'join', user_id: ALICE },
-        { type: 'join', user_id: BOB },
-      ]),
-    )
+    await vi.waitFor(() => joinedAll(heard.events, ALICE, BOB))
 
     // Bob's SSRC isn't named yet, so his first packets can't be told apart and are dropped.
     await voiceServer.speak(BOB, speech(2, 0xbe), { announce: false })
@@ -1067,12 +1087,7 @@ describe('receiving voice', () => {
     const heard = listen(agent)
     voice.attach(GUILD_ID, socket, { codec: 'opus' })
     voiceServer.connect([BOB])
-    await vi.waitFor(() =>
-      expect(heard.events).toEqual([
-        { type: 'join', user_id: ALICE },
-        { type: 'join', user_id: BOB },
-      ]),
-    )
+    await vi.waitFor(() => joinedAll(heard.events, ALICE, BOB))
 
     // Discord moves the call to another voice server; Bob left while it did.
     gateway.connections[0]?.send({
@@ -1111,12 +1126,7 @@ describe('receiving voice', () => {
     const heard = listen(agent)
     voice.attach(GUILD_ID, socket, { codec: 'opus' })
     voiceServer.connect([BOB])
-    await vi.waitFor(() =>
-      expect(heard.events).toEqual([
-        { type: 'join', user_id: ALICE },
-        { type: 'join', user_id: BOB },
-      ]),
-    )
+    await vi.waitFor(() => joinedAll(heard.events, ALICE, BOB))
 
     // Asked to receive again, the shard drops while the notice posts, so the undeafen can't reach
     // Discord: the connection loses its networking.
