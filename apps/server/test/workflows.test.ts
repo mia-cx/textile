@@ -735,7 +735,7 @@ describe('workflow secrets', () => {
   it('verify a webhook with a secret set over MCP, which no tool, log, or error shows', async () => {
     const { agent, log, relay } = await platform()
     const asA = await agent(HUMAN_A)
-    // The console escapes quotes and backslashes and splits the long string at line breaks.
+    // Quotes, backslashes, and line breaks, which the console escapes when it formats an object.
     const SECRET_LINES = [
       '-----BEGIN TEST KEY-----',
       'whsec-7f3a9c2e1b8d4f60a5c7e9b1d3f5a7c9',
@@ -797,7 +797,8 @@ describe('workflow secrets', () => {
     await vi.waitFor(async () => {
       const { runs } = (await call('discord_workflow_logs', { name: 'signed' })).structuredContent
         .data as { runs: ReadonlyArray<unknown> }
-      const logs = ['verifying with [redacted]', "config {\n  secret: '[redacted]'\n}"]
+      // Redacted before it is formatted, so the object fits on one line.
+      const logs = ['verifying with [redacted]', "config { secret: '[redacted]' }"]
       expect(runs).toEqual([
         expect.objectContaining({
           outcome: 'threw',
@@ -817,6 +818,50 @@ describe('workflow secrets', () => {
     const everything = JSON.stringify([outputs, log.mock.calls])
     for (const line of SECRET_LINES.slice(1, -1)) expect(everything).not.toContain(line)
     expect(everything).not.toContain(DEPLOY_KEY)
+  }, 30_000)
+
+  it('redact a long line of backslashes around a secret of backslashes in one pass', async () => {
+    const { agent, relay } = await platform()
+    const asA = await agent(HUMAN_A)
+    // A matcher that lets each backslash read as one or two backtracks through 2^40 ways to fail
+    // at each position of this line. Literal search reads it once, so this completes or times out.
+    const SECRET = `${'\\'.repeat(40)}x`
+    await asA('discord_workflow_publish', {
+      name: 'hostile',
+      source: `
+import { secrets } from 'textile'
+export default {
+  async fetch() {
+    const line = '\\\\'.repeat(4000) + (await secrets.get('BACKSLASHES'))
+    console.log(line)
+    console.log({ line })
+    return new Response('logged')
+  },
+}`,
+      grants: {},
+      secrets: ['BACKSLASHES'],
+    })
+    await asA('discord_secret_set', { name: 'BACKSLASHES', value: SECRET })
+    await asA('discord_workflow_enable', { name: 'hostile' })
+
+    const response = await relay.fetch(
+      new Request(`https://relay.test/workflows/${BOT.id}/hostile`, { method: 'POST' }),
+    )
+    expect(response.status).toBe(200)
+    await vi.waitFor(async () => {
+      const { runs } = (await asA('discord_workflow_logs', { name: 'hostile' })).structuredContent
+        .data as { runs: ReadonlyArray<unknown> }
+      // The secret's JSON-escaped form, 80 backslashes and an x, is searched for first, and takes
+      // the 40 backslashes before the secret with it.
+      expect(runs).toEqual([
+        expect.objectContaining({
+          logs: [
+            `${'\\'.repeat(3960)}[redacted]`,
+            `{\n  line: '${'\\'.repeat(7920)}[redacted]'\n}`,
+          ],
+        }),
+      ])
+    })
   }, 30_000)
 })
 

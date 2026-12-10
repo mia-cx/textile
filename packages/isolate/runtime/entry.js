@@ -6,18 +6,102 @@
 // `module.exports`.
 import { format } from 'node:util'
 import discord from 'discord.js'
+import textileModule from 'textile'
 
 const { ChannelType, Client, ClientApplication, ClientUser, User, textile } = discord
+const { loadedSecrets } = textileModule
 
 const LOG_LIMIT_CHARS = 64 * 1024
 const LEVELS = ['debug', 'info', 'log', 'warn', 'error']
+const REDACTED = '[redacted]'
+/** How deep util.inspect expands a console argument at most, which %o asks for. */
+const INSPECT_DEPTH = 4
+const INSPECT_CUSTOM = Symbol.for('nodejs.util.inspect.custom')
+
+/**
+ * The run's secrets as they read verbatim and JSON-escaped, longest first, so a value inside
+ * another never leaves the rest of the longer one showing. Two per secret the workflow declared.
+ */
+const needles = () =>
+  [
+    ...new Set([...loadedSecrets].flatMap((value) => [value, JSON.stringify(value).slice(1, -1)])),
+  ].sort((a, b) => b.length - a.length)
+
+const scrub = (text, found) =>
+  found.reduce((redacted, needle) => redacted.replaceAll(needle, REDACTED), text)
+
+/**
+ * An empty object of `value`'s kind to copy it into, or undefined to leave it as it is: a built-in
+ * with internal state, such as a Date or a Request, or an object that formats itself.
+ */
+const blank = (value) => {
+  if (typeof value[INSPECT_CUSTOM] === 'function') return undefined
+  if (value instanceof Error) return new Error()
+  if (value instanceof Map) return new Map()
+  if (value instanceof Set) return new Set()
+  if (Array.isArray(value)) return []
+  return Object.prototype.toString.call(value) === '[object Object]' ? {} : undefined
+}
+
+/**
+ * Redacts `found` from console arguments before they are formatted, since util.inspect escapes
+ * quotes, backslashes, and control characters and splits long strings at line breaks, so no
+ * literal search finds a secret afterwards. Each string, including object keys and values, Map
+ * and Set entries, and Error messages and stacks, is searched for each needle with replaceAll on
+ * the literal: linear in the logged text, times the needles. Objects are copied, so the agent's
+ * own stay as they were, and only as deep as util.inspect prints them.
+ */
+const redactor = (found) => {
+  const copies = new Map()
+  const redact = (value, depth) => {
+    if (typeof value === 'string') return scrub(value, found)
+    if (typeof value !== 'object' || value === null || depth > INSPECT_DEPTH) return value
+    if (copies.has(value)) return copies.get(value)
+    const copy = blank(value)
+    if (copy === undefined) return value
+    Object.setPrototypeOf(copy, Object.getPrototypeOf(value))
+    // Registered before its contents, so a cycle leads back to the copy.
+    copies.set(value, copy)
+    const inner = (item) => redact(item, depth + 1)
+    for (const key of Reflect.ownKeys(value)) {
+      const property = Object.getOwnPropertyDescriptor(value, key)
+      if ('value' in property) property.value = inner(property.value)
+      Object.defineProperty(copy, key, property)
+    }
+    if (value instanceof Error) {
+      // V8 computes `stack` in an accessor, which would read the copy's own trace.
+      const stack = { value: inner(value.stack), writable: true, configurable: true }
+      Object.defineProperty(copy, 'stack', stack)
+    }
+    if (value instanceof Map) {
+      for (const [key, item] of Map.prototype.entries.call(value)) {
+        Map.prototype.set.call(copy, inner(key), inner(item))
+      }
+    }
+    if (value instanceof Set) {
+      for (const item of Set.prototype.values.call(value)) Set.prototype.add.call(copy, inner(item))
+    }
+    return copy
+  }
+  return (value) => redact(value, 0)
+}
+
+/** `args` as the console prints them, without the secrets the run has read. */
+const formatted = (args) => {
+  const found = needles()
+  if (found.length === 0) return format(...args)
+  // Scrubbed again after formatting for %j, which prints JSON as deep as it goes.
+  return scrub(format(...args.map(redactor(found))), found)
+}
 
 const captureConsole = () => {
   const lines = []
   let chars = 0
   for (const level of LEVELS) {
     console[level] = (...args) => {
-      const line = level === 'log' ? format(...args) : `${level}: ${format(...args)}`
+      // Past the limit, nothing more is kept, so nothing more is formatted.
+      if (chars > LOG_LIMIT_CHARS) return
+      const line = level === 'log' ? formatted(args) : `${level}: ${formatted(args)}`
       chars += line.length
       if (chars <= LOG_LIMIT_CHARS) lines.push(line)
       else if (lines.at(-1) !== '[logs truncated]') lines.push('[logs truncated]')

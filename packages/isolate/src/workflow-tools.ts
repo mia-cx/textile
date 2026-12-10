@@ -11,6 +11,7 @@ import {
   KV_KEY_LIMIT_BYTES,
   KV_LIMIT_BYTES,
   MAX_SCHEDULES,
+  MAX_SECRETS,
   ROUTE_BODY_LIMIT_BYTES,
   ROUTE_TIMEOUT_MS,
   RUN_RETENTION_MS,
@@ -85,8 +86,7 @@ const PublishInput = Schema.Struct({
       'The contents of a package-lock.json for `dependencies`, to install exactly the versions it pins.',
   }),
   secrets: Schema.optionalKey(Schema.Array(Schema.String)).annotate({
-    description:
-      "The names of the bot's secrets the source reads, set with discord_secret_set. It reads no others.",
+    description: `The names of the bot's secrets the source reads, up to ${MAX_SECRETS}, set with discord_secret_set. It reads no others.`,
   }),
 })
 

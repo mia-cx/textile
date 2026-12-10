@@ -466,70 +466,20 @@ const failure = (outcome: Exclude<ScriptOutcome, { outcome: 'completed' }>) => {
   }
 }
 
-const NAMED_ESCAPES: Readonly<Record<string, string>> = {
-  '\b': 'b',
-  '\t': 't',
-  '\n': 'n',
-  '\v': 'v',
-  '\f': 'f',
-  '\r': 'r',
-}
-/** Whether JSON or util.inspect writes the character as an escape: controls and lone surrogates. */
-const escaped = (char: string) => {
-  const code = char.charCodeAt(0)
-  return char.length === 1 && (code < 0x20 || code === 0x7f || (code >= 0xd800 && code <= 0xdfff))
-}
-/** Between the lines of a long string that util.inspect splits: `'…\n' +`, a break, the indent. */
-const STRING_BREAK = `(?:['"\`] \\+\\n *['"\`])?`
-
-const hexEscape = (prefix: string, code: number, digits: number) => {
-  const hex = code.toString(16).padStart(digits, '0')
-  return `\\\\${prefix}(?:${hex.toLowerCase()}|${hex.toUpperCase()})`
-}
-
 /**
- * A pattern for `value` as text can carry it: verbatim, escaped in a JSON string, or as
- * util.inspect prints it inside an object, where long strings split at their line breaks. A
- * workflow's console formats what it logs before the host sees it.
+ * Replaces each of `hidden` in `text`, as it stands when called, so values a run unseals later
+ * are redacted too. A workflow can log the interaction it handles, token included, and Discord's
+ * errors can quote a request's path. Errors and KV failures carry a value verbatim, and the
+ * isolate redacts its console output before formatting it, so a literal search suffices: one
+ * linear replaceAll per value, a run's tokens and at most `MAX_SECRETS` secrets.
  */
-const renderings = (value: string) =>
-  [...value]
-    .map((char) => {
-      if (char === '\\') return '\\\\{1,2}'
-      if (char === "'" || char === '"' || char === '`') return `\\\\?${char}`
-      if (!escaped(char)) return char.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')
-      const code = char.charCodeAt(0)
-      const named = NAMED_ESCAPES[char]
-      const forms = [
-        // The character itself.
-        `\\u${code.toString(16).padStart(4, '0')}`,
-        hexEscape('u', code, 4),
-        ...(code <= 0xff ? [hexEscape('x', code, 2)] : []),
-        ...(named === undefined ? [] : [`\\\\${named}${char === '\n' ? STRING_BREAK : ''}`]),
-      ]
-      return `(?:${forms.join('|')})`
-    })
-    .join('')
-
-/**
- * Replaces each of `hidden` in `text`, in every rendering `renderings` names, as it stands when
- * called, so values a run unseals later are redacted too. A workflow can log the interaction it
- * handles, token included, and Discord's errors can quote a request's path.
- */
-const redactor = (hidden: ReadonlyArray<string>) => {
-  let pattern = /(?!)/g
-  let covered = 0
-  return (text: string): string => {
-    // `hidden` only grows, so its length says whether the pattern is current.
-    if (covered !== hidden.length) {
-      covered = hidden.length
-      // Longest first, so a value inside another never leaves the rest of the longer one showing.
-      const sources = [...hidden].sort((a, b) => b.length - a.length).map(renderings)
-      pattern = new RegExp(sources.join('|'), 'g')
-    }
-    return text.replace(pattern, REDACTED)
-  }
-}
+const redactor =
+  (hidden: ReadonlyArray<string>) =>
+  (text: string): string =>
+    // Longest first, so a value inside another never leaves the rest of the longer one showing.
+    [...hidden]
+      .sort((a, b) => b.length - a.length)
+      .reduce((redacted, value) => redacted.replaceAll(value, REDACTED), text)
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
 
@@ -756,6 +706,9 @@ const SECRET_NAME_HINT =
 
 /** Each schedule is searched for its next firing every minute, so a workflow declares few. */
 export const MAX_SCHEDULES = 10
+
+/** Each line a run logs is searched for each secret it read, so a workflow declares few. */
+export const MAX_SECRETS = 20
 
 /**
  * The cron schedules a revision's clients declare, if there are few, each parses, and together
@@ -1282,6 +1235,9 @@ export const makeWorkflowHost = ({
         )
       }
       const declaredSecrets = [...new Set(input.secrets)].sort()
+      if (declaredSecrets.length > MAX_SECRETS) {
+        throw invalid(`The workflow declares more than ${MAX_SECRETS} secrets.`)
+      }
       const misnamed = declaredSecrets.filter((secret) => !SECRET_NAME.test(secret))
       if (misnamed.length > 0) {
         throw invalid(`Secret names ${misnamed.join(', ')} are not valid.`, SECRET_NAME_HINT)
