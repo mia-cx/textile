@@ -110,49 +110,121 @@ const nodeList = (value: unknown) => (Array.isArray(value) ? value.filter(isNode
 const identifier = (node: unknown) =>
   isNode(node) && node.type === 'Identifier' ? String(node.name) : undefined
 
-/** The local names a module's top-level exports are bound to. */
-const exportedLocals = (body: ReadonlyArray<Node>) =>
-  new Set(
-    body
-      .flatMap((statement) => {
-        if (statement.type === 'ExportDefaultDeclaration') {
-          return [identifier((statement.declaration as Node).id)]
-        }
-        if (statement.type !== 'ExportNamedDeclaration' || statement.source != null) return []
-        const declaration = statement.declaration as Node | null
-        const declared =
-          declaration?.type === 'VariableDeclaration'
-            ? nodeList(declaration.declarations).map(({ id }) => identifier(id))
-            : [identifier(declaration?.id)]
-        return [
-          ...declared,
-          ...nodeList(statement.specifiers).map(({ local }) => identifier(local)),
-        ]
-      })
-      .filter((name) => name !== undefined),
-  )
+/** `exports`, or `module.exports`: what a CommonJS module exports. */
+const isExports = (node: unknown) =>
+  identifier(node) === 'exports' ||
+  (isNode(node) &&
+    node.type === 'MemberExpression' &&
+    identifier(node.object) === 'module' &&
+    nameOf(node.property, node.computed) === 'exports')
 
-/** What `import … from 'textile'` binds: `schedule` itself, and the module as a whole. */
-const textileImports = (body: ReadonlyArray<Node>) => {
+/** `require('textile')`. */
+const requiresTextile = (node: unknown) =>
+  isNode(node) &&
+  node.type === 'CallExpression' &&
+  identifier(node.callee) === 'require' &&
+  text(nodeList(node.arguments)[0]) === 'textile'
+
+/**
+ * The local names a module's exports are bound to: its top-level ES exports, and what CommonJS
+ * assigns to `exports.name`, `module.exports.name`, or `module.exports = { … }`. A name bound to
+ * another, as esbuild binds `export default lift` to a temporary, counts as that one too.
+ */
+const exportedLocals = (program: Node) => {
+  const body = nodeList(program.body)
+  const exported = new Set(
+    body.flatMap((statement) => {
+      if (statement.type === 'ExportDefaultDeclaration') {
+        const declaration = statement.declaration as Node
+        return [identifier(declaration) ?? identifier(declaration.id)]
+      }
+      if (statement.type !== 'ExportNamedDeclaration' || statement.source != null) return []
+      const declaration = statement.declaration as Node | null
+      const declared =
+        declaration?.type === 'VariableDeclaration'
+          ? nodeList(declaration.declarations).map(({ id }) => identifier(id))
+          : [identifier(declaration?.id)]
+      return [...declared, ...nodeList(statement.specifiers).map(({ local }) => identifier(local))]
+    }),
+  )
+  for (const node of nodes(program)) {
+    if (node.type !== 'AssignmentExpression') continue
+    const [left, right] = [node.left as Node, node.right as Node]
+    if (left.type === 'MemberExpression' && isExports(left.object)) {
+      exported.add(identifier(right))
+    } else if (isExports(left) && right.type === 'ObjectExpression') {
+      for (const { value } of nodeList(right.properties)) exported.add(identifier(value))
+    }
+  }
+  /** Each top-level `const a = b`, as a → b. */
+  const aliases = new Map<string, string>()
+  for (const statement of body) {
+    if (statement.type !== 'VariableDeclaration') continue
+    for (const { id, init } of nodeList(statement.declarations)) {
+      const [alias, target] = [identifier(id), identifier(init)]
+      if (alias !== undefined && target !== undefined) aliases.set(alias, target)
+    }
+  }
+  for (const name of exported) {
+    const target = name === undefined ? undefined : aliases.get(name)
+    // A Set visits what is added while it is iterated, so chains of aliases resolve.
+    if (target !== undefined) exported.add(target)
+  }
+  exported.delete(undefined)
+  return exported as ReadonlySet<string>
+}
+
+/**
+ * What binds Textile's `schedule`: `import { schedule } from 'textile'` and
+ * `const { schedule } = require('textile')` bind it, and a namespace or default import, or
+ * `const textile = require('textile')`, binds the module whose `schedule` it is.
+ */
+const textileBindings = (program: Node) => {
   const schedule = new Set<string>()
   const modules = new Set<string>()
-  for (const statement of body) {
-    if (statement.type !== 'ImportDeclaration' || text(statement.source) !== 'textile') continue
-    for (const specifier of nodeList(statement.specifiers)) {
-      const local = identifier(specifier.local) ?? ''
-      if (specifier.type !== 'ImportSpecifier') modules.add(local)
-      else if (nameOf(specifier.imported, false) === 'schedule') schedule.add(local)
+  for (const node of nodes(program)) {
+    if (node.type === 'ImportDeclaration' && text(node.source) === 'textile') {
+      for (const specifier of nodeList(node.specifiers)) {
+        const local = identifier(specifier.local) ?? ''
+        if (specifier.type !== 'ImportSpecifier') modules.add(local)
+        else if (nameOf(specifier.imported, false) === 'schedule') schedule.add(local)
+      }
+    }
+    if (node.type !== 'VariableDeclarator' || !requiresTextile(node.init)) continue
+    const id = node.id as Node
+    const whole = identifier(id)
+    if (whole !== undefined) modules.add(whole)
+    for (const property of id.type === 'ObjectPattern' ? nodeList(id.properties) : []) {
+      const local = identifier(property.value)
+      if (nameOf(property.key, property.computed) === 'schedule' && local !== undefined) {
+        schedule.add(local)
+      }
     }
   }
   return { schedule, modules }
+}
+
+/** Whether `callee` is Textile's `schedule`, by what `bindings` bound. */
+const callsSchedule = (callee: Node, bindings: ReturnType<typeof textileBindings>) => {
+  if (bindings.schedule.has(identifier(callee) ?? '')) return true
+  if (callee.type !== 'MemberExpression' || nameOf(callee.property, callee.computed) !== 'schedule')
+    return false
+  return bindings.modules.has(identifier(callee.object) ?? '') || requiresTextile(callee.object)
+}
+
+/** Whether `handler` names an export: an exported binding, or `exports.name` itself. */
+const isExport = (handler: Node, exported: ReadonlySet<string>) => {
+  const name = identifier(handler)
+  if (name !== undefined) return exported.has(name)
+  return handler.type === 'MemberExpression' && isExports(handler.object)
 }
 
 /** How a handler that isn't an export reads in an error: its name, or its code, cut short. */
 const HANDLER_SHOWN_CHARS = 40
 
 /**
- * The handlers passed to `schedule()` from 'textile' that aren't top-level exports, as the source
- * names them. A later run calls the handler by its export name, so a closure or an unexported
+ * The handlers passed to `schedule()` from 'textile', imported or required, that aren't exports,
+ * as the source names them. A later run calls the handler by its export name, so a closure or an unexported
  * function can't run. Read from the syntax, as `unsupportedUses` is; a call built at runtime gets
  * past, and `schedule()` itself refuses it then.
  */
@@ -176,23 +248,14 @@ export const unexportedHandlers = async (
   } catch {
     return []
   }
-  const body = nodeList(program.body)
-  const exported = exportedLocals(body)
-  const imports = textileImports(body)
-  if (imports.schedule.size === 0 && imports.modules.size === 0) return []
+  const exported = exportedLocals(program)
+  const bindings = textileBindings(program)
   const handlers = new Set<string>()
   for (const node of nodes(program)) {
-    if (node.type !== 'CallExpression') continue
-    const callee = node.callee as Node
-    const schedules =
-      imports.schedule.has(identifier(callee) ?? '') ||
-      (callee.type === 'MemberExpression' &&
-        imports.modules.has(identifier(callee.object) ?? '') &&
-        nameOf(callee.property, callee.computed) === 'schedule')
+    if (node.type !== 'CallExpression' || !callsSchedule(node.callee as Node, bindings)) continue
     const [, handler] = nodeList(node.arguments)
-    if (!schedules || handler === undefined) continue
+    if (handler === undefined || isExport(handler, exported)) continue
     const name = identifier(handler)
-    if (name !== undefined && exported.has(name)) continue
     const code = compiled.code
       .slice(Number(handler.start), Number(handler.end))
       .replace(/\s+/g, ' ')

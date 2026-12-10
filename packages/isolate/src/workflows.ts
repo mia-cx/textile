@@ -426,13 +426,11 @@ export interface WorkflowListing {
   }>
   /**
    * What the bot's workflows scheduled with `schedule()`: how many are pending, and the soonest,
-   * each with its payload as JSON parses it.
+   * each with its payload's size but never the payload, which can carry a secret.
    */
   readonly scheduled: {
     readonly pending: number
-    readonly soonest: ReadonlyArray<
-      Omit<PendingSchedule, 'payload'> & { readonly payload: unknown }
-    >
+    readonly soonest: ReadonlyArray<PendingSchedule>
   }
   readonly changes: Awaited<ReturnType<Storage['workflowChanges']>>
 }
@@ -1428,13 +1426,7 @@ export const makeWorkflowHost = ({
                   },
           }
         }),
-        scheduled: {
-          pending: scheduled.total,
-          soonest: scheduled.soonest.map(({ payload, ...pending }) => ({
-            ...pending,
-            payload: JSON.parse(payload),
-          })),
-        },
+        scheduled: { pending: scheduled.total, soonest: scheduled.soonest },
         changes,
       }
     },

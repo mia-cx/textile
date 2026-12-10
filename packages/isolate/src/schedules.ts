@@ -8,8 +8,12 @@ const DAY_MS = 24 * 60 * 60 * 1000
 export const MAX_PENDING_SCHEDULES = 1000
 /** What one schedule's payload may take, as JSON. */
 export const SCHEDULE_PAYLOAD_LIMIT_BYTES = 8 * 1024
-/** How far ahead a schedule may first fire, which catches a timestamp passed as a duration. */
-export const MAX_SCHEDULE_AHEAD_MS = 366 * DAY_MS
+/**
+ * How far ahead a schedule, one-off or cron, may first fire, which catches a timestamp passed as
+ * a duration.
+ */
+const MAX_SCHEDULE_AHEAD_DAYS = 366
+export const MAX_SCHEDULE_AHEAD_MS = MAX_SCHEDULE_AHEAD_DAYS * DAY_MS
 /** Due schedules one sync fires at most; the rest fire on the next, a minute later. */
 export const DUE_PER_SYNC = 500
 /** An export's name, as `schedule()` finds it among the workflow's exports. */
@@ -49,7 +53,11 @@ export const firstFiring = (
     const floor = checkScheduleFloor(schedule)
     if (floor !== undefined) return { refusal: `Cron "${when}": ${floor.reason}` }
     const dueAt = nextFiring(schedule, new Date(now))
-    if (dueAt === undefined) return { refusal: `Cron "${when}" never fires.` }
+    if (dueAt === undefined || dueAt.getTime() - now > MAX_SCHEDULE_AHEAD_MS) {
+      return {
+        refusal: `Cron "${when}" doesn't fire within ${MAX_SCHEDULE_AHEAD_DAYS} days, the furthest ahead a schedule may first fire.`,
+      }
+    }
     return { cron: when, dueAt }
   }
   const at = delay === undefined ? (when as { at?: unknown } | null)?.at : now + delay
@@ -61,7 +69,7 @@ export const firstFiring = (
   }
   if (at - now > MAX_SCHEDULE_AHEAD_MS) {
     return {
-      refusal: `A schedule fires at most ${MAX_SCHEDULE_AHEAD_MS / DAY_MS} days ahead. A number is a duration in milliseconds, not a timestamp: pass a Date for a point in time.`,
+      refusal: `A schedule first fires at most ${MAX_SCHEDULE_AHEAD_DAYS} days ahead. A number is a duration in milliseconds, not a timestamp: pass a Date for a point in time.`,
     }
   }
   return { cron: null, dueAt: new Date(at) }
@@ -203,8 +211,8 @@ export const makeScheduler = ({
     // Only a bot this process can fire for: one that can't must not hold the lock from one that can.
     const firable = ({ botId }: { readonly botId: string }) => owns(botId) && online(botId)
     const workflows = (await storage.scheduledWorkflows()).filter(firable)
-    const due = (await storage.dueSchedules(now, DUE_PER_SYNC)).filter(firable)
-    const bots = new Set([...workflows, ...due].map(({ botId }) => botId))
+    const dueBots = (await storage.dueScheduleBots(now)).filter((botId) => firable({ botId }))
+    const bots = new Set([...workflows.map(({ botId }) => botId), ...dueBots])
     for (const botId of locked) {
       if (bots.has(botId)) continue
       locked.delete(botId)
@@ -221,9 +229,11 @@ export const makeScheduler = ({
       if (!(await storage.advanceScheduleCursor(workflow, cursor, now))) continue
       for (const tick of dueTicks(workflow.schedules, cursor, now)) fire(workflow, tick)
     }
+    // Read only for the bots this process fires, so another's backlog never fills the batch.
+    const firing = dueBots.filter((botId) => locked.has(botId))
+    const due = firing.length === 0 ? [] : await storage.dueSchedules(now, DUE_PER_SYNC, firing)
     for (const schedule of due) {
-      const { botId } = schedule
-      if (!locked.has(botId) || !online(botId)) continue
+      if (!online(schedule.botId)) continue
       if (await claimDue(storage, schedule, now)) call(schedule)
     }
   }

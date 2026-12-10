@@ -159,6 +159,14 @@ interface ScheduleRow {
   due_at: number
 }
 
+/**
+ * Enabled workflows' schedules due by `?1`, of the bots in `?2`, a JSON array, or of every bot
+ * when it is null.
+ */
+const DUE = `FROM workflow_schedules s JOIN workflows w ON w.id = s.workflow_id
+  WHERE s.due_at <= ?1 AND w.enabled_revision IS NOT NULL
+  AND (?2 IS NULL OR w.bot_id IN (SELECT value FROM json_each(?2)))`
+
 const schedule = (row: ScheduleRow): WorkflowSchedule => ({
   id: row.id,
   workflowId: row.workflow_id,
@@ -674,14 +682,24 @@ export const methods = (env: Env) => {
           .bind(id, workflowId)
           .run(),
       ),
-    dueSchedules: async (now: Date, limit: number): Promise<ReadonlyArray<DueSchedule>> => {
+    dueScheduleBots: async (now: Date): Promise<ReadonlyArray<string>> => {
+      const { results } = await db
+        .prepare(`SELECT DISTINCT w.bot_id ${DUE}`)
+        .bind(now.getTime(), null)
+        .all<{ bot_id: string }>()
+      return results.map((row) => row.bot_id)
+    },
+    dueSchedules: async (
+      now: Date,
+      limit: number,
+      // Left out by a caller, or null as JSON carries it.
+      botIds?: ReadonlyArray<string> | null,
+    ): Promise<ReadonlyArray<DueSchedule>> => {
       const { results } = await db
         .prepare(
-          `SELECT s.*, w.bot_id, w.name, w.enabled_revision FROM workflow_schedules s
-           JOIN workflows w ON w.id = s.workflow_id
-           WHERE s.due_at <= ? AND w.enabled_revision IS NOT NULL ORDER BY s.due_at LIMIT ?`,
+          `SELECT s.*, w.bot_id, w.name, w.enabled_revision ${DUE} ORDER BY s.due_at LIMIT ?3`,
         )
-        .bind(now.getTime(), limit)
+        .bind(now.getTime(), botIds == null ? null : JSON.stringify(botIds), limit)
         .all<ScheduleRow & { bot_id: string; name: string; enabled_revision: number }>()
       return results.map((row) => ({
         ...schedule(row),
@@ -690,28 +708,50 @@ export const methods = (env: Env) => {
         revision: row.enabled_revision,
       }))
     },
-    claimSchedule: ({ id, dueAt }: Pick<WorkflowSchedule, 'id' | 'dueAt'>, next: Date | null) =>
-      changed(
+    claimSchedule: (
+      { id, dueAt, revision }: Pick<DueSchedule, 'id' | 'dueAt' | 'revision'>,
+      next: Date | null,
+    ) => {
+      // Only while its workflow still runs the revision it was read with, so a disable between
+      // the read and the claim leaves it pending.
+      const claimable = `id = ?1 AND due_at = ?2 AND EXISTS (
+        SELECT 1 FROM workflows w WHERE w.id = workflow_id AND w.enabled_revision = ?3)`
+      return changed(
         (next === null
-          ? db.prepare('DELETE FROM workflow_schedules WHERE id = ?1 AND due_at = ?2')
-          : db.prepare('UPDATE workflow_schedules SET due_at = ?3 WHERE id = ?1 AND due_at = ?2')
+          ? db.prepare(`DELETE FROM workflow_schedules WHERE ${claimable}`)
+          : db.prepare(`UPDATE workflow_schedules SET due_at = ?4 WHERE ${claimable}`)
         )
-          .bind(id, dueAt.getTime(), ...(next === null ? [] : [next.getTime()]))
+          .bind(id, dueAt.getTime(), revision, ...(next === null ? [] : [next.getTime()]))
           .run(),
-      ),
+      )
+    },
     pendingSchedules: async (botId: string, limit: number) => {
       const from = `FROM workflow_schedules s JOIN workflows w ON w.id = s.workflow_id
         WHERE w.bot_id = ?`
-      const [counted, listed] = await db.batch<{ total: number } & ScheduleRow & { name: string }>([
+      const [counted, listed] = await db.batch<
+        { total: number } & Omit<ScheduleRow, 'payload' | 'workflow_id'> & {
+            name: string
+            payload_bytes: number
+          }
+      >([
         db.prepare(`SELECT count(*) AS total ${from}`).bind(botId),
-        db.prepare(`SELECT s.*, w.name ${from} ORDER BY s.due_at LIMIT ?`).bind(botId, limit),
+        db
+          .prepare(
+            `SELECT s.id, s.handler, s.cron, s.due_at, length(CAST(s.payload AS BLOB)) AS payload_bytes,
+             w.name ${from} ORDER BY s.due_at LIMIT ?`,
+          )
+          .bind(botId, limit),
       ])
       return {
         total: counted?.results[0]?.total ?? 0,
-        soonest: (listed?.results ?? []).map(({ name, ...row }) => {
-          const { workflowId: _, ...pending } = schedule(row)
-          return { ...pending, workflowName: name }
-        }),
+        soonest: (listed?.results ?? []).map((row) => ({
+          id: row.id,
+          workflowName: row.name,
+          handler: row.handler,
+          cron: row.cron,
+          dueAt: new Date(row.due_at),
+          payloadBytes: row.payload_bytes,
+        })),
       }
     },
 

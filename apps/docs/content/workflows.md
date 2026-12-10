@@ -389,7 +389,7 @@ A temporary ban that lifts itself:
 
 ```ts
 import { Client, Events, GatewayIntentBits } from 'discord.js'
-import { schedule } from 'textile'
+import { schedule, unschedule } from 'textile'
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] })
 
@@ -402,8 +402,14 @@ client.on(Events.InteractionCreate, async (interaction) => {
   if (!interaction.isChatInputCommand() || interaction.commandName !== 'tempban') return
   const user = interaction.options.getUser('user', true)
   const hours = interaction.options.getInteger('hours', true)
-  await interaction.guild?.members.ban(user, { reason: `Banned for ${hours} hours` })
-  await schedule(`${hours}h`, unban, { guildId: interaction.guildId, userId: user.id })
+  // Scheduled first: if schedule() refuses, no ban is left without its end.
+  const id = await schedule(`${hours}h`, unban, { guildId: interaction.guildId, userId: user.id })
+  try {
+    await interaction.guild?.members.ban(user, { reason: `Banned for ${hours} hours` })
+  } catch (error) {
+    await unschedule(id)
+    throw error
+  }
   await interaction.reply({ content: `Banned ${user} for ${hours} hours.`, ephemeral: true })
 })
 ```
@@ -433,7 +439,7 @@ await unschedule(id)
 
 - `when` is a duration, in milliseconds or as text like `90s`, `10m`, `2h`, or `7d`; a `Date`;
   or a five-field cron expression, in UTC, which repeats until cancelled, at most every five
-  minutes.
+  minutes. Either way, it first fires within 366 days.
 - `handler` must be a top-level export, since a later run calls it by its export name.
   Publishing fails on a `schedule()` call given anything else, such as an arrow function or a
   function the module doesn't export, and names it.
@@ -448,7 +454,8 @@ disabled workflow's schedules wait until it is enabled again, and deleting the w
 them. One that falls due while the bot is offline fires late, once, when it is back online; a
 repeating one then moves on to its next firing. As with ticks, a host that stops just as a
 schedule fires can lose that firing. A bot has at most 1,000 schedules pending, and
-`discord_workflow_list` counts them and shows the soonest 20.
+`discord_workflow_list` counts them and shows the soonest 20, each with its payload's size but
+not the payload, which can carry a secret.
 
 ### Webhooks
 

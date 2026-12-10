@@ -203,9 +203,14 @@ export interface DueSchedule extends WorkflowSchedule {
   readonly revision: number
 }
 
-/** A pending schedule as a bot's listing shows it. */
-export interface PendingSchedule extends Omit<WorkflowSchedule, 'workflowId'> {
+/**
+ * A pending schedule as a bot's listing shows it: its payload's size, never the payload, which
+ * can carry a secret or an interaction token.
+ */
+export interface PendingSchedule extends Omit<WorkflowSchedule, 'workflowId' | 'payload'> {
   readonly workflowName: string
+  /** The payload's size as JSON, in UTF-8 bytes. */
+  readonly payloadBytes: number
 }
 
 /**
@@ -367,17 +372,25 @@ export interface Storage {
   ) => Promise<string | undefined>
   /** Cancel one of the workflow's schedules. False when it has none pending by that ID. */
   readonly cancelSchedule: (workflowId: string, id: string) => Promise<boolean>
+  /** The bots with enabled workflows' schedules due by `now`. */
+  readonly dueScheduleBots: (now: Date) => Promise<ReadonlyArray<string>>
   /**
-   * Enabled workflows' schedules due by `now`, soonest first, at most `limit`. A disabled
-   * workflow's wait until it is enabled again.
+   * Enabled workflows' schedules due by `now`, soonest first, at most `limit`, of the bots among
+   * `botIds`, or of every bot when it is omitted. A disabled workflow's wait until it is enabled
+   * again.
    */
-  readonly dueSchedules: (now: Date, limit: number) => Promise<ReadonlyArray<DueSchedule>>
+  readonly dueSchedules: (
+    now: Date,
+    limit: number,
+    botIds?: ReadonlyArray<string>,
+  ) => Promise<ReadonlyArray<DueSchedule>>
   /**
    * Take a due schedule to fire: delete a one-off, or move a repeating one to `next`. False,
-   * changing nothing, when it is no longer due at `dueAt`: someone else took it, or it was cancelled.
+   * changing nothing, when it is no longer due at `dueAt` or its workflow no longer runs
+   * `revision`: someone else took it, it was cancelled, or its workflow was disabled or changed.
    */
   readonly claimSchedule: (
-    schedule: Pick<WorkflowSchedule, 'id' | 'dueAt'>,
+    schedule: Pick<DueSchedule, 'id' | 'dueAt' | 'revision'>,
     next: Date | null,
   ) => Promise<boolean>
   /** How many schedules a bot's workflows have pending, and the soonest `limit` of them. */
@@ -559,6 +572,7 @@ const REMOTE = {
   advanceScheduleCursor: true,
   addSchedule: true,
   cancelSchedule: true,
+  dueScheduleBots: true,
   dueSchedules: true,
   claimSchedule: true,
   pendingSchedules: true,

@@ -112,8 +112,10 @@ for (const level of LEVELS) {
 }
 
 /**
- * Each timer agent code sets belongs to the run that set it, until it fires or is cleared. A run
- * that ends with some still waiting gets a warning: they never fire for it, since the run is over.
+ * Each timer agent code sets belongs to the run that set it, until it fires, is cleared, or the
+ * run ends. A run that ends with some still waiting gets a warning: they never fire for it, since
+ * the run is over. A run's entries go as it ends, so an isolate serving many requests, as a user
+ * Worker does, keeps none of a finished run.
  */
 const timerOwners = new Map()
 const tracked = (start, stop, once) => {
@@ -132,7 +134,8 @@ const tracked = (start, stop, once) => {
         : callback,
       ...rest,
     )
-    if (run !== undefined) {
+    // A run that already ended keeps no timers: its work goes on only until the isolate stops it.
+    if (run !== undefined && !run.ended) {
       run.timers.add(timer)
       timerOwners.set(timer, run)
     }
@@ -147,14 +150,20 @@ const tracked = (start, stop, once) => {
 ;[globalThis.setTimeout, globalThis.clearTimeout] = tracked(setTimeout, clearTimeout, true)
 ;[globalThis.setInterval, globalThis.clearInterval] = tracked(setInterval, clearInterval, false)
 
-/** Warn in the run's logs about the timers it left waiting, pointing to schedule(). */
-const warnPendingTimers = (run) => {
+/**
+ * End the run's hold on its timers, warning in its logs about those it left waiting, pointing to
+ * schedule().
+ */
+const releaseTimers = (run) => {
+  run.ended = true
   if (run.timers.size === 0) return
   const count = run.timers.size === 1 ? '1 timer' : `${run.timers.size} timers`
   // biome-ignore lint/suspicious/noConsole: the run's console keeps the line in its own logs.
   console.warn(
     `The run ended with ${count} still waiting, which won't fire for it: a run ends with its listeners. To run code later, use schedule() from 'textile'.`,
   )
+  for (const timer of run.timers) timerOwners.delete(timer)
+  run.timers.clear()
 }
 
 const describe = (error) =>
@@ -428,11 +437,11 @@ const execute = async ({ user, event, tick, scheduled, probe: probing, request: 
       result = await script({ client })
       await settle()
     }
-    warnPendingTimers(run)
+    releaseTimers(run)
     // Stringified here so an unserializable result is the agent's error, not a crash.
     return new Response(JSON.stringify({ outcome: 'completed', result: result ?? null, logs }))
   } catch (error) {
-    warnPendingTimers(run)
+    releaseTimers(run)
     return Response.json({ outcome: 'threw', error: describe(error), logs })
   }
 }

@@ -21,6 +21,47 @@ describe("finding schedule() handlers that aren't top-level exports", () => {
       [],
     ],
     ['a default export', `${IMPORT}export default function lift() {}\nschedule('1h', lift)`, []],
+    // esbuild binds the default export to a temporary of its own.
+    [
+      'a function exported as the default by name',
+      `${IMPORT}function lift() {}\nexport default lift\nschedule('1h', lift)`,
+      [],
+    ],
+    [
+      'a closure, with schedule required',
+      "const { schedule } = require('textile')\nschedule('1h', () => unban(id))",
+      ['() => unban(id)'],
+    ],
+    [
+      'a function it keeps to itself, with schedule required by another name',
+      "const { schedule: later } = require('textile')\nfunction lift() {}\nlater('1h', lift)",
+      ['lift'],
+    ],
+    [
+      'a closure, with the module required whole',
+      "const textile = require('textile')\ntextile.schedule('1h', () => 1)",
+      ['() => 1'],
+    ],
+    [
+      'a closure, scheduled straight from require',
+      "require('textile').schedule('1h', (x) => x)",
+      ['(x) => x'],
+    ],
+    [
+      'a CommonJS export',
+      "const { schedule } = require('textile')\nfunction lift() {}\nexports.lift = lift\nschedule('1h', lift)",
+      [],
+    ],
+    [
+      'a CommonJS export in an object',
+      "const { schedule } = require('textile')\nfunction lift() {}\nmodule.exports = { lift }\nschedule('1h', lift)",
+      [],
+    ],
+    [
+      'a CommonJS export passed as itself',
+      "const { schedule } = require('textile')\nexports.lift = () => {}\nschedule('1h', exports.lift)",
+      [],
+    ],
     [
       'a function it keeps to itself',
       `${IMPORT}function lift() {}\nschedule('1h', lift)`,

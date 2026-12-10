@@ -187,4 +187,22 @@ describe('scheduled work', () => {
     expect(await storage.cancelSchedule(reminders, first ?? '')).toBe(true)
     expect(await add(bans)).toEqual(expect.any(String))
   })
+
+  it('stays pending when its workflow is disabled between reading and claiming it', async () => {
+    const { storage, publish } = await setup()
+    const workflowId = await publish('bans')
+    await storage.setEnabledRevision(BOT, 'bans', 1, HUMAN, new Date(0))
+    await storage.addSchedule(
+      { workflowId, handler: 'lift', payload: '{}', cron: null, dueAt: new Date(DAY) },
+      KEEP,
+    )
+    const [due] = await storage.dueSchedules(new Date(DAY), KEEP)
+    if (due === undefined) throw new Error('Nothing was due.')
+
+    await storage.setEnabledRevision(BOT, 'bans', null, HUMAN, new Date(DAY))
+    expect(await storage.claimSchedule(due, null)).toBe(false)
+
+    await storage.setEnabledRevision(BOT, 'bans', 1, HUMAN, new Date(DAY))
+    expect(await storage.dueSchedules(new Date(DAY), KEEP)).toEqual([due])
+  })
 })

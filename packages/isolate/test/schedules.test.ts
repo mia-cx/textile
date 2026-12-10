@@ -7,6 +7,7 @@ import { Effect } from 'effect'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { IsolateHost, ScriptExecution } from '../src/isolate-host.ts'
 import { makeIsolateHost } from '../src/isolate-host.ts'
+import { firstFiring } from '../src/schedules.ts'
 import { makeWorkflowHost } from '../src/workflows.ts'
 
 const BOT = { id: '345678901234567890', username: 'textile', discriminator: '0', bot: true }
@@ -50,7 +51,8 @@ const botHost = (
     bots: {
       hold: async () => {},
       updatePresence: async () => {},
-      tokenOf: () => (online ? 'private-bot-token' : undefined),
+      // Only BOT is ever online here; any other bot stays offline.
+      tokenOf: (botId) => (online && botId === BOT.id ? 'private-bot-token' : undefined),
       // Only routes ask; schedules go by `tokenOf`.
       holds: () => true,
     },
@@ -516,5 +518,104 @@ describe('work a workflow schedules', () => {
     await expect(host.publish(caller, { name: 'later', source, grants })).rejects.toMatchObject({
       message: `schedule() is given ${named} as its handler, which is not a top-level export.`,
     })
+  })
+
+  it('refuse a cron that first fires more than 366 days ahead, as a one-off would be', () => {
+    // On 1 March 2028, a leap-day cron first fires on 29 February 2032.
+    expect(firstFiring('0 0 29 2 *', Date.parse('2028-03-01T00:00:00Z'))).toEqual({
+      refusal: `Cron "0 0 29 2 *" doesn't fire within 366 days, the furthest ahead a schedule may first fire.`,
+    })
+  })
+})
+
+describe('scheduled calls on a bot host', () => {
+  const OFFLINE_BOT = '456789012345678901'
+
+  /** Workflow `name` of `botId`, published and enabled with no listeners of its own. */
+  const enabledWorkflow = async (storage: Storage, botId: string, name: string) => {
+    const { workflowId } = await storage.publishWorkflow({
+      botId,
+      name,
+      source: '',
+      grants,
+      events: ['messageCreate'],
+      intents: 0,
+      actorId: HUMAN,
+    })
+    await storage.setEnabledRevision(botId, name, 1, HUMAN, new Date(START))
+    return workflowId
+  }
+
+  it("fire an online bot's call behind an offline bot's backlog, which waits", async () => {
+    const server = await storageServer()
+    cleanup.push(server.close)
+    const storage = await server.connect()
+    cleanup.push(() => storage.close())
+    const backlog = await enabledWorkflow(storage, OFFLINE_BOT, 'bans')
+    // More than one sync reads, all due an hour before the online bot's call.
+    await server.sql(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600)
+       INSERT INTO workflow_schedules (id, workflow_id, handler, payload, cron, due_at, created_at)
+       SELECT 'offline-' || i, ?, 'lift', '{}', NULL, ?, 0 FROM n`,
+      backlog,
+      START - 60 * MINUTE,
+    )
+    const reminders = await enabledWorkflow(storage, BOT.id, 'reminders')
+    const id = await storage.addSchedule(
+      {
+        workflowId: reminders,
+        handler: 'remind',
+        payload: '{"text":"stretch"}',
+        cron: null,
+        dueAt: new Date(START),
+      },
+      10,
+    )
+    const host = botHost(storage)
+
+    await host.start()
+
+    await vi.waitFor(() =>
+      expect(host.ticks()).toEqual([
+        {
+          scheduled: {
+            id,
+            handler: 'remind',
+            payload: { text: 'stretch' },
+            scheduledAt: new Date(START).toISOString(),
+          },
+        },
+      ]),
+    )
+    expect(await storage.dueSchedules(new Date(START), 1000)).toHaveLength(600)
+  })
+
+  it("list a bot's pending calls without their payloads", async () => {
+    const storage = await inMemoryStorage()
+    cleanup.push(() => storage.close())
+    const reminders = await enabledWorkflow(storage, BOT.id, 'reminders')
+    const payload = '{"auth":{"token":"synthetic-credential"}}'
+    const id = await storage.addSchedule(
+      { workflowId: reminders, handler: 'remind', payload, cron: null, dueAt: new Date(START) },
+      10,
+    )
+    const { host } = botHost(storage)
+
+    const listing = await host.list(BOT.id)
+
+    expect(listing.scheduled).toEqual({
+      pending: 1,
+      soonest: [
+        {
+          id,
+          workflowName: 'reminders',
+          handler: 'remind',
+          cron: null,
+          dueAt: new Date(START),
+          payloadBytes: payload.length,
+        },
+      ],
+    })
+    expect(JSON.stringify(listing)).not.toContain('synthetic-credential')
   })
 })
