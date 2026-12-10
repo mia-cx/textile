@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { REST, RESTEvents, type RequestData, type RouteLike } from '@discordjs/rest'
+import { type RawFile, REST, RESTEvents, type RequestData, type RouteLike } from '@discordjs/rest'
 import { countIfAvailable, type RateGuardTrippedError, requestSignal } from '@textile/core'
 import { Config, Context, Effect, Layer, Redacted } from 'effect'
 import { type MappedDiscordError, mapDiscordError } from './errors.ts'
@@ -16,6 +16,8 @@ export interface DiscordRequest {
   readonly route: RouteLike
   readonly query?: URLSearchParams
   readonly body?: unknown
+  /** Sent as multipart, with `body` as its `payload_json` part. */
+  readonly files?: ReadonlyArray<RawFile>
   /** Discord surfaces this in the guild audit log. Header-encoded, so it must stay short. */
   readonly auditLogReason?: string
   /** Groups rate-guard accounting. Derived from the catalog once phase 2 lands. */
@@ -185,6 +187,7 @@ const perform = (
           const options: RequestData = {
             ...(req.query === undefined ? {} : { query: req.query }),
             ...(req.body === undefined ? {} : { body: req.body }),
+            ...(req.files === undefined ? {} : { files: [...req.files] }),
             ...(req.auditLogReason === undefined ? {} : { reason: req.auditLogReason }),
             signal:
               callerSignal === undefined

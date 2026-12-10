@@ -1,7 +1,8 @@
 import { OperationCatalog } from '@mia-cx/discord-catalog'
-import { Effect } from 'effect'
+import { createRateLimiter, DiscordRest } from '@textile/discord-api/relay'
+import { Effect, Redacted } from 'effect'
 import { describe, expect, it } from 'vitest'
-import { makeBroker } from '../src/broker.ts'
+import { makeBroker, UPLOAD_LIMIT_BYTES } from '../src/broker.ts'
 import { prepareScript } from '../src/bundle.ts'
 import { type GatewayEvent, makeIsolateHost, type ScheduleTick } from '../src/isolate-host.ts'
 import { WORKFLOW_EVENTS } from '../src/workflows.ts'
@@ -1183,5 +1184,197 @@ export default {
         `POST https://discord.com/api/v10/channels/${CHANNEL}/messages {"content":"4 bytes from ci, signed sig, as textile"`,
       ),
     ])
+  })
+})
+
+describe('attachments', () => {
+  /** Sends files from memory, a URL, or a path, as the slash command's `what` option asks. */
+  const UPLOADER = `
+import { AttachmentBuilder, Client } from 'discord.js'
+const client = new Client({ intents: [] })
+
+client.on('interactionCreate', async (interaction) => {
+  try {
+    switch (interaction.options.getString('what')) {
+      case 'memory': {
+        await interaction.reply({
+          content: 'from a Buffer',
+          files: [new AttachmentBuilder(Buffer.from('png bytes'), { name: 'chart.png', description: 'A chart' })],
+        })
+        await interaction.editReply({ files: [new AttachmentBuilder(new Uint8Array([1, 2, 3]), { name: 'data.bin' })] })
+        await interaction.followUp({ files: [new File(['log line'], 'run.log', { type: 'text/plain' })] })
+        await interaction.channel.send({ files: [{ attachment: new Blob(['csv,row']), name: 'export.csv' }] })
+        break
+      }
+      case 'granted':
+        await interaction.reply({ files: ['https://images.test/cat.png'] })
+        break
+      case 'ungranted':
+        await interaction.reply({ files: ['https://elsewhere.test/cat.png'] })
+        break
+      case 'path':
+        await interaction.reply({ files: ['./secrets.txt'] })
+        break
+      case 'huge':
+        await interaction.reply({ files: [new AttachmentBuilder(Buffer.alloc(${UPLOAD_LIMIT_BYTES} + 1), { name: 'huge.bin' })] })
+        break
+    }
+  } catch (error) {
+    console.log(error.message)
+  }
+})
+`
+
+  const upload = (what: string): GatewayEvent => ({
+    ...slashCommand,
+    d: {
+      ...(slashCommand.d as Record<string, unknown>),
+      data: {
+        id: '800000000000000002',
+        name: 'upload',
+        type: 1,
+        options: [{ name: 'what', type: 3, value: what }],
+      },
+    },
+  })
+
+  type Part = {
+    readonly name: string
+    readonly filename?: string
+    readonly type?: string
+    readonly text: string
+  }
+
+  /** Run the uploader through the real broker and @discordjs/rest, recording what reaches Discord. */
+  const send = async (what: string) => {
+    const received: Array<{ method: string; path: string; parts: ReadonlyArray<Part> }> = []
+    const denied: string[] = []
+    const limiter = createRateLimiter(
+      { timeoutMs: 10_000, retries: 0, maxRateLimitWaitMs: 1_000 },
+      async (input, init) => {
+        const request = new Request(input, init)
+        const path = new URL(request.url).pathname
+        const form = request.headers.get('content-type')?.startsWith('multipart/form-data')
+          ? await request.formData()
+          : undefined
+        const parts: Part[] = []
+        for (const [name, value] of form ?? []) {
+          parts.push(
+            typeof value === 'string'
+              ? { name, text: value }
+              : { name, filename: value.name, type: value.type, text: await value.text() },
+          )
+        }
+        received.push({ method: request.method, path, parts })
+        return path.endsWith('/callback')
+          ? new Response(null, { status: 204 })
+          : Response.json(sentMessage(''))
+      },
+    )
+    const outcome = await makeIsolateHost().run({
+      botId: BOT.id,
+      queue: BOT.id,
+      botUser: BOT,
+      modules: await prepareScript(UPLOADER),
+      timeoutMs: 10_000,
+      input: { event: upload(what) },
+      broker: makeBroker({
+        operations: catalog.all,
+        grants: {
+          operations: ['create_message'],
+          families: ['interaction', 'webhook'],
+          hosts: ['images.test'],
+        },
+        interaction: {
+          id: '700000000000000001',
+          applicationId: APPLICATION,
+          token: 'interaction-token',
+        },
+        discord: (call) =>
+          Effect.flatMap(DiscordRest, (rest) => rest.request(call)).pipe(
+            Effect.provide(DiscordRest.shared(Redacted.make('bot-token'), limiter)),
+          ),
+        egress: async () => new Response('cat bytes', { headers: { 'content-type': 'image/png' } }),
+        onDenied: ({ reason }) => denied.push(reason),
+      }),
+    })
+    limiter.close()
+    return { outcome, received, denied }
+  }
+
+  const payload = (parts: ReadonlyArray<Part>) =>
+    JSON.parse(parts.find((part) => part.name === 'payload_json')?.text ?? 'null') as unknown
+
+  it('sends Buffer, Uint8Array, File, and Blob attachments to Discord as multipart', async () => {
+    const { outcome, received, denied } = await send('memory')
+
+    expect(denied).toEqual([])
+    expect(outcome).toEqual({ outcome: 'completed', result: null, logs: [] })
+    const webhook = `/api/v10/webhooks/${APPLICATION}/interaction-token`
+    expect(received.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      'POST /api/v10/interactions/700000000000000001/interaction-token/callback',
+      `PATCH ${webhook}/messages/%40original`,
+      `POST ${webhook}`,
+      `POST /api/v10/channels/${CHANNEL}/messages`,
+    ])
+    const [reply, edit, followUp, sent] = received.map(({ parts }) => parts)
+    expect(reply?.[0]).toEqual({
+      name: 'files[0]',
+      filename: 'chart.png',
+      type: expect.any(String),
+      text: 'png bytes',
+    })
+    expect(payload(reply ?? [])).toEqual({
+      type: 4,
+      data: expect.objectContaining({
+        content: 'from a Buffer',
+        attachments: [expect.objectContaining({ id: '0', description: 'A chart' })],
+      }),
+    })
+    expect(edit?.[0]).toEqual(
+      expect.objectContaining({
+        name: 'files[0]',
+        filename: 'data.bin',
+        text: '\u0001\u0002\u0003',
+      }),
+    )
+    expect(payload(edit ?? [])).toEqual(
+      expect.objectContaining({ attachments: [expect.objectContaining({ id: '0' })] }),
+    )
+    expect(followUp?.[0]).toEqual(
+      expect.objectContaining({ name: 'files[0]', filename: 'run.log', text: 'log line' }),
+    )
+    expect(sent?.[0]).toEqual(
+      expect.objectContaining({ name: 'files[0]', filename: 'export.csv', text: 'csv,row' }),
+    )
+  })
+
+  it('fetches a URL attachment from a granted host and uploads its bytes', async () => {
+    const { outcome, received, denied } = await send('granted')
+
+    expect(denied).toEqual([])
+    expect(outcome.logs).toEqual([])
+    expect(received.map(({ parts }) => parts[0])).toEqual([
+      { name: 'files[0]', filename: 'cat.png', type: 'image/png', text: 'cat bytes' },
+    ])
+  })
+
+  it.each([
+    [
+      'an ungranted host',
+      'ungranted',
+      /^Couldn't fetch the attachment https:\/\/elsewhere\.test\/cat\.png: .*Host elsewhere\.test is not granted/,
+    ],
+    ['a local path', 'path', /^Workflows have no files, so \.\/secrets\.txt can't be attached\./],
+    ['an upload over the limit', 'huge', /The upload exceeds 10 MiB/],
+  ])('refuses %s, and Discord receives nothing', async (_, what, error) => {
+    const { outcome, received } = await send(what)
+
+    expect(outcome).toEqual({
+      outcome: 'completed',
+      result: null,
+      logs: [expect.stringMatching(error)],
+    })
+    expect(received).toEqual([])
   })
 })

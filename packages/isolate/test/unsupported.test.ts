@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import { unsupportedUses } from '../src/unsupported.ts'
 
 const COLLECTOR = expect.stringContaining('collectors and awaitMessages')
-const ATTACHMENT = expect.stringContaining('URL attachment')
 
 describe('finding what a fresh isolate per event cannot run', () => {
   it.each([
@@ -38,22 +37,8 @@ describe('finding what a fresh isolate per event cannot run', () => {
       [COLLECTOR],
     ],
     ['a computed collector method', "m.channel['createMessageCollector']()", [COLLECTOR]],
-    [
-      'a URL in files',
-      "m.reply({ files: ['a.png', 'https://example.com/cat.png'] })",
-      [ATTACHMENT],
-    ],
-    ['a quoted files key', `m.reply({ "files": ["https://example.com/cat.png"] })`, [ATTACHMENT]],
-    [
-      'a URL attachment object',
-      "m.reply({ files: [{ attachment: 'http://x.test/a' }] })",
-      [ATTACHMENT],
-    ],
-    [
-      'an AttachmentBuilder from a URL built by concatenation',
-      "import { AttachmentBuilder } from 'discord.js'; new AttachmentBuilder('https://x.test/' + id)",
-      [ATTACHMENT],
-    ],
+    // Fetched at runtime under the workflow's host grants.
+    ['a URL attachment', "m.reply({ files: ['https://example.com/cat.png'] })", []],
     // Text that only mentions them creates nothing.
     ['a message that mentions awaitMessages', "m.reply('Example: .awaitMessages()')", []],
     ['a data key named awaitMessages', 'm.reply(JSON.stringify({ awaitMessages: false }))', []],

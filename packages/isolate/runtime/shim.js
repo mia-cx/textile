@@ -25,6 +25,52 @@ const sendToGateway = async (packet) => {
   if (!response.ok) throw new Error((await response.json()).message)
 }
 
+const HTTP_URL = /^https?:\/\//
+
+/** Why a fetched attachment failed: the broker's refusal, or the host's status. */
+const failure = async (response) => {
+  const body = await response.json().catch(() => undefined)
+  return typeof body?.message === 'string' ? body.message : `HTTP ${response.status}`
+}
+
+/**
+ * discord.js reads a Buffer, a stream, a URL, or a file path. Here a Uint8Array or Blob becomes a
+ * Buffer, a URL is fetched through the broker, which checks its host, and a path is refused, since
+ * an isolate has no files. Unpatched, discord.js would upload a refused fetch's error as the file.
+ */
+const resolveFile = real.MessagePayload.resolveFile
+real.MessagePayload.resolveFile = async function (fileLike) {
+  const named = fileLike?.attachment !== undefined
+  const attachment = named ? fileLike.attachment : fileLike
+  const name = named ? fileLike.name : attachment?.name
+  if (typeof attachment === 'string') {
+    if (!HTTP_URL.test(attachment)) {
+      throw new Error(
+        `Workflows have no files, so ${attachment} can't be attached. Attach a Buffer, Uint8Array, Blob, or an http(s) URL on a granted host.`,
+      )
+    }
+    const response = await fetch(attachment)
+    if (!response.ok) {
+      throw new Error(`Couldn't fetch the attachment ${attachment}: ${await failure(response)}`)
+    }
+    return {
+      data: Buffer.from(await response.arrayBuffer()),
+      // discord.js names a URL's file by its last segment.
+      name: name ?? attachment.slice(attachment.lastIndexOf('/') + 1),
+      contentType: response.headers.get('content-type'),
+    }
+  }
+  if (attachment instanceof Blob) {
+    const data = Buffer.from(await attachment.arrayBuffer())
+    return resolveFile.call(this, { attachment: data, name })
+  }
+  if (attachment instanceof Uint8Array && !Buffer.isBuffer(attachment)) {
+    const data = Buffer.from(attachment.buffer, attachment.byteOffset, attachment.byteLength)
+    return resolveFile.call(this, { attachment: data, name })
+  }
+  return resolveFile.call(this, fileLike)
+}
+
 /** Every partial discord.js has: the numeric values of its enum, not their reverse names. */
 const PARTIALS = Object.values(real.Partials).filter((value) => typeof value === 'number')
 

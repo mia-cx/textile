@@ -98,9 +98,11 @@ repository.
 | `new REST()`, `rest.setToken()`, `fetchRecommendedShardCount(token)` | replaced | An authenticated request throws without a token. | Textile's `REST` starts with a placeholder token, and `setToken` is ignored. The broker discards whatever token the isolate sends. |
 | REST `version`, `api`, `makeRequest`, `agent` options | refused | The broker accepts only Discord's v10 API (`packages/isolate/src/broker.ts:325`). | Type: only `version: '10'` is allowed. Runtime: the constructor throws "Textile sends REST through its broker; remove `api` and `makeRequest`." |
 | `WebhookClient`, `client.fetchWebhook`, `webhook.send` | works | REST on `/webhooks/{id}/{token}`, with the credential in the path (`src/client/WebhookClient.js:43`). | Sent without the bot token; needs the `webhook` family. |
-| Buffer, `Uint8Array`, and stream uploads (`files`, `AttachmentBuilder`, stickers, soundboard sounds) | works | The web build sends `files` as multipart `FormData` (`@discordjs/rest/dist/web.js:1361-1385`); `resolveFile` drains any async iterable (`src/util/DataResolver.js:86-90`). | The broker passes multipart bodies through. Today it refuses non-JSON bodies (`packages/isolate/src/broker.ts:181`). |
-| URL files and images (`files: ['https://…']`, `new AttachmentBuilder('https://…')`, `setAvatar('https://…')`, `guild.setIcon('https://…')`) | works | `resolveFile` fetches the URL (`src/util/DataResolver.js:92-95`), and the build's `undici` is global `fetch` (`packages/isolate/runtime/undici.js`). | The URL's host needs a grant; the bytes upload as multipart. |
-| Local file paths (`files: ['./a.png']`, `new AttachmentBuilder('./a.png')`) | refused | `resolveFile` falls back to `fs.stat` and `fs.readFile` (`src/util/DataResolver.js:98-102`); an isolate has none of the author's files. | Runtime only, since types can't tell a path from a URL: "Workflows have no filesystem. Pass a Buffer, or an https URL on a granted host." |
+| Buffer and stream uploads (`files`, `AttachmentBuilder`, stickers, soundboard sounds) | works | The web build sends `files` as multipart `FormData` (`@discordjs/rest/dist/web.js:1361-1385`); `resolveFile` reads a Buffer or drains an async iterable (`src/util/DataResolver.js:84-90`). | The broker passes the multipart bodies of operations the catalog marks multipart, up to 10 MiB (`UPLOAD_LIMIT_BYTES` in `packages/isolate/src/broker.ts`), and replays their files through `@discordjs/rest`. |
+| `Uint8Array`, `Blob`, and `File` uploads (`files`, `AttachmentBuilder`, stickers) | replaced | `resolveFile` throws `ReqResourceType` for anything but a string, Buffer, or async iterable (`src/util/DataResolver.js:105`). | Textile's `MessagePayload.resolveFile` turns them into Buffers first (`packages/isolate/runtime/shim.js`). Soundboard sounds call `resolveFile` directly and still take a Buffer only. |
+| URL files (`files: ['https://…']`, `new AttachmentBuilder('https://…')`) | replaced | `resolveFile` fetches the URL and uploads whatever comes back, error pages included (`src/util/DataResolver.js:92-95`). | Textile's `MessagePayload.resolveFile` fetches it through the broker, which checks the host's grant, and throws "Couldn't fetch the attachment" with the broker's reason when the fetch fails. |
+| URL images (`setAvatar('https://…')`, `guild.setIcon('https://…')`) | works | `resolveImage` fetches the URL through the build's `undici`, which is global `fetch` (`packages/isolate/runtime/undici.js`). | The URL's host needs a grant. |
+| Local file paths (`files: ['./a.png']`, `new AttachmentBuilder('./a.png')`) | refused | `resolveFile` falls back to `fs.stat` and `fs.readFile` (`src/util/DataResolver.js:98-102`); an isolate has none of the author's files. | Runtime only, since types can't tell a path from a URL. A message file throws "Workflows have no files, so ./a.png can't be attached." |
 | `DiscordAPIError`, `HTTPError`, `RateLimitError` | works | The broker answers in Discord's error shape (`packages/isolate/src/broker.ts:123-163`). | |
 | CDN helpers (`rest.cdn`, `user.displayAvatarURL()`) | works | String builders. | Fetching the URL needs no grant: GET requests to Discord's CDN hosts are always allowed. Its URLs are signed and expire, so this reads only what the run already holds a link to. |
 
@@ -203,15 +205,11 @@ names that listener.
 
 ## What changes in `unsupported.ts`
 
-1. Delete the URL-attachment check (`ATTACHMENT_ISSUE`, `FILE_TAKERS`, `uploadsUrl`, `isUrl`).
-   Once the broker passes multipart through, URL files work with a host grant, and the broker
-   already refuses ungranted hosts at runtime. This also ends the `Response.json({ files })`
-   false positive in #107.
-2. Report collectors only through discord.js bindings: classes imported from `discord.js`, not a
+1. Report collectors only through discord.js bindings: classes imported from `discord.js`, not a
    method name on any receiver, which rejects `archive.awaitMessages()` (#107). Textile's types
    and runtime errors cover the methods.
-3. Refuse `@discordjs/voice`, `@discordjs/ws`'s managers, `ShardingManager`, and `Shard` by
+2. Refuse `@discordjs/voice`, `@discordjs/ws`'s managers, `ShardingManager`, and `Shard` by
    module, from the bundle's import graph (esbuild's metafile) instead of names, so a dependency
    that imports them is caught too.
-4. Treat the file as a fast lint, not the boundary. The compat types and runtime errors are
+3. Treat the file as a fast lint, not the boundary. The compat types and runtime errors are
    authoritative, so a check here never needs to be exhaustive.

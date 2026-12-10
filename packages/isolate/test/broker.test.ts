@@ -48,3 +48,51 @@ it.each([
       : [[{ since: null, afk: false, status: 'online', activities: [forwarded] }]],
   )
 })
+
+const CHANNEL = '123456789012345678'
+const files = () => {
+  const form = new FormData()
+  form.append('files[0]', new Blob(['bytes']), 'a.png')
+  return form
+}
+
+it.each([
+  ['an operation that takes no files', `channels/${CHANNEL}`, 'PATCH', files(), 'takes no files'],
+  [
+    'a form field other than payload_json',
+    `channels/${CHANNEL}/messages`,
+    'POST',
+    (() => {
+      const form = files()
+      form.append('content', 'hi')
+      return form
+    })(),
+    'Multipart field content is not a file',
+  ],
+  [
+    'a malformed multipart body',
+    `channels/${CHANNEL}/messages`,
+    'POST',
+    'not multipart',
+    'malformed',
+  ],
+])('refuses an upload to %s', async (_, path, method, body, reason) => {
+  const discord = vi.fn(() => Effect.die('sent'))
+  const broker = makeBroker({
+    operations: catalog.all,
+    grants: { operations: [], families: ['channel', 'message'], hosts: [] },
+    discord,
+    onDenied: () => {},
+  })
+  const request = new Request(`https://discord.com/api/v10/${path}`, { method, body })
+  const headers =
+    typeof body === 'string'
+      ? { 'content-type': 'multipart/form-data; boundary=x' }
+      : Object.fromEntries(request.headers)
+
+  const response = await broker(new Request(request, { headers }))
+
+  expect(response.status).toBe(403)
+  expect(((await response.json()) as { message: string }).message).toContain(reason)
+  expect(discord).not.toHaveBeenCalled()
+})
