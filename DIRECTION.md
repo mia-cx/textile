@@ -9,7 +9,7 @@ Textile is headed for a public, paid product with a free tier, billed through Di
 It is written first for people building AI agents, then for the Discord communities they serve.
 Discord is the only identity provider, enterprise included: the whole platform builds on
 Discord, so people sign in, join the waitlist, and pay there, and Textile runs no separate auth.
-Access widens in rounds: staging is internal, then a closed alpha of people Mia invites by hand.
+Access widens in rounds: staging is internal, then a closed alpha of people the owner invites by hand.
 The public site at `textile.cx` lets anyone sign in with Discord; until they are invited, it tells
 them they don't have access yet and where to follow progress.
 
@@ -137,7 +137,7 @@ namespace `discord-mcp`: a single-replica Deployment pinned to a tested image, i
 in `discord-mcp-crypto`, and the Discord application's ID and secret in `discord-mcp-oauth`.
 Traefik routes the configured public origin to `discord-mcp-relay`; the Discord redirect is that
 origin plus `/auth/discord/callback`. Textile staging will run separately in namespace `textile`
-with its own CloudNativePG cluster. Mia manages DNS. Routing manifests and recovery instructions
+with its own CloudNativePG cluster. The owner manages DNS. Routing manifests and recovery instructions
 live in `mia-cx/yggdrasil-spec` under `argocd/discord-mcp/` and `hosts/athena-hephaestus/`. The
 old Athena PAT/OIDC stack remains intact but off the public route; restoring it needs an explicit
 recovery decision. `PLAN.md` describes that historical design.
@@ -164,7 +164,7 @@ recovery decision. `PLAN.md` describes that historical design.
   storage layer of Textile's own.
 - Staging runs as production does, on its own dispatch namespace in the same Workers for
   Platforms subscription, with a D1 per bot, so it tests the path production runs. Its bot hosts
-  stay on olympus. Cloudflare Access locks the staging hostname to Mia, since staging runs `main`
+  stay on olympus. Cloudflare Access locks the staging hostname to the owner, since staging runs `main`
   before release and holds real bot tokens: people sign in through Access, MCP clients and bot
   hosts send an Access service token, and only workflow routes bypass it, as their handlers
   authenticate their own callers. Discord sign-in and the allowlist still apply behind it.
