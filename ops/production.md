@@ -524,7 +524,8 @@ Central's routes on `staging.textile.cx` point at `textile-auth-staging`: `/mcp`
 `/register`, `/authorize*`, `/token`, `/auth/discord/*`, `/.well-known/*`, `/health/*`, and
 `/workflows/*`, until [the dispatch switch](#workflow-routes-on-workers-for-platforms) points
 that last one at `textile-dispatch-staging`. `staging.textile.cx` is a proxied `AAAA` record to
-`100::`, the Tunnel carries only the bot hosts' hostnames, and no central runs on GKE.
+`100::`, the Tunnel carries only the bot hosts' hostnames, bot hosts admit only `cloudflared` and
+each other, and no central runs on GKE.
 
 To check staging end to end, run this. `TEST_BOT_TOKEN` is a test bot's token, `TEST_GUILD_ID` the
 ID of a server it's in, and the Access pair the MCP clients' service token. The check signs in to
