@@ -319,7 +319,10 @@ Worker (step 6), route requests still reach bot hosts through the Tunnel. Do the
    to `true` in `deploy/staging/bot-host.yaml` and merge it. Bot hosts then seal under the derived
    keys, and seal each online bot's stored token again as they read it; a bot that was offline gets
    it when it next comes online.
-6. Switch: in the `textile.cx` zone's Workers Routes, point `staging.textile.cx/workflows/*` at
+6. Switch, only once the dispatch broker serves workflow secrets (#174). Until then, a route whose
+   workflow calls `secrets.get()` gets 403 there, though it works through the bot hosts, so keep
+   every route on the Tunnel. Then, in the `textile.cx` zone's Workers Routes, point
+   `staging.textile.cx/workflows/*` at
    `textile-dispatch-staging` instead of no Worker. Access keeps bypassing the path. Call an
    enabled workflow's route, then check its run with `discord_workflow_logs`. The first request
    to each revision uploads its user Worker, so it takes a second or two longer. To switch back,
