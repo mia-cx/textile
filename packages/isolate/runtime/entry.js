@@ -154,11 +154,14 @@ const signIn = (client, user) => {
 }
 
 /**
- * Who the bot was before `event`. discord.js emits userUpdate only for a profile that changed, so
- * a profile read after the change stands in with only the bot's ID.
+ * Who the bot was before `event`. discord.js emits userUpdate only when applying the update
+ * changes the profile, so a profile read after the change stands in with only the bot's ID.
  */
-const userBefore = (client, { t, d }, user) =>
-  t === 'USER_UPDATE' && new User(client, user).equals(new User(client, d)) ? { id: user.id } : user
+const userBefore = (client, { t, d }, user) => {
+  if (t !== 'USER_UPDATE') return user
+  const after = new User(client, user)
+  return after._update(d).equals(after) ? { id: user.id } : user
+}
 
 /** Hand one Gateway event to each client the workflow created, as its own shard would. */
 const deliver = async (event, user) => {

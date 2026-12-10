@@ -591,7 +591,8 @@ for (const name of ${JSON.stringify([...WORKFLOW_EVENTS])}) {
     const outcome = await makeIsolateHost().run({
       botId: BOT.id,
       queue: BOT.id,
-      botUser: renamed,
+      // Read over REST, with a field the Gateway update leaves out.
+      botUser: { ...renamed, banner: null },
       modules: await prepareScript(`
 import { Client } from 'discord.js'
 const client = new Client({ intents: [] })
