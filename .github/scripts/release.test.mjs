@@ -707,9 +707,9 @@ esac
  * deploys main's head once that head has passed its checks. `steps` are the job's steps after the
  * resolve, in order, and `wrangler` the ones among them that get the Cloudflare token.
  */
-const checkStagingWorkerJob = (t, name, steps, wrangler, condition = '') => {
+const checkStagingWorkerJob = (t, name, steps, wrangler, condition = '', needs = 'check') => {
   const deploy = job(workflow('ci'), name)
-  assert.match(deploy, /\n {4}needs: check\n/)
+  assert.ok(deploy.includes(`\n    needs: ${needs}\n`), `${name} needs ${needs}`)
   assert.ok(
     deploy.includes(
       `\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'${condition}\n`,
@@ -800,34 +800,53 @@ test("staging's website deploys main's head after its checks, built with its doc
   assert.match(step(web, 'Deploy the site'), /working-directory: apps\/web\n/)
 })
 
-test("staging's workflow Workers deploy main's head after its checks, once switched on", (t) => {
-  const wrangler = ['Deploy the broker', 'Deploy the dispatch Worker']
+test("staging's broker deploys main's head after its checks, in one job, once either Worker binding it is on", (t) => {
+  const wrangler = ['Deploy the broker']
+  const broker = checkStagingWorkerJob(
+    t,
+    'staging-broker',
+    [...SETUP, "Build the broker's packages", ...wrangler],
+    wrangler,
+    " && (vars.WORKFLOW_DISPATCH == 'on' || vars.CENTRAL_WORKER == 'on')",
+  )
+  assert.match(
+    step(broker, 'Install dependencies'),
+    /pnpm install --frozen-lockfile --filter discord-mcp --filter @textile\/broker\.\.\./,
+  )
+  assert.match(step(broker, 'Deploy the broker'), /working-directory: apps\/broker\n/)
+  // No other job deploys it, so an older broker never lands after a newer Worker that binds it.
+  const ci = workflow('ci')
+  assert.equal(ci.match(/working-directory: apps\/broker\n/g)?.length, 1)
+})
+
+test("staging's workflow Workers deploy main's head after its checks and the broker, once switched on", (t) => {
+  const wrangler = ['Deploy the dispatch Worker']
   const workflows = checkStagingWorkerJob(
     t,
     'staging-workflows',
     [...SETUP, 'Build the workspace', ...wrangler],
     wrangler,
     " && vars.WORKFLOW_DISPATCH == 'on'",
+    '[check, staging-broker]',
   )
-  assert.match(step(workflows, 'Deploy the broker'), /working-directory: apps\/broker\n/)
   assert.match(step(workflows, 'Deploy the dispatch Worker'), /working-directory: apps\/dispatch\n/)
 })
 
-test("staging's central Worker deploys main's head after its checks, once switched on", (t) => {
-  // The broker first, since central binds its Bot objects.
-  const wrangler = ['Deploy the broker', 'Deploy staging central']
+test("staging's central Worker deploys main's head after its checks and the broker, once switched on", (t) => {
+  // After the broker, since central binds its Bot objects.
+  const wrangler = ['Deploy staging central']
   const central = checkStagingWorkerJob(
     t,
     'staging-central',
     [...SETUP, "Build the auth server's packages", ...wrangler],
     wrangler,
     " && vars.CENTRAL_WORKER == 'on'",
+    '[check, staging-broker]',
   )
   assert.match(
     step(central, 'Install dependencies'),
     /pnpm install --frozen-lockfile --filter discord-mcp --filter @textile\/auth-server\.\.\. --filter @textile\/broker\.\.\./,
   )
-  assert.match(step(central, 'Deploy the broker'), /working-directory: apps\/broker\n/)
   assert.match(step(central, 'Deploy staging central'), /working-directory: apps\/auth\n/)
 })
 
