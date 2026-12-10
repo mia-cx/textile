@@ -16,4 +16,4 @@ export { type Dependencies, NPM_REGISTRY, RUNTIME_MODULES } from './dependencies
 export { ScriptBuildError } from './errors.ts'
 export { type BundlerConnection, remoteBundler } from './remote.ts'
 export { STUBS } from './stubs.ts'
-export { unsupportedUses } from './unsupported.ts'
+export { hardCodedIds, unsupportedUses } from './unsupported.ts'

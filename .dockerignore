@@ -36,3 +36,5 @@ spike
 *.md
 apps/docs/content
 apps/docs/research
+# Except the guide the server serves over MCP.
+!apps/docs/content/building-bots.md

@@ -1,7 +1,7 @@
 ---
 title: Security
 description: What each credential grants, where bot tokens live, what agent code can reach, and how people in voice channels opt out.
-order: 4
+order: 5
 ---
 
 ## Two credentials, two questions
