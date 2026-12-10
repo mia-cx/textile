@@ -78,6 +78,63 @@ it('relays stdio requests with private credentials, legacy SSE, and credential r
   }
 })
 
+it('sends the Cloudflare Access service token on refreshes and MCP requests alike', async () => {
+  const received: Array<string> = []
+  const server = createServer((request, response) => {
+    const path = new URL(request.url ?? '/', 'http://localhost').pathname
+    received.push(
+      `${path} ${request.headers['cf-access-client-id']}:${request.headers['cf-access-client-secret']}`,
+    )
+    request.resume()
+    request.on('end', () => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(
+        JSON.stringify(
+          path === '/token'
+            ? { access_token: 'next-oauth', refresh_token: 'next-refresh', expires_in: 3600 }
+            : { jsonrpc: '2.0', id: 1, result: { tools: [] } },
+        ),
+      )
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (address === null || typeof address === 'string') throw new Error('Missing port')
+  const directory = await mkdtemp(join(tmpdir(), 'textile-client-'))
+  // Expiring within a day makes the bridge refresh before its request.
+  await writeFile(
+    join(directory, 'login.json'),
+    JSON.stringify({
+      resource: `http://127.0.0.1:${address.port}/mcp`,
+      client_id: 'client',
+      access_token: 'private-oauth',
+      refresh_token: 'private-refresh',
+      expires_at: Math.floor(Date.now() / 1000) + 60,
+    }),
+    { mode: 0o600 },
+  )
+  await writeFile(join(directory, 'bot.env'), 'DISCORD_BOT_TOKEN=private-bot\n', { mode: 0o600 })
+  const child = spawn(process.execPath, ['scripts/client.mjs'], {
+    env: {
+      ...process.env,
+      DISCORD_MCP_CONFIG_DIR: directory,
+      TEXTILE_ACCESS_CLIENT_ID: 'access-id',
+      TEXTILE_ACCESS_CLIENT_SECRET: 'access-secret',
+    },
+  })
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  try {
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })}\n`)
+    expect(JSON.parse((await lines.next()).value ?? '').result).toEqual({ tools: [] })
+    expect(received).toEqual(['/token access-id:access-secret', '/mcp access-id:access-secret'])
+  } finally {
+    child.kill()
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 it('serialises concurrent bridge refreshes into one valid login and refreshes on a rejected token', async () => {
   const oauth = discordOAuth()
   let handle: ReturnType<typeof toNodeHandler>

@@ -1,0 +1,17 @@
+# Staging on GKE: central, the bot hosts, and the Cloudflare Tunnel that exposes central at
+# staging.textile.cx. The website and the storage Worker run on Cloudflare (apps/web and
+# packages/storage, `env.staging`). CI's `staging-gke` job applies this on every push to `main`,
+# with the server image set to that commit's digest; the digest below is only a fallback for
+# rendering locally.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: textile-staging
+resources:
+  - service-account.yaml
+  - secrets.yaml
+  - central.yaml
+  - bot-host.yaml
+  - cloudflared.yaml
+images:
+  - name: ghcr.io/mia-cx/textile/server
+    digest: sha256:05b4c67897fe42d771c25b2e9e90f77caf41e7964c004a7ead74ffa16e0680c9

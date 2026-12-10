@@ -60,7 +60,12 @@ and `robots.txt` disallows everything.
 `env.production`; `workers.dev` and preview URLs are off. Deploy the auth server first, by
 [the steps in the operating guide](../docs/content/operating.md#the-auth-server-and-the-site-on-cloudflare).
 
-Staging runs the same build in self-hosted workerd: `docker/web.Dockerfile` bundles the Worker with
+`staging.textile.cx` is `env.staging`, a route that shares its hostname with central behind Cloudflare Access. It has
+no `AUTH` binding: it reaches central's `/register` and `/token` on its own hostname, which routes them to central's
+tunnel, sending the Access service token from its `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET` secrets. CI deploys it
+on every push to `main`.
+
+The same build also runs in self-hosted workerd: `docker/web.Dockerfile` bundles the Worker with
 `wrangler deploy --dry-run --env production` and serves it with `workerd/site.capnp` on port 8080, as a non-root user
 that needs no writable filesystem. `workerd/assets.js` stands in for Cloudflare's static assets: it routes requests the
 way Cloudflare does, serves `.html` and `index.html` files by their page paths, and applies `_headers`. Behind a proxy
