@@ -34,6 +34,10 @@ export default {
       return new Response(null, { status: 204 })
     }
     const match = url.pathname.match(UPLOAD)
+    if (match !== null && request.method === 'DELETE') {
+      scripts.delete(match[1])
+      return Response.json({ success: true, errors: [], result: null })
+    }
     if (match === null || request.method !== 'PUT') {
       return Response.json({ success: false, errors: [{ message: 'No such route' }] }, { status: 404 })
     }

@@ -719,3 +719,86 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
       .toEqual({ outcome: 'completed', error: null, logs: ['heard old'] })
   })
 })
+
+describe('scripts and publish probes on the dispatch Worker', () => {
+  /** A script that posts as the bot, then tries what a script may not. */
+  const SCRIPT = `
+import { kv } from 'textile'
+
+export default async ({ client }) => {
+  await client.rest.post('/channels/${CHANNEL}/messages', { body: { content: 'from a script' } })
+  console.log('posted as', client.user.username)
+  const refused = []
+  await client.rest.delete('/channels/${CHANNEL}').catch(() => refused.push('delete_channel'))
+  await kv.set('count', 1).catch(() => refused.push('kv'))
+  return refused
+}
+`
+  const scriptBody = async (kind: 'script' | 'probe', source: string) => ({
+    kind,
+    botId: BOT.id,
+    user: { id: BOT.id, username: BOT.username, discriminator: '0', avatar: null, bot: true },
+    script: await scriptOf(source),
+    grants: { operations: ['create_message'], families: [], hosts: [] },
+    timeoutMs: 10_000,
+  })
+  /** The short-lived user Workers still in the namespace. */
+  const ephemeral = async () =>
+    (
+      (await (await (await worker('cloudflare')).fetch('https://api.test/__uploads')).json()) as {
+        name: string
+      }[]
+    )
+      .map(({ name }) => name)
+      .filter((name) => /^(script|probe)-/.test(name))
+
+  it('runs a script once in a user Worker of its own, under its grants, and deletes it', async () => {
+    const before = (await discordCalls()).length
+
+    const response = await post(await scriptBody('script', SCRIPT), DISPATCH_SECRET, '/scripts')
+
+    expect(response.status).toBe(200)
+    const { outcome, denied } = (await response.json()) as {
+      outcome: { outcome: string; result?: unknown; logs?: string[] }
+      denied: { method: string; reason: string }[]
+    }
+    expect(outcome).toEqual({
+      outcome: 'completed',
+      result: ['delete_channel', 'kv'],
+      logs: [`posted as ${BOT.username}`],
+    })
+    // Discord only heard the granted call, with the bot's stored token.
+    expect((await discordCalls()).slice(before)).toEqual([
+      expect.objectContaining({ method: 'POST', authorization: `Bot ${TOKEN}` }),
+    ])
+    // Its agent hears which calls were refused, as on a bot host: KV belongs to workflows.
+    expect(denied).toEqual([
+      expect.objectContaining({
+        method: 'DELETE',
+        reason: expect.stringContaining('delete_channel'),
+      }),
+      expect.objectContaining({ method: 'PUT', reason: 'KV is available to workflows only.' }),
+    ])
+    await expect.poll(ephemeral).toEqual([])
+  })
+
+  it('probes a workflow as publishing does, calling nothing, and deletes the probe', async () => {
+    const before = (await discordCalls()).length
+
+    const response = await post(await scriptBody('probe', LISTENER), DISPATCH_SECRET, '/scripts')
+
+    const { outcome } = (await response.json()) as {
+      outcome: { outcome: string; result?: Record<string, unknown> }
+    }
+    expect(outcome).toMatchObject({
+      outcome: 'completed',
+      result: {
+        events: expect.arrayContaining(['messageCreate', 'interactionCreate', 'schedule']),
+        schedules: ['0 0 1 1 *'],
+        route: false,
+      },
+    })
+    expect((await discordCalls()).slice(before)).toEqual([])
+    await expect.poll(ephemeral).toEqual([])
+  })
+})
