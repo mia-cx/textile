@@ -13,8 +13,8 @@ describe('generated catalog', () => {
   it('matches the counts recorded for the pin', () => {
     // Facts about this pin, not constants. If Discord's spec changes these must change with it,
     // deliberately, through spec:drift and a re-pin.
-    expect(operations).toHaveLength(242)
-    expect(new Set(operations.map((o) => o.path)).size).toBe(150)
+    expect(operations).toHaveLength(250)
+    expect(new Set(operations.map((o) => o.path)).size).toBe(157)
   })
 
   it('classifies every operation with a risk and at least one auth mode', () => {
@@ -25,7 +25,7 @@ describe('generated catalog', () => {
   })
 
   it('merges path-item parameters, which operation-level parameters never carry', () => {
-    // The single easiest thing in this project to get wrong. 130 of 150 paths declare their path
+    // The single easiest thing in this project to get wrong. 136 of 157 paths declare their path
     // parameters on the path item; reading op.parameters alone yields zero of them.
     for (const op of operations) {
       for (const match of op.path.matchAll(/\{([^}]+)\}/g)) {

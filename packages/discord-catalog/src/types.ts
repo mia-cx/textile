@@ -62,7 +62,7 @@ export interface OperationEntry {
   /**
    * Every `{param}` in the path, merged from the path item **and** the operation.
    *
-   * 130 of 150 paths carry their parameters on the path item, and operation-level parameters are
+   * 136 of 157 paths carry their parameters on the path item, and operation-level parameters are
    * query-only. Reading `op.parameters` alone yields zero path parameters for those, which is the
    * single easiest thing in this project to get wrong; `spec:check` fails if any `{param}` in a
    * template is missing from this list.
@@ -125,7 +125,7 @@ export interface CatalogIndex {
 /**
  * The wire form of an operation in the generated file: a positional tuple, not an object.
  *
- * Repeating sixteen key names across 242 operations costs about 37 KiB — a third of the index —
+ * Repeating sixteen key names across 250 operations costs about 37 KiB — a third of the index —
  * to express nothing. The generated file is machine-written and machine-read, so it pays that
  * cost in a `PACKED_FIELDS` comment once instead of per operation. {@link unpackOperation}
  * restores the named shape at module load, so nothing downstream sees the tuple.

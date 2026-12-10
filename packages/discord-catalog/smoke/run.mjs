@@ -24,7 +24,7 @@ try {
   ok(bodyRef.startsWith('#/$defs/'), `body schema root is ${bodyRef}`)
   ok(bodyDefs > 0, 'body schema has an empty $defs closure')
   deepStrictEqual(exact, {
-    operations: 242,
+    operations: 250,
     createMessage: 'POST /channels/{channel_id}/messages',
     bodyRefsResolve: true,
     hasDetails: true,
@@ -45,7 +45,7 @@ try {
         'https://docs.discord.com/developers/topics/permissions#permission-hierarchy',
       ],
     },
-    permissionEntries: 242,
+    permissionEntries: 250,
     authMode: 'bot',
     riskClass: 'destructive',
   })

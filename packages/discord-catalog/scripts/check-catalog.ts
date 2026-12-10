@@ -86,7 +86,7 @@ for (const op of operations) {
     if (!op.pathParams.includes(name)) {
       fail(
         'path-item merge',
-        `${op.operationId}: template "${op.path}" declares {${name}} but the entry does not. Operation-level parameters are query-only; 130 of 150 paths carry theirs on the path item.`,
+        `${op.operationId}: template "${op.path}" declares {${name}} but the entry does not. Operation-level parameters are query-only; 136 of 157 paths carry theirs on the path item.`,
       )
     }
   }
