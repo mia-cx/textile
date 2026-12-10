@@ -30,11 +30,14 @@ const CHANNEL = '123456789012345678'
 const NETWORK = `
 const discordCalls = []
 const forwarded = []
+let arrived = 0
 export default {
   async fetch(request, env) {
     const url = new URL(request.url)
-    if (url.hostname === 'calls.test') return Response.json({ discord: discordCalls, forwarded })
+    if (url.hostname === 'calls.test') return Response.json({ discord: discordCalls, forwarded, arrived })
     if (url.hostname === 'bot-host.test') {
+      // Counted on arrival, so a request cut off or unparsable still shows it reached a bot host.
+      arrived += 1
       const body = await request.text()
       forwarded.push(JSON.parse(body).method)
       return Response.json({ jsonrpc: '2.0', id: 1, result: { forwarded: true } })
@@ -105,6 +108,7 @@ const calls = async () =>
   (await (await mf.getWorker('network')).fetch('https://calls.test/')).json() as Promise<{
     discord: Array<{ method: string; route: string; token: string; body: string | null }>
     forwarded: Array<string>
+    arrived: number
   }>
 
 beforeAll(async () => {
@@ -260,14 +264,14 @@ describe('Discord API tools on central', () => {
     }
 
     it('is refused by its Content-Length, and reaches no bot host', async () => {
-      const before = (await calls()).forwarded.length
+      const before = (await calls()).arrived
       const response = await mf.dispatchFetch(`${ORIGIN}/mcp`, {
         method: 'POST',
         headers: { ...headers(), 'content-length': String(LIMIT + 1) },
         body: ' '.repeat(LIMIT + 1),
       })
       await refused(response as unknown as Response)
-      expect((await calls()).forwarded.slice(before)).toEqual([])
+      expect((await calls()).arrived).toBe(before)
     })
 
     it('is refused once the limit has arrived, when it is streamed without a length', async () => {
@@ -280,7 +284,7 @@ describe('Discord API tools on central', () => {
           controller.enqueue(CHUNK)
         },
       })
-      const before = (await calls()).forwarded.length
+      const before = (await calls()).arrived
       // Central stops reading at the limit, so the upload may be cut off before its 413 arrives.
       const response = await mf
         .dispatchFetch(`${ORIGIN}/mcp`, {
@@ -294,7 +298,7 @@ describe('Discord API tools on central', () => {
           return undefined
         })
       if (response !== undefined) await refused(response as unknown as Response)
-      expect((await calls()).forwarded.slice(before)).toEqual([])
+      expect((await calls()).arrived).toBe(before)
     })
   })
 
