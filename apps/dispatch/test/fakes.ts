@@ -6,14 +6,22 @@
 
 /** The token the fake API accepts for uploads to the namespace. */
 export const NAMESPACE_TOKEN = 'namespace-token'
+/** The token the fake API accepts for D1. */
+export const D1_TOKEN = 'd1-token'
+/**
+ * The local D1 databases the fake API hands out as it creates them, in order, each bound to the
+ * fake under its own name, which serves as its ID.
+ */
+export const D1_POOL = ['D1_0', 'D1_1', 'D1_2', 'D1_3'] as const
 
 /**
- * Cloudflare, as far as the dispatch Worker sees it: the script upload API (its outbound
+ * Cloudflare, as far as the dispatch Worker sees it: the script upload and D1 APIs (its outbound
  * service), and the dispatch namespace (its `DISPATCHER`). Uploaded Workers load with workerd's
  * Worker Loader, one isolate serving overlapping requests, and each run's `globalOutbound` is
  * `Outbound`, which hands every request to the
- * bot's `Bot` object with the run's parameters, as the broker's own outbound handler does.
- * `GET /__uploads` lists what was uploaded.
+ * bot's `Bot` object with the run's parameters, as the broker's own outbound handler does. A D1
+ * binding in an upload's metadata binds the pool database its ID names. `GET /__uploads` lists
+ * what was uploaded, and `GET /__databases` every database created and each creation asked for.
  */
 export const fakeCloudflare = `
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers'
@@ -24,12 +32,49 @@ const UPLOAD = /^\\/client\\/v4\\/accounts\\/[^/]+\\/workers\\/dispatch\\/namesp
 let uploadMs = 0
 let deleteMs = 0
 
+const D1 = /^\\/client\\/v4\\/accounts\\/[^/]+\\/d1\\/database(?:\\/([^/]+)\\/query)?$/
+const POOL = ${JSON.stringify(D1_POOL)}
+const databases = []
+let creations = 0
+
+const ok = (result) => Response.json({ success: true, errors: [], result })
+const failed = (status, message) => Response.json({ success: false, errors: [{ message }] }, { status })
+
+/** Cloudflare's D1 API: create, list by name, and query, as the dispatch Worker calls it. */
+const d1 = async (request, env, url, id) => {
+  if (request.headers.get('authorization') !== 'Bearer ${D1_TOKEN}') return failed(403, 'Authentication error')
+  if (id !== undefined) {
+    if (!databases.some((database) => database.uuid === id)) return failed(404, 'No such database')
+    const { sql, params } = await request.json()
+    try {
+      const { results, meta } = await env[id].prepare(sql).bind(...params).all()
+      return ok([{ results, success: true, meta }])
+    } catch (error) {
+      return failed(400, String(error))
+    }
+  }
+  if (request.method === 'GET') {
+    return ok(databases.filter(({ name }) => name === url.searchParams.get('name')))
+  }
+  creations += 1
+  const { name, primary_location_hint: location } = await request.json()
+  if (databases.some((database) => database.name === name)) {
+    return failed(400, 'A database with that name already exists')
+  }
+  const database = { uuid: POOL[databases.length], name, location }
+  databases.push(database)
+  return ok(database)
+}
+
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const url = new URL(request.url)
     if (url.pathname === '/__uploads') {
       return Response.json([...scripts.values()].map(({ name, metadata }) => ({ name, metadata })))
     }
+    if (url.pathname === '/__databases') return Response.json({ databases, creations })
+    const database = url.pathname.match(D1)
+    if (database !== null) return d1(request, env, url, database[1])
     if (url.pathname === '/__delay') {
       uploadMs = Number(url.searchParams.get('ms') ?? uploadMs)
       deleteMs = Number(url.searchParams.get('delete') ?? deleteMs)
@@ -100,6 +145,11 @@ export class Namespace extends WorkerEntrypoint {
       compatibilityFlags: script.metadata.compatibility_flags,
       mainModule: script.metadata.main_module,
       modules: script.modules,
+      env: Object.fromEntries(
+        script.metadata.bindings
+          .filter(({ type }) => type === 'd1')
+          .map(({ name, id }) => [name, this.env[id]]),
+      ),
       globalOutbound: this.ctx.exports.Outbound({ props: { isolate } }),
     }))
     return new UserWorker(worker.getEntrypoint())

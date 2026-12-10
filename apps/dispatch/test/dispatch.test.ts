@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { createSecretVault, createTokenVault, deriveVaultKeys, tokenMark } from '@textile/bot-host'
-import { prepareScript } from '@textile/isolate'
+import { prepareScript, remoteDispatch } from '@textile/isolate'
 import { INTERACTION_ADMISSION_MS, makeBroker, withSecrets } from '@textile/isolate/cloud'
 import type { Storage, WorkflowGrants } from '@textile/storage'
 import { storageServer } from '@textile/storage/testing'
@@ -14,6 +14,8 @@ import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   BUNDLER_SECRET,
+  D1_POOL,
+  D1_TOKEN,
   fakeBundler,
   fakeCloudflare,
   fakeDiscord,
@@ -26,6 +28,8 @@ import {
  * namespace (Worker Loader) and for Discord, all in workerd.
  */
 const BOT = { id: '345678901234567890', username: 'Textile Test' }
+/** A second bot, whose database is its own. */
+const OTHER_BOT = '456789012345678901'
 const TOKEN = 'private-bot-token'
 const VAULT_KEY = Buffer.alloc(32, 7)
 const HUMAN = '234567890123456789'
@@ -238,6 +242,8 @@ const scriptOf = async (source: string) => {
 let server: Awaited<ReturnType<typeof storageServer>>
 let storage: Storage
 let mf: Miniflare
+/** Where the dispatch Worker answers, as bot hosts reach it. */
+let dispatchUrl: URL
 
 const worker = (name: string) => mf.getWorker(name)
 
@@ -256,15 +262,20 @@ const enable = async (
     schedules = [],
     since = new Date(),
     legacy = false,
+    database = false,
+    botId = BOT.id,
   }: {
     schedules?: ReadonlyArray<string>
     since?: Date
     /** Stored with no bundle, as revisions were before revisions kept one. */
     legacy?: boolean
+    /** Declares the bot's database. */
+    database?: boolean
+    botId?: string
   } = {},
 ) => {
   const published = await storage.publishWorkflow({
-    botId: BOT.id,
+    botId,
     name,
     source,
     bundle: await scriptOf(source),
@@ -275,6 +286,7 @@ const enable = async (
     route: true,
     schedules,
     secrets,
+    database,
     actorId: HUMAN,
   })
   if (legacy) {
@@ -286,7 +298,7 @@ const enable = async (
     )
   }
   // Its schedules owe every tick after `since`.
-  await storage.setEnabledRevision(BOT.id, name, published.revision, HUMAN, since)
+  await storage.setEnabledRevision(botId, name, published.revision, HUMAN, since)
   return published
 }
 
@@ -300,7 +312,9 @@ beforeAll(async () => {
   const [dispatch, broker] = await Promise.all([bundle('dispatch'), bundle('broker')])
   server = await storageServer()
   storage = await server.connect()
-  await createTokenVault(VAULT_KEY, storage, { derivedKeys: true }).store(BOT.id, TOKEN)
+  const tokens = createTokenVault(VAULT_KEY, storage, { derivedKeys: true })
+  await tokens.store(BOT.id, TOKEN)
+  await tokens.store(OTHER_BOT, 'other-bot-token')
   const storageBinding = {
     external: { address: new URL(server.connection.url).host, http: {} },
   }
@@ -324,6 +338,7 @@ beforeAll(async () => {
             DISPATCH_SECRET,
             FIRE_SCHEDULES: 'on',
             BUNDLER_SECRET,
+            CLOUDFLARE_D1_TOKEN: D1_TOKEN,
           },
           serviceBindings: {
             DISPATCHER: { name: 'cloudflare', entrypoint: 'Namespace' },
@@ -353,6 +368,7 @@ beforeAll(async () => {
           modules: true,
           script: fakeCloudflare,
           workerLoaders: { LOADER: {} },
+          d1Databases: [...D1_POOL],
           durableObjects: { BOT: { className: 'Bot', scriptName: 'broker' } },
         },
         { ...shared, name: 'discord', modules: true, script: fakeDiscord(BOT) },
@@ -365,7 +381,7 @@ beforeAll(async () => {
       ],
     }),
   )
-  await mf.ready
+  dispatchUrl = await mf.ready
   delete process.env.MINIFLARE_WORKERD_PATH
 }, 120_000)
 
@@ -717,6 +733,249 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
     await expect
       .poll(async () => (await recorded('legacy'))[0])
       .toEqual({ outcome: 'completed', error: null, logs: ['heard old'] })
+  })
+})
+
+/**
+ * A purchase as Solum makes one, as the docs show it: a ledger row whose NOT NULL cost comes from
+ * the balance only when it covers the cost, and the debit, in one batch. A purchase the balance
+ * can't cover fails whole.
+ */
+const SHOP = `
+import { db } from 'textile'
+
+export default {
+  async fetch(request) {
+    const { member, item, cost } = await request.json()
+    try {
+      await db.batch([
+        db
+          .prepare(
+            'INSERT INTO ledger (member, item, cost) VALUES (?1, ?2, (SELECT ?3 FROM balances WHERE member = ?1 AND coins >= ?3))',
+          )
+          .bind(member, item, cost),
+        db.prepare('UPDATE balances SET coins = coins - ?2 WHERE member = ?1').bind(member, cost),
+      ])
+      return Response.json({ bought: true })
+    } catch {
+      return Response.json({ bought: false })
+    }
+  },
+}
+`
+
+/** Another workflow of the same bot, which reads a member's balance from the shop's table. */
+const TELLER = `
+import { db } from 'textile'
+
+export default {
+  async fetch(request) {
+    const member = new URL(request.url).searchParams.get('member')
+    return Response.json(await db.prepare('SELECT coins FROM balances WHERE member = ?').bind(member).first())
+  },
+}
+`
+
+/** Counts the shop's tables in the database its run sees. */
+const TABLES = `
+import { db } from 'textile'
+
+export default {
+  async fetch() {
+    const sql = "SELECT count(*) AS n FROM sqlite_master WHERE name IN ('ledger', 'balances')"
+    return Response.json(await db.prepare(sql).first('n'))
+  },
+}
+`
+
+const MEMBER = '234567890123456789'
+
+describe("a bot's database", () => {
+  const client = () => remoteDispatch({ url: dispatchUrl.href, secret: DISPATCH_SECRET })
+  /** Preview `sql`, then run it with the preview's token, as an agent does. */
+  const write = async (sql: string, params: ReadonlyArray<string> = [], botId = BOT.id) => {
+    const preview = await client().query({ botId, sql, params })
+    if (preview.ran) throw new Error(`${sql} ran without a preview`)
+    return client().query({ botId, sql, params, previewToken: preview.previewToken })
+  }
+  const databases = async () =>
+    (await (await worker('cloudflare')).fetch('https://api.test/__databases')).json() as Promise<{
+      databases: ReadonlyArray<{ uuid: string; name: string; location: string }>
+      creations: number
+    }>
+  const deploy = async (botId: string, name: string) => {
+    const revision = await storage.loadWorkflowRevision(botId, name)
+    const response = await post(
+      { botId, workflowId: revision?.workflowId, revision: revision?.revision },
+      DISPATCH_SECRET,
+      '/deploy',
+    )
+    expect(response.status).toBe(204)
+  }
+
+  it("is created once, when the bot's first workflow that declares it is uploaded, and bound to each", async () => {
+    await enable('shop', SHOP, NO_GRANTS, [], { database: true })
+    await enable('teller', TELLER, NO_GRANTS, [], { database: true })
+
+    await deploy(BOT.id, 'shop')
+    await deploy(BOT.id, 'teller')
+
+    expect(await databases()).toEqual({
+      databases: [{ uuid: 'D1_0', name: `textile-test-bot-${BOT.id}`, location: 'enam' }],
+      creations: 1,
+    })
+    const uploads = (await (
+      await (await worker('cloudflare')).fetch('https://api.test/__uploads')
+    ).json()) as ReadonlyArray<{ name: string; metadata: { tags: string[]; bindings: unknown[] } }>
+    const workflowIds = await Promise.all(
+      ['shop', 'teller'].map(
+        async (name) => (await storage.loadWorkflowRevision(BOT.id, name))?.workflowId,
+      ),
+    )
+    expect(
+      uploads
+        .filter(({ metadata }) =>
+          workflowIds.some((id) => metadata.tags.includes(`workflow-${id}`)),
+        )
+        .map(({ metadata }) => metadata.bindings),
+    ).toEqual([[{ type: 'd1', name: 'DB', id: 'D1_0' }], [{ type: 'd1', name: 'DB', id: 'D1_0' }]])
+  })
+
+  it('runs a write only with the token its preview returned, once, and reads at once', async () => {
+    const sql =
+      'CREATE TABLE ledger (member TEXT NOT NULL, item TEXT NOT NULL, cost INTEGER NOT NULL)'
+
+    const preview = await client().query({ botId: BOT.id, sql })
+    expect(preview).toEqual({
+      ran: false,
+      sql,
+      params: [],
+      database: `textile-test-bot-${BOT.id}`,
+      previewToken: expect.any(String),
+      expiresAt: expect.any(String),
+    })
+    if (preview.ran) return
+    // Not the statement it previewed.
+    await expect(
+      client().query({
+        botId: BOT.id,
+        sql: 'DROP TABLE balances',
+        previewToken: preview.previewToken,
+      }),
+    ).rejects.toThrow('different statement')
+    const token = (await client().query({ botId: BOT.id, sql })) as { previewToken: string }
+    expect(
+      await client().query({ botId: BOT.id, sql, previewToken: token.previewToken }),
+    ).toMatchObject({
+      ran: true,
+    })
+    await expect(
+      client().query({ botId: BOT.id, sql, previewToken: token.previewToken }),
+    ).rejects.toThrow('already used')
+    await write(
+      'CREATE TABLE balances (member TEXT PRIMARY KEY, coins INTEGER NOT NULL CHECK (coins >= 0))',
+    )
+    // As text, which D1's query API takes, stored as a number by the INTEGER column.
+    await write('INSERT INTO balances (member, coins) VALUES (?, ?)', [MEMBER, '100'])
+
+    expect(
+      await client().query({ botId: BOT.id, sql: 'SELECT member, coins FROM balances' }),
+    ).toEqual({
+      ran: true,
+      statements: [
+        {
+          rows: [{ member: MEMBER, coins: 100 }],
+          rowCount: 1,
+          rowsRead: expect.any(Number),
+          rowsWritten: 0,
+          durationMs: expect.any(Number),
+          sizeAfter: expect.any(Number),
+        },
+      ],
+    })
+    expect((await databases()).creations).toBe(1)
+  })
+
+  const buy = (item: string, member = MEMBER) =>
+    request(`/workflows/${BOT.id}/shop`, { member, item, cost: 60 }).then(
+      async (response) => (await response.json()) as { bought: boolean },
+    )
+  const ledger = async () => {
+    const read = await client().query({ botId: BOT.id, sql: 'SELECT member, item FROM ledger' })
+    return read.ran ? read.statements[0]?.rows : undefined
+  }
+
+  it('checks and debits a balance in one batch: of two purchases it covers once, one succeeds', async () => {
+    const bought = await Promise.all([buy('sword'), buy('shield')])
+
+    expect(bought.filter(({ bought }) => bought)).toHaveLength(1)
+    // The teller, another workflow, reads what the shop wrote.
+    expect(await (await request(`/workflows/${BOT.id}/teller?member=${MEMBER}`)).json()).toEqual({
+      coins: 40,
+    })
+    expect(await ledger()).toHaveLength(1)
+  })
+
+  it('records no sale for a member with no balance', async () => {
+    const before = await ledger()
+
+    expect(await buy('crown', '999999999999999999')).toEqual({ bought: false })
+
+    expect(await ledger()).toEqual(before)
+  })
+
+  it('previews every PRAGMA, which can change the database without `=`', async () => {
+    expect(await client().query({ botId: BOT.id, sql: 'PRAGMA optimize' })).toMatchObject({
+      ran: false,
+      previewToken: expect.any(String),
+    })
+  })
+
+  it("takes parameters only as strings, as D1's query API does", async () => {
+    // As a bot host would post them if the tool's own check were bypassed.
+    const posted = await post(
+      { botId: BOT.id, sql: 'SELECT coins FROM balances WHERE coins > ?', params: [10] },
+      DISPATCH_SECRET,
+      '/database',
+    )
+
+    expect(posted.status).toBe(422)
+    expect(await posted.json()).toEqual({ error: expect.stringContaining('is a string') })
+    // The same value as text reads as usual.
+    expect(
+      await client().query({
+        botId: BOT.id,
+        sql: 'SELECT coins FROM balances WHERE coins > ?',
+        params: ['10'],
+      }),
+    ).toMatchObject({ ran: true, statements: [{ rows: [{ coins: 40 }] }] })
+  })
+
+  it("keeps each bot's database its own", async () => {
+    await enable('tables', TABLES, NO_GRANTS, [], { database: true, botId: OTHER_BOT })
+    await enable('tables-too', TABLES, NO_GRANTS, [], { database: true, botId: OTHER_BOT })
+
+    // Both of its workflows at once still end on one database.
+    await Promise.all([deploy(OTHER_BOT, 'tables'), deploy(OTHER_BOT, 'tables-too')])
+
+    expect((await databases()).databases.map(({ name }) => name)).toEqual([
+      `textile-test-bot-${BOT.id}`,
+      `textile-test-bot-${OTHER_BOT}`,
+    ])
+    expect(await (await request(`/workflows/${OTHER_BOT}/tables`)).json()).toBe(0)
+    await expect(client().query({ botId: OTHER_BOT, sql: 'SELECT * FROM ledger' })).rejects.toThrow(
+      'no such table',
+    )
+  })
+
+  it("tells a workflow that didn't declare the database why it has none", async () => {
+    await enable('undeclared', TELLER, NO_GRANTS)
+
+    expect((await request(`/workflows/${BOT.id}/undeclared?member=${MEMBER}`)).status).toBe(502)
+
+    await expect
+      .poll(async () => (await recorded('undeclared'))[0]?.error)
+      .toContain('Publish it with `database: true`')
   })
 })
 

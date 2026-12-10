@@ -37,6 +37,7 @@ See [Scripts and workflows](workflows.md).
 | `discord_secret_set` | Store a secret workflows can read, encrypted at rest. |
 | `discord_secret_delete` | Delete a workflow secret. |
 | `discord_secret_list` | List workflow secrets by name and when each was set. |
+| `discord_database_query` | Run SQL on the bot's database: reads at once, writes after a preview. |
 
 ## Voice
 
