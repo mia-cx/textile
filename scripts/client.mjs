@@ -14,9 +14,13 @@ const REFRESH_EARLY_SECONDS = 24 * 3600
 const LOCK_STALE_MS = 30_000
 const controllers = new Map()
 let protocol = '2025-06-18'
-// A Cloudflare Access service token, for a relay behind Access such as staging.
-const { TEXTILE_ACCESS_CLIENT_ID: accessId, TEXTILE_ACCESS_CLIENT_SECRET: accessSecret } =
-  process.env
+// A Cloudflare Access service token, for a relay behind Access such as staging: from the
+// environment, or else from access.env beside login.json, so agent configs hold no credentials.
+const accessFile = await readFile(join(directory, 'access.env'), 'utf8').catch(() => '')
+const fromFile = (name) => new RegExp(`^${name}=(\\S+)$`, 'm').exec(accessFile)?.[1]
+const accessId = process.env.TEXTILE_ACCESS_CLIENT_ID ?? fromFile('TEXTILE_ACCESS_CLIENT_ID')
+const accessSecret =
+  process.env.TEXTILE_ACCESS_CLIENT_SECRET ?? fromFile('TEXTILE_ACCESS_CLIENT_SECRET')
 if (!accessId !== !accessSecret)
   throw new Error('Set TEXTILE_ACCESS_CLIENT_ID and TEXTILE_ACCESS_CLIENT_SECRET together.')
 const access = accessId
