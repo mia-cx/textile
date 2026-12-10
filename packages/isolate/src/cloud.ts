@@ -5,6 +5,7 @@
 export {
   type Broker,
   type BrokerOptions,
+  type Denial,
   EgressBlockedError,
   type KvStore,
   makeBroker,
@@ -20,11 +21,16 @@ export {
   type DatabaseAnswer,
   type DatabaseQuery,
   type DatabaseStatement,
+  DENIALS_REPORTED,
   DEPLOY_PATH,
   type DispatchedRevision,
   type DispatchedRun,
+  type DispatchedScript,
   RUNS_PATH,
   readsOnly,
+  SCRIPT_TIMEOUT_LIMIT_MS,
+  SCRIPTS_PATH,
+  type ScriptResult,
 } from './dispatch.ts'
 export { checkHost, type ForwardedInteraction, type ScriptGrants } from './grants.ts'
 export type { GatewayEvent, RouteRequest, ScheduleTick, ScriptOutcome } from './isolate-host.ts'

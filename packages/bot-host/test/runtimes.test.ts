@@ -85,6 +85,26 @@ const startHost = (
     ...options,
   })
 
+/**
+ * `storage`, and `renewed(at)`, which resolves once a pass has renewed its leases at `at`. A test
+ * moving the clock past a host's reliable window while its renewal is still on the wire makes
+ * that host give up leases it holds, so it waits for the renewal first.
+ */
+const watchRenewals = (storage: Storage) => {
+  const renewedAt = new Set<number>()
+  return {
+    storage: {
+      ...storage,
+      renewLeases: async (...args) => {
+        const renewed = await storage.renewLeases(...args)
+        renewedAt.add(args[1])
+        return renewed
+      },
+    } satisfies Storage,
+    renewed: (at: number) => vi.waitFor(() => expect(renewedAt).toContain(at)),
+  }
+}
+
 /** Resolve once `count` bot hosts hold a live membership lease. */
 const hostsLive = (storage: Storage, clock: Clock, count: number) =>
   vi.waitFor(async () =>
@@ -481,12 +501,17 @@ it('stops the shards of a host that cannot renew its leases before another host 
   const clock = manualClock()
   const discordFetch = gateway.discordFetch({ shards: 4, maxConcurrency: 4 })
   let reachable = true
+  const refused = () => Promise.reject(new Error('Connection refused'))
+  const a = watchRenewals(storage)
+  // Cut off, host a can neither renew a lease nor claim one back, even in a pass already past its
+  // renewal.
   const unreliable: Storage = {
-    ...storage,
-    renewLeases: (...args) =>
-      reachable ? storage.renewLeases(...args) : Promise.reject(new Error('Connection refused')),
+    ...a.storage,
+    renewLeases: (...args) => (reachable ? a.storage.renewLeases(...args) : refused()),
+    claimLease: (...args) => (reachable ? a.storage.claimLease(...args) : refused()),
   }
   const log = vi.fn()
+  const b = watchRenewals(storage)
   const hosts = [
     createBotRuntimes({
       vault: createTokenVault(KEY, unreliable),
@@ -497,8 +522,8 @@ it('stops the shards of a host that cannot renew its leases before another host 
       discordFetch,
     }),
     createBotRuntimes({
-      vault: createTokenVault(KEY, storage),
-      storage,
+      vault: createTokenVault(KEY, b.storage),
+      storage: b.storage,
       clock,
       log: () => {},
       self: 'host-b',
@@ -520,10 +545,15 @@ it('stops the shards of a host that cannot renew its leases before another host 
 
   expect(stranded.length).toBeGreaterThan(0)
 
+  // Both hosts hear storage's answer before host a is cut off, and host b keeps its own leases
+  // through every step.
+  await a.renewed(clock.date())
+  await b.renewed(clock.date())
+
   // Host a loses storage. It stops relying on its leases five seconds before they expire.
   reachable = false
   clock.advance(RECONCILE_MS)
-  await new Promise((resolve) => setTimeout(resolve, 100))
+  await b.renewed(clock.date())
   clock.advance(RECONCILE_MS)
   await vi.waitFor(() =>
     expect(stranded.map((id) => shardConnection(gateway, id)?.closeCode)).toEqual(
@@ -531,6 +561,7 @@ it('stops the shards of a host that cannot renew its leases before another host 
     ),
   )
   expect(log).toHaveBeenCalledWith(expect.stringContaining('could not renew its lease in time'))
+  await b.renewed(clock.date())
   expect(gateway.connections).toHaveLength(4)
 
   // Only once they expire does host b take the shards, resuming each.
@@ -572,8 +603,39 @@ it('paces Identifies in one concurrency bucket across hosts, and splits the budg
   const clock = manualClock()
   // Two hosts that each take their share leave half of the 8 Identifies remaining: 4 in all.
   const discordFetch = gateway.discordFetch({ shards: 8, maxConcurrency: 1, remaining: 8 })
+  let claiming = 0
+  let claimed = 0
+  const turns: Storage = {
+    ...storage,
+    claimLease: async (...args) => {
+      if (!args[0].startsWith('identify:')) return storage.claimLease(...args)
+      claiming += 1
+      try {
+        return await storage.claimLease(...args)
+      } finally {
+        claiming -= 1
+        claimed += 1
+      }
+    },
+  }
+  /**
+   * Resolves once the hosts can send no Identify until the clock moves: no claim on a turn is
+   * waiting on storage, no shard is still opening its socket, and every shard has handled what
+   * the fake Gateway sent it, so shards with a turn have sent their Identify and the rest wait on
+   * the clock. A socket that opens during the check retries it, so a late Hello's claim can't
+   * slip past it.
+   */
+  const idle = () =>
+    vi.waitFor(async () => {
+      const before = claimed
+      const sockets = gateway.connections.length
+      await Promise.all(gateway.connections.map((connection) => connection.delivered()))
+      expect(gateway.connections.length).toBe(sockets)
+      expect(claiming).toBe(0)
+      expect(claimed).toBe(before)
+    })
   const hosts = ['host-a', 'host-b'].map((self) =>
-    startHost(storage, clock, discordFetch, { self, hostCount: 2 }),
+    startHost(turns, clock, discordFetch, { self, hostCount: 2 }),
   )
   await hostsLive(storage, clock, 2)
   const owners = [0, 1, 2, 3, 4, 5, 6, 7].map((id) => shardOwner(['host-a', 'host-b'], BOT_ID, id))
@@ -584,12 +646,12 @@ it('paces Identifies in one concurrency bucket across hosts, and splits the budg
   // One Identify a turn, whichever host sends it.
   for (const count of [1, 2, 3, 4]) {
     await vi.waitFor(() => expect(identified(gateway)).toHaveLength(count))
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await idle()
     expect(identified(gateway)).toHaveLength(count)
     clock.advance(TURN_MS)
   }
   clock.advance(HOUR)
-  await new Promise((resolve) => setTimeout(resolve, 100))
+  await idle()
   expect(identified(gateway)).toHaveLength(4)
 
   for (const host of hosts) await host?.close()
@@ -865,18 +927,20 @@ it('keeps renewing its leases while Discord takes its time over a new token', as
   // Discord's answer for the new token never comes.
   const discordFetch: typeof fetch = (input, init) =>
     hang ? new Promise(() => {}) : gateway.discordFetch()(input, init)
-  const bots = startHost(storage, clock, discordFetch, { leaseTtlMs: undefined })
+  const { storage: watched, renewed } = watchRenewals(storage)
+  const bots = startHost(watched, clock, discordFetch, { leaseTtlMs: undefined })
   await bots.use(BOT_ID, 'private-token-a')
   await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/1']))
 
   hang = true
   void bots.use(BOT_ID, 'private-token-b')
-  // The old token's shard ends on the next pass, which must not wait for Discord.
+  // Every pass renews, though Discord never answers: twice the leases' lifetime goes by.
   for (let pass = 0; pass < 6; pass += 1) {
     clock.advance(RECONCILE_MS)
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await renewed(clock.date())
   }
-  expect(gateway.connections[0]?.closeCode).toBe(1000)
+  // The old token's shard ended on a pass, rather than lapsing with its lease.
+  await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(1000))
   expect(await storage.liveLeases('host:', clock.date())).toEqual(['host:host-a'])
 
   await bots.close()

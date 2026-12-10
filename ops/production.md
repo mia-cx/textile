@@ -366,6 +366,14 @@ answers once the run ends, and records it. Its cron trigger fires every schedule
 minute, each at most once (`advanceScheduleCursor`), whether or not the bot's Gateway connection
 is up.
 
+The same setting moves the rest of the agent code there too. Each `discord_script_run` script, and
+each probe publishing loads a workflow in, is posted to `/scripts`, which uploads it as a user
+Worker of its own (`script-<run ID>` or `probe-<run ID>`), runs it once, and deletes it. Each is
+tagged with its hour, and once an hour the cron trigger deletes the hour two hours back, so a
+Worker whose deletion failed is gone soon after. A script acts with the bot's stored token, which
+agent calls keep current, and gets no KV, presence, or secrets, as on bot hosts; a probe may call
+nothing. So bot hosts with the setting run no agent code.
+
 Two settings switch it on, and they change together, in one pull request: bot hosts with
 `WORKFLOW_DISPATCH_URL` post events and fire no schedules, and the dispatch Worker with
 `FIRE_SCHEDULES` set to `on` fires them. Until both switch, events and schedules run on the bot
