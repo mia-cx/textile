@@ -98,9 +98,10 @@ broker as today (`kv.textile.internal`). It is strongly consistent, which the do
 second click reads the balance the first click wrote. Workers KV is eventually consistent, and
 would need a namespace per workflow. Bindings bypass the outbound Worker
 ([Outbound Workers](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/outbound-workers/)),
-so a user Worker gets only bindings scoped to its own bot. The bot's D1 (#142) is the only one:
+so a user Worker gets only bindings scoped to its own bot: the bot's D1 (#142),
 `{ "type": "d1", "name": "DB", "id": "<the bot's database>" }`, for a revision published with
-`database: true`. Before uploading such a revision, the dispatch Worker reads the bot's database
+`database: true`, and its own Discord Activity's files as static assets, `ASSETS`, for a revision
+that carries them ([Discord Activities](discord-activities.md)). Before uploading such a revision, the dispatch Worker reads the bot's database
 ID from storage (`bot_databases`), or creates the database through D1's API as
 `<namespace>-bot-<bot ID>` in `enam` and records it. Cloudflare refuses a second database of one
 name and storage keeps the ID recorded first, so concurrent uploads end on one database. Whether
