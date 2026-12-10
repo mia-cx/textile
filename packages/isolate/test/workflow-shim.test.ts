@@ -1219,6 +1219,9 @@ client.on('interactionCreate', async (interaction) => {
       case 'huge-url':
         await interaction.reply({ files: ['https://images.test/huge.png?sig=secret'] })
         break
+      case 'missing-url':
+        await interaction.reply({ files: ['https://images.test/missing.png'] })
+        break
       case 'path':
         await interaction.reply({ files: ['./secrets.txt'] })
         break
@@ -1307,14 +1310,14 @@ client.on('interactionCreate', async (interaction) => {
           Effect.flatMap(DiscordRest, (rest) => rest.request(call)).pipe(
             Effect.provide(DiscordRest.shared(Redacted.make('bot-token'), limiter)),
           ),
-        egress: async (request) =>
-          new Response(
-            request.url.includes('huge')
-              ? // Streamed, with no Content-Length to check first.
-                new Blob([Buffer.alloc(UPLOAD_LIMIT_BYTES + 1)]).stream()
-              : 'cat bytes',
-            { headers: { 'content-type': 'image/png' } },
-          ),
+        egress: async (request) => {
+          // Streamed, with no Content-Length to check first.
+          const huge = new Blob([Buffer.alloc(UPLOAD_LIMIT_BYTES + 1)]).stream()
+          if (request.url.includes('missing')) return new Response(huge, { status: 404 })
+          return new Response(request.url.includes('huge') ? huge : 'cat bytes', {
+            headers: { 'content-type': 'image/png' },
+          })
+        },
         onDenied: ({ reason }) => denied.push(reason),
       }),
     })
@@ -1409,6 +1412,11 @@ client.on('interactionCreate', async (interaction) => {
       'a URL download over the limit',
       'huge-url',
       /^The attachment https:\/\/images\.test\/huge\.png exceeds Textile's 10 MiB upload limit\.$/,
+    ],
+    [
+      'a URL whose host answers with a large error page',
+      'missing-url',
+      /^Couldn't fetch the attachment https:\/\/images\.test\/missing\.png: HTTP 404$/,
     ],
     ['a local path', 'path', /^Workflows have no files, so \.\/secrets\.txt can't be attached\./],
     ['an upload over the limit', 'huge', /The upload exceeds Textile's 10 MiB request limit/],

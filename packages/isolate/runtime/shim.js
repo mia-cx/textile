@@ -27,14 +27,31 @@ const sendToGateway = async (packet) => {
 
 const HTTP_URL = /^https?:\/\//
 
-/** Why a fetched attachment failed: the broker's refusal, or the host's status. */
-const failure = async (response) => {
-  const body = await response.json().catch(() => undefined)
-  return typeof body?.message === 'string' ? body.message : `HTTP ${response.status}`
-}
-
 /** Textile's upload limit, which the broker enforces as `UPLOAD_LIMIT_BYTES`. */
 const UPLOAD_LIMIT_BYTES = 10 * 1024 * 1024
+/** Enough for the broker's refusal; a longer error page yields only its status. */
+const ERROR_LIMIT_BYTES = 4 * 1024
+
+/** A response's body, or undefined once it passes `limit` bytes, which cancels the rest. */
+const readUpTo = async (response, limit) => {
+  const chunks = []
+  let size = 0
+  for await (const chunk of response.body ?? []) {
+    size += chunk.byteLength
+    if (size > limit) return undefined
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+
+/** Why a fetched attachment failed: the broker's refusal, or the host's status. */
+const failure = async (response) => {
+  try {
+    const { message } = JSON.parse(await readUpTo(response, ERROR_LIMIT_BYTES))
+    if (typeof message === 'string') return message
+  } catch {}
+  return `HTTP ${response.status}`
+}
 
 /**
  * A URL attachment, fetched through the broker, which checks its host, and read no further than
@@ -46,19 +63,13 @@ const download = async (url) => {
   if (!response.ok) {
     throw new Error(`Couldn't fetch the attachment ${shown}: ${await failure(response)}`)
   }
-  const chunks = []
-  let size = 0
-  // Throwing mid-read cancels the download.
-  for await (const chunk of response.body ?? []) {
-    size += chunk.byteLength
-    if (size > UPLOAD_LIMIT_BYTES) {
-      throw new Error(
-        `The attachment ${shown} exceeds Textile's ${UPLOAD_LIMIT_BYTES / 1024 / 1024} MiB upload limit.`,
-      )
-    }
-    chunks.push(chunk)
+  const data = await readUpTo(response, UPLOAD_LIMIT_BYTES)
+  if (data === undefined) {
+    throw new Error(
+      `The attachment ${shown} exceeds Textile's ${UPLOAD_LIMIT_BYTES / 1024 / 1024} MiB upload limit.`,
+    )
   }
-  return { data: Buffer.concat(chunks), contentType: response.headers.get('content-type') }
+  return { data, contentType: response.headers.get('content-type') }
 }
 
 /**
