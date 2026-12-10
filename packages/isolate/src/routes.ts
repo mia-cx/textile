@@ -1,5 +1,6 @@
 // Inbound workflow routes as their anonymous callers see them. Workers-safe: central serves them
 // in Node, and the dispatch Worker (apps/dispatch) on Cloudflare.
+import { ACTIVITY_USER_HEADER } from './activities.ts'
 import type { RouteRequest } from './isolate-host.ts'
 
 /** A workflow's name, unique per bot. */
@@ -33,7 +34,10 @@ export type ServeRoute = (
   signal: AbortSignal,
 ) => Promise<Response>
 
-/** Hop-by-hop and framing headers, which `fetch` sets or rejects, and the caller's cookies. */
+/**
+ * Hop-by-hop and framing headers, which `fetch` sets or rejects, the caller's cookies, and the
+ * Activity user header, which only Textile sets, once it verified the user.
+ */
 export const NOT_FORWARDED = [
   'connection',
   'content-length',
@@ -45,6 +49,7 @@ export const NOT_FORWARDED = [
   'trailer',
   'transfer-encoding',
   'upgrade',
+  ACTIVITY_USER_HEADER,
 ]
 
 /** How long a route's caller may take to send its body and get an answer: the run, plus a slot. */
@@ -83,11 +88,15 @@ export const answer = (result: unknown): Response | undefined => {
 }
 
 /**
- * The request's body, or why it was refused: past the size limit, or not sent in time. A late
+ * The request's body, or why it was refused: past `limit` bytes, or not sent in time. A late
  * upload is cancelled, which drops its connection.
  */
-const readBody = async (request: Request, signal: AbortSignal) => {
-  if (Number(request.headers.get('content-length') ?? 0) > ROUTE_BODY_LIMIT_BYTES) return 413
+export const readBody = async (
+  request: Request,
+  signal: AbortSignal,
+  limit = ROUTE_BODY_LIMIT_BYTES,
+) => {
+  if (Number(request.headers.get('content-length') ?? 0) > limit) return 413
   if (request.body === null) return Buffer.alloc(0)
   const reader = request.body.getReader()
   const stop = () => void reader.cancel().catch(() => {})
@@ -100,7 +109,7 @@ const readBody = async (request: Request, signal: AbortSignal) => {
       if (signal.aborted) return 408
       if (done) return Buffer.concat(chunks)
       size += value.byteLength
-      if (size > ROUTE_BODY_LIMIT_BYTES) return 413
+      if (size > limit) return 413
       chunks.push(value)
     }
   } finally {
@@ -132,7 +141,7 @@ const publicResponse = (response: Response) => {
  * has a deadline, and failures answer a bare status. `publicBaseUrl` gives the workflow the URL
  * its caller used, which some webhook signatures cover.
  */
-export const handleRoute = async (
+export const handleRoute = (
   request: Request,
   publicBaseUrl: string,
   serve: ServeRoute | undefined,
@@ -140,21 +149,48 @@ export const handleRoute = async (
   const url = new URL(request.url)
   const route = routeOf(url.pathname)
   if (route === undefined || serve === undefined) {
-    return publicResponse(refuseRoute(404, 'not_found'))
+    return Promise.resolve(publicResponse(refuseRoute(404, 'not_found')))
   }
+  return forwardRoute(
+    request,
+    route,
+    new URL(`${url.pathname}${url.search}`, publicBaseUrl).href,
+    serve,
+  )
+}
+
+/**
+ * Serve `request` with the fetch handler of the bot's workflow `route`, as `url`, under the same
+ * bounds as a route. With `user`, an Activity's sign-in Textile verified, the handler gets that
+ * Discord user's ID in `ACTIVITY_USER_HEADER` and not the access token it was verified by.
+ */
+export const forwardRoute = async (
+  request: Request,
+  route: { readonly botId: string; readonly name: string },
+  url: string,
+  serve: ServeRoute,
+  user?: string,
+): Promise<Response> => {
   const signal = AbortSignal.any([AbortSignal.timeout(ROUTE_DEADLINE_MS), request.signal])
   try {
     const body = await readBody(request, signal)
     if (typeof body === 'number') {
       return publicResponse(refuseRoute(body, body === 413 ? 'body_too_large' : 'timed_out'))
     }
+    const headers = [...request.headers].filter(([name]) => !NOT_FORWARDED.includes(name))
     const response = await serve(
       route.botId,
       route.name,
       {
         method: request.method,
-        url: new URL(`${url.pathname}${url.search}`, publicBaseUrl).href,
-        headers: [...request.headers].filter(([name]) => !NOT_FORWARDED.includes(name)),
+        url,
+        headers:
+          user === undefined
+            ? headers
+            : [
+                ...headers.filter(([name]) => name !== 'authorization'),
+                [ACTIVITY_USER_HEADER, user],
+              ],
         body: body.toString('base64'),
       },
       signal,

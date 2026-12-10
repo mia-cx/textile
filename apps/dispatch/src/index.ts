@@ -2,8 +2,9 @@
  * The dispatch Worker: it runs workflow revisions as user Workers in the dispatch namespace and
  * records their runs. It serves inbound workflow routes, `/workflows/<bot ID>/<name>`; takes the
  * Gateway events bot hosts post to `/runs`, their scripts and publish probes at `/scripts`, and
- * agents' SQL against bots' databases at `/database`; and fires schedule ticks from its cron
- * trigger. See apps/docs/research/workers-for-platforms.md.
+ * agents' SQL against bots' databases at `/database`; fires schedule ticks from its cron
+ * trigger; and serves Discord Activities on `ACTIVITY_HOST`. See
+ * apps/docs/research/workers-for-platforms.md and apps/docs/research/discord-activities.md.
  */
 import {
   DATABASE_PATH,
@@ -16,6 +17,7 @@ import {
   RUNS_PATH,
   SCRIPTS_PATH,
 } from '@textile/isolate/cloud'
+import { serveActivity } from './activities.ts'
 import { answerQuery, query } from './database.ts'
 import { deployed, dispatched, fireSchedules, fromBotHost, rollOutRuntime } from './events.ts'
 import { serveRoute } from './routes.ts'
@@ -39,7 +41,9 @@ const FROM_BOT_HOSTS: Record<
 
 export default {
   fetch: async (request: Request, env: Env, ctx: ExecutionContext): Promise<Response> => {
-    const { pathname } = new URL(request.url)
+    const { hostname, pathname } = new URL(request.url)
+    // Its own hostname serves Activities and nothing else.
+    if (hostname === env.ACTIVITY_HOST) return serveActivity(env, ctx)(request)
     const handle = FROM_BOT_HOSTS[pathname]
     if (handle === undefined) {
       return handleRoute(request, new URL(request.url).origin, serveRoute(env, ctx))

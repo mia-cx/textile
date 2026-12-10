@@ -33,6 +33,8 @@ export interface WorkflowRevision {
   readonly secrets: ReadonlyArray<string>
   /** Whether its runs use the bot's D1 database, which its user Worker binds as `DB`. */
   readonly database: boolean
+  /** Whether it carries a Discord Activity's static files, read with `loadActivityFiles`. */
+  readonly activity: boolean
   /** The Discord user ID of the human who published it. */
   readonly publishedBy: string
   readonly publishedAt: Date
@@ -170,7 +172,18 @@ export interface PublishWorkflow {
   readonly secrets?: ReadonlyArray<string>
   /** False when omitted. */
   readonly database?: boolean
+  /** The Discord Activity's static files it carries; none when omitted. */
+  readonly activity?: ReadonlyArray<ActivityFile>
   readonly actorId: string
+}
+
+/** One static file of a revision's Discord Activity. */
+export interface ActivityFile {
+  /** Where it is served, below the Activity's root, with a leading slash: `/index.html`. */
+  readonly path: string
+  readonly contentType: string
+  /** Its bytes, in base64. */
+  readonly base64: string
 }
 
 /** An enabled workflow revision that runs on schedules, and how far they have fired. */
@@ -291,6 +304,11 @@ export interface Storage {
     name: string,
     revision?: number,
   ) => Promise<WorkflowRevision | undefined>
+  /** The Activity files revision `revision` of workflow `workflowId` carries; none when it has none. */
+  readonly loadActivityFiles: (
+    workflowId: string,
+    revision: number,
+  ) => Promise<ReadonlyArray<ActivityFile>>
   /**
    * Run `revision`, or nothing when null, with its schedules owing every tick after `at`, the
    * time of the change. False when the workflow or revision does not exist. Any workflow change
@@ -498,6 +516,7 @@ const REMOTE = {
   publishWorkflow: true,
   listWorkflows: true,
   loadWorkflowRevision: true,
+  loadActivityFiles: true,
   setEnabledRevision: true,
   deleteWorkflow: true,
   enabledRevisions: true,
@@ -526,6 +545,7 @@ const declaring = <R extends EnabledRevision>(revision: R): R => ({
   ...revision,
   secrets: revision.secrets ?? [],
   database: revision.database ?? false,
+  activity: revision.activity ?? false,
 })
 
 const rootMessage = (error: unknown): string =>
@@ -601,8 +621,8 @@ export const connectStorage = async ({
 
   return {
     ...remote,
-    // A storage Worker from before secret and database declarations leaves them out, so a bot
-    // host that rolls out first reads its revisions as declaring neither.
+    // A storage Worker from before secret, database, and Activity declarations leaves them out,
+    // so a bot host that rolls out first reads its revisions as declaring none of them.
     publishWorkflow: async (input) => declaring(await remote.publishWorkflow(input)),
     loadWorkflowRevision: async (...args) => {
       const revision = await remote.loadWorkflowRevision(...args)

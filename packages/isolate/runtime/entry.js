@@ -1,7 +1,8 @@
 // The isolate's main module. One request runs the agent's code once and reports what happened:
 // a script's default export, a workflow's listeners for one Gateway event or schedule tick, its
 // fetch handler for one HTTP request, or a probe of which events, intents, and schedules a
-// workflow's clients declare and whether it has a fetch handler.
+// workflow's clients declare and whether it has a fetch handler. A GET serves a Discord
+// Activity's file instead.
 // `discord.js` and `script.js` are CommonJS modules beside this one; importing them yields
 // `module.exports`.
 import { format } from 'node:util'
@@ -414,8 +415,18 @@ const execute = async ({ user, event, slice, tick, probe: probing, request: inbo
   }
 }
 
+/** Runs arrive as posts; a read is a request for a Discord Activity's file. */
+const READS = new Set(['GET', 'HEAD'])
+
 export default {
   async fetch(request, env) {
+    // The Activity's files, which a revision that carries them is uploaded with. Its user Worker
+    // runs first for every request, so its runs are never answered with a file.
+    if (READS.has(request.method)) {
+      return env.ASSETS === undefined
+        ? new Response(null, { status: 404 })
+        : env.ASSETS.fetch(request)
+    }
     // A user Worker's bindings are the same for every request, so overlapping runs share them.
     useDatabase(env.DB)
     const input = await request.json()

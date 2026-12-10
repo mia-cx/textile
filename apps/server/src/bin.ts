@@ -204,6 +204,8 @@ const startBotHosting = (
     const storage = yield* connectStorageWorker(url)
     const bundler = yield* configuredBundler
     const dispatch = yield* configuredDispatch
+    // The dispatch Worker's hostname for Discord Activities, which only it serves.
+    const activityHost = yield* Config.string('ACTIVITY_HOST').pipe(Config.withDefault(''))
     const context = yield* Effect.context<never>()
     const log = (message: string) => Effect.runForkWith(context)(Effect.log(message))
     if (vaultDerivedKeys) {
@@ -261,6 +263,7 @@ const startBotHosting = (
           operations: catalog.all,
           ...(bundler && { bundler }),
           ...(dispatch && { dispatch }),
+          ...(activityHost !== '' && { activityHost }),
           rest: limiters.lend,
           secrets: createSecretVault(vaultKey, storage, { derivedKeys: vaultDerivedKeys, log }),
           log,

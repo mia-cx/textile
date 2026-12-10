@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto'
 import type { ScriptModule } from '@textile/isolate/cloud'
-import type { EnabledRevision } from '@textile/storage'
+import type { ActivityFile, EnabledRevision } from '@textile/storage'
 import runtimeJson from '../.runtime/modules.txt'
 
 export const API = 'https://api.cloudflare.com/client/v4'
@@ -57,18 +57,32 @@ export const scriptName = ({
 }: Pick<EnabledRevision, 'workflowId' | 'revision'>) =>
   `wf-${workflowId.replaceAll('-', '')}-${revision}-${RUNTIME_VERSION}`
 
-/** A user Worker's binding of its bot's D1 database, the one binding it may have. */
-export interface DatabaseBinding {
-  readonly type: 'd1'
-  readonly name: 'DB'
-  readonly id: string
+/**
+ * A user Worker's own bindings, the only ones it may have: its bot's D1 database, and its
+ * Activity's static files.
+ */
+export type UserWorkerBinding =
+  | { readonly type: 'd1'; readonly name: 'DB'; readonly id: string }
+  | { readonly type: 'assets'; readonly name: 'ASSETS' }
+
+/**
+ * How a user Worker serves its Activity's files. It runs first for every request, so a run's post
+ * is never answered with a file; the runtime hands each GET to `ASSETS`. A path with no file is
+ * the Activity's own route, so it gets index.html.
+ */
+const ASSETS_CONFIG = {
+  html_handling: 'auto-trailing-slash',
+  not_found_handling: 'single-page-application',
+  run_worker_first: true,
 }
 
 /** The multipart body Cloudflare's script upload takes: metadata, then each module by name. */
 export const uploadForm = (
   modules: ReadonlyArray<ScriptModule>,
   tags: ReadonlyArray<string>,
-  bindings: ReadonlyArray<DatabaseBinding> = [],
+  bindings: ReadonlyArray<UserWorkerBinding> = [],
+  /** The completion token of its Activity files' upload. */
+  assets?: string,
 ): FormData => {
   const form = new FormData()
   form.set(
@@ -79,8 +93,9 @@ export const uploadForm = (
       compatibility_flags: USER_WORKER_COMPATIBILITY_FLAGS,
       tags,
       // Bindings bypass the outbound Worker, so a user Worker gets none of Textile's: only its
-      // own bot's database, when its revision declares it.
+      // own bot's database, when its revision declares it, and its own files.
       bindings,
+      ...(assets === undefined ? {} : { assets: { jwt: assets, config: ASSETS_CONFIG } }),
     }),
   )
   for (const { name, type, source } of modules) {
@@ -89,41 +104,124 @@ export const uploadForm = (
   return form
 }
 
+/** Cloudflare's answer, or a failure naming `what` with its errors. */
+const cloudflareResult = async (response: Response, what: string) => {
+  const result = (await response.json().catch(() => ({}))) as {
+    readonly success?: boolean
+    readonly errors?: ReadonlyArray<{ readonly message?: string }>
+    readonly result?: unknown
+  }
+  if (!response.ok || result.success !== true) {
+    const reasons = (result.errors ?? []).map(({ message }) => message).join('; ')
+    throw new Error(`${what} failed with HTTP ${response.status}: ${reasons}`)
+  }
+  return result.result
+}
+
+/** How many hex digits of a file's SHA-256 its upload names it by, as Cloudflare takes it. */
+const ASSET_HASH_DIGITS = 32
+
+/** A file's name in an upload: its base64 and extension hashed, as wrangler names it. */
+const assetHash = ({ path, base64 }: ActivityFile) =>
+  createHash('sha256')
+    .update(base64 + path.slice(path.lastIndexOf('.') + 1))
+    .digest('hex')
+    .slice(0, ASSET_HASH_DIGITS)
+
+/**
+ * Upload user Worker `name`'s Activity files, then the completion token its script upload names
+ * them by. Files Cloudflare already holds are not sent again.
+ */
+const uploadAssets = async (
+  env: DeployEnv,
+  name: string,
+  files: ReadonlyArray<ActivityFile>,
+): Promise<string> => {
+  const byHash = new Map(files.map((file) => [assetHash(file), file]))
+  const session = (await cloudflareResult(
+    await fetch(
+      `${API}/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/dispatch/namespaces/${env.DISPATCH_NAMESPACE}/scripts/${name}/assets-upload-session`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${env.CLOUDFLARE_NAMESPACE_TOKEN}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          manifest: Object.fromEntries(
+            files.map((file) => [
+              file.path,
+              { hash: assetHash(file), size: Buffer.from(file.base64, 'base64').length },
+            ]),
+          ),
+        }),
+      },
+    ),
+    `Starting ${name}'s Activity upload`,
+  )) as { readonly jwt: string; readonly buckets?: ReadonlyArray<ReadonlyArray<string>> }
+  let completion = session.jwt
+  for (const bucket of session.buckets ?? []) {
+    const form = new FormData()
+    for (const hash of bucket) {
+      const file = byHash.get(hash)
+      if (file === undefined) throw new Error(`Cloudflare asked for a file ${name} lacks.`)
+      form.set(hash, new File([file.base64], hash, { type: file.contentType }))
+    }
+    const uploaded = (await cloudflareResult(
+      await fetch(
+        `${API}/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/assets/upload?base64=true`,
+        {
+          method: 'POST',
+          headers: { authorization: `Bearer ${session.jwt}` },
+          body: form,
+        },
+      ),
+      `Uploading ${name}'s Activity files`,
+    )) as { readonly jwt?: string } | null
+    // The last bucket's answer carries the completion token.
+    if (typeof uploaded?.jwt === 'string') completion = uploaded.jwt
+  }
+  return completion
+}
+
 /**
  * Upload `revision` with its bundle as its user Worker, bound to `database`, its bot's, when
- * given. Rejects with Cloudflare's errors.
+ * given, and serving `files`, its Activity's, when it carries one. Rejects with Cloudflare's
+ * errors.
  */
 export const deploy = async (
   env: DeployEnv,
   revision: EnabledRevision,
   bundle: string,
   database?: string,
+  files: ReadonlyArray<ActivityFile> = [],
 ) => {
   const name = scriptName(revision)
   const modules = [
     ...runtime,
     { name: 'script.js', type: 'commonJsModule', source: bundle } satisfies ScriptModule,
   ]
-  const response = await fetch(
-    `${API}/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/dispatch/namespaces/${env.DISPATCH_NAMESPACE}/scripts/${name}`,
-    {
-      method: 'PUT',
-      headers: { authorization: `Bearer ${env.CLOUDFLARE_NAMESPACE_TOKEN}` },
-      body: uploadForm(
-        modules,
-        [`bot-${revision.botId}`, `workflow-${revision.workflowId}`, RUNTIME_TAG],
-        database === undefined ? [] : [{ type: 'd1', name: 'DB', id: database }],
-      ),
-    },
+  const assets = files.length === 0 ? undefined : await uploadAssets(env, name, files)
+  const bindings: ReadonlyArray<UserWorkerBinding> = [
+    ...(database === undefined ? [] : [{ type: 'd1', name: 'DB', id: database } as const]),
+    ...(assets === undefined ? [] : [{ type: 'assets', name: 'ASSETS' } as const]),
+  ]
+  await cloudflareResult(
+    await fetch(
+      `${API}/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/dispatch/namespaces/${env.DISPATCH_NAMESPACE}/scripts/${name}`,
+      {
+        method: 'PUT',
+        headers: { authorization: `Bearer ${env.CLOUDFLARE_NAMESPACE_TOKEN}` },
+        body: uploadForm(
+          modules,
+          [`bot-${revision.botId}`, `workflow-${revision.workflowId}`, RUNTIME_TAG],
+          bindings,
+          assets,
+        ),
+      },
+    ),
+    `Uploading ${name}`,
   )
-  const result = (await response.json().catch(() => ({}))) as {
-    readonly success?: boolean
-    readonly errors?: ReadonlyArray<{ readonly message?: string }>
-  }
-  if (!response.ok || result.success !== true) {
-    const reasons = (result.errors ?? []).map(({ message }) => message).join('; ')
-    throw new Error(`Uploading ${name} failed with HTTP ${response.status}: ${reasons}`)
-  }
 }
 
 /** Short-lived user Workers, for a script or a publish probe: each runs once, then goes. */
@@ -137,22 +235,14 @@ const HOUR_MS = 60 * 60 * 1000
 export const ephemeralTag = (at: number) => `${EPHEMERAL}-${Math.floor(at / HOUR_MS)}`
 
 /** The dispatch namespace's scripts API: its `result`, or a failure with Cloudflare's errors. */
-const namespaceApi = async (env: DeployEnv, path: string, init: RequestInit, what: string) => {
-  const response = await fetch(
-    `${API}/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/dispatch/namespaces/${env.DISPATCH_NAMESPACE}/scripts${path}`,
-    { ...init, headers: { authorization: `Bearer ${env.CLOUDFLARE_NAMESPACE_TOKEN}` } },
+const namespaceApi = async (env: DeployEnv, path: string, init: RequestInit, what: string) =>
+  cloudflareResult(
+    await fetch(
+      `${API}/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/dispatch/namespaces/${env.DISPATCH_NAMESPACE}/scripts${path}`,
+      { ...init, headers: { authorization: `Bearer ${env.CLOUDFLARE_NAMESPACE_TOKEN}` } },
+    ),
+    what,
   )
-  const result = (await response.json().catch(() => ({}))) as {
-    readonly success?: boolean
-    readonly errors?: ReadonlyArray<{ readonly message?: string }>
-    readonly result?: unknown
-  }
-  if (!response.ok || result.success !== true) {
-    const reasons = (result.errors ?? []).map(({ message }) => message).join('; ')
-    throw new Error(`${what} failed with HTTP ${response.status}: ${reasons}`)
-  }
-  return result.result
-}
 
 /** The names of the user Workers uploaded under this runtime, by the tag each carries. */
 export const uploadedUnderRuntime = async (env: DeployEnv) => {

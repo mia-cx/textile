@@ -14,6 +14,7 @@ import type {
 } from '@textile/storage'
 import type { Bundler, WorkflowSource } from '@textile/workflow-bundle'
 import { Effect, Redacted } from 'effect'
+import { type ActivityInput, activityFiles, activityTarget } from './activities.ts'
 import { type KvStore, makeBroker, type Presence, storedKv } from './broker.ts'
 import {
   bundleWorkflow,
@@ -383,6 +384,11 @@ export interface WorkflowHostOptions {
    * unchanged.
    */
   readonly dispatch?: Dispatch
+  /**
+   * The dispatch Worker's hostname for Discord Activities, such as `activities.example.com`. With
+   * `dispatch`, workflows can carry an Activity; without either, publishing one is refused.
+   */
+  readonly activityHost?: string
   /** Operator-facing failures. Never receives a token or a secret. */
   readonly log: (message: string) => void
 }
@@ -416,6 +422,8 @@ export interface WorkflowListing {
       readonly packages: ReadonlyArray<string>
       readonly secrets: ReadonlyArray<string>
       readonly database: boolean
+      /** Its Discord Activity's URL mapping target, or null when it carries none. */
+      readonly activity: string | null
     } | null
   }>
   readonly changes: Awaited<ReturnType<Storage['workflowChanges']>>
@@ -440,8 +448,15 @@ export interface WorkflowHost {
       readonly secrets?: ReadonlyArray<string>
       /** Whether its runs use the bot's D1 database as `db`. */
       readonly database?: boolean
+      /** A Discord Activity's static files, by path. */
+      readonly activity?: ActivityInput
     },
   ) => Promise<WorkflowRevision>
+  /**
+   * Bot `botId`'s Activity of workflow `name`, as the Developer Portal's URL mapping takes it, or
+   * null on a relay that serves no Activities.
+   */
+  readonly activityTarget: (botId: string, name: string) => string | null
   readonly list: (botId: string) => Promise<WorkflowListing>
   /** Seal and store a bot's secret under `name`, replacing any value it had. */
   readonly setSecret: (caller: WorkflowCaller, name: string, value: string) => Promise<void>
@@ -743,9 +758,14 @@ export const makeWorkflowHost = ({
   rest,
   secrets,
   dispatch,
+  activityHost,
   log,
 }: WorkflowHostOptions): WorkflowHost => {
   const now = clock.date
+  /** Activities exist only where the dispatch Worker serves them, on its Activity host. */
+  const activities = dispatch === undefined ? undefined : activityHost
+  const activityTargetOf = (botId: string, name: string) =>
+    activities === undefined ? null : activityTarget(activities, botId, name)
   /** The order and admission of runs posted to the dispatch Worker, as `isolates` keeps its own. */
   const dispatched = dispatch === undefined ? undefined : makeRunQueue(DISPATCHED_AT_ONCE)
   /** Each bot's enabled revisions, compiled once and dropped whenever they change. */
@@ -1280,13 +1300,22 @@ export const makeWorkflowHost = ({
   return {
     publish: async (
       caller,
-      { name, source, grants, dependencies = {}, lockfile, database = false, ...input },
+      { name, source, grants, dependencies = {}, lockfile, database = false, activity, ...input },
     ) => {
       if (!WORKFLOW_NAME.test(name)) {
         throw invalid(
           'The name is not valid.',
           'name: use 1 to 63 lowercase letters, digits, and dashes, starting with a letter or digit.',
         )
+      }
+      if (activity !== undefined && activities === undefined) {
+        throw invalid(
+          'Discord Activities need workflows to run on Workers for Platforms, and this relay runs them on self-hosted runners or serves no Activity host.',
+        )
+      }
+      const checked = activity === undefined ? undefined : activityFiles(activity)
+      if (checked !== undefined && 'refusal' in checked) {
+        throw invalid(`activity: ${checked.refusal}`)
       }
       const declaredSecrets = [...new Set(input.secrets)].sort()
       if (declaredSecrets.length > MAX_SECRETS) {
@@ -1343,9 +1372,12 @@ export const makeWorkflowHost = ({
         schedules,
         secrets: declaredSecrets,
         database,
+        ...(checked === undefined ? {} : { activity: checked.files }),
         actorId: caller.actorId,
       })
     },
+
+    activityTarget: activityTargetOf,
 
     queryDatabase: async (caller, query) => {
       if (dispatch === undefined) {
@@ -1403,6 +1435,7 @@ export const makeWorkflowHost = ({
                     packages: revision.packages,
                     secrets: revision.secrets,
                     database: revision.database,
+                    activity: revision.activity ? activityTargetOf(botId, name) : null,
                   },
           }
         }),

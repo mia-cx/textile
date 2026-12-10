@@ -10,6 +10,7 @@ import { OperationCatalog } from '@mia-cx/discord-catalog'
 import { DiscordApiError, McpRequestContext, type Principal } from '@textile/core'
 import { createRateLimiter, DiscordRest } from '@textile/discord-api/rest'
 import {
+  ACTIVITY_CLIENT_SECRET,
   type BrokerOptions,
   DENIALS_REPORTED,
   type Denial,
@@ -23,6 +24,7 @@ import {
 } from '@textile/isolate/cloud'
 import { connectStorage } from '@textile/storage'
 import { Effect, Redacted } from 'effect'
+import { activityUsers, exchangeCode, type SignInAnswer } from './activity.ts'
 import { importKey, openEnvelope } from './envelope.ts'
 import { previewTokens } from './previews.ts'
 import { servedValues } from './served.ts'
@@ -176,6 +178,8 @@ export class Bot extends DurableObject<Env> {
   readonly #denied = servedValues<Denial>()
   readonly #previews = previewTokens()
   readonly #limiter = createRateLimiter(REST)
+  /** Which users the bot's Activity access tokens belong to, kept briefly. */
+  #activityUsers: ReturnType<typeof activityUsers> | undefined
 
   /** Each object serves the bot it is named for, which every call names too. */
   #serving(botId: string) {
@@ -343,6 +347,35 @@ export class Bot extends DurableObject<Env> {
     const current = (await this.#secretsOf(botId, names)).values()
     const redact = redactor([...new Set([...read, ...current])])
     return texts.map(redact)
+  }
+
+  /**
+   * Trade the code a Discord Activity's client got from `authorize()` for an access token, with
+   * the client secret the bot keeps as its secret `ACTIVITY_CLIENT_SECRET`. The secret never
+   * leaves this object.
+   */
+  async signIn(botId: string, code: unknown): Promise<SignInAnswer> {
+    this.#serving(botId)
+    const secret = (await this.#secretsOf(botId, [ACTIVITY_CLIENT_SECRET])).get(
+      ACTIVITY_CLIENT_SECRET,
+    )
+    if (secret === undefined) {
+      return {
+        status: 500,
+        body: {
+          error: 'client_secret_missing',
+          message: `The bot has no ${ACTIVITY_CLIENT_SECRET} secret. Set the application's OAuth2 client secret with discord_secret_set.`,
+        },
+      }
+    }
+    return exchangeCode(botId, secret, code)
+  }
+
+  /** The Discord user an Activity's access token belongs to, or undefined when it is not valid. */
+  activityUser(botId: string, token: string): Promise<string | undefined> {
+    this.#serving(botId)
+    this.#activityUsers ??= activityUsers(botId)
+    return this.#activityUsers(token)
   }
 
   /** The bot's own user, which a run's client reports as `client.user`. Read once. */

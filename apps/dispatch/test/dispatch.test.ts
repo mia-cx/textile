@@ -7,7 +7,7 @@ import { promisify } from 'node:util'
 import { createSecretVault, createTokenVault, deriveVaultKeys, tokenMark } from '@textile/bot-host'
 import { prepareScript, remoteDispatch } from '@textile/isolate'
 import { INTERACTION_ADMISSION_MS, makeBroker, withSecrets } from '@textile/isolate/cloud'
-import type { Storage, WorkflowGrants } from '@textile/storage'
+import type { ActivityFile, Storage, WorkflowGrants } from '@textile/storage'
 import { storageServer } from '@textile/storage/testing'
 import { Effect } from 'effect'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
@@ -36,6 +36,8 @@ const HUMAN = '234567890123456789'
 const CHANNEL = '123456789012345678'
 const COMPATIBILITY_DATE = '2026-10-01'
 const ORIGIN = 'https://staging.textile.test'
+/** Where the dispatch Worker serves Discord Activities. */
+const ACTIVITIES = 'https://activities.textile.test'
 
 const run = promisify(execFile)
 
@@ -264,6 +266,7 @@ const enable = async (
     legacy = false,
     database = false,
     botId = BOT.id,
+    activity,
   }: {
     schedules?: ReadonlyArray<string>
     since?: Date
@@ -272,6 +275,8 @@ const enable = async (
     /** Declares the bot's database. */
     database?: boolean
     botId?: string
+    /** Carries a Discord Activity's files. */
+    activity?: ReadonlyArray<ActivityFile>
   } = {},
 ) => {
   const published = await storage.publishWorkflow({
@@ -287,6 +292,7 @@ const enable = async (
     schedules,
     secrets,
     database,
+    ...(activity === undefined ? {} : { activity }),
     actorId: HUMAN,
   })
   if (legacy) {
@@ -339,6 +345,7 @@ beforeAll(async () => {
             FIRE_SCHEDULES: 'on',
             BUNDLER_SECRET,
             CLOUDFLARE_D1_TOKEN: D1_TOKEN,
+            ACTIVITY_HOST: new URL(ACTIVITIES).hostname,
           },
           serviceBindings: {
             DISPATCHER: { name: 'cloudflare', entrypoint: 'Namespace' },
@@ -1242,5 +1249,204 @@ export default async ({ client }) => {
     expect((await discordCalls()).slice(before)).toEqual([
       expect.objectContaining({ method: 'POST', authorization: `Bot ${rotated}` }),
     ])
+  })
+})
+
+/** A workflow whose Activity says who signed in, and keeps each player's score in the bot's database. */
+const BOARD = `
+import { db } from 'textile'
+
+export default {
+  async fetch(request) {
+    const user = request.headers.get('x-textile-discord-user-id')
+    if (new URL(request.url).pathname.endsWith('/api/whoami')) {
+      return Response.json({ user, authorization: request.headers.get('authorization') })
+    }
+    await db.prepare('CREATE TABLE IF NOT EXISTS scores (player TEXT PRIMARY KEY, score INTEGER NOT NULL)').run()
+    if (request.method === 'POST') {
+      const { score } = await request.json()
+      await db
+        .prepare('INSERT INTO scores (player, score) VALUES (?, ?) ON CONFLICT (player) DO UPDATE SET score = excluded.score')
+        .bind(user, score)
+        .run()
+    }
+    return Response.json(await db.prepare('SELECT player, score FROM scores WHERE player = ?').bind(user).first())
+  },
+}
+`
+const INDEX_HTML =
+  '<!doctype html><title>Board</title><script type="module" src="main.js"></script>'
+const MAIN_JS = 'console.log("board")'
+const BOARD_FILES: ReadonlyArray<ActivityFile> = [
+  { path: '/index.html', contentType: 'text/html; charset=utf-8', base64: btoa(INDEX_HTML) },
+  { path: '/main.js', contentType: 'text/javascript; charset=utf-8', base64: btoa(MAIN_JS) },
+]
+const CLIENT_SECRET = 'oauth-client-secret-value'
+const PLAYER = '567890123456789012'
+
+describe('Discord Activities', () => {
+  const activity = (path: string, init: RequestInit = {}) =>
+    worker('dispatch').then((dispatch) =>
+      dispatch.fetch(`${ACTIVITIES}/${BOT.id}/board${path}`, init),
+    )
+  /** An Activity API call as the client makes it, signed in with `token`. */
+  const api = (path: string, token: string, init: RequestInit = {}) =>
+    activity(`/api/${path}`, {
+      ...init,
+      headers: { authorization: `Bearer ${token}`, ...init.headers },
+    })
+
+  beforeAll(async () => {
+    await createSecretVault(VAULT_KEY, storage, { derivedKeys: true }).set(
+      BOT.id,
+      'DISCORD_CLIENT_SECRET',
+      CLIENT_SECRET,
+    )
+    await enable('board', BOARD, NO_GRANTS, [], { database: true, activity: BOARD_FILES })
+  })
+
+  it('answers an entry point command with LAUNCH_ACTIVITY', async () => {
+    const launcher = `
+      import { Client, Events } from 'discord.js'
+      const client = new Client({ intents: [] })
+      client.on(Events.InteractionCreate, async (interaction) => {
+        if (interaction.isPrimaryEntryPointCommand()) await interaction.launchActivity()
+      })
+    `
+    const { workflowId, revision } = await enable('launcher', launcher, LISTENER_GRANTS)
+    const before = (await discordCalls()).length
+    const entryPoint = {
+      ...slashCommand,
+      d: { ...slashCommand.d, data: { id: '900000000000000005', name: 'launch', type: 4 } },
+    }
+
+    const response = await post({
+      botId: BOT.id,
+      workflowId,
+      revision,
+      user: { id: BOT.id, username: BOT.username, discriminator: '0', avatar: null, bot: true },
+      input: { event: entryPoint },
+      receivedAt: Date.now(),
+    })
+
+    expect(await response.json()).toEqual({ outcome: 'completed' })
+    expect((await discordCalls()).slice(before)).toEqual([
+      expect.objectContaining({
+        method: 'POST',
+        url: expect.stringContaining(
+          `/interactions/900000000000000003/${INTERACTION_TOKEN}/callback`,
+        ),
+        body: JSON.stringify({ type: 12 }),
+      }),
+    ])
+  })
+
+  it("serves the Activity's files at its path on the Activity host, and nowhere else", async () => {
+    const index = await activity('/')
+    const script = await activity('/main.js')
+
+    expect(index.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(await index.text()).toBe(INDEX_HTML)
+    expect(script.headers.get('content-type')).toBe('text/javascript; charset=utf-8')
+    expect(await script.text()).toBe(MAIN_JS)
+    // Never on the platform's own origin, where Textile's sessions live.
+    expect((await (await worker('dispatch')).fetch(`${ORIGIN}/${BOT.id}/board/`)).status).toBe(404)
+  })
+
+  it("trades the client's code for an access token with the client secret", async () => {
+    const before = (await discordCalls()).length
+
+    const response = await activity('/api/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: `code-${PLAYER}` }),
+    })
+
+    expect(await response.json()).toEqual({
+      access_token: `access-${PLAYER}`,
+      token_type: 'Bearer',
+      expires_in: 604800,
+      scope: 'identify',
+    })
+    const [exchange] = (await discordCalls()).slice(before)
+    expect(exchange?.url).toBe('https://discord.com/api/v10/oauth2/token')
+    expect(Object.fromEntries(new URLSearchParams(exchange?.body))).toEqual({
+      client_id: BOT.id,
+      client_secret: CLIENT_SECRET,
+      grant_type: 'authorization_code',
+      code: `code-${PLAYER}`,
+    })
+  })
+
+  it('says which secret to set when the bot has no client secret', async () => {
+    await enable('board', BOARD, NO_GRANTS, [], { botId: OTHER_BOT, activity: BOARD_FILES })
+
+    const response = await (await worker('dispatch')).fetch(
+      `${ACTIVITIES}/${OTHER_BOT}/board/api/token`,
+      { method: 'POST', body: JSON.stringify({ code: `code-${PLAYER}` }) },
+    )
+
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({
+      error: 'client_secret_missing',
+      message: expect.stringContaining('DISCORD_CLIENT_SECRET'),
+    })
+  })
+
+  it('runs nothing for a request without a valid access token', async () => {
+    const runs = (await recorded('board')).length
+
+    const refused = await Promise.all([
+      activity('/api/whoami'),
+      activity('/api/whoami', { headers: { 'x-textile-discord-user-id': PLAYER } }),
+      api('whoami', 'access-not-a-user'),
+      // Issued to another application, for a user who never opened this one.
+      api('whoami', `foreign-${PLAYER}`),
+    ])
+
+    expect(refused.map(({ status }) => status)).toEqual([401, 401, 401, 401])
+    expect(await recorded('board')).toHaveLength(runs)
+  })
+
+  it("hands the route the verified user, never a caller's claim or the token", async () => {
+    const forged = { 'x-textile-discord-user-id': HUMAN }
+
+    const signedIn = await api('whoami', `access-${PLAYER}`, { headers: forged })
+    const publicRoute = await (await worker('dispatch')).fetch(
+      `${ORIGIN}/workflows/${BOT.id}/board/api/whoami`,
+      { headers: forged },
+    )
+
+    expect(await signedIn.json()).toEqual({ user: PLAYER, authorization: null })
+    expect(await publicRoute.json()).toEqual({ user: null, authorization: null })
+  })
+
+  it("reads and writes the bot's database as the signed-in user", async () => {
+    const post = (token: string, score: number) =>
+      api('score', token, { method: 'POST', body: JSON.stringify({ score }) })
+
+    await post(`access-${PLAYER}`, 7)
+    await post(`access-${HUMAN}`, 3)
+
+    expect(await (await api('score', `access-${PLAYER}`)).json()).toEqual({
+      player: PLAYER,
+      score: 7,
+    })
+    // An agent reading the bot's database sees both players' rows.
+    const read = await remoteDispatch({ url: dispatchUrl.href, secret: DISPATCH_SECRET }).query({
+      botId: BOT.id,
+      sql: 'SELECT player, score FROM scores ORDER BY player',
+    })
+    expect(read).toMatchObject({
+      ran: true,
+      statements: [
+        {
+          rows: [
+            { player: HUMAN, score: 3 },
+            { player: PLAYER, score: 7 },
+          ],
+        },
+      ],
+    })
   })
 })
