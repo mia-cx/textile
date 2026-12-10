@@ -620,13 +620,17 @@ it('paces Identifies in one concurrency bucket across hosts, and splits the budg
   }
   /**
    * Resolves once the hosts can send no Identify until the clock moves: no claim on a turn is
-   * waiting on storage, and every shard has handled what the fake Gateway sent it, so shards
-   * with a turn have sent their Identify and the rest wait on the clock.
+   * waiting on storage, no shard is still opening its socket, and every shard has handled what
+   * the fake Gateway sent it, so shards with a turn have sent their Identify and the rest wait on
+   * the clock. A socket that opens during the check retries it, so a late Hello's claim can't
+   * slip past it.
    */
   const idle = () =>
     vi.waitFor(async () => {
       const before = claimed
+      const sockets = gateway.connections.length
       await Promise.all(gateway.connections.map((connection) => connection.delivered()))
+      expect(gateway.connections.length).toBe(sockets)
       expect(claiming).toBe(0)
       expect(claimed).toBe(before)
     })
