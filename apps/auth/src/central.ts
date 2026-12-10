@@ -16,6 +16,9 @@ export const VOICE_PATH = '/voice'
 const MCP_PATH = '/mcp'
 const HEALTH_PATHS = ['/health/live', '/health/ready']
 const SWITCHING_PROTOCOLS = 101
+const SERVER_ERROR = 500
+/** Cloudflare's answer for a Tunnel with no connection to it (error 1033). */
+const TUNNEL_DOWN = 530
 
 /**
  * The Discord user ID of the human whose login was checked. Always replaced, so a client can't
@@ -79,13 +82,18 @@ const moving = (error: string) => json(503, { error }, { 'retry-after': '1' })
 const rejectedCentral = () => json(502, { error: 'bot_host_rejected_central' })
 
 /**
- * Whether Cloudflare answered for the hop rather than the bot host: `cloudflared` reached no pod
- * (502) or the Tunnel has no connection (530). Bot hosts answer every error in JSON, so a 5xx in
- * anything else is the hop's, and worth a retry.
+ * Whether Cloudflare answered for the hop rather than the bot host, which is worth a retry. The
+ * Tunnel with no connection answers 530 (error 1033), in JSON when asked for it. Errors Cloudflare
+ * generates carry `cf-error-type` or `cf-error-origin`, which errors from an origin never do.
+ * `cloudflared` reaching no pod answers 502 in HTML, and bot hosts answer every error in JSON, so a
+ * 5xx in anything else is the hop's too.
  */
-const hopFailed = (response: Response) =>
-  response.status >= 500 &&
-  !(response.headers.get('content-type') ?? '').startsWith('application/json')
+const hopFailed = ({ status, headers }: Response) =>
+  status >= SERVER_ERROR &&
+  (status === TUNNEL_DOWN ||
+    headers.has('cf-error-type') ||
+    headers.has('cf-error-origin') ||
+    !(headers.get('content-type') ?? '').startsWith('application/json'))
 
 const isRedirect = (status: number) => status >= 300 && status < 400
 

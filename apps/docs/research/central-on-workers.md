@@ -96,11 +96,16 @@ the host's and the Worker relays no frames in JavaScript. Any other answer is pa
 status, `Content-Type`, and `Retry-After`, with three exceptions. The host's 401 means it refused
 the Worker's secret, not the caller's login, and becomes 502 `bot_host_rejected_central` as today.
 A redirect is never followed, since it would carry the bot token and the Access token elsewhere,
-and becomes 502 `bot_host_redirected`. And a 5xx that isn't JSON came from Cloudflare, not the bot
-host, which answers every error in JSON: `cloudflared` reached no pod (502) or the Tunnel has no
-connection (530). It becomes 503 `bot_host_unavailable` with `Retry-After`, as an unreachable
-owner does; `/mcp` maps it the same way. Close codes pass both ways, so a bot going offline still
-closes the agent's socket with 1001.
+and becomes 502 `bot_host_redirected`. And a 5xx Cloudflare generated for the hop becomes 503
+`bot_host_unavailable` with `Retry-After`, as an unreachable owner does. Cloudflare marks its own
+errors with `cf-error-type` or `cf-error-origin`, headers present "only on Cloudflare-generated
+error pages, not on errors forwarded from your origin server"
+([Cloudflare error headers](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-error-headers/)).
+A Tunnel with no connection answers 530 (error 1033), possibly in JSON, and `cloudflared`
+reaching no pod answers 502 in HTML. Bot hosts answer every error in JSON and never 530, so 530,
+either header, or a 5xx in anything but JSON is the hop's. `/mcp` and workflow routes map it the
+same way. Close codes pass both ways, so a bot going offline still closes the agent's socket with
+1001.
 
 **Addressing.** Each bot host gets a public hostname on the Tunnel, such as
 `staging-bot-host-0.textile.cx`, pointing at its own pod

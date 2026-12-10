@@ -36,6 +36,10 @@ const HOSTS = {
   'http://textile-bot-host-2.textile-bot-host:3000': 'https://down.test',
   // Its Tunnel is connected, but cloudflared reaches no pod, so Cloudflare answers 502 itself.
   'http://textile-bot-host-3.textile-bot-host:3000': 'https://no-pod.test',
+  // Its Tunnel has no connection, and Cloudflare answers 530 (error 1033) in JSON.
+  'http://textile-bot-host-4.textile-bot-host:3000': 'https://no-tunnel.test',
+  // Cloudflare answers for it in JSON, marked as its own error by its headers.
+  'http://textile-bot-host-5.textile-bot-host:3000': 'https://edge-error.test',
 }
 
 /** A bot token for a bot the host named `name` owns. */
@@ -46,12 +50,11 @@ const tokenOwnedBy = (name: string) => {
   }
 }
 type Bot = ReturnType<typeof tokenOwnedBy>
-const [SERVING, REJECTING, DOWN, NO_POD] = Object.keys(HOSTS).map(tokenOwnedBy) as [
-  Bot,
-  Bot,
-  Bot,
-  Bot,
-]
+const [SERVING, REJECTING, DOWN, NO_POD, NO_TUNNEL, EDGE_ERROR] = Object.keys(HOSTS).map(
+  tokenOwnedBy,
+) as [Bot, Bot, Bot, Bot, Bot, Bot]
+/** Bots whose owner Cloudflare can't reach, whichever way it says so. */
+const UNREACHABLE = [DOWN, NO_POD, NO_TUNNEL, EDGE_ERROR]
 
 /**
  * The network the Worker sends to: Discord goes to the fake in Node, and each bot host answers
@@ -65,6 +68,10 @@ export default {
     if (url.hostname === 'down.test') throw new Error('No Tunnel connection')
     if (url.hostname === 'no-pod.test')
       return new Response('<html><body>Bad gateway</body></html>', { status: 502, headers: { 'content-type': 'text/html' } })
+    if (url.hostname === 'no-tunnel.test')
+      return Response.json({ error_code: 1033, error_name: 'argo_tunnel_error' }, { status: 530 })
+    if (url.hostname === 'edge-error.test')
+      return Response.json({ error_code: 522 }, { status: 522, headers: { 'cf-error-type': '52x', 'cf-error-origin': 'edge' } })
     // Wherever a redirect points, a request that follows it lands here, carrying what it carried.
     if (url.hostname === 'elsewhere.test') return Response.json({ followed: true })
     if (url.hostname === 'rejecting.test' || request.headers.get('authorization') !== 'Bearer ${SECRET}')
@@ -267,8 +274,7 @@ describe('central on the auth Worker', () => {
   })
 
   it('answers 503 to retry when the owner is unreachable, and 502 when it refuses central', async () => {
-    // No Tunnel connection, and a connected Tunnel whose cloudflared reaches no pod.
-    for (const bot of [DOWN, NO_POD]) {
+    for (const bot of UNREACHABLE) {
       const unreachable = await mcp(bot.token)
       expect(unreachable.status).toBe(503)
       expect(unreachable.headers.get('retry-after')).toBe('1')
@@ -357,9 +363,11 @@ describe('central on the auth Worker', () => {
     expect(moved.headers.get('x-host-only')).toBeNull()
     expect(await moved.json()).toEqual({ error: 'bot_moved' })
     expect((await voice(REJECTING.token)).status).toBe(502)
-    const noPod = await voice(NO_POD.token)
-    expect(noPod.status).toBe(503)
-    expect(noPod.headers.get('retry-after')).toBe('1')
+    for (const bot of UNREACHABLE) {
+      const unreachable = await voice(bot.token)
+      expect(unreachable.status).toBe(503)
+      expect(unreachable.headers.get('retry-after')).toBe('1')
+    }
     const plainGet = await central.fetch(new Request(`${ORIGIN}/voice`))
     expect(plainGet.status).toBe(426)
   })
@@ -385,7 +393,7 @@ describe('central on the auth Worker', () => {
       body: 'payload',
     })
     expect(seen.headers).toContainEqual(['authorization', 'Bearer caller-own-secret'])
-    for (const bot of [DOWN, NO_POD]) {
+    for (const bot of UNREACHABLE) {
       const unreachable = await central.fetch(new Request(`${ORIGIN}/workflows/${bot.id}/hook`))
       expect(unreachable.status).toBe(503)
       expect(unreachable.headers.get('retry-after')).toBe('1')

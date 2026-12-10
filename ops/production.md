@@ -479,62 +479,82 @@ each bot host through the Tunnel at a hostname of its own:
 | `textile-bot-host-1` | `staging-bot-host-1.textile.cx` | `http://textile-bot-host-1.textile-bot-host.textile-staging.svc.cluster.local:3000` |
 
 `staging-central` in `ci.yml` deploys it on every push to `main` while the repository variable
-`CENTRAL_WORKER` is `on`. Its routes on `staging.textile.cx` are pointed at it by hand, as the
-dispatch Worker's are, so a deploy never moves them. The site signs people in through it with its
-`AUTH` binding, and the site's staging deploy fails while `textile-auth-staging` doesn't exist.
-Moving staging from the `textile-central` Deployment onto it takes these steps, once, in order:
+`CENTRAL_WORKER` is `on`, which it is. Its routes on `staging.textile.cx` are pointed at it by
+hand, as the dispatch Worker's are, so a deploy never moves them. The site signs people in through
+it with its `AUTH` binding, so the site's staging deploy fails while `textile-auth-staging`
+doesn't exist.
 
-1. In Cloudflare Access, create a service token for central, and an application covering both
-   Tunnel hostnames above that admits only it. Save its ID and secret in Secret Manager as
-   `textile-staging-central-access-client-id` and `textile-staging-central-access-client-secret`.
-2. Give tunnel `textile-staging` both public hostnames, each with its service from the table. Bot
-   hosts already let `cloudflared` in. Without the service token, Access answers 403; with it, a
-   bot host answers 401 to a request without `BOT_HOST_SECRET`:
-   ```sh
-   curl -s -o /dev/null -w '%{http_code}\n' \
-     -H "CF-Access-Client-Id: $(gcloud secrets versions access latest --secret textile-staging-central-access-client-id --project textile-515510)" \
-     -H "CF-Access-Client-Secret: $(gcloud secrets versions access latest --secret textile-staging-central-access-client-secret --project textile-515510)" \
-     -X POST https://staging-bot-host-0.textile.cx/mcp   # 401
-   ```
-   The Worker's own requests take this same public path, Access included, because it runs with
-   `global_fetch_strictly_public`; without the flag, a fetch to its own zone would go straight to
-   the Tunnel and skip Access.
-3. Put the Worker's secrets, from `apps/auth` after `pnpm install && pnpm build`. Wrangler refuses
-   a first deploy without them, so they go first; `wrangler secret put` creates the Worker as an
-   empty draft that holds them:
-   ```sh
-   for pair in OAUTH_ENCRYPTION_KEY:oauth-encryption-key DISCORD_OAUTH_CLIENT_SECRET:oauth-client-secret \
-     DISCORD_OAUTH_ALLOWED_USER_IDS:allowed-user-ids DISCORD_COMMUNITY_BOT_TOKEN:community-bot-token \
-     DISCORD_COMMUNITY_GUILD_ID:community-guild-id DISCORD_COMMUNITY_WAITLIST_ROLE_ID:community-waitlist-role-id \
-     BOT_HOST_SECRET:bot-host-secret STORAGE_SECRET:storage-secret \
-     BOT_HOST_ACCESS_CLIENT_ID:central-access-client-id BOT_HOST_ACCESS_CLIENT_SECRET:central-access-client-secret; do
-     gcloud secrets versions access latest --secret "textile-staging-${pair#*:}" --project textile-515510 \
-       | pnpm exec wrangler secret put "${pair%%:*}" --env staging
-   done
-   ```
-   `OAUTH_ENCRYPTION_KEY` is the Deployment's own, so relay tokens it issued keep working after the
-   cutover.
-4. Deploy it once by hand, `pnpm exec wrangler deploy --env staging`, then set the repository
-   variable `CENTRAL_WORKER` to `on` (Settings, Secrets and variables, Actions, Variables), so CI
-   keeps it on `main`. Once the site deploys with its `AUTH` binding, sign in at
-   `https://staging.textile.cx/access`: registration and the code's redemption both go through
-   the Worker.
-5. Switch: in the `textile.cx` zone's Workers Routes, point each of central's routes on
+Cloudflare Access application `bec21604…` covers both Tunnel hostnames and admits only central's
+service token, `8de2c039…`, whose ID and secret are in Secret Manager as
+`textile-staging-central-access-client-id` and `textile-staging-central-access-client-secret`.
+Bot hosts let `cloudflared` in. Without the service token, Access answers 403; with it, a bot host
+answers 401 to a request without `BOT_HOST_SECRET`:
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' \
+  -H "CF-Access-Client-Id: $(gcloud secrets versions access latest --secret textile-staging-central-access-client-id --project textile-515510)" \
+  -H "CF-Access-Client-Secret: $(gcloud secrets versions access latest --secret textile-staging-central-access-client-secret --project textile-515510)" \
+  -X POST https://staging-bot-host-0.textile.cx/mcp   # 401
+```
+
+The Worker's own requests take this same public path, Access included, because it runs with
+`global_fetch_strictly_public`; without the flag, a fetch to its own zone would go straight to the
+Tunnel and skip Access.
+
+The Worker's secrets are copies of Secret Manager's. To put them again, as after a rotation, run
+this from `apps/auth` after `pnpm install && pnpm build`. On a Worker that doesn't exist yet,
+`wrangler secret put` creates it as an empty draft that holds them, which a first deploy needs:
+
+```sh
+for pair in OAUTH_ENCRYPTION_KEY:oauth-encryption-key DISCORD_OAUTH_CLIENT_SECRET:oauth-client-secret \
+  DISCORD_OAUTH_ALLOWED_USER_IDS:allowed-user-ids DISCORD_COMMUNITY_BOT_TOKEN:community-bot-token \
+  DISCORD_COMMUNITY_GUILD_ID:community-guild-id DISCORD_COMMUNITY_WAITLIST_ROLE_ID:community-waitlist-role-id \
+  BOT_HOST_SECRET:bot-host-secret STORAGE_SECRET:storage-secret \
+  BOT_HOST_ACCESS_CLIENT_ID:central-access-client-id BOT_HOST_ACCESS_CLIENT_SECRET:central-access-client-secret; do
+  gcloud secrets versions access latest --secret "textile-staging-${pair#*:}" --project textile-515510 \
+    | pnpm exec wrangler secret put "${pair%%:*}" --env staging
+done
+```
+
+`OAUTH_ENCRYPTION_KEY` is the Deployment's own, so relay tokens it issued keep working on the
+Worker. Signing in at `https://staging.textile.cx/access` registers a client and redeems its code
+through the Worker, by the site's `AUTH` binding.
+
+Moving MCP clients, voice, and workflow routes from the `textile-central` Deployment onto it takes
+two steps, once, in order:
+
+1. Switch: in the `textile.cx` zone's Workers Routes, point each of central's routes on
    `staging.textile.cx` at `textile-auth-staging` instead of no Worker: `/mcp`, `/voice*`,
    `/register`, `/authorize*`, `/token`, `/auth/discord/*`, `/.well-known/*`, `/health/*`, and
    `/workflows/*`, unless [the dispatch switch](#workflow-routes-on-workers-for-platforms) already
-   points that one at `textile-dispatch-staging`. Then check each path the Deployment served:
+   points that one at `textile-dispatch-staging`. Then check that requests through the Worker
+   reach a bot host, end to end. `TEST_BOT_TOKEN` is a test bot's token; the Access pair is the
+   MCP clients' service token:
    ```sh
-   curl -s -H "CF-Access-Client-Id: $TEXTILE_ACCESS_CLIENT_ID" \
-     -H "CF-Access-Client-Secret: $TEXTILE_ACCESS_CLIENT_SECRET" \
-     https://staging.textile.cx/health/ready   # {"ok":true}
-   node scripts/login.mjs https://staging.textile.cx/mcp
+   node scripts/login.mjs https://staging.textile.cx/mcp --replace
+   headers=(
+     -H "CF-Access-Client-Id: $TEXTILE_ACCESS_CLIENT_ID"
+     -H "CF-Access-Client-Secret: $TEXTILE_ACCESS_CLIENT_SECRET"
+     -H "Authorization: Bearer $(jq -r .access_token ~/.config/discord-mcp/login.json)"
+     -H "X-Discord-Bot-Token: $TEST_BOT_TOKEN"
+   )
+   curl -s "${headers[@]}" https://staging.textile.cx/health/ready   # {"ok":true}
+   # The bot host's MCP server answers, as "textile": the Worker serves none of its own.
+   curl -s "${headers[@]}" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+     -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}' \
+     https://staging.textile.cx/mcp | grep -o '"serverInfo":{[^}]*}'
+   # The bot host answers the upgrade itself: 409 not_joined while the bot is in no voice channel.
+   curl -s --http1.1 --max-time 5 "${headers[@]}" -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+     -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+     'https://staging.textile.cx/voice?codec=opus'   # {"error":"not_joined",...}
    ```
-   Call a tool with a test bot's token, join a voice channel with `discord_voice_join` and open its
-   socket, sign in to the site at `https://staging.textile.cx/access`, and call an enabled
-   workflow's route. To switch back, point the routes at no Worker again; the Deployment still
-   serves them until step 6.
-6. Retire the Deployment. `deploy/staging/` no longer lists it, but `kubectl apply` doesn't delete
+   Any other answer names where the hop failed: 503 `bot_host_unavailable` is the Tunnel or the
+   pod, 502 `bot_host_rejected_central` a `BOT_HOST_SECRET` that differs between the Worker and the
+   bot hosts, and Access's 403 page the Worker's service token. Then join a voice channel with
+   `discord_voice_join`, open its socket the same way, which answers `101 Switching Protocols`, and
+   call an enabled workflow's route. To switch back, point the routes at no Worker again; the
+   Deployment still serves them until step 2.
+2. Retire the Deployment. `deploy/staging/` no longer lists it, but `kubectl apply` doesn't delete
    what an earlier apply made:
    ```sh
    kubectl -n textile-staging delete deployment/textile-central service/textile-central \
