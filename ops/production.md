@@ -528,14 +528,16 @@ two steps, once, in order:
    `/register`, `/authorize*`, `/token`, `/auth/discord/*`, `/.well-known/*`, `/health/*`, and
    `/workflows/*`, unless [the dispatch switch](#workflow-routes-on-workers-for-platforms) already
    points that one at `textile-dispatch-staging`. Then check that requests through the Worker
-   reach a bot host, end to end. `TEST_BOT_TOKEN` is a test bot's token; the Access pair is the
-   MCP clients' service token:
+   reach a bot host, end to end. `TEST_BOT_TOKEN` is a test bot's token, `TEST_GUILD_ID` the ID of
+   a server it's in, and the Access pair the MCP clients' service token. The check signs in to its
+   own file, so your saved relay login stays as it is:
    ```sh
-   node scripts/login.mjs https://staging.textile.cx/mcp --replace
+   check_login="$(mktemp -d)/login.json"
+   node scripts/login.mjs https://staging.textile.cx/mcp --output "$check_login"
    headers=(
      -H "CF-Access-Client-Id: $TEXTILE_ACCESS_CLIENT_ID"
      -H "CF-Access-Client-Secret: $TEXTILE_ACCESS_CLIENT_SECRET"
-     -H "Authorization: Bearer $(jq -r .access_token ~/.config/discord-mcp/login.json)"
+     -H "Authorization: Bearer $(jq -r .access_token "$check_login")"
      -H "X-Discord-Bot-Token: $TEST_BOT_TOKEN"
    )
    curl -s "${headers[@]}" https://staging.textile.cx/health/ready   # {"ok":true}
@@ -543,17 +545,23 @@ two steps, once, in order:
    curl -s "${headers[@]}" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
      -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}' \
      https://staging.textile.cx/mcp | grep -o '"serverInfo":{[^}]*}'
-   # The bot host answers the upgrade itself: 409 not_joined while the bot is in no voice channel.
-   curl -s --http1.1 --max-time 5 "${headers[@]}" -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
-     -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
-     'https://staging.textile.cx/voice?codec=opus'   # {"error":"not_joined",...}
+   # The bot host answers the upgrade itself, so its status and body come back.
+   voice() {
+     curl -s --http1.1 --max-time 5 -w '\n%{http_code}\n' "${headers[@]}" \
+       -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+       -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+       "https://staging.textile.cx/voice?guild_id=$TEST_GUILD_ID&codec=opus"
+   }
+   voice   # {"error":"not_joined",...} then 409, while the bot is in no voice channel there
    ```
-   Any other answer names where the hop failed: 503 `bot_host_unavailable` is the Tunnel or the
-   pod, 502 `bot_host_rejected_central` a `BOT_HOST_SECRET` that differs between the Worker and the
-   bot hosts, and Access's 403 page the Worker's service token. Then join a voice channel with
-   `discord_voice_join`, open its socket the same way, which answers `101 Switching Protocols`, and
-   call an enabled workflow's route. To switch back, point the routes at no Worker again; the
-   Deployment still serves them until step 2.
+   Then join a voice channel in that server with `discord_voice_join` and run `voice` again: it
+   answers `101`, and curl gives up on the open socket after five seconds. Any other answer names
+   where the hop failed: 503 `bot_host_unavailable` is the Tunnel or the pod, 502
+   `bot_host_rejected_central` a `BOT_HOST_SECRET` that differs between the Worker and the bot
+   hosts, and Access's 403 page the Worker's service token. 400 `invalid_request` means the query
+   lacks a server ID. Last, call an enabled workflow's route, and delete `$check_login`. To switch
+   back, point the routes at no Worker again; the Deployment still serves them, and bot hosts still
+   let it in, until step 2.
 2. Retire the Deployment. `deploy/staging/` no longer lists it, but `kubectl apply` doesn't delete
    what an earlier apply made:
    ```sh
@@ -562,7 +570,9 @@ two steps, once, in order:
    ```
    Then remove the public hostname `staging.textile.cx` from tunnel `textile-staging`. The routes
    need the hostname proxied, so first replace its DNS record, which names the tunnel, with a
-   proxied `AAAA` record to `100::`.
+   proxied `AAAA` record to `100::`. Last, in a pull request, remove `textile-central` from the
+   sources the `textile-bot-host` NetworkPolicy in `deploy/staging/bot-host.yaml` admits, so only
+   `cloudflared` and the bot hosts reach them.
 
 ## The old relay on olympus
 
