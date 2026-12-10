@@ -1,7 +1,9 @@
 /**
  * What runs on Cloudflare as well as on bot hosts: the broker, grants, inbound routes, Activities,
- * and run records. Nothing here starts a process or reads a file, so Workers bundle it.
+ * run records, workflow management, and the script and workflow tools. Nothing here starts a
+ * process or reads a file, so Workers bundle it; test/cloud.test.ts checks that.
  */
+
 export {
   ACTIVITY_API_PREFIX,
   ACTIVITY_CLIENT_SECRET,
@@ -36,6 +38,7 @@ export {
   paramsRefusal,
   RUNS_PATH,
   readsOnly,
+  remoteDispatch,
   SCRIPT_TIMEOUT_LIMIT_MS,
   SCRIPTS_PATH,
   type ScriptResult,
@@ -51,6 +54,13 @@ export type {
   ScriptOutcome,
   WorkflowTrigger,
 } from './isolate-host.ts'
+export {
+  makeWorkflowManager,
+  type WorkflowCaller,
+  type WorkflowListing,
+  type WorkflowManager,
+  type WorkflowManagerOptions,
+} from './manage.ts'
 export {
   answer,
   forwardRoute,
@@ -83,4 +93,6 @@ export {
   scheduledCall,
   storedSchedules,
 } from './schedules.ts'
+export { defineScriptRun, type ScriptRequest } from './script-tool.ts'
 export { withSecrets } from './secrets.ts'
+export { BUILDING_BOTS_GUIDE, Workflows, workflowTools } from './workflow-tools.ts'

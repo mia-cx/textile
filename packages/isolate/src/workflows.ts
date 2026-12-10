@@ -1,42 +1,22 @@
 import { randomUUID } from 'node:crypto'
 import type { OperationEntry } from '@mia-cx/discord-catalog'
-import { McpRequestContext, type Principal, ValidationError } from '@textile/core'
+import { McpRequestContext, type Principal } from '@textile/core'
 import type { DiscordRest } from '@textile/discord-api/relay'
-import type {
-  DueSchedule,
-  EnabledRevision,
-  PendingSchedule,
-  RecordedWorkflowRun,
-  SecretSummary,
-  Storage,
-  WorkflowGrants,
-  WorkflowRevision,
-  WorkflowRunOutcome,
-} from '@textile/storage'
-import type { Bundler, WorkflowSource } from '@textile/workflow-bundle'
+import type { DueSchedule, EnabledRevision, Storage, WorkflowRunOutcome } from '@textile/storage'
+import type { Bundler } from '@textile/workflow-bundle'
 import { Effect, Redacted } from 'effect'
-import {
-  ACTIVITY_CLIENT_SECRET,
-  type ActivityInput,
-  activityFiles,
-  activityTarget,
-} from './activities.ts'
+import { activityTarget } from './activities.ts'
 import { type KvStore, makeBroker, type Presence, type ScheduleStore, storedKv } from './broker.ts'
 import {
   bundleWorkflow,
+  hardCodedIdsIn,
   localBundler,
-  ScriptBuildError,
   type ScriptModule,
   withRuntime,
 } from './bundle.ts'
-import { checkScheduleFloor, MIN_SCHEDULE_INTERVAL_MINUTES, parseCron } from './cron.ts'
-import {
-  type DatabaseAnswer,
-  type DatabaseQuery,
-  DatabaseRefusal,
-  type Dispatch,
-} from './dispatch.ts'
+import type { Dispatch } from './dispatch.ts'
 import { fetchPublic } from './egress.ts'
+import { DISPATCHES, type GatewayDispatch, INTENT, SCHEDULE_EVENT } from './events.ts'
 import type { ForwardedInteraction } from './grants.ts'
 import {
   type GatewayEvent,
@@ -46,6 +26,13 @@ import {
   type RouteRequest,
   type WorkflowTrigger,
 } from './isolate-host.ts'
+import {
+  labelOf,
+  makeWorkflowManager,
+  RUN_RETENTION_MS,
+  type WorkflowCaller,
+  type WorkflowManager,
+} from './manage.ts'
 import {
   answer,
   ROUTE_BODY_LIMIT_BYTES,
@@ -75,9 +62,18 @@ import {
   scheduledCall,
   storedSchedules,
 } from './schedules.ts'
-import { SECRET_NAME, SECRET_VALUE_LIMIT_BYTES, type SecretVault, withSecrets } from './secrets.ts'
+import { type SecretVault, withSecrets } from './secrets.ts'
 
 export { KV_KEY_LIMIT_BYTES, KV_LIMIT_BYTES } from './broker.ts'
+export { intentNames, SCHEDULE_EVENT, WORKFLOW_EVENTS } from './events.ts'
+export {
+  MAX_SCHEDULES,
+  MAX_SECRETS,
+  RUN_RETENTION_MS,
+  SCHEDULES_LISTED,
+  type WorkflowCaller,
+  type WorkflowListing,
+} from './manage.ts'
 export {
   EVENT_TIMEOUT_MS,
   INTERACTION_ADMISSION_MS,
@@ -90,191 +86,6 @@ export {
   SCHEDULE_PAYLOAD_LIMIT_BYTES,
   WORKFLOW_NAME,
 }
-
-/** Discord's Gateway intent bits, by discord.js's names. */
-const INTENT = {
-  Guilds: 1 << 0,
-  GuildMembers: 1 << 1,
-  GuildModeration: 1 << 2,
-  GuildExpressions: 1 << 3,
-  GuildIntegrations: 1 << 4,
-  GuildWebhooks: 1 << 5,
-  GuildInvites: 1 << 6,
-  GuildVoiceStates: 1 << 7,
-  GuildPresences: 1 << 8,
-  GuildMessages: 1 << 9,
-  GuildMessageReactions: 1 << 10,
-  GuildMessageTyping: 1 << 11,
-  DirectMessages: 1 << 12,
-  DirectMessageReactions: 1 << 13,
-  DirectMessageTyping: 1 << 14,
-  MessageContent: 1 << 15,
-  GuildScheduledEvents: 1 << 16,
-  AutoModerationConfiguration: 1 << 20,
-  AutoModerationExecution: 1 << 21,
-  GuildMessagePolls: 1 << 24,
-  DirectMessagePolls: 1 << 25,
-}
-const INTENTS = Object.entries(INTENT)
-const KNOWN_INTENTS = INTENTS.reduce((all, [, bit]) => all | bit, 0)
-export const intentNames = (intents: number) =>
-  INTENTS.filter(([, bit]) => (intents & bit) !== 0).map(([name]) => name)
-
-/**
- * Privileged intents Discord refuses, closing the whole Gateway session, unless the bot's
- * application flags allow them. Either flag of each pair does.
- */
-const PRIVILEGED: ReadonlyArray<readonly [string, number, number]> = [
-  ['GuildPresences', INTENT.GuildPresences, (1 << 12) | (1 << 13)],
-  ['GuildMembers', INTENT.GuildMembers, (1 << 14) | (1 << 15)],
-  ['MessageContent', INTENT.MessageContent, (1 << 18) | (1 << 19)],
-]
-
-interface GatewayDispatch {
-  /** The discord.js events it fires. */
-  readonly events: ReadonlyArray<string>
-  /** The intent a workflow must declare to receive it in a guild, and in a direct message. */
-  readonly guild: number
-  readonly direct: number
-}
-
-/** A dispatch Discord sends for guilds only, under `intent`. */
-const guildOnly = (intent: number, ...events: ReadonlyArray<string>): GatewayDispatch => ({
-  events,
-  guild: intent,
-  direct: intent,
-})
-/** A dispatch for guilds and direct messages, each under its own intent. */
-const anywhere = (
-  guild: number,
-  direct: number,
-  ...events: ReadonlyArray<string>
-): GatewayDispatch => ({ events, guild, direct })
-/** A dispatch Discord sends whatever the intents. */
-const always = (...events: ReadonlyArray<string>) => guildOnly(0, ...events)
-const reactions = (event: string) =>
-  anywhere(INTENT.GuildMessageReactions, INTENT.DirectMessageReactions, event)
-
-/**
- * Every Gateway dispatch discord.js turns into client events a workflow can hear, by its `t`.
- * Docs list the events left out, and why (apps/docs/content/workflows.md).
- */
-const DISPATCHES: ReadonlyMap<string, GatewayDispatch> = new Map(
-  Object.entries({
-    GUILD_CREATE: guildOnly(INTENT.Guilds, 'guildCreate'),
-    GUILD_UPDATE: guildOnly(INTENT.Guilds, 'guildUpdate'),
-    GUILD_DELETE: guildOnly(INTENT.Guilds, 'guildDelete', 'guildUnavailable'),
-    GUILD_ROLE_CREATE: guildOnly(INTENT.Guilds, 'roleCreate'),
-    GUILD_ROLE_UPDATE: guildOnly(INTENT.Guilds, 'roleUpdate'),
-    GUILD_ROLE_DELETE: guildOnly(INTENT.Guilds, 'roleDelete'),
-    CHANNEL_CREATE: guildOnly(INTENT.Guilds, 'channelCreate'),
-    CHANNEL_UPDATE: guildOnly(INTENT.Guilds, 'channelUpdate'),
-    CHANNEL_DELETE: guildOnly(INTENT.Guilds, 'channelDelete'),
-    CHANNEL_PINS_UPDATE: anywhere(INTENT.Guilds, INTENT.DirectMessages, 'channelPinsUpdate'),
-    THREAD_CREATE: guildOnly(INTENT.Guilds, 'threadCreate'),
-    THREAD_UPDATE: guildOnly(INTENT.Guilds, 'threadUpdate'),
-    THREAD_DELETE: guildOnly(INTENT.Guilds, 'threadDelete'),
-    THREAD_LIST_SYNC: guildOnly(INTENT.Guilds, 'threadListSync'),
-    THREAD_MEMBER_UPDATE: guildOnly(INTENT.Guilds, 'threadMemberUpdate'),
-    THREAD_MEMBERS_UPDATE: guildOnly(INTENT.Guilds, 'threadMembersUpdate'),
-    STAGE_INSTANCE_CREATE: guildOnly(INTENT.Guilds, 'stageInstanceCreate'),
-    STAGE_INSTANCE_UPDATE: guildOnly(INTENT.Guilds, 'stageInstanceUpdate'),
-    STAGE_INSTANCE_DELETE: guildOnly(INTENT.Guilds, 'stageInstanceDelete'),
-    GUILD_MEMBER_ADD: guildOnly(INTENT.GuildMembers, 'guildMemberAdd'),
-    GUILD_MEMBER_UPDATE: guildOnly(INTENT.GuildMembers, 'guildMemberUpdate'),
-    GUILD_MEMBER_REMOVE: guildOnly(INTENT.GuildMembers, 'guildMemberRemove'),
-    GUILD_AUDIT_LOG_ENTRY_CREATE: guildOnly(INTENT.GuildModeration, 'guildAuditLogEntryCreate'),
-    GUILD_BAN_ADD: guildOnly(INTENT.GuildModeration, 'guildBanAdd'),
-    GUILD_BAN_REMOVE: guildOnly(INTENT.GuildModeration, 'guildBanRemove'),
-    GUILD_SOUNDBOARD_SOUND_CREATE: guildOnly(INTENT.GuildExpressions, 'guildSoundboardSoundCreate'),
-    GUILD_SOUNDBOARD_SOUND_UPDATE: guildOnly(INTENT.GuildExpressions, 'guildSoundboardSoundUpdate'),
-    GUILD_SOUNDBOARD_SOUND_DELETE: guildOnly(INTENT.GuildExpressions, 'guildSoundboardSoundDelete'),
-    GUILD_SOUNDBOARD_SOUNDS_UPDATE: guildOnly(
-      INTENT.GuildExpressions,
-      'guildSoundboardSoundsUpdate',
-    ),
-    GUILD_INTEGRATIONS_UPDATE: guildOnly(INTENT.GuildIntegrations, 'guildIntegrationsUpdate'),
-    WEBHOOKS_UPDATE: guildOnly(INTENT.GuildWebhooks, 'webhooksUpdate'),
-    INVITE_CREATE: guildOnly(INTENT.GuildInvites, 'inviteCreate'),
-    INVITE_DELETE: guildOnly(INTENT.GuildInvites, 'inviteDelete'),
-    VOICE_STATE_UPDATE: guildOnly(INTENT.GuildVoiceStates, 'voiceStateUpdate'),
-    VOICE_CHANNEL_EFFECT_SEND: guildOnly(INTENT.GuildVoiceStates, 'voiceChannelEffectSend'),
-    PRESENCE_UPDATE: guildOnly(INTENT.GuildPresences, 'presenceUpdate'),
-    MESSAGE_CREATE: anywhere(INTENT.GuildMessages, INTENT.DirectMessages, 'messageCreate'),
-    MESSAGE_UPDATE: anywhere(INTENT.GuildMessages, INTENT.DirectMessages, 'messageUpdate'),
-    MESSAGE_DELETE: anywhere(INTENT.GuildMessages, INTENT.DirectMessages, 'messageDelete'),
-    MESSAGE_DELETE_BULK: guildOnly(INTENT.GuildMessages, 'messageDeleteBulk'),
-    MESSAGE_REACTION_ADD: reactions('messageReactionAdd'),
-    MESSAGE_REACTION_REMOVE: reactions('messageReactionRemove'),
-    MESSAGE_REACTION_REMOVE_ALL: reactions('messageReactionRemoveAll'),
-    MESSAGE_REACTION_REMOVE_EMOJI: reactions('messageReactionRemoveEmoji'),
-    TYPING_START: anywhere(INTENT.GuildMessageTyping, INTENT.DirectMessageTyping, 'typingStart'),
-    MESSAGE_POLL_VOTE_ADD: anywhere(
-      INTENT.GuildMessagePolls,
-      INTENT.DirectMessagePolls,
-      'messagePollVoteAdd',
-    ),
-    MESSAGE_POLL_VOTE_REMOVE: anywhere(
-      INTENT.GuildMessagePolls,
-      INTENT.DirectMessagePolls,
-      'messagePollVoteRemove',
-    ),
-    GUILD_SCHEDULED_EVENT_CREATE: guildOnly(
-      INTENT.GuildScheduledEvents,
-      'guildScheduledEventCreate',
-    ),
-    GUILD_SCHEDULED_EVENT_UPDATE: guildOnly(
-      INTENT.GuildScheduledEvents,
-      'guildScheduledEventUpdate',
-    ),
-    GUILD_SCHEDULED_EVENT_DELETE: guildOnly(
-      INTENT.GuildScheduledEvents,
-      'guildScheduledEventDelete',
-    ),
-    GUILD_SCHEDULED_EVENT_USER_ADD: guildOnly(
-      INTENT.GuildScheduledEvents,
-      'guildScheduledEventUserAdd',
-    ),
-    GUILD_SCHEDULED_EVENT_USER_REMOVE: guildOnly(
-      INTENT.GuildScheduledEvents,
-      'guildScheduledEventUserRemove',
-    ),
-    AUTO_MODERATION_RULE_CREATE: guildOnly(
-      INTENT.AutoModerationConfiguration,
-      'autoModerationRuleCreate',
-    ),
-    AUTO_MODERATION_RULE_UPDATE: guildOnly(
-      INTENT.AutoModerationConfiguration,
-      'autoModerationRuleUpdate',
-    ),
-    AUTO_MODERATION_RULE_DELETE: guildOnly(
-      INTENT.AutoModerationConfiguration,
-      'autoModerationRuleDelete',
-    ),
-    AUTO_MODERATION_ACTION_EXECUTION: guildOnly(
-      INTENT.AutoModerationExecution,
-      'autoModerationActionExecution',
-    ),
-    INTERACTION_CREATE: always('interactionCreate'),
-    APPLICATION_COMMAND_PERMISSIONS_UPDATE: always('applicationCommandPermissionsUpdate'),
-    ENTITLEMENT_CREATE: always('entitlementCreate'),
-    ENTITLEMENT_UPDATE: always('entitlementUpdate'),
-    ENTITLEMENT_DELETE: always('entitlementDelete'),
-    SUBSCRIPTION_CREATE: always('subscriptionCreate'),
-    SUBSCRIPTION_UPDATE: always('subscriptionUpdate'),
-    SUBSCRIPTION_DELETE: always('subscriptionDelete'),
-    USER_UPDATE: always('userUpdate'),
-  }),
-)
-
-/** The discord.js events a workflow may listen for. */
-export const WORKFLOW_EVENTS: ReadonlySet<string> = new Set(
-  [...DISPATCHES.values()].flatMap(({ events }) => events),
-)
-/** Bots listen for these by habit. A workflow never logs in or connects, so they never fire. */
-const SILENT_EVENTS = new Set(['ready', 'clientReady', 'error', 'warn', 'debug'])
-/** The event a workflow's clients hear each tick of the cron schedules in their options. */
-export const SCHEDULE_EVENT = 'schedule'
 
 /** Dispatches about a guild itself, which name it by `id` rather than `guild_id`. */
 const GUILD_ITSELF = new Set(['GUILD_CREATE', 'GUILD_UPDATE', 'GUILD_DELETE'])
@@ -322,7 +133,6 @@ const ACTOR_OF = new Map<string, (d: Record<string, unknown>) => unknown>([
   ['AUTO_MODERATION_ACTION_EXECUTION', (d) => d.user_id],
 ])
 
-const SOURCE_LIMIT_BYTES = 256 * 1024
 const PROBE_TIMEOUT_MS = 10_000
 /**
  * Runs one bot host may have posted to the dispatch Worker and not yet heard back from. Each is
@@ -339,8 +149,6 @@ const NEVER = new AbortController().signal
 const ROUTE_ADMISSION_MS = 2_000
 
 const HOUR_MS = 60 * 60 * 1000
-/** How long a run's record stays readable. */
-export const RUN_RETENTION_MS = 7 * 24 * HOUR_MS
 /** How often expired run records are deleted, at most. */
 const PRUNE_INTERVAL_MS = HOUR_MS
 
@@ -413,103 +221,8 @@ export interface BorrowedRest {
   readonly release: () => void
 }
 
-/** Who is changing a bot's workflows. */
-export interface WorkflowCaller {
-  readonly botId: string
-  readonly botUser: unknown
-  /** The Discord user ID of the human whose relay login made the call. */
-  readonly actorId: string
-}
-
-export interface WorkflowListing {
-  readonly workflows: ReadonlyArray<{
-    readonly name: string
-    readonly latestRevision: number
-    readonly enabled: {
-      readonly revision: number
-      readonly events: ReadonlyArray<string>
-      readonly intents: ReadonlyArray<string>
-      /** The path of its inbound HTTP route, or null when it has no fetch handler. */
-      readonly route: string | null
-      readonly schedules: ReadonlyArray<string>
-      readonly grants: WorkflowGrants
-      readonly packages: ReadonlyArray<string>
-      readonly secrets: ReadonlyArray<string>
-      readonly database: boolean
-      /** Its Discord Activity's URL mapping target, or null when it carries none. */
-      readonly activity: string | null
-    } | null
-  }>
-  /**
-   * What the bot's workflows scheduled with `schedule()`: how many are pending, and the soonest,
-   * each with its payload's size but never the payload, which can carry a secret.
-   */
-  readonly scheduled: {
-    readonly pending: number
-    readonly soonest: ReadonlyArray<PendingSchedule>
-  }
-  readonly changes: Awaited<ReturnType<Storage['workflowChanges']>>
-}
-
-export interface WorkflowHost {
-  /**
-   * Load the source in an isolate to find its events, intents, and schedules, then store a new
-   * revision.
-   */
-  readonly publish: (
-    caller: WorkflowCaller,
-    input: {
-      readonly name: string
-      readonly source: string
-      readonly grants: WorkflowGrants
-      /** npm packages the source imports, by version, range, or tag. */
-      readonly dependencies?: Readonly<Record<string, string>>
-      /** A package-lock.json pinning every version `dependencies` installs. */
-      readonly lockfile?: string
-      /** The names of the bot's secrets its runs may read. */
-      readonly secrets?: ReadonlyArray<string>
-      /** Whether its runs use the bot's D1 database as `db`. */
-      readonly database?: boolean
-      /** A Discord Activity's static files, by path. */
-      readonly activity?: ActivityInput
-    },
-  ) => Promise<WorkflowRevision>
-  /**
-   * Bot `botId`'s Activity of workflow `name`, as the Developer Portal's URL mapping takes it, or
-   * null on a relay that serves no Activities.
-   */
-  readonly activityTarget: (botId: string, name: string) => string | null
-  readonly list: (botId: string) => Promise<WorkflowListing>
-  /** Seal and store a bot's secret under `name`, replacing any value it had. */
-  readonly setSecret: (caller: WorkflowCaller, name: string, value: string) => Promise<void>
-  readonly deleteSecret: (caller: WorkflowCaller, name: string) => Promise<void>
-  /** A bot's secrets by name and when each was set, never their values. */
-  readonly listSecrets: (botId: string) => Promise<ReadonlyArray<SecretSummary>>
-  /**
-   * Run SQL against the bot's D1 database on the dispatch Worker: a read at once, a write only
-   * with the token its preview returned.
-   */
-  readonly queryDatabase: (
-    caller: WorkflowCaller,
-    query: Omit<DatabaseQuery, 'botId'>,
-  ) => Promise<DatabaseAnswer>
-  /**
-   * Run a revision, the latest by default, on the bot's events. `applicationFlags` are the bot
-   * application's, which decide whether Discord allows its privileged intents.
-   */
-  readonly enable: (
-    caller: WorkflowCaller,
-    name: string,
-    revision: number | undefined,
-    applicationFlags: number,
-  ) => Promise<WorkflowRevision>
-  readonly disable: (caller: WorkflowCaller, name: string) => Promise<void>
-  readonly delete: (caller: WorkflowCaller, name: string) => Promise<void>
-  /** The bot's most recent unexpired workflow runs, newest first. */
-  readonly runs: (
-    botId: string,
-    query: { readonly name?: string; readonly failed?: boolean; readonly limit: number },
-  ) => Promise<ReadonlyArray<RecordedWorkflowRun>>
+/** A bot host's workflows: what agents manage, and the runs this host makes of them. */
+export interface WorkflowHost extends WorkflowManager {
   /**
    * Run every enabled workflow that listens for this event. Events of one guild run in order, and
    * so do its clicks and modal submits, apart from them.
@@ -536,9 +249,6 @@ export interface WorkflowHost {
   /** Stop firing schedules. */
   readonly close: () => Promise<void>
 }
-
-const invalid = (message: string, ...issues: ReadonlyArray<string>) =>
-  new ValidationError({ message, issues })
 
 /** Workflows call Discord from their listeners only, never while loading. */
 const refuseAll = async () =>
@@ -574,26 +284,9 @@ const compile = (storage: Storage, { workflowId, botId, name, revision }: Enable
   return modules
 }
 
-/**
- * Check a workflow for what can't run in an isolate, then bundle it with its dependencies. Every
- * failure the agent can fix becomes a validation error.
- */
-const buildRevision = async (bundler: Bundler, workflow: WorkflowSource) => {
-  try {
-    return await bundler(workflow)
-  } catch (error) {
-    if (error instanceof ScriptBuildError) throw invalid(error.message, ...error.issues)
-    throw error
-  }
-}
-
 /** Identifies a revision across a delete and a republish under the same name. */
 const revisionKey = ({ name, revision, publishedAt }: EnabledRevision) =>
   `${name}:${revision}:${publishedAt.getTime()}`
-
-/** Names a revision in operator logs. */
-const labelOf = ({ botId, name, revision }: EnabledRevision) =>
-  `Workflow ${name} (revision ${revision}) of bot ${botId}`
 
 /** `promise`, or a rejection with `signal`'s reason once it aborts first. */
 const until = <A>(promise: Promise<A>, signal: AbortSignal) =>
@@ -731,48 +424,6 @@ const visibleMessage = (
   }
 }
 
-const SCHEDULES_HINT =
-  "source: list five-field cron expressions, in UTC, in the Client's schedules option, as in new Client({ intents: [], schedules: ['0 9 * * *'] })."
-
-const SECRET_NAME_HINT =
-  'Name a secret with 1 to 64 uppercase letters, digits, and underscores, not starting with a digit, as in WEBHOOK_SECRET.'
-
-/** Each schedule is searched for its next firing every minute, so a workflow declares few. */
-export const MAX_SCHEDULES = 10
-
-/** How many of a bot's pending schedules its workflow listing shows, soonest first. */
-export const SCHEDULES_LISTED = 20
-
-/** Each line a run logs is searched for each secret it read, so a workflow declares few. */
-export const MAX_SECRETS = 20
-
-/**
- * The cron schedules a revision's clients declare, if there are few, each parses, and together
- * they fire at most every few minutes. The probe has checked that each client hears its own.
- */
-const checkSchedules = (declared: ReadonlyArray<unknown>): ReadonlyArray<string> => {
-  if (declared.length > MAX_SCHEDULES) {
-    throw invalid(`The workflow declares more than ${MAX_SCHEDULES} schedules.`, SCHEDULES_HINT)
-  }
-  const parsed = declared.map((cron) => {
-    if (typeof cron !== 'string') {
-      throw invalid(`Schedule ${String(cron)} is not a string.`, SCHEDULES_HINT)
-    }
-    const schedule = parseCron(cron)
-    if ('reason' in schedule) {
-      throw invalid(`Schedule "${cron}" is not valid: ${schedule.reason}`, SCHEDULES_HINT)
-    }
-    return { cron, schedule }
-  })
-  if (checkScheduleFloor(...parsed.map(({ schedule }) => schedule)) !== undefined) {
-    throw invalid(
-      `The workflow's schedules fire more often than every ${MIN_SCHEDULE_INTERVAL_MINUTES} minutes.`,
-      `${SCHEDULES_HINT} Schedules that fire at the same minute count as 0 minutes apart.`,
-    )
-  }
-  return parsed.map(({ cron }) => cron)
-}
-
 export const makeWorkflowHost = ({
   storage,
   isolates,
@@ -789,7 +440,7 @@ export const makeWorkflowHost = ({
   const now = clock.date
   /** Activities exist only where the dispatch Worker serves them, on its Activity host. */
   const activities = dispatch === undefined ? undefined : activityHost
-  const activityTargetOf = (botId: string, name: string) =>
+  const _activityTargetOf = (botId: string, name: string) =>
     activities === undefined ? null : activityTarget(activities, botId, name)
   /** The order and admission of runs posted to the dispatch Worker, as `isolates` keeps its own. */
   const dispatched = dispatch === undefined ? undefined : makeRunQueue(DISPATCHED_AT_ONCE)
@@ -1342,249 +993,19 @@ export const makeWorkflowHost = ({
     })
   }
 
-  const probe = async (caller: WorkflowCaller, modules: ReadonlyArray<ScriptModule>) => {
-    const outcome = await loaded(caller, modules)
-    if (outcome.outcome !== 'completed') {
-      throw invalid(`The workflow did not load: ${failure(outcome)}`)
-    }
-    return outcome.result as {
-      readonly events: ReadonlyArray<string>
-      readonly intents: number
-      readonly route: boolean
-      readonly schedules: ReadonlyArray<unknown>
-    }
-  }
-
   return {
-    publish: async (
-      caller,
-      { name, source, grants, dependencies = {}, lockfile, database = false, activity, ...input },
-    ) => {
-      if (!WORKFLOW_NAME.test(name)) {
-        throw invalid(
-          'The name is not valid.',
-          'name: use 1 to 63 lowercase letters, digits, and dashes, starting with a letter or digit.',
-        )
-      }
-      if (activity !== undefined && activities === undefined) {
-        throw invalid(
-          'Discord Activities need workflows to run on Workers for Platforms, and this relay runs them on self-hosted runners or serves no Activity host.',
-        )
-      }
-      const checked = activity === undefined ? undefined : activityFiles(activity)
-      if (checked !== undefined && 'refusal' in checked) {
-        throw invalid(`activity: ${checked.refusal}`)
-      }
-      const declaredSecrets = [...new Set(input.secrets)].sort()
-      if (declaredSecrets.length > MAX_SECRETS) {
-        throw invalid(`The workflow declares more than ${MAX_SECRETS} secrets.`)
-      }
-      const misnamed = declaredSecrets.filter((secret) => !SECRET_NAME.test(secret))
-      if (misnamed.length > 0) {
-        throw invalid(`Secret names ${misnamed.join(', ')} are not valid.`, SECRET_NAME_HINT)
-      }
-      if (declaredSecrets.includes(ACTIVITY_CLIENT_SECRET)) {
-        throw invalid(
-          `${ACTIVITY_CLIENT_SECRET} is the application's client secret, which only Textile's Activity sign-in reads; no workflow can.`,
-          `secrets: leave out ${ACTIVITY_CLIENT_SECRET}.`,
-        )
-      }
-      if (Buffer.byteLength(source) > SOURCE_LIMIT_BYTES) {
-        throw invalid(`The source exceeds ${SOURCE_LIMIT_BYTES} bytes.`)
-      }
-      const { bundle, packages } = await buildRevision(bundler, {
-        source,
-        dependencies,
-        ...(lockfile === undefined ? {} : { lockfile }),
-      })
-      const declared = await probe(caller, await withRuntime(bundle))
-      const supported = (event: string) => WORKFLOW_EVENTS.has(event) || event === SCHEDULE_EVENT
-      const unsupported = declared.events.filter(
-        (event) => !supported(event) && !SILENT_EVENTS.has(event),
-      )
-      if (unsupported.length > 0) {
-        throw invalid(
-          `Workflows can't listen for ${unsupported.join(', ')}.`,
-          `source: listen for ${[...WORKFLOW_EVENTS].join(', ')}.`,
-        )
-      }
-      const unknownIntents = declared.intents & ~KNOWN_INTENTS
-      if (unknownIntents !== 0) {
-        throw invalid(
-          `The client declares intent bits Discord does not define: ${unknownIntents}.`,
-          'source: use GatewayIntentBits names in the Client options.',
-        )
-      }
-      const schedules = checkSchedules(declared.schedules)
-      const events = declared.events.filter(supported)
-      if (events.length === 0 && !declared.route) {
-        throw invalid(
-          'The workflow listens for no Gateway events or schedules, and has no fetch handler.',
-          `source: add a listener with client.on(), for one of ${[...WORKFLOW_EVENTS].join(', ')}, or ${SCHEDULE_EVENT}; or answer HTTP requests with export default { fetch(request) { ... } }.`,
-        )
-      }
-      return storage.publishWorkflow({
-        botId: caller.botId,
-        name,
-        source,
-        bundle,
-        packages,
-        grants,
-        events,
-        intents: declared.intents,
-        route: declared.route,
-        schedules,
-        secrets: declaredSecrets,
-        database,
-        ...(checked === undefined ? {} : { activity: checked.files }),
-        actorId: caller.actorId,
-      })
-    },
-
-    activityTarget: activityTargetOf,
-
-    queryDatabase: async (caller, query) => {
-      if (dispatch === undefined) {
-        throw invalid(
-          "The bot's database needs workflows to run on Workers for Platforms, and this relay runs them on self-hosted runners.",
-        )
-      }
-      try {
-        return await dispatch.query({ ...query, botId: caller.botId })
-      } catch (error) {
-        if (error instanceof DatabaseRefusal) throw invalid(error.message)
-        throw error
-      }
-    },
-
-    setSecret: async (caller, name, value) => {
-      if (!SECRET_NAME.test(name))
-        throw invalid(`Secret name ${name} is not valid.`, SECRET_NAME_HINT)
-      if (value === '' || Buffer.byteLength(value) > SECRET_VALUE_LIMIT_BYTES) {
-        throw invalid(`A secret's value takes 1 to ${SECRET_VALUE_LIMIT_BYTES} bytes.`)
-      }
-      await secrets.set(caller.botId, name, value)
-    },
-
-    deleteSecret: async (caller, name) => {
-      if (!(await secrets.delete(caller.botId, name))) {
-        throw invalid(`No secret is named ${name}.`, 'name: list secrets with discord_secret_list.')
-      }
-    },
-
-    listSecrets: (botId) => secrets.list(botId),
-
-    list: async (botId) => {
-      const [workflows, running, scheduled, changes] = await Promise.all([
-        storage.listWorkflows(botId),
-        storage.enabledRevisions(botId),
-        storage.pendingSchedules(botId, SCHEDULES_LISTED),
-        storage.workflowChanges(botId, 20),
-      ])
-      return {
-        workflows: workflows.map(({ name, latestRevision }) => {
-          const revision = running.find((r) => r.name === name)
-          return {
-            name,
-            latestRevision,
-            enabled:
-              revision === undefined
-                ? null
-                : {
-                    revision: revision.revision,
-                    events: revision.events,
-                    intents: intentNames(revision.intents),
-                    route: revision.route ? routePath(botId, name) : null,
-                    schedules: revision.schedules,
-                    grants: revision.grants,
-                    packages: revision.packages,
-                    secrets: revision.secrets,
-                    database: revision.database,
-                    activity: revision.activity ? activityTargetOf(botId, name) : null,
-                  },
-          }
-        }),
-        scheduled: { pending: scheduled.total, soonest: scheduled.soonest },
-        changes,
-      }
-    },
-
-    enable: async (caller, name, requested, applicationFlags) => {
-      const revision = await storage.loadWorkflowRevision(caller.botId, name, requested)
-      if (revision === undefined) {
-        throw invalid(
-          requested === undefined
-            ? `No workflow is named ${name}.`
-            : `Workflow ${name} has no revision ${requested}.`,
-          'name: list workflows with discord_workflow_list.',
-        )
-      }
-      const refused = PRIVILEGED.filter(
-        ([, intent, flags]) =>
-          (revision.intents & intent) !== 0 && (applicationFlags & flags) === 0,
-      ).map(([intent]) => intent)
-      if (refused.length > 0) {
-        throw invalid(
-          `Discord would refuse this bot's ${refused.join(' and ')} intent.`,
-          `Turn on ${refused.join(' and ')} under Bot → Privileged Gateway Intents in the Discord Developer Portal, then enable the workflow again.`,
-        )
-      }
-      if (revision.secrets.length > 0) {
-        const set = new Set((await secrets.list(caller.botId)).map((secret) => secret.name))
-        const unset = revision.secrets.filter((secret) => !set.has(secret))
-        if (unset.length > 0) {
-          throw invalid(
-            `The workflow reads secrets that are not set: ${unset.join(', ')}.`,
-            'Set each with discord_secret_set, then enable the workflow again.',
-          )
-        }
-      }
-      const enabled = await storage.setEnabledRevision(
-        caller.botId,
-        name,
-        revision.revision,
-        caller.actorId,
-        new Date(clock.date()),
-      )
-      if (!enabled) throw invalid(`No workflow is named ${name}.`)
-      await refresh(caller.botId)
-      // Uploaded now, so its first event, an interaction most of all, doesn't wait for it. The
-      // dispatch Worker uploads on first use too, so a failure here only costs that run time.
-      await dispatch
-        ?.deploy({
-          botId: caller.botId,
-          workflowId: revision.workflowId,
-          revision: revision.revision,
-        })
-        .catch((error: unknown) =>
-          log(`${labelOf(revision)} was not uploaded ahead of its first run: ${String(error)}`),
-        )
-      return revision
-    },
-
-    disable: async (caller, name) => {
-      const disabled = await storage.setEnabledRevision(
-        caller.botId,
-        name,
-        null,
-        caller.actorId,
-        new Date(clock.date()),
-      )
-      if (!disabled) {
-        throw invalid(`No workflow is named ${name}.`)
-      }
-      await refresh(caller.botId)
-    },
-
-    delete: async (caller, name) => {
-      if (!(await storage.deleteWorkflow(caller.botId, name, caller.actorId))) {
-        throw invalid(`No workflow is named ${name}.`)
-      }
-      await refresh(caller.botId)
-    },
-
-    runs: (botId, query) =>
-      storage.workflowRuns(botId, { ...query, since: new Date(now() - RUN_RETENTION_MS) }),
+    ...makeWorkflowManager({
+      storage,
+      bundler,
+      probe: async (caller, bundle) => loaded(caller, await withRuntime(bundle)),
+      scanIds: hardCodedIdsIn,
+      secrets,
+      dispatch,
+      activityHost,
+      now,
+      log,
+      changed: refresh,
+    }),
 
     dispatch: (event) => {
       // A receipt in this host's future, from another host's skewed clock, never adds time.

@@ -10,35 +10,30 @@ import {
   ACTIVITY_TOKEN_PATH,
   ACTIVITY_USER_HEADER,
 } from './activities.ts'
-import { hardCodedIdsIn } from './bundle.ts'
+import { KV_KEY_LIMIT_BYTES, KV_LIMIT_BYTES } from './broker.ts'
 import { MIN_SCHEDULE_INTERVAL_MINUTES } from './cron.ts'
 import { DATABASE_ROWS_SHOWN } from './dispatch.ts'
-import { SECRET_VALUE_LIMIT_BYTES } from './secrets.ts'
-import { GrantsInput, resolveGrants } from './tool.ts'
+import { intentNames, SCHEDULE_EVENT, WORKFLOW_EVENTS } from './events.ts'
 import {
-  EVENT_TIMEOUT_MS,
-  intentNames,
-  KV_KEY_LIMIT_BYTES,
-  KV_LIMIT_BYTES,
-  MAX_PENDING_SCHEDULES,
   MAX_SCHEDULES,
   MAX_SECRETS,
-  ROUTE_BODY_LIMIT_BYTES,
-  ROUTE_TIMEOUT_MS,
   RUN_RETENTION_MS,
-  RUNS_KEPT,
-  routePath,
-  SCHEDULE_EVENT,
-  SCHEDULE_PAYLOAD_LIMIT_BYTES,
   SCHEDULES_LISTED,
-  WORKFLOW_EVENTS,
-  type WorkflowHost,
-} from './workflows.ts'
+  type WorkflowManager,
+} from './manage.ts'
+import { ROUTE_BODY_LIMIT_BYTES, ROUTE_TIMEOUT_MS, routePath } from './routes.ts'
+import { EVENT_TIMEOUT_MS, RUNS_KEPT } from './runs.ts'
+import { MAX_PENDING_SCHEDULES, SCHEDULE_PAYLOAD_LIMIT_BYTES } from './schedules.ts'
+import { GrantsInput, resolveGrants } from './script-tool.ts'
+import { SECRET_VALUE_LIMIT_BYTES } from './secrets.ts'
 
-/** The process's workflow host, and the Discord user whose relay login made this request. */
+/**
+ * The workflows a request's bot has, wherever they're managed, and the Discord user whose relay
+ * login made this request.
+ */
 export class Workflows extends Context.Service<
   Workflows,
-  { readonly host: WorkflowHost; readonly actorId: string }
+  { readonly host: WorkflowManager; readonly actorId: string }
 >()('isolate/Workflows') {}
 
 /** The host and the caller: the bot this request's token belongs to, and the acting human. */
@@ -76,7 +71,7 @@ const describeRevision = (
     database,
     activity,
   }: WorkflowRevision,
-  host: WorkflowHost,
+  host: WorkflowManager,
 ) => ({
   name,
   revision,
@@ -182,7 +177,7 @@ export const workflowPublish = defineTool({
           ...(args.activity === undefined ? {} : { activity: args.activity }),
         }),
       )
-      const ids = yield* Effect.promise(() => hardCodedIdsIn(args.source))
+      const ids = yield* Effect.promise(() => host.hardCodedIds(args.source))
       return { ...describeRevision(revision, host), enabled: false, warnings: warningsFor(ids) }
     }),
 })
