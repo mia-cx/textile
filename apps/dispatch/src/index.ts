@@ -1,37 +1,46 @@
 /**
  * The dispatch Worker: it runs workflow revisions as user Workers in the dispatch namespace and
  * records their runs. It serves inbound workflow routes, `/workflows/<bot ID>/<name>`; takes the
- * Gateway events bot hosts post to `/runs`; and fires schedule ticks from its cron trigger. See
- * apps/docs/research/workers-for-platforms.md.
+ * Gateway events bot hosts post to `/runs`, and their scripts and publish probes at `/scripts`;
+ * and fires schedule ticks from its cron trigger. See apps/docs/research/workers-for-platforms.md.
  */
 import {
   DEPLOY_PATH,
   type DispatchedRevision,
   type DispatchedRun,
+  type DispatchedScript,
   handleRoute,
   RUNS_PATH,
+  SCRIPTS_PATH,
 } from '@textile/isolate/cloud'
 import { deployed, dispatched, fireSchedules, fromBotHost } from './events.ts'
 import { serveRoute } from './routes.ts'
 import type { Env } from './run.ts'
+import { scripted, sweepScripts } from './scripts.ts'
 
 export type { Env } from './run.ts'
 
-/** What bot hosts may ask for, by path; everything else is an inbound workflow route. */
-const FROM_BOT_HOSTS = new Set([RUNS_PATH, DEPLOY_PATH])
+/** What bot hosts may post, by path; everything else is an inbound workflow route. */
+const FROM_BOT_HOSTS: Record<
+  string,
+  (env: Env, ctx: ExecutionContext, body: never) => Promise<Response>
+> = {
+  [RUNS_PATH]: (env, ctx, run: DispatchedRun) => dispatched(env, ctx, run),
+  [DEPLOY_PATH]: (env, _ctx, revision: DispatchedRevision) => deployed(env, revision),
+  [SCRIPTS_PATH]: (env, ctx, script: DispatchedScript) => scripted(env, ctx, script),
+}
 
 export default {
   fetch: async (request: Request, env: Env, ctx: ExecutionContext): Promise<Response> => {
     const { pathname } = new URL(request.url)
-    if (!FROM_BOT_HOSTS.has(pathname)) {
+    const handle = FROM_BOT_HOSTS[pathname]
+    if (handle === undefined) {
       return handleRoute(request, new URL(request.url).origin, serveRoute(env, ctx))
     }
     if (!fromBotHost(request, env)) return new Response('Unauthorized', { status: 401 })
     if (request.method !== 'POST') return new Response(null, { status: 405 })
-    return pathname === RUNS_PATH
-      ? dispatched(env, ctx, (await request.json()) as DispatchedRun)
-      : deployed(env, (await request.json()) as DispatchedRevision)
+    return handle(env, ctx, (await request.json()) as never)
   },
   scheduled: (_controller: unknown, env: Env, ctx: ExecutionContext): void =>
-    ctx.waitUntil(fireSchedules(env, ctx)),
+    ctx.waitUntil(Promise.all([fireSchedules(env, ctx), sweepScripts(env)])),
 }

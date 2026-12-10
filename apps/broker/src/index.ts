@@ -11,6 +11,8 @@ import { DiscordApiError, McpRequestContext, type Principal } from '@textile/cor
 import { createRateLimiter, DiscordRest } from '@textile/discord-api/rest'
 import {
   type BrokerOptions,
+  DENIALS_REPORTED,
+  type Denial,
   EgressBlockedError,
   type ForwardedInteraction,
   makeBroker,
@@ -36,6 +38,11 @@ export interface Run {
   readonly secrets: ReadonlyArray<string>
   /** The interaction the run handles, whose token answers it. */
   readonly interaction?: ForwardedInteraction
+  /**
+   * A one-off `script`, which has no KV, presence, or secrets, or a publish `probe`, which may
+   * call nothing. A workflow's run when absent.
+   */
+  readonly mode?: 'script' | 'probe'
 }
 
 export interface Env {
@@ -147,6 +154,7 @@ export class Bot extends DurableObject<Env> {
   )
   readonly #routes = routeSlots()
   readonly #served = servedValues()
+  readonly #denied = servedValues<Denial>()
   readonly #limiter = createRateLimiter(REST)
 
   /** Each object serves the bot it is named for, which every call names too. */
@@ -201,22 +209,41 @@ export class Bot extends DurableObject<Env> {
     if (run === undefined) {
       return Response.json({ code: 0, message: 'Refused: no run.' }, { status: 403 })
     }
+    // As on a bot host, a workflow calls nothing while it loads.
+    if (run.mode === 'probe') {
+      return Response.json(
+        { code: 0, message: 'A workflow calls Discord only from its listeners.' },
+        { status: 403 },
+      )
+    }
     this.#serving(run.botId)
-    const label = `Workflow ${run.workflowId} of bot ${run.botId}`
+    const script = run.mode === 'script'
+    const label = script
+      ? `A script of bot ${run.botId}`
+      : `Workflow ${run.workflowId} of bot ${run.botId}`
     const storage = await this.#storage.get()
     const broker = makeBroker({
       operations,
       grants: run.grants,
       discord: this.#discord(label),
       ...(run.interaction === undefined ? {} : { interaction: run.interaction }),
-      updatePresence: async (presence) => {
-        if (!(await storage.setBotPresence(run.botId, JSON.stringify(presence)))) {
-          throw new Error('The bot is offline, so it has no presence to set.')
-        }
-      },
-      kv: storedKv(storage, run.workflowId),
+      // A script, as on a bot host, has no KV and sets no presence, which belong to workflows.
+      ...(script
+        ? {}
+        : {
+            updatePresence: async (presence) => {
+              if (!(await storage.setBotPresence(run.botId, JSON.stringify(presence)))) {
+                throw new Error('The bot is offline, so it has no presence to set.')
+              }
+            },
+            kv: storedKv(storage, run.workflowId),
+          }),
       egress: egress(this.env.PLATFORM_ZONE),
-      onDenied: ({ method, reason }) => log(`${label}: refused ${method}: ${reason}`),
+      onDenied: (denial) => {
+        log(`${label}: refused ${denial.method}: ${denial.reason}`)
+        // Its agent is told, as on a bot host, so it can grant what the script needs.
+        if (script) this.#denied.of(run.runId, SERVED_TTL_MS).push(denial)
+      },
     })
     // Each read loads afresh, so a secret set since the last one is read as it now is. What the
     // run read is kept, by run, for `redact` to take when the run's record is written.
@@ -258,6 +285,12 @@ export class Bot extends DurableObject<Env> {
    * secrets among `names`, as a bot host redacts a run's error and logs before recording them. The
    * values never leave this object, and the run's are forgotten here.
    */
+  /** The calls script run `runId` was refused, at most `DENIALS_REPORTED`, forgotten as handed over. */
+  denials(botId: string, runId: string): ReadonlyArray<Denial> {
+    this.#serving(botId)
+    return this.#denied.take(runId).slice(0, DENIALS_REPORTED)
+  }
+
   async redact(
     botId: string,
     runId: string,

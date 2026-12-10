@@ -22,7 +22,7 @@ export {
 } from './isolate-host.ts'
 export { handleRoute, NOT_FORWARDED, routeOf, type ServeRoute } from './routes.ts'
 export type { SchedulerClock } from './schedules.ts'
-export { ScriptRunner, scriptRun } from './tool.ts'
+export { dispatchedScripts, ScriptDispatch, ScriptRunner, scriptRun } from './tool.ts'
 export { Workflows, workflowTools } from './workflow-tools.ts'
 export {
   type BorrowedRest,

@@ -89,3 +89,62 @@ export const deploy = async (env: DeployEnv, revision: EnabledRevision, bundle: 
     throw new Error(`Uploading ${name} failed with HTTP ${response.status}: ${reasons}`)
   }
 }
+
+/** Short-lived user Workers, for a script or a publish probe: each runs once, then goes. */
+const EPHEMERAL = 'ephemeral'
+const HOUR_MS = 60 * 60 * 1000
+
+/**
+ * The tag a short-lived user Worker uploaded at `at` carries: its hour, so a sweep deletes whole
+ * hours that ended long after any run in them did.
+ */
+export const ephemeralTag = (at: number) => `${EPHEMERAL}-${Math.floor(at / HOUR_MS)}`
+
+/** The dispatch namespace's scripts API, failing with Cloudflare's errors. */
+const namespaceApi = async (env: DeployEnv, path: string, init: RequestInit, what: string) => {
+  const response = await fetch(
+    `${API}/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/dispatch/namespaces/${env.DISPATCH_NAMESPACE}/scripts${path}`,
+    { ...init, headers: { authorization: `Bearer ${env.CLOUDFLARE_NAMESPACE_TOKEN}` } },
+  )
+  const result = (await response.json().catch(() => ({}))) as {
+    readonly success?: boolean
+    readonly errors?: ReadonlyArray<{ readonly message?: string }>
+  }
+  if (!response.ok || result.success !== true) {
+    const reasons = (result.errors ?? []).map(({ message }) => message).join('; ')
+    throw new Error(`${what} failed with HTTP ${response.status}: ${reasons}`)
+  }
+}
+
+/**
+ * Upload `script` as short-lived user Worker `name`, for bot `botId`, with no bindings. It is
+ * deleted after its run, or by `sweepEphemeral` if that never happens.
+ */
+export const deployEphemeral = (env: DeployEnv, name: string, botId: string, script: string) =>
+  namespaceApi(
+    env,
+    `/${name}`,
+    {
+      method: 'PUT',
+      body: uploadForm(
+        [...runtime, { name: 'script.js', type: 'commonJsModule', source: script }],
+        [`bot-${botId}`, ephemeralTag(Date.now())],
+      ),
+    },
+    `Uploading ${name}`,
+  )
+
+export const deleteEphemeral = (env: DeployEnv, name: string) =>
+  namespaceApi(env, `/${name}`, { method: 'DELETE' }, `Deleting ${name}`)
+
+/** How long after its hour ends a short-lived user Worker's hour is swept: far past any run. */
+const SWEEP_AFTER_HOURS = 2
+
+/** Delete every short-lived user Worker of the hour that ended `SWEEP_AFTER_HOURS` ago. */
+export const sweepEphemeral = (env: DeployEnv, now: number) =>
+  namespaceApi(
+    env,
+    `?tags=${encodeURIComponent(`${ephemeralTag(now - SWEEP_AFTER_HOURS * HOUR_MS)}:yes`)}`,
+    { method: 'DELETE' },
+    'Sweeping short-lived user Workers',
+  )

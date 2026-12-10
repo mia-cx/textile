@@ -19,6 +19,7 @@ import {
   type IsolateHost,
   makeIsolateHost,
   ROUTE_PREFIX,
+  ScriptDispatch,
   ScriptRunner,
   scriptRun,
   type WorkflowHost,
@@ -53,6 +54,7 @@ export const relayRuntime = (
   rest: Layer.Layer<DiscordRest>,
   isolates: IsolateHost,
   workflows?: Workflows['Service'],
+  scriptDispatch?: ScriptDispatch['Service'],
 ) =>
   ManagedRuntime.make(
     Layer.mergeAll(
@@ -60,6 +62,7 @@ export const relayRuntime = (
       OperationCatalog.layer,
       Layer.succeed(ScriptRunner)(isolates),
       workflows === undefined ? Layer.empty : Layer.succeed(Workflows)(workflows),
+      scriptDispatch === undefined ? Layer.empty : Layer.succeed(ScriptDispatch)(scriptDispatch),
     ),
   )
 
@@ -278,6 +281,8 @@ export interface ExecutorOptions {
    * scripts and workflows together stay within one host's concurrency and per-bot fairness.
    */
   readonly isolates?: IsolateHost
+  /** The dispatch Worker, which runs scripts as user Workers in place of `isolates` when set. */
+  readonly scriptDispatch?: ScriptDispatch['Service']
   /** The Discord REST seam used by offline integration tests. */
   readonly restLayer?: (
     token: Redacted.Redacted<string>,
@@ -300,6 +305,7 @@ export const createExecutor = ({
   limiters = createBotLimiters(rest, discordFetch),
   restLayer = DiscordRest.shared,
   isolates = makeIsolateHost(),
+  scriptDispatch,
 }: ExecutorOptions): Execute => {
   const { acquire, release } = limiters
 
@@ -389,7 +395,8 @@ export const createExecutor = ({
         scripts && workflows !== undefined && actorId !== undefined
           ? { host: workflows, actorId }
           : undefined
-      return await run(request, relayRuntime(restLayer(token, limiter), isolates, access), {
+      const runtime = relayRuntime(restLayer(token, limiter), isolates, access, scriptDispatch)
+      return await run(request, runtime, {
         scripts,
         workflows: access !== undefined,
         voice: bots === undefined ? undefined : () => bots.voice(botId),

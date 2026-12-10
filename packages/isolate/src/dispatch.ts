@@ -1,11 +1,41 @@
 // How bot hosts hand events and ticks to the dispatch Worker (apps/dispatch), which runs them as
 // user Workers on Cloudflare and records them. Workers-safe: the dispatch Worker reads the same
 // shapes. See apps/docs/research/workers-for-platforms.md.
-import type { GatewayEvent, ScheduleTick } from './isolate-host.ts'
+import type { Denial } from './broker.ts'
+import type { ScriptGrants } from './grants.ts'
+import type { GatewayEvent, ScheduleTick, ScriptOutcome } from './isolate-host.ts'
 import { EVENT_TIMEOUT_MS } from './runs.ts'
 
 /** Where bot hosts post runs on the dispatch Worker. */
 export const RUNS_PATH = '/runs'
+/** Where bot hosts post scripts and publish probes. */
+export const SCRIPTS_PATH = '/scripts'
+/** The longest a script may run, as `discord_script_run` allows. */
+export const SCRIPT_TIMEOUT_LIMIT_MS = 120_000
+/** How many of a script's refused calls its agent is told, wherever it ran. */
+export const DENIALS_REPORTED = 20
+
+/**
+ * Agent code that runs once in a user Worker of its own, uploaded for the run and deleted after:
+ * a `script`, under `grants`, or a publish `probe`, which loads a workflow to report what it
+ * listens for and may call nothing.
+ */
+export interface DispatchedScript {
+  readonly kind: 'script' | 'probe'
+  readonly botId: string
+  /** The bot's own user, which the run's client reports as `client.user`. */
+  readonly user: unknown
+  /** The agent's code as the runtime's `script.js`, a CommonJS module. */
+  readonly script: string
+  readonly grants: ScriptGrants
+  readonly timeoutMs: number
+}
+
+/** How a script or probe ended, and the calls it was refused, for the agent. */
+export interface ScriptResult {
+  readonly outcome: ScriptOutcome
+  readonly denied: ReadonlyArray<Denial>
+}
 /** Where bot hosts ask the dispatch Worker to upload a newly enabled revision. */
 export const DEPLOY_PATH = '/deploy'
 
@@ -34,6 +64,8 @@ export interface Dispatch {
   readonly run: (run: DispatchedRun, signal: AbortSignal) => Promise<void>
   /** Upload a newly enabled revision's user Worker, so its first run doesn't wait for it. */
   readonly deploy: (revision: DispatchedRevision) => Promise<void>
+  /** Run a script or probe there, resolving with how it ended. */
+  readonly script: (script: DispatchedScript, signal: AbortSignal) => Promise<ScriptResult>
 }
 
 /** Where the dispatch Worker is, and what lets a bot host in. */
@@ -70,14 +102,28 @@ export const remoteDispatch = ({ url, secret, access }: DispatchConnection): Dis
     if (!response.ok) {
       throw new Error(`The dispatch Worker answered ${response.status}: ${answer.slice(0, 200)}`)
     }
+    return answer
   }
   return {
-    run: (run, signal) =>
-      post(
+    run: async (run, signal) => {
+      await post(
         RUNS_PATH,
         run,
         AbortSignal.any([signal, AbortSignal.timeout(EVENT_TIMEOUT_MS + ANSWER_MARGIN_MS)]),
-      ),
-    deploy: (revision) => post(DEPLOY_PATH, revision, AbortSignal.timeout(DEPLOY_TIMEOUT_MS)),
+      )
+    },
+    deploy: async (revision) => {
+      await post(DEPLOY_PATH, revision, AbortSignal.timeout(DEPLOY_TIMEOUT_MS))
+    },
+    script: async (script, signal) => {
+      // The upload comes first, and can take as long as an enable's.
+      const deadline = DEPLOY_TIMEOUT_MS + script.timeoutMs + ANSWER_MARGIN_MS
+      const answer = await post(
+        SCRIPTS_PATH,
+        script,
+        AbortSignal.any([signal, AbortSignal.timeout(deadline)]),
+      )
+      return JSON.parse(answer) as ScriptResult
+    },
   }
 }

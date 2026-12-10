@@ -4,14 +4,37 @@ import { DiscordRest } from '@textile/discord-api/relay'
 import { Context, Effect, Schema } from 'effect'
 import { type Denial, makeBroker, UPLOAD_LIMIT_BYTES } from './broker.ts'
 import { prepareScript, ScriptBuildError } from './bundle.ts'
+import { DENIALS_REPORTED, type Dispatch } from './dispatch.ts'
 import { fetchPublic } from './egress.ts'
 import type { ScriptGrants } from './grants.ts'
-import type { IsolateHost } from './isolate-host.ts'
+import { type IsolateHost, makeRunQueue } from './isolate-host.ts'
 
 const SOURCE_LIMIT_BYTES = 256 * 1024
 const DEFAULT_TIMEOUT_SECONDS = 30
 const MAX_TIMEOUT_SECONDS = 120
-const DENIALS_REPORTED = 20
+/** Scripts one host may have running on the dispatch Worker: HTTP requests, not processes. */
+const DISPATCHED_AT_ONCE = 64
+
+/**
+ * The dispatch Worker, when this host runs scripts there as user Workers instead of in workerd.
+ * Without it, scripts run in `ScriptRunner`.
+ */
+export class ScriptDispatch extends Context.Service<ScriptDispatch, Pick<Dispatch, 'script'>>()(
+  'isolate/ScriptDispatch',
+) {}
+
+/** Scripts on `dispatch`, one bot's at a time, as `ScriptRunner` runs them. */
+export const dispatchedScripts = (
+  dispatch: Pick<Dispatch, 'script'>,
+): ScriptDispatch['Service'] => {
+  const queue = makeRunQueue(DISPATCHED_AT_ONCE)
+  return {
+    script: (script, signal) =>
+      queue.run({ botId: script.botId, queue: script.botId, signal }, () =>
+        dispatch.script(script, signal),
+      ),
+  }
+}
 
 /** The process-wide isolate host. It outlives each request; the token it never sees does not. */
 export class ScriptRunner extends Context.Service<ScriptRunner, IsolateHost>()(
@@ -102,6 +125,20 @@ export const scriptRun = defineTool({
         route: '/users/@me',
         operationFamily: 'user',
       })) as { readonly id: string }
+      const timeoutMs = (args.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS) * 1000
+
+      const dispatch = yield* Effect.serviceOption(ScriptDispatch)
+      if (dispatch._tag === 'Some') {
+        const script = modules.find((module) => module.name === 'script.js')?.source ?? ''
+        // The broker there acts with the bot's stored token, which agent calls keep current.
+        const { outcome, denied } = yield* Effect.promise((signal) =>
+          dispatch.value.script(
+            { kind: 'script', botId: bot.id, user: bot, script, grants, timeoutMs },
+            signal,
+          ),
+        )
+        return { ...outcome, denied }
+      }
 
       const denied: Denial[] = []
       const broker = makeBroker({
@@ -122,7 +159,7 @@ export const scriptRun = defineTool({
           queue: bot.id,
           botUser: bot,
           modules,
-          timeoutMs: (args.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS) * 1000,
+          timeoutMs,
           broker,
           signal,
         }),
