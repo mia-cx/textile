@@ -15,10 +15,20 @@ await writeFile(join(dir, 'package', 'package.json'), '{ not json')
 execFileSync('tar', ['-czf', 'malformed.tgz', 'package'], { cwd: dir })
 const malformed = await readFile(join(dir, 'malformed.tgz'))
 
-// One tarball is missing, one is malformed, and the last never finishes downloading.
+/**
+ * One tarball is missing, one is malformed, and the last never finishes downloading. The failing
+ * ones answer only once the stalled download has begun, which gives `stalled` its `closed`.
+ */
+let stalled = Promise.withResolvers<{ readonly closed: Promise<void> }>()
 const registry = createServer((request, response) => {
-  if (request.url === '/missing/-/missing-1.0.0.tgz') response.writeHead(404).end()
-  if (request.url === '/malformed/-/malformed-1.0.0.tgz') response.end(malformed)
+  if (request.url === '/stalled/-/stalled-1.0.0.tgz') {
+    stalled.resolve({ closed: new Promise((closed) => response.on('close', closed)) })
+    return
+  }
+  stalled.promise.then(() => {
+    if (request.url === '/missing/-/missing-1.0.0.tgz') response.writeHead(404).end()
+    if (request.url === '/malformed/-/malformed-1.0.0.tgz') response.end(malformed)
+  })
 })
 await new Promise<void>((listening) => registry.listen(0, '127.0.0.1', listening))
 const url = `http://127.0.0.1:${(registry.address() as { port: number }).port}/`
@@ -48,8 +58,9 @@ it.each([
     /^node_modules\/malformed: its package\.json is not valid JSON\.$/,
   ],
 ])(
-  'names %s at once, without waiting on a stalled download',
+  'names %s at once, and cancels a stalled download',
   async (_, name, failing, issue) => {
+    stalled = Promise.withResolvers()
     const bundle = makeBundler(esbuild, url)
     const lockfile = JSON.stringify({
       lockfileVersion: 3,
@@ -70,6 +81,8 @@ it.each([
       message: 'The dependencies could not be installed.',
       issues: [expect.stringMatching(issue)],
     })
+    // Closed by the install itself, not by teardown.
+    await (await stalled.promise).closed
   },
   10_000,
 )
