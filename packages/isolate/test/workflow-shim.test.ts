@@ -795,7 +795,8 @@ const shop = () =>
 
 client.on(Events.InteractionCreate, async (interaction) => {
   const { channel, guildId, type, user } = interaction
-  console.log(type, guildId, channel.id, channel.type, channel.recipient?.id ?? null, user.id)
+  const recipients = channel.recipients?.map((recipient) => recipient.id) ?? [channel.recipient?.id]
+  console.log(type, guildId, channel.id, channel.type, 'to [' + recipients.join() + ']', user.id)
   if (interaction.isAutocomplete()) {
     await interaction.respond([{ name: 'Sword', value: interaction.options.getFocused() + 'ord' }])
   } else if (interaction.isChatInputCommand() && interaction.commandName === 'shop') {
@@ -866,6 +867,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
       context: 2,
       authorizing_integration_owners: { '1': USER.id },
     },
+    'group DM whose channel comes without recipients': {
+      channel_id: DM,
+      channel: { id: DM, type: 3 },
+      user: USER,
+      context: 2,
+      authorizing_integration_owners: { '1': USER.id },
+    },
     'user install in a guild without the bot': {
       guild_id: ELSEWHERE,
       guild: { id: ELSEWHERE, locale: 'en-US', features: [] },
@@ -876,6 +884,12 @@ client.on(Events.InteractionCreate, async (interaction) => {
       authorizing_integration_owners: { '1': USER.id },
     },
   }
+  /**
+   * Who a run sees its channel go to: a DM's user, even when Discord leaves them out, and in a
+   * group DM only the members Discord names.
+   */
+  const recipientsOf = (channel: { type: number; recipients?: ReadonlyArray<{ id: string }> }) =>
+    channel.type === 1 ? USER.id : (channel.recipients ?? []).map(({ id }) => id).join()
   /** The message a component is on: the shop, in Components v2. */
   const shopMessage = (channelId: string) => ({
     ...sentMessage(''),
@@ -1085,8 +1099,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       outcome: 'completed',
       result: null,
       logs: [
-        // A DM's recipient is the user, even when Discord leaves the channel's recipients out.
-        `${interaction.type} ${'guild_id' in context ? context.guild_id : null} ${context.channel_id} ${context.channel.type} ${context.channel.type === 1 ? USER.id : null} ${USER.id}`,
+        `${interaction.type} ${'guild_id' in context ? context.guild_id : null} ${context.channel_id} ${context.channel.type} to [${recipientsOf(context.channel)}] ${USER.id}`,
       ],
     })
     expect(calls).toEqual(ANSWERS[what])

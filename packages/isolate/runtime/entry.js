@@ -126,14 +126,16 @@ const seed = (client, { t, d: data }) => {
 const seedDirectMessage = (client, data) => {
   const actor = data.author ?? data.user ?? (data.user_id && { id: data.user_id })
   const peer = actor && actor.id !== client.user.id ? actor : undefined
+  // Only a one-to-one DM's recipient is the user who acted.
+  const dm = (data.channel?.type ?? ChannelType.DM) === ChannelType.DM
   const channel = client.channels._add({
     id: data.channel_id,
     type: ChannelType.DM,
-    ...(peer ? { recipients: [peer] } : {}),
+    ...(peer && dm ? { recipients: [peer] } : {}),
     ...data.channel,
   })
   // discord.js fetches a DM through its recipient, which this channel does not know.
-  if (peer === undefined)
+  if (peer === undefined && dm)
     channel.fetch = (force = true) => client.channels.fetch(channel.id, { force })
 }
 

@@ -167,6 +167,11 @@ const DISPATCH_DEADLINE_MS = 60_000
 const DISPATCH_RETRY_MS = 1_000
 /** How long one offer to another host may take. */
 const DISPATCH_TIMEOUT_MS = 5_000
+/**
+ * Discord drops an interaction not answered within three seconds of sending it, so one is
+ * offered no longer, and never holds up the clicks behind it past then.
+ */
+const INTERACTION_DEADLINE_MS = 3_000
 /** When the forwarding host's shard received the event, in epoch milliseconds. */
 const RECEIVED_AT_HEADER = 'x-textile-received-at'
 
@@ -176,7 +181,8 @@ const RECEIVED_AT_HEADER = 'x-textile-received-at'
  * the owner's `/dispatch`, with when it arrived. A bot's events go one at a time, in order.
  * Interactions go apart from them: commands at once, and each guild's clicks and modal submits
  * in order. One its owner can't take yet is offered again each second until a minute after it
- * arrived, then dropped, so an owner that is down holds up at most a minute of events.
+ * arrived, or three seconds for an interaction, then dropped, so an owner that is down holds up
+ * at most a minute of events.
  */
 export const routeDispatches = (
   { hosts, secret, self }: Membership & { readonly self: string },
@@ -191,6 +197,7 @@ export const routeDispatches = (
   /** Run or send the event. Resolves `undefined` once its owner took it, or why it didn't. */
   const offer = async (
     event: WorkflowEvent,
+    deadline: number,
   ): Promise<{ readonly failure: string; readonly retry: boolean } | undefined> => {
     const owner = ownerOf(hosts, event.botId)
     if (owner === self) {
@@ -209,7 +216,7 @@ export const routeDispatches = (
       },
       body: JSON.stringify(event.dispatch),
       redirect: 'error',
-      signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
+      signal: AbortSignal.timeout(Math.min(DISPATCH_TIMEOUT_MS, deadline - Date.now())),
     })
     await response.body?.cancel()
     if (response.ok) return undefined
@@ -221,8 +228,13 @@ export const routeDispatches = (
   const send = async (event: WorkflowEvent, deadline: number) => {
     let failure = 'took too long'
     for (let attempt = 0; Date.now() < deadline; attempt += 1) {
-      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, DISPATCH_RETRY_MS))
-      const outcome = await offer(event).catch((cause: unknown) => ({
+      if (attempt > 0) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, Math.min(DISPATCH_RETRY_MS, deadline - Date.now())),
+        )
+        if (Date.now() >= deadline) break
+      }
+      const outcome = await offer(event, deadline).catch((cause: unknown) => ({
         failure: cause instanceof Error ? cause.message : String(cause),
         retry: true,
       }))
@@ -242,11 +254,13 @@ export const routeDispatches = (
   }
   return (event: WorkflowEvent) => {
     const received = { ...event, receivedAt: event.receivedAt ?? Date.now() }
-    const deadline = received.receivedAt + deadlineMs
     // Discord wants an answer within three seconds, and the owner runs interactions apart from
     // the bot's other events, so one never waits its turn behind them here either. Commands go
     // at once; a guild's clicks and modal submits, or a user's outside guilds, go in order.
     const isInteraction = event.dispatch.t === 'INTERACTION_CREATE'
+    const deadline =
+      received.receivedAt +
+      (isInteraction ? Math.min(deadlineMs, INTERACTION_DEADLINE_MS) : deadlineMs)
     const line = interactionLine(event.dispatch)
     if (isInteraction && line === undefined) return void send(received, deadline)
     const key = isInteraction ? `${event.botId}:${line}` : event.botId

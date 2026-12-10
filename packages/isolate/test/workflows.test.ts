@@ -64,7 +64,13 @@ const recordingIsolates = () => {
   return { host, runs }
 }
 
-const setup = async (isolates: IsolateHost = recordingIsolates().host) => {
+/** Discord's answer to the bot's REST calls, which here only read the bot's own profile. */
+type Lookup = () => Effect.Effect<unknown>
+
+const setup = async (
+  isolates: IsolateHost = recordingIsolates().host,
+  lookup: Lookup = () => Effect.succeed(BOT),
+) => {
   const storage = await inMemoryStorage()
   cleanup.push(() => storage.close())
   const bots = {
@@ -81,7 +87,7 @@ const setup = async (isolates: IsolateHost = recordingIsolates().host) => {
     clock,
     operations: catalog.all,
     rest: () => ({
-      client: { raw: undefined as never, request: () => Effect.succeed(BOT) },
+      client: { raw: undefined as never, request: lookup },
       release: () => {},
     }),
     log: () => {},
@@ -452,6 +458,23 @@ describe('the workflow dispatcher', () => {
     expect(runs[0]?.execution.queue).toBe(`${BOT.id}:shop:interactions:${GUILD}`)
     // Of the two seconds it may wait to start, forwarding and compiling have used 1.8.
     expect(runs[0]?.execution.admitWithinMs).toBe(200)
+  })
+
+  it("prepares a workflow's clicks apart from its events, so a stalled profile lookup holds up only the event", async () => {
+    const { runs, host: isolates } = recordingIsolates()
+    let lookups = 0
+    // The first lookup of the bot's profile never answers.
+    const { host, enable } = await setup(isolates, () =>
+      lookups++ === 0 ? Effect.never : Effect.succeed(BOT),
+    )
+    await enable('shop', GUILDS | GUILD_MESSAGES, ['messageCreate', 'interactionCreate'])
+
+    host.dispatch(message('stalled'))
+    // A profile update brings the profile the click can sign in with.
+    host.dispatch(event('USER_UPDATE', BOT))
+    host.dispatch(interaction('1', 3, inGuild))
+
+    await vi.waitFor(() => expect(runs.map(idOf)).toEqual(['1']))
   })
 
   it('stops the queued and running events of a workflow once it is disabled', async () => {

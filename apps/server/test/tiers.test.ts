@@ -600,6 +600,42 @@ describe('workflow events across bot hosts', () => {
     await vi.waitFor(() => expect(ran.slice(2)).toEqual(['click 1', 'click 2']))
   })
 
+  it('gives up on a click its owner never answers once Discord would have, so the next goes on', async () => {
+    const received: unknown[] = []
+    // The owner hangs on the first click and takes the rest.
+    const owner = createServer((request, response) => {
+      if (received.push(request.headers['x-textile-received-at']) > 1) response.end()
+    })
+    owner.listen(0, '127.0.0.1')
+    await once(owner, 'listening')
+    const url = `http://127.0.0.1:${(owner.address() as AddressInfo).port}`
+    const other = 'http://127.0.0.1:1'
+    const botId = botOwnedBy([url, other], url)
+    const route = routeDispatches(
+      { hosts: [url, other], secret: SECRET, self: other },
+      { bots: { own: async () => true }, workflows: { dispatch: vi.fn() } },
+      vi.fn(),
+    )
+    const click = (receivedAt: number) =>
+      route({
+        botId,
+        token: botToken(botId),
+        dispatch: { t: 'INTERACTION_CREATE', d: { type: 3, guild_id: '1' } },
+        receivedAt,
+      })
+
+    // The first click's three seconds are nearly up when its shard hands it over.
+    const started = Date.now()
+    click(started - 2_800)
+    click(started)
+    await vi.waitFor(() => expect(received).toHaveLength(2), { timeout: 2_000 })
+    // Its offer was cut short at its deadline, not the five seconds an ordinary event gets.
+    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(received[1]).toBe(String(started))
+    owner.closeAllConnections()
+    owner.close()
+  })
+
   it('drops the events a down owner missed once they are too old, rather than queueing them', async () => {
     const [port = 0] = [await reservedPort()]
     const owner = `http://127.0.0.1:${port}`

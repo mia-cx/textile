@@ -725,8 +725,8 @@ export const makeWorkflowHost = ({
   const enabled = new Map<string, Promise<ReadonlyArray<Enabled>>>()
   /** Routing for one bot runs in event order, so its workflows' lines fill in event order. */
   const routing = new Map<string, Promise<void>>()
-  /** Each workflow's events waiting for its modules, in order. */
-  const enqueuing = new WeakMap<Enabled, Promise<void>>()
+  /** Each workflow's runs waiting to be queued, in order, by the queue they run in. */
+  const enqueuing = new WeakMap<Enabled, Map<string, Promise<void>>>()
   /** Refreshes for one bot run in order, so the last change decides what the bot host holds. */
   const refreshing = new Map<string, Promise<void>>()
   /**
@@ -1079,9 +1079,9 @@ export const makeWorkflowHost = ({
   }
 
   /**
-   * Hand the event to each workflow that listens. Each waits only for its own modules, in a line
-   * of its own, so it sees events in the order they came, and one workflow's compile never holds
-   * up another's runs.
+   * Hand the event to each workflow that listens. Each run waits for the bot's profile and its
+   * workflow's modules in the line of the queue it runs in, so every queue fills in the order
+   * events came, and nothing that holds up one queue's preparation holds up another's.
    */
   const route = async (event: WorkflowEvent, receivedAt: number) => {
     const { t, d } = event.dispatch
@@ -1097,7 +1097,10 @@ export const makeWorkflowHost = ({
     if (matching.length === 0) return
     const botUser = userBefore ?? userFor(event.botId, event.token)
     for (const { workflow, dispatch } of matching) {
-      const enqueued = (enqueuing.get(workflow) ?? Promise.resolve())
+      const lines = enqueuing.get(workflow) ?? new Map<string, Promise<void>>()
+      enqueuing.set(workflow, lines)
+      const line = queueOf(dispatch)
+      const enqueued = (lines.get(line) ?? Promise.resolve())
         .then(() => Promise.all([botUser, modulesOf(workflow)]))
         .then(([user, modules]) => {
           if (modules === undefined) return
@@ -1111,12 +1114,13 @@ export const makeWorkflowHost = ({
             receivedAt,
           )
         })
-      enqueuing.set(
-        workflow,
-        enqueued.catch((error: unknown) =>
-          log(`${labelOf(workflow.revision)} missed a ${t}: ${String(error)}`),
-        ),
+      const settled = enqueued.catch((error: unknown) =>
+        log(`${labelOf(workflow.revision)} missed a ${t}: ${String(error)}`),
       )
+      lines.set(line, settled)
+      void settled.then(() => {
+        if (lines.get(line) === settled) lines.delete(line)
+      })
     }
   }
 
