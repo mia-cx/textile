@@ -433,13 +433,78 @@ jobs:
           HEAD_SHA: ${{ steps.head.outputs.sha }}
         run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
 
-  # Staging's workflows on Workers for Platforms: the broker, then the dispatch Worker, whose
-  # bindings name it. Off until the repository variable WORKFLOW_DISPATCH is `on`, once their
-  # secrets and the namespace token exist (ops/production.md). Follows main's head as staging's
-  # storage Worker does.
+  # Staging's broker, which the dispatch Worker and central both bind. It deploys in this job alone,
+  # one at a time, before either of them, so neither ever runs against an older broker than its own.
+  staging-broker:
+    name: Deploy staging broker
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (vars.WORKFLOW_DISPATCH == 'on' || vars.CENTRAL_WORKER == 'on')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: staging-broker
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      checks: read
+    env:
+      CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
+    steps:
+      - name: Resolve main's checked head
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            passed="$(gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=Check" --jq 'any(.check_runs[]; .conclusion == "success")')"
+            if [ "$passed" != true ]; then
+              echo "::notice::main is at $head, which hasn't passed its checks, so its own CI run deploys staging's broker."
+              exit 0
+            fi
+          fi
+          echo "sha=$head" >> "$GITHUB_OUTPUT"
+
+      - name: Check out repository
+        if: steps.head.outputs.sha != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.head.outputs.sha }}
+          persist-credentials: false
+
+      - name: Set up pnpm
+        if: steps.head.outputs.sha != ''
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        if: steps.head.outputs.sha != ''
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        if: steps.head.outputs.sha != ''
+        run: pnpm install --frozen-lockfile --filter discord-mcp --filter @textile/broker...
+
+      - name: Build the broker's packages
+        if: steps.head.outputs.sha != ''
+        run: pnpm exec tsc --build apps/broker
+
+      - name: Deploy the broker
+        if: steps.head.outputs.sha != ''
+        working-directory: apps/broker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          HEAD_SHA: ${{ steps.head.outputs.sha }}
+        run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
+
+  # Staging's workflows on Workers for Platforms: the dispatch Worker, after the broker its bindings
+  # name. Off until the repository variable WORKFLOW_DISPATCH is `on`, once their secrets and the
+  # namespace token exist (ops/production.md). Follows main's head as staging's storage Worker does.
   staging-workflows:
     name: Deploy staging workflows
-    needs: check
+    needs: [check, staging-broker]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.WORKFLOW_DISPATCH == 'on'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -494,14 +559,6 @@ jobs:
         if: steps.head.outputs.sha != ''
         run: pnpm build
 
-      - name: Deploy the broker
-        if: steps.head.outputs.sha != ''
-        working-directory: apps/broker
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          HEAD_SHA: ${{ steps.head.outputs.sha }}
-        run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
-
       - name: Deploy the dispatch Worker
         if: steps.head.outputs.sha != ''
         working-directory: apps/dispatch
@@ -515,7 +572,7 @@ jobs:
   # (apps/docs/research/central-on-workers.md). It deploys only while the repository variable CENTRAL_WORKER is `on`.
   staging-central:
     name: Deploy staging central
-    needs: check
+    needs: [check, staging-broker]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CENTRAL_WORKER == 'on'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -570,15 +627,6 @@ jobs:
       - name: Build the auth server's packages
         if: steps.head.outputs.sha != ''
         run: pnpm exec tsc --build apps/auth apps/broker
-
-      # Central binds the broker's Bot objects, whose agent calls it makes, so the broker goes first.
-      - name: Deploy the broker
-        if: steps.head.outputs.sha != ''
-        working-directory: apps/broker
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          HEAD_SHA: ${{ steps.head.outputs.sha }}
-        run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
 
       - name: Deploy staging central
         if: steps.head.outputs.sha != ''

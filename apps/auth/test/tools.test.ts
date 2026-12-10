@@ -245,6 +245,51 @@ describe('Discord API tools on central', () => {
     expect(await response.text()).toContain(BOT.username)
   })
 
+  describe('a body past the MCP SDK’s 4 MiB limit', () => {
+    const LIMIT = 4 * 1024 * 1024
+    const CHUNK = new Uint8Array(64 * 1024).fill(0x20)
+    const headers = () => ({
+      authorization: `Bearer ${accessToken}`,
+      'x-discord-bot-token': TOKEN,
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    })
+    const refused = async (response: Response) => {
+      expect(response.status).toBe(413)
+      expect(await response.json()).toMatchObject({ error: { message: /Payload Too Large/ } })
+    }
+
+    it('is refused by its Content-Length, and reaches no bot host', async () => {
+      const before = (await calls()).forwarded.length
+      const response = await mf.dispatchFetch(`${ORIGIN}/mcp`, {
+        method: 'POST',
+        headers: { ...headers(), 'content-length': String(LIMIT + 1) },
+        body: ' '.repeat(LIMIT + 1),
+      })
+      await refused(response as unknown as Response)
+      expect((await calls()).forwarded.slice(before)).toEqual([])
+    })
+
+    it('is refused once the limit has arrived, when it is streamed without a length', async () => {
+      // Twice the limit, streamed: an unbounded read would take it all and pass it on.
+      let sent = 0
+      const endless = new ReadableStream<Uint8Array>({
+        pull: (controller) => {
+          if (sent > 2 * LIMIT) return controller.close()
+          sent += CHUNK.byteLength
+          controller.enqueue(CHUNK)
+        },
+      })
+      const response = await mf.dispatchFetch(`${ORIGIN}/mcp`, {
+        method: 'POST',
+        headers: headers(),
+        body: endless,
+        duplex: 'half',
+      })
+      await refused(response as unknown as Response)
+    })
+  })
+
   it('sends every other message to the bot host that owns the bot', async () => {
     const before = (await calls()).forwarded.length
     await send(TOKEN, 'tools/list')
