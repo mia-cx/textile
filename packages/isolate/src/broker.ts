@@ -1,7 +1,7 @@
 import type { OperationEntry } from '@mia-cx/discord-catalog'
 import type { DiscordRequest, DiscordRestError, DiscordUpload } from '@textile/discord-api/relay'
+import type { Storage } from '@textile/storage'
 import { Effect } from 'effect'
-import { EgressBlockedError, fetchPublic } from './egress.ts'
 import {
   checkHost,
   checkOperation,
@@ -12,6 +12,11 @@ import {
 
 /** Handles every request an isolate makes, whatever its URL. */
 export type Broker = (request: Request) => Promise<Response>
+
+/** The destination could not be shown to be public, so nothing was sent. */
+export class EgressBlockedError extends Error {
+  override name = 'EgressBlockedError'
+}
 
 export interface Denial {
   readonly method: string
@@ -27,7 +32,10 @@ export interface BrokerOptions {
     call: DiscordRequest,
     signal: AbortSignal,
   ) => Effect.Effect<unknown, DiscordRestError>
-  /** Outbound HTTP to granted hosts. Defaults to the public internet only. */
+  /**
+   * Outbound HTTP to granted hosts, such as `fetchPublic` on a bot host. It rejects with an
+   * `EgressBlockedError` to refuse a destination. Without it, every other host is refused.
+   */
   readonly egress?: (request: Request) => Promise<Response>
   /** The interaction a workflow run received. Without one, interaction replies are refused. */
   readonly interaction?: ForwardedInteraction
@@ -48,6 +56,33 @@ export interface KvStore {
   readonly set: (key: string, value: string) => Promise<string | undefined>
   readonly delete: (key: string) => Promise<void>
 }
+
+/** What a workflow's KV keys and values may take together. */
+export const KV_LIMIT_BYTES = 1024 * 1024
+export const KV_KEY_LIMIT_BYTES = 512
+
+/** Workflow `workflowId`'s KV store, kept in storage, within its limits. */
+export const storedKv = (
+  storage: Pick<Storage, 'loadWorkflowValue' | 'storeWorkflowValue' | 'deleteWorkflowValue'>,
+  workflowId: string,
+): KvStore => ({
+  get: (key) => storage.loadWorkflowValue(workflowId, key),
+  set: async (key, value) => {
+    if (Buffer.byteLength(key) > KV_KEY_LIMIT_BYTES) {
+      return `A KV key takes at most ${KV_KEY_LIMIT_BYTES} bytes.`
+    }
+    const { stored, bytes } = await storage.storeWorkflowValue(
+      workflowId,
+      key,
+      value,
+      KV_LIMIT_BYTES,
+    )
+    return stored
+      ? undefined
+      : `The workflow's KV keys and values would take ${bytes} bytes, past its limit of ${KV_LIMIT_BYTES}. Delete keys to make room.`
+  },
+  delete: (key) => storage.deleteWorkflowValue(workflowId, key),
+})
 
 /** A Gateway presence update, as discord.js's setPresence sends it. */
 export interface Presence {
@@ -307,7 +342,8 @@ export const makeBroker = (options: BrokerOptions): Broker => {
   const outbound = async (request: Request, url: URL) => {
     const decision = checkHost(options.grants, url)
     if (!decision.allowed) return refuse(request, decision.reason)
-    return (options.egress ?? fetchPublic)(request).catch((error: unknown) => {
+    if (options.egress === undefined) return refuse(request, 'Outbound HTTP is not available here.')
+    return options.egress(request).catch((error: unknown) => {
       if (error instanceof EgressBlockedError) return refuse(request, error.message)
       throw error
     })

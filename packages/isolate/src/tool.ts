@@ -4,6 +4,7 @@ import { DiscordRest } from '@textile/discord-api/relay'
 import { Context, Effect, Schema } from 'effect'
 import { type Denial, makeBroker, UPLOAD_LIMIT_BYTES } from './broker.ts'
 import { prepareScript, ScriptBuildError } from './bundle.ts'
+import { fetchPublic } from './egress.ts'
 import type { ScriptGrants } from './grants.ts'
 import type { IsolateHost } from './isolate-host.ts'
 
@@ -109,6 +110,7 @@ export const scriptRun = defineTool({
         // DiscordRest takes its abort signal from the request context; the script's is narrower.
         discord: (call, signal) =>
           rest.request(call).pipe(Effect.provideService(McpRequestContext, { ...context, signal })),
+        egress: fetchPublic,
         onDenied: (denial) => {
           if (denied.length < DENIALS_REPORTED) denied.push(denial)
         },
