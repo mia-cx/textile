@@ -17,6 +17,7 @@ export { ScriptRunner, scriptRun } from './tool.ts'
 export { Workflows, workflowTools } from './workflow-tools.ts'
 export {
   type BorrowedRest,
+  INTERACTION_ADMISSION_MS,
   interactionLine,
   makeWorkflowHost,
   ROUTE_BODY_LIMIT_BYTES,

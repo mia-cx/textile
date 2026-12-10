@@ -262,8 +262,11 @@ const ACTOR_OF = new Map<string, (d: Record<string, unknown>) => unknown>([
 export const WORKFLOW_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/
 const SOURCE_LIMIT_BYTES = 256 * 1024
 const PROBE_TIMEOUT_MS = 10_000
-/** How long an interaction may wait for a process slot and still be answered in time. */
-const INTERACTION_ADMISSION_MS = 2_000
+/**
+ * How long after its shard received it an interaction may still start and be answered in time.
+ * Bot hosts stop forwarding one past it too.
+ */
+export const INTERACTION_ADMISSION_MS = 2_000
 /** How long one workflow may take over one event. */
 export const EVENT_TIMEOUT_MS = 30_000
 /** How long a fetch handler may take. Webhook senders give up after about ten seconds. */
@@ -816,13 +819,20 @@ export const makeWorkflowHost = ({
     return before ?? { id: botId }
   }
 
-  /** A revision's compiled modules, or undefined once it has logged why they did not compile. */
-  const modulesOf = (workflow: Enabled) =>
-    workflow.modules.catch((error: unknown) => {
-      log(`${labelOf(workflow.revision)} did not compile: ${String(error)}`)
-      workflow.modules = compile(storage, workflow.revision)
+  /**
+   * A revision's compiled modules, or undefined once it has logged why they did not compile.
+   * Everything waiting on one failed compile shares one retry.
+   */
+  const modulesOf = (workflow: Enabled) => {
+    const { modules } = workflow
+    return modules.catch((error: unknown) => {
+      if (workflow.modules === modules) {
+        log(`${labelOf(workflow.revision)} did not compile: ${String(error)}`)
+        workflow.modules = compile(storage, workflow.revision)
+      }
       return undefined
     })
+  }
 
   /** Route requests each bot has waiting or running. */
   const serving = new Map<string, number>()

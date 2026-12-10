@@ -600,7 +600,7 @@ describe('workflow events across bot hosts', () => {
     await vi.waitFor(() => expect(ran.slice(2)).toEqual(['click 1', 'click 2']))
   })
 
-  it('gives up on a click its owner never answers once Discord would have, so the next goes on', async () => {
+  it('gives up on a click its owner never answers once it could no longer start, so the next goes on', async () => {
     const received: unknown[] = []
     // The owner hangs on the first click and takes the rest.
     const owner = createServer((request, response) => {
@@ -624,9 +624,9 @@ describe('workflow events across bot hosts', () => {
         receivedAt,
       })
 
-    // The first click's three seconds are nearly up when its shard hands it over.
+    // The first click's two seconds to start are nearly up when its shard hands it over.
     const started = Date.now()
-    click(started - 2_800)
+    click(started - 1_800)
     click(started)
     await vi.waitFor(() => expect(received).toHaveLength(2), { timeout: 2_000 })
     // Its offer was cut short at its deadline, not the five seconds an ordinary event gets.

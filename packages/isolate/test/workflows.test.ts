@@ -477,6 +477,36 @@ describe('the workflow dispatcher', () => {
     await vi.waitFor(() => expect(runs.map(idOf)).toEqual(['1']))
   })
 
+  it('retries a failed compile once, however many queues were waiting on it', async () => {
+    const { runs, host: isolates } = recordingIsolates()
+    const { storage, host, enable } = await setup(isolates)
+    const load = storage.loadWorkflowRevision
+    let fail = () => {}
+    const failing = new Promise<never>((_, reject) => {
+      fail = () => reject(new Error('connection lost'))
+    })
+    // Enabling reads a revision without a number; compiling reads it by number.
+    const compiles = vi
+      .spyOn(storage, 'loadWorkflowRevision')
+      .mockImplementation(async (botId, name, revision) =>
+        revision !== undefined && compiles.mock.calls.length <= 2
+          ? failing
+          : load(botId, name, revision),
+      )
+    await enable('shop', GUILDS | GUILD_MESSAGES, ['messageCreate', 'interactionCreate'])
+
+    // Each waits on the compile in its own queue's line.
+    host.dispatch(message('first'))
+    host.dispatch(interaction('1', 3, inGuild))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    fail()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    // The enable's read, the failed compile, and one retry.
+    expect(compiles).toHaveBeenCalledTimes(3)
+    expect(runs).toEqual([])
+  })
+
   it('stops the queued and running events of a workflow once it is disabled', async () => {
     const { runs, host: isolates } = recordingIsolates()
     const { host, enable } = await setup(isolates)

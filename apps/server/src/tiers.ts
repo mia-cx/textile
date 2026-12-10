@@ -5,6 +5,7 @@ import type { Duplex } from 'node:stream'
 import type { BotRuntimes } from '@textile/bot-host'
 import {
   type GatewayEvent,
+  INTERACTION_ADMISSION_MS,
   interactionLine,
   type RouteRequest,
   routePath,
@@ -167,11 +168,6 @@ const DISPATCH_DEADLINE_MS = 60_000
 const DISPATCH_RETRY_MS = 1_000
 /** How long one offer to another host may take. */
 const DISPATCH_TIMEOUT_MS = 5_000
-/**
- * Discord drops an interaction not answered within three seconds of sending it, so one is
- * offered no longer, and never holds up the clicks behind it past then.
- */
-const INTERACTION_DEADLINE_MS = 3_000
 /** When the forwarding host's shard received the event, in epoch milliseconds. */
 const RECEIVED_AT_HEADER = 'x-textile-received-at'
 
@@ -181,7 +177,7 @@ const RECEIVED_AT_HEADER = 'x-textile-received-at'
  * the owner's `/dispatch`, with when it arrived. A bot's events go one at a time, in order.
  * Interactions go apart from them: commands at once, and each guild's clicks and modal submits
  * in order. One its owner can't take yet is offered again each second until a minute after it
- * arrived, or three seconds for an interaction, then dropped, so an owner that is down holds up
+ * arrived, or two seconds for an interaction, then dropped, so an owner that is down holds up
  * at most a minute of events.
  */
 export const routeDispatches = (
@@ -258,9 +254,11 @@ export const routeDispatches = (
     // the bot's other events, so one never waits its turn behind them here either. Commands go
     // at once; a guild's clicks and modal submits, or a user's outside guilds, go in order.
     const isInteraction = event.dispatch.t === 'INTERACTION_CREATE'
+    // An interaction the owner would no longer start is offered no longer, so it never holds up
+    // the clicks behind it.
     const deadline =
       received.receivedAt +
-      (isInteraction ? Math.min(deadlineMs, INTERACTION_DEADLINE_MS) : deadlineMs)
+      (isInteraction ? Math.min(deadlineMs, INTERACTION_ADMISSION_MS) : deadlineMs)
     const line = interactionLine(event.dispatch)
     if (isInteraction && line === undefined) return void send(received, deadline)
     const key = isInteraction ? `${event.botId}:${line}` : event.botId
