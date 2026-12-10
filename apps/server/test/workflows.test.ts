@@ -322,6 +322,7 @@ describe('workflows', () => {
       intents: ['Guilds', 'GuildMessages', 'MessageContent'],
       packages: ['shout@1.0.0'],
       enabled: false,
+      warnings: [],
     })
 
     discord.applicationFlags = 0
@@ -403,9 +404,17 @@ describe('workflows', () => {
         })`,
       grants: { families: ['channel', 'message'] },
     })
+    // The channel written into the source publishes, with a pointer to per-server settings.
     expect(published.structuredContent.data).toMatchObject({
       events: ['schedule'],
       schedules: ['0 9 * * *'],
+      warnings: [
+        expect.stringMatching(
+          new RegExp(
+            `^source: the Discord IDs written into it, ${DIGEST_CHANNEL}, .*defineSettings`,
+          ),
+        ),
+      ],
     })
     await asA('discord_workflow_enable', { name: 'digest' })
     const digests = () =>
