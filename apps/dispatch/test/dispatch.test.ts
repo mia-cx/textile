@@ -834,6 +834,42 @@ export default async ({ client }) => {
     expect((await discordCalls()).slice(before)).toEqual([])
   })
 
+  it('drops a write still queued behind the rate limit when the script times out', async () => {
+    const QUEUED = `
+export default async ({ client }) => {
+  for (const content of ['first', 'second', 'queued']) {
+    await client.rest.post('/channels/${CHANNEL}/messages', { body: { content } })
+  }
+}
+`
+    const [cloudflare, discord] = [await worker('cloudflare'), await worker('discord')]
+    // Each message exhausts its bucket for 3s. \`@discordjs/rest\` learns the bucket from the
+    // first, so the second goes out and the third waits past the 1s deadline, while the slow
+    // deletion keeps its user Worker up.
+    await discord.fetch('https://calls.test/limit?seconds=3', { method: 'PUT' })
+    await cloudflare.fetch('https://api.test/__delay?delete=5000', { method: 'PUT' })
+    const before = (await discordCalls()).length
+    try {
+      const response = await post(
+        { ...(await scriptBody('script', QUEUED)), timeoutMs: 1_000 },
+        DISPATCH_SECRET,
+        '/scripts',
+      )
+      expect(((await response.json()) as { outcome: { outcome: string } }).outcome).toEqual({
+        outcome: 'timed_out',
+        timeoutMs: 1_000,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 3_500))
+    } finally {
+      await discord.fetch('https://calls.test/limit?seconds=0', { method: 'PUT' })
+      await cloudflare.fetch('https://api.test/__delay?delete=0', { method: 'PUT' })
+    }
+
+    expect(
+      (await discordCalls()).slice(before).map(({ body }) => JSON.parse(body).content),
+    ).toEqual(['first', 'second'])
+  })
+
   // Last: it leaves the bot with a new token.
   it('acts with the token its agent call stored, even after the broker cached an older one', async () => {
     const rotated = 'rotated-bot-token'

@@ -109,14 +109,21 @@ export class Namespace extends WorkerEntrypoint {
 
 /**
  * Discord's REST API, as the broker's outbound service. It answers the bot's user and message
- * creation, and `GET https://calls.test/` lists every request it received.
+ * creation, and `GET https://calls.test/` lists every request it received. After
+ * `PUT https://calls.test/limit?seconds=<n>`, each message it creates exhausts its rate-limit
+ * bucket for that long; `seconds=0` stops it.
  */
 export const fakeDiscord = (bot: { readonly id: string; readonly username: string }) => `
 const calls = []
+let limitSeconds = 0
 
 export default {
   async fetch(request) {
     const url = new URL(request.url)
+    if (url.hostname === 'calls.test' && url.pathname === '/limit') {
+      limitSeconds = Number(url.searchParams.get('seconds'))
+      return new Response(null, { status: 204 })
+    }
     if (url.hostname === 'calls.test') return Response.json(calls)
     const body = await request.text()
     calls.push({
@@ -134,7 +141,17 @@ export default {
     }
     const message = url.pathname.match(/^\\/api\\/v10\\/channels\\/(\\d+)\\/messages$/)
     if (message !== null && request.method === 'POST') {
-      return Response.json({ id: '900000000000000001', channel_id: message[1], content: JSON.parse(body).content })
+      const exhausted = limitSeconds === 0 ? {} : {
+        'x-ratelimit-bucket': 'messages',
+        'x-ratelimit-limit': '1',
+        'x-ratelimit-remaining': '0',
+        'x-ratelimit-reset-after': String(limitSeconds),
+        'x-ratelimit-reset': String(Date.now() / 1000 + limitSeconds),
+      }
+      return Response.json(
+        { id: '900000000000000001', channel_id: message[1], content: JSON.parse(body).content },
+        { headers: exhausted },
+      )
     }
     return Response.json({ code: 0, message: '404: Not Found' }, { status: 404 })
   },

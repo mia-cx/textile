@@ -126,7 +126,7 @@ const isIpLiteral = (hostname: string) =>
  * only IP literals and Textile's own zone are refused here. Redirects come back unfollowed, so a
  * `Location` arrives here as a new request and is checked again.
  */
-const egress = (zone: string) => (request: Request) => {
+const egress = (zone: string, deadline: AbortSignal | undefined) => (request: Request) => {
   const { hostname } = new URL(request.url)
   if (isIpLiteral(hostname)) {
     return Promise.reject(new EgressBlockedError(`${hostname} is an IP address, not a host name.`))
@@ -134,7 +134,9 @@ const egress = (zone: string) => (request: Request) => {
   if (hostname === zone || hostname.endsWith(`.${zone}`)) {
     return Promise.reject(new EgressBlockedError(`${hostname} is part of Textile itself.`))
   }
-  return fetch(new Request(request, { redirect: 'manual' }))
+  const signal =
+    deadline === undefined ? request.signal : AbortSignal.any([request.signal, deadline])
+  return fetch(new Request(request, { redirect: 'manual', signal }))
 }
 
 /**
@@ -250,10 +252,19 @@ export class Bot extends DurableObject<Env> {
       ? `A script of bot ${run.botId}`
       : `Workflow ${run.workflowId} of bot ${run.botId}`
     const storage = await this.#storage.get()
+    // A call that passed the check above can still wait, as in the bot's rate-limit queue. This
+    // aborts it at the deadline wherever it waits, so it is never sent after the run timed out:
+    // `@discordjs/rest` drops a queued request whose signal fired, and checks again as it sends.
+    const deadline =
+      run.deadline === undefined
+        ? undefined
+        : AbortSignal.timeout(Math.max(0, run.deadline - Date.now()))
+    const discord = this.#discord(label)
     const broker = makeBroker({
       operations,
       grants: run.grants,
-      discord: this.#discord(label),
+      discord: (call, signal) =>
+        discord(call, deadline === undefined ? signal : AbortSignal.any([signal, deadline])),
       ...(run.interaction === undefined ? {} : { interaction: run.interaction }),
       // A script, as on a bot host, has no KV and sets no presence, which belong to workflows.
       ...(script
@@ -266,7 +277,7 @@ export class Bot extends DurableObject<Env> {
             },
             kv: storedKv(storage, run.workflowId),
           }),
-      egress: egress(this.env.PLATFORM_ZONE),
+      egress: egress(this.env.PLATFORM_ZONE, deadline),
       onDenied: (denial) => {
         log(`${label}: refused ${denial.method}: ${denial.reason}`)
         // Its agent is told, as on a bot host, so it can grant what the script needs.
