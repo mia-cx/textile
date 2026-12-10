@@ -5,6 +5,8 @@ import type { Duplex } from 'node:stream'
 import { type BotRuntimes, createHandoff, IDLE_TIMEOUT_MS, tokenMark } from '@textile/bot-host'
 import {
   type GatewayEvent,
+  INTERACTION_ADMISSION_MS,
+  interactionLine,
   type RouteRequest,
   routePath,
   type WorkflowEvent,
@@ -196,14 +198,17 @@ const DISPATCH_DEADLINE_MS = 60_000
 const DISPATCH_RETRY_MS = 1_000
 /** How long one offer to another host may take. */
 const DISPATCH_TIMEOUT_MS = 5_000
+/** When the forwarding host's shard received the event, in epoch milliseconds. */
+const RECEIVED_AT_HEADER = 'x-textile-received-at'
 
 /**
  * A bot host's router for the workflow events its shards receive. Each runs on the bot's REST
  * owner, on the bot's one rate limiter: here once this host holds the bot's lease, else sent to
- * the owner's `/dispatch`. A bot's events go one at a time, in order, apart from interactions,
- * which go at once; one its owner can't take
- * yet is offered again each second until a minute after it arrived, then dropped, so an owner
- * that is down holds up at most a minute of events.
+ * the owner's `/dispatch`, with when it arrived. A bot's events go one at a time, in order.
+ * Interactions go apart from them: commands at once, and each guild's clicks and modal submits
+ * in order. One its owner can't take yet is offered again each second until a minute after it
+ * arrived, or two seconds for an interaction, then dropped, so an owner that is down holds up
+ * at most a minute of events.
  */
 export const routeDispatches = (
   { hosts, secret, self }: Membership & { readonly self: string },
@@ -218,6 +223,7 @@ export const routeDispatches = (
   /** Run or send the event. Resolves `undefined` once its owner took it, or why it didn't. */
   const offer = async (
     event: WorkflowEvent,
+    deadline: number,
   ): Promise<{ readonly failure: string; readonly retry: boolean } | undefined> => {
     const owner = ownerOf(hosts, event.botId)
     if (owner === self) {
@@ -231,11 +237,12 @@ export const routeDispatches = (
       headers: {
         authorization: `Bearer ${secret}`,
         'x-discord-bot-token': event.token,
+        [RECEIVED_AT_HEADER]: String(event.receivedAt),
         'content-type': 'application/json',
       },
       body: JSON.stringify(event.dispatch),
       redirect: 'error',
-      signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
+      signal: AbortSignal.timeout(Math.min(DISPATCH_TIMEOUT_MS, deadline - Date.now())),
     })
     await response.body?.cancel()
     if (response.ok) return undefined
@@ -247,8 +254,13 @@ export const routeDispatches = (
   const send = async (event: WorkflowEvent, deadline: number) => {
     let failure = 'took too long'
     for (let attempt = 0; Date.now() < deadline; attempt += 1) {
-      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, DISPATCH_RETRY_MS))
-      const outcome = await offer(event).catch((cause: unknown) => ({
+      if (attempt > 0) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, Math.min(DISPATCH_RETRY_MS, deadline - Date.now())),
+        )
+        if (Date.now() >= deadline) break
+      }
+      const outcome = await offer(event, deadline).catch((cause: unknown) => ({
         failure: cause instanceof Error ? cause.message : String(cause),
         retry: true,
       }))
@@ -267,12 +279,24 @@ export const routeDispatches = (
       log(`Dropped bot ${event.botId}'s ${event.dispatch.t}: its REST owner ${failure}.`)
   }
   return (event: WorkflowEvent) => {
-    const deadline = Date.now() + deadlineMs
+    const received = { ...event, receivedAt: event.receivedAt ?? Date.now() }
     // Discord wants an answer within three seconds, and the owner runs interactions apart from
-    // the bot's other events, so one never waits its turn behind them here either.
-    if (event.dispatch.t === 'INTERACTION_CREATE') return void send(event, deadline)
-    const next = (queues.get(event.botId) ?? Promise.resolve()).then(() => send(event, deadline))
-    queues.set(event.botId, next)
+    // the bot's other events, so one never waits its turn behind them here either. Commands go
+    // at once; a guild's clicks and modal submits, or a user's outside guilds, go in order.
+    const isInteraction = event.dispatch.t === 'INTERACTION_CREATE'
+    // An interaction the owner would no longer start is offered no longer, so it never holds up
+    // the clicks behind it.
+    const deadline =
+      received.receivedAt +
+      (isInteraction ? Math.min(deadlineMs, INTERACTION_ADMISSION_MS) : deadlineMs)
+    const line = interactionLine(event.dispatch)
+    if (isInteraction && line === undefined) return void send(received, deadline)
+    const key = isInteraction ? `${event.botId}:${line}` : event.botId
+    const next = (queues.get(key) ?? Promise.resolve()).then(() => send(received, deadline))
+    queues.set(key, next)
+    void next.then(() => {
+      if (queues.get(key) === next) queues.delete(key)
+    })
   }
 }
 
@@ -348,7 +372,13 @@ export const createBotHost = (
       if (workflows === undefined) return json(404, { error: 'not_found' })
       const dispatch: unknown = await request.json().catch(() => undefined)
       if (!isGatewayEvent(dispatch)) return json(400, { error: 'invalid_dispatch' })
-      workflows.dispatch({ botId, token: credential, dispatch })
+      const receivedAt = Number(request.headers.get(RECEIVED_AT_HEADER) ?? Number.NaN)
+      workflows.dispatch({
+        botId,
+        token: credential,
+        dispatch,
+        ...(Number.isFinite(receivedAt) ? { receivedAt } : {}),
+      })
       return new Response(null, { status: 204 })
     },
     /** Serves voice sockets central forwards; attach it to the HTTP server's `upgrade` event. */

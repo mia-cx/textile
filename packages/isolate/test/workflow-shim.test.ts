@@ -1,4 +1,7 @@
+import { OperationCatalog } from '@mia-cx/discord-catalog'
+import { Effect } from 'effect'
 import { describe, expect, it } from 'vitest'
+import { makeBroker } from '../src/broker.ts'
 import { prepareScript } from '../src/bundle.ts'
 import { type GatewayEvent, makeIsolateHost, type ScheduleTick } from '../src/isolate-host.ts'
 import { WORKFLOW_EVENTS } from '../src/workflows.ts'
@@ -12,6 +15,8 @@ const ROLE = '523456789012345678'
 /** Any other object an event names: a rule, a sound, a stage, a scheduled event. */
 const OTHER = '623456789012345678'
 const APPLICATION = '345678901234567890'
+
+const catalog = await Effect.runPromise(Effect.provide(OperationCatalog, OperationCatalog.layer))
 
 /** A plain discord.js bot, as an agent writes it. */
 const WORKFLOW = `
@@ -770,6 +775,334 @@ client.on('messageReactionAdd', (reaction) => reaction.message.channel.fetch())
 
     expect(outcome.outcome).toBe('completed')
     expect(requests).toEqual([request])
+  })
+})
+
+describe('interactions', () => {
+  /** A shop, as a levelling bot writes it: slash commands, components, and a modal. */
+  const SHOP = `
+import { ButtonStyle, Client, ContainerBuilder, Events, MessageFlags, ModalBuilder, TextInputStyle } from 'discord.js'
+
+const client = new Client({ intents: [] })
+const shop = () =>
+  new ContainerBuilder()
+    .addTextDisplayComponents((text) => text.setContent('# Shop'))
+    .addSectionComponents((section) =>
+      section
+        .addTextDisplayComponents((text) => text.setContent('Sword'))
+        .setButtonAccessory((button) => button.setCustomId('buy').setLabel('Buy').setStyle(ButtonStyle.Primary)),
+    )
+
+client.on(Events.InteractionCreate, async (interaction) => {
+  const { channel, guildId, type, user } = interaction
+  const recipients = channel.recipients?.map((recipient) => recipient.id) ?? [channel.recipient?.id]
+  console.log(type, guildId, channel.id, channel.type, 'to [' + recipients.join() + ']', user.id)
+  if (interaction.isAutocomplete()) {
+    await interaction.respond([{ name: 'Sword', value: interaction.options.getFocused() + 'ord' }])
+  } else if (interaction.isChatInputCommand() && interaction.commandName === 'shop') {
+    await interaction.reply({ flags: MessageFlags.IsComponentsV2, components: [shop()] })
+  } else if (interaction.isChatInputCommand()) {
+    await interaction.showModal(
+      new ModalBuilder()
+        .setCustomId('redeem')
+        .setTitle('Redeem')
+        .addLabelComponents((label) =>
+          label.setLabel('Code').setTextInputComponent((input) => input.setCustomId('code').setStyle(TextInputStyle.Short)),
+        ),
+    )
+  } else if (interaction.isButton()) {
+    await interaction.deferUpdate()
+    await interaction.followUp({ content: 'bought', flags: MessageFlags.Ephemeral })
+  } else if (interaction.isStringSelectMenu()) {
+    await interaction.update({ flags: MessageFlags.IsComponentsV2, components: [shop()] })
+  } else if (interaction.isUserSelectMenu()) {
+    await interaction.reply({ content: interaction.users.map((user) => user.id).join(), flags: MessageFlags.Ephemeral })
+  } else if (interaction.isMentionableSelectMenu()) {
+    await interaction.reply([...interaction.users.keys(), ...interaction.roles.keys()].join())
+  } else if (interaction.isRoleSelectMenu()) {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral })
+    await interaction.editReply(interaction.roles.map((role) => role.id).join())
+  } else if (interaction.isChannelSelectMenu()) {
+    await interaction.reply(interaction.channels.map((channel) => channel.id).join())
+  } else if (interaction.isModalSubmit()) {
+    await interaction.reply(interaction.fields.getTextInputValue('code'))
+  }
+})
+`
+  const DM = '133456789012345678'
+  /** A guild that installed the bot, and one where only the user installed it. */
+  const ELSEWHERE = '233456789012345678'
+  const member = { user: USER, roles: [], permissions: '0', joined_at: '2026-10-31T00:00:00.000Z' }
+  /**
+   * Where an interaction came from, as Discord describes it: a guild, the bot's DM, and a user
+   * install in a group DM and in a guild without the bot.
+   */
+  const CONTEXTS = {
+    guild: {
+      guild_id: GUILD,
+      channel_id: CHANNEL,
+      channel: { id: CHANNEL, type: 0, guild_id: GUILD },
+      member,
+      context: 0,
+      authorizing_integration_owners: { '0': GUILD },
+    },
+    dm: {
+      channel_id: DM,
+      channel: { id: DM, type: 1, recipients: [USER] },
+      user: USER,
+      context: 1,
+      authorizing_integration_owners: { '1': USER.id },
+    },
+    'DM whose channel comes without recipients': {
+      channel_id: DM,
+      channel: { id: DM, type: 1 },
+      user: USER,
+      context: 1,
+      authorizing_integration_owners: { '1': USER.id },
+    },
+    'user install in a group DM': {
+      channel_id: DM,
+      channel: { id: DM, type: 3, recipients: [USER, { ...USER, id: OTHER }] },
+      user: USER,
+      context: 2,
+      authorizing_integration_owners: { '1': USER.id },
+    },
+    'group DM whose channel comes without recipients': {
+      channel_id: DM,
+      channel: { id: DM, type: 3 },
+      user: USER,
+      context: 2,
+      authorizing_integration_owners: { '1': USER.id },
+    },
+    'user install in a guild without the bot': {
+      guild_id: ELSEWHERE,
+      guild: { id: ELSEWHERE, locale: 'en-US', features: [] },
+      channel_id: CHANNEL,
+      channel: { id: CHANNEL, type: 0, guild_id: ELSEWHERE },
+      member,
+      context: 0,
+      authorizing_integration_owners: { '1': USER.id },
+    },
+  }
+  /**
+   * Who a run sees its channel go to: a DM's user, even when Discord leaves them out, and in a
+   * group DM only the members Discord names.
+   */
+  const recipientsOf = (channel: { type: number; recipients?: ReadonlyArray<{ id: string }> }) =>
+    channel.type === 1 ? USER.id : (channel.recipients ?? []).map(({ id }) => id).join()
+  /** The message a component is on: the shop, in Components v2. */
+  const shopMessage = (channelId: string) => ({
+    ...sentMessage(''),
+    channel_id: channelId,
+    flags: 1 << 15,
+    components: [{ type: 17, id: 1, components: [{ type: 10, id: 2, content: '# Shop' }] }],
+  })
+  const role = { id: ROLE, name: 'role', color: 0, hoist: false, position: 1, permissions: '0' }
+  const component = (data: Record<string, unknown>) => ({ type: 3, data })
+  /** Each interaction, with how the workflow answers it. */
+  const INTERACTIONS = [
+    [
+      'a slash command, with a Components v2 reply',
+      { type: 2, data: { id: OTHER, name: 'shop', type: 1 } },
+    ],
+    ['a slash command, with a modal', { type: 2, data: { id: OTHER, name: 'redeem', type: 1 } }],
+    [
+      'autocomplete',
+      {
+        type: 4,
+        data: {
+          id: OTHER,
+          name: 'buy',
+          type: 1,
+          options: [{ name: 'item', type: 3, value: 'sw', focused: true }],
+        },
+      },
+    ],
+    ['a button', component({ custom_id: 'buy', component_type: 2 })],
+    ['a string select', component({ custom_id: 'item', component_type: 3, values: ['sword'] })],
+    [
+      'a user select',
+      component({
+        custom_id: 'gift',
+        component_type: 5,
+        values: [USER.id],
+        resolved: { users: { [USER.id]: USER } },
+      }),
+    ],
+    [
+      'a mentionable select',
+      component({
+        custom_id: 'mention',
+        component_type: 7,
+        values: [USER.id, ROLE],
+        resolved: { users: { [USER.id]: USER }, roles: { [ROLE]: role } },
+      }),
+    ],
+    [
+      'a role select',
+      component({
+        custom_id: 'role',
+        component_type: 6,
+        values: [ROLE],
+        resolved: { roles: { [ROLE]: role } },
+      }),
+    ],
+    [
+      'a channel select',
+      component({
+        custom_id: 'channel',
+        component_type: 8,
+        values: [CHANNEL],
+        resolved: { channels: { [CHANNEL]: { id: CHANNEL, type: 0, permissions: '0' } } },
+      }),
+    ],
+    [
+      'a modal submit',
+      {
+        type: 5,
+        data: {
+          custom_id: 'redeem',
+          components: [
+            { type: 18, id: 1, component: { type: 4, id: 2, custom_id: 'code', value: 'ABC' } },
+          ],
+        },
+      },
+    ],
+  ] as const
+  const callback = '/interactions/700000000000000001/interaction-token/callback'
+  const webhook = `/webhooks/${APPLICATION}/interaction-token`
+  /** What the broker replays for each, in order: method, route, and the body's telling fields. */
+  const ANSWERS: Record<string, ReadonlyArray<readonly [string, string, unknown]>> = {
+    'a slash command, with a Components v2 reply': [
+      [
+        'POST',
+        callback,
+        {
+          type: 4,
+          data: expect.objectContaining({
+            flags: 1 << 15,
+            components: [expect.objectContaining({ type: 17 })],
+          }),
+        },
+      ],
+    ],
+    'a slash command, with a modal': [
+      [
+        'POST',
+        callback,
+        {
+          type: 9,
+          data: expect.objectContaining({
+            custom_id: 'redeem',
+            components: [expect.objectContaining({ type: 18 })],
+          }),
+        },
+      ],
+    ],
+    autocomplete: [
+      ['POST', callback, { type: 8, data: { choices: [{ name: 'Sword', value: 'sword' }] } }],
+    ],
+    'a button': [
+      ['POST', callback, { type: 6 }],
+      ['POST', webhook, expect.objectContaining({ content: 'bought', flags: 64 })],
+    ],
+    'a string select': [
+      [
+        'POST',
+        callback,
+        {
+          type: 7,
+          data: expect.objectContaining({ components: [expect.objectContaining({ type: 17 })] }),
+        },
+      ],
+    ],
+    'a user select': [
+      [
+        'POST',
+        callback,
+        { type: 4, data: expect.objectContaining({ content: USER.id, flags: 64 }) },
+      ],
+    ],
+    'a mentionable select': [
+      [
+        'POST',
+        callback,
+        { type: 4, data: expect.objectContaining({ content: `${USER.id},${ROLE}` }) },
+      ],
+    ],
+    'a role select': [
+      ['POST', callback, { type: 5, data: expect.objectContaining({ flags: 64 }) }],
+      ['PATCH', `${webhook}/messages/%40original`, expect.objectContaining({ content: ROLE })],
+    ],
+    'a channel select': [
+      ['POST', callback, { type: 4, data: expect.objectContaining({ content: CHANNEL }) }],
+    ],
+    'a modal submit': [
+      ['POST', callback, { type: 4, data: expect.objectContaining({ content: 'ABC' }) }],
+    ],
+  }
+
+  const cases = Object.entries(CONTEXTS).flatMap(([where, context]) =>
+    INTERACTIONS.map(([what, interaction]) => [what, where, context, interaction] as const),
+  )
+  it.each(cases)('answers %s in a %s through the broker', async (what, _, context, interaction) => {
+    const calls: Array<readonly [string, string, unknown]> = []
+    const denied: string[] = []
+    const broker = makeBroker({
+      operations: catalog.all,
+      grants: { operations: [], families: ['interaction', 'webhook'], hosts: [] },
+      interaction: {
+        id: '700000000000000001',
+        applicationId: APPLICATION,
+        token: 'interaction-token',
+      },
+      discord: (call) => {
+        // An interaction's own token is its credential: the bot's never goes with it.
+        if (call.auth !== false) return Effect.die('replayed with the bot token')
+        calls.push([call.method, call.route, call.body])
+        return Effect.succeed(
+          call.route.endsWith('/callback')
+            ? new ArrayBuffer(0)
+            : { ...sentMessage(''), content: (call.body as { content: string }).content },
+        )
+      },
+      onDenied: ({ reason }) => denied.push(reason),
+    })
+    const outcome = await makeIsolateHost().run({
+      botId: BOT.id,
+      queue: BOT.id,
+      botUser: BOT,
+      modules: await prepareScript(SHOP),
+      timeoutMs: 10_000,
+      input: {
+        event: {
+          t: 'INTERACTION_CREATE',
+          d: {
+            id: '700000000000000001',
+            application_id: APPLICATION,
+            token: 'interaction-token',
+            version: 1,
+            app_permissions: '0',
+            locale: 'en-US',
+            entitlements: [],
+            ...context,
+            ...interaction,
+            ...(interaction.type === 3 ? { message: shopMessage(context.channel_id) } : {}),
+          },
+        },
+      },
+      broker,
+    })
+
+    expect(denied).toEqual([])
+    expect(outcome).toEqual({
+      outcome: 'completed',
+      result: null,
+      logs: [
+        `${interaction.type} ${'guild_id' in context ? context.guild_id : null} ${context.channel_id} ${context.channel.type} to [${recipientsOf(context.channel)}] ${USER.id}`,
+      ],
+    })
+    expect(calls).toEqual(ANSWERS[what])
   })
 })
 

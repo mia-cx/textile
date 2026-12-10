@@ -485,15 +485,25 @@ describe('workflow events across bot hosts', () => {
       { bots: { own: async () => true }, workflows: { dispatch: vi.fn() } },
       log,
     )
-    for (const n of [1, 2, 3]) route({ botId, token, dispatch: { t: 'MESSAGE_CREATE', d: { n } } })
+    const shardReceipt = Date.now() - 1_000
+    for (const n of [1, 2, 3]) {
+      route({
+        botId,
+        token,
+        dispatch: { t: 'MESSAGE_CREATE', d: { n } },
+        ...(n === 1 ? { receivedAt: shardReceipt } : {}),
+      })
+    }
 
     await vi.waitFor(() => expect(ran).toHaveLength(3))
+    // Each carries when it was received, so the owner counts an interaction's wait from there.
     expect(ran).toEqual(
       [1, 2, 3].map((n) => ({
         self: owner,
         botId,
         token,
         dispatch: { t: 'MESSAGE_CREATE', d: { n } },
+        receivedAt: n === 1 ? shardReceipt : expect.any(Number),
       })),
     )
     expect(log).not.toHaveBeenCalled()
@@ -552,6 +562,78 @@ describe('workflow events across bot hosts', () => {
     await vi.waitFor(() => expect(ran).toEqual(['INTERACTION_CREATE']))
     letGo()
     await vi.waitFor(() => expect(ran).toEqual(['INTERACTION_CREATE', 'MESSAGE_CREATE']))
+  })
+
+  it("sends a guild's clicks in order, even when the first is held up, and commands at once", async () => {
+    const self = 'http://127.0.0.1:1'
+    const botId = '345678901234567890'
+    const ran: unknown[] = []
+    let letGo = () => {}
+    // The first click's owner check hangs.
+    const own = vi
+      .fn(async () => true)
+      .mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          letGo = () => resolve(true)
+        }),
+      )
+    const route = routeDispatches(
+      { hosts: [self], secret: SECRET, self },
+      { bots: { own }, workflows: { dispatch: (event) => ran.push(event.dispatch.d.id) } },
+      vi.fn(),
+    )
+    const interaction = (id: string, type: number, guildId: string) =>
+      route({
+        botId,
+        token: botToken(botId),
+        dispatch: { t: 'INTERACTION_CREATE', d: { id, type, guild_id: guildId } },
+      })
+
+    interaction('click 1', 3, '1')
+    await vi.waitFor(() => expect(own).toHaveBeenCalledOnce())
+    interaction('click 2', 3, '1')
+    interaction('other guild', 3, '2')
+    interaction('command', 2, '1')
+    await vi.waitFor(() => expect(ran).toEqual(expect.arrayContaining(['other guild', 'command'])))
+    expect(ran).not.toContain('click 2')
+    letGo()
+    await vi.waitFor(() => expect(ran.slice(2)).toEqual(['click 1', 'click 2']))
+  })
+
+  it('gives up on a click its owner never answers once it could no longer start, so the next goes on', async () => {
+    const received: unknown[] = []
+    // The owner hangs on the first click and takes the rest.
+    const owner = createServer((request, response) => {
+      if (received.push(request.headers['x-textile-received-at']) > 1) response.end()
+    })
+    owner.listen(0, '127.0.0.1')
+    await once(owner, 'listening')
+    const url = `http://127.0.0.1:${(owner.address() as AddressInfo).port}`
+    const other = 'http://127.0.0.1:1'
+    const botId = botOwnedBy([url, other], url)
+    const route = routeDispatches(
+      { hosts: [url, other], secret: SECRET, self: other },
+      { bots: { own: async () => true }, workflows: { dispatch: vi.fn() } },
+      vi.fn(),
+    )
+    const click = (receivedAt: number) =>
+      route({
+        botId,
+        token: botToken(botId),
+        dispatch: { t: 'INTERACTION_CREATE', d: { type: 3, guild_id: '1' } },
+        receivedAt,
+      })
+
+    // The first click's two seconds to start are nearly up when its shard hands it over.
+    const started = Date.now()
+    click(started - 1_800)
+    click(started)
+    await vi.waitFor(() => expect(received).toHaveLength(2), { timeout: 2_000 })
+    // Its offer was cut short at its deadline, not the five seconds an ordinary event gets.
+    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(received[1]).toBe(String(started))
+    owner.closeAllConnections()
+    owner.close()
   })
 
   it('drops the events a down owner missed once they are too old, rather than queueing them', async () => {
