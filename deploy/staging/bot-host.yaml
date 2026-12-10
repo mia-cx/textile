@@ -138,10 +138,8 @@ spec:
       targetPort: http
 ---
 # The hop to a bot host is plain HTTP carrying bot tokens: only cloudflared, which carries
-# central's requests from Cloudflare to each bot host's own Tunnel hostname, the other bot host,
-# which forwards its shards' events, and the textile-central Deployment reach a bot host. The
-# Deployment serves staging until its routes switch to central's Worker, and takes them back on a
-# switch-back; its entry goes when the Deployment does (ops/production.md, Central on Cloudflare).
+# central's requests from Cloudflare to each bot host's own Tunnel hostname, and the other bot
+# host, which forwards its shards' events, reach a bot host.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -157,7 +155,7 @@ spec:
             matchExpressions:
               - key: app
                 operator: In
-                values: [textile-bot-host, cloudflared, textile-central]
+                values: [textile-bot-host, cloudflared]
       ports:
         - protocol: TCP
           port: 3000
