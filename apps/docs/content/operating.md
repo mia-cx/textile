@@ -1,7 +1,7 @@
 ---
 title: Operating the relay
 description: Run your own relay from source or containers, call it with curl, recover from failures, and keep its access list.
-order: 5
+order: 6
 ---
 
 Configure one relay-owned Discord OAuth application as described in the

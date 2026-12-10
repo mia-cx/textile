@@ -1,7 +1,7 @@
 ---
 title: Voice
 description: Play audio in a Discord voice channel and hear each speaker separately, over one WebSocket, with an opt-out notice for everyone in the channel.
-order: 3
+order: 4
 ---
 
 An agent can play audio in a voice channel, as music bots do, and hear each person speaking.

@@ -96,6 +96,21 @@ describe('catalog resources', () => {
   })
 })
 
+describe('the building-bots guide', () => {
+  it('serves the docs page agents are pointed to', async () => {
+    await withClient(
+      stubRest(() => Effect.succeed({})),
+      [],
+      async (client) => {
+        const { text } = await read(client, 'discord://guides/building-bots')
+        expect(text).toMatch(/^---\ntitle: Building bots\n/)
+        expect(text).toContain('defineSettings')
+      },
+      Layer.merge(OperationCatalog.layer, Layer.empty),
+    )
+  })
+})
+
 describe('resource definitions', () => {
   it('gives every resource a unique URI', () => {
     const uris = allResources.map((resource) => resource.uri)
