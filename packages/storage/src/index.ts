@@ -110,11 +110,14 @@ export interface BotChange {
   readonly bot: string
 }
 
-/** An agent call that needs a bot host to bring its bot online. */
+/** A bot waiting for a bot host to bring it online. */
 export interface BotRequest {
   readonly botId: string
-  /** The call's token, sealed for bot hosts. */
-  readonly handoff: string
+  /**
+   * An agent call's token, sealed for bot hosts; null when enabled workflows hold the bot, which
+   * runs on its stored token.
+   */
+  readonly handoff: string | null
 }
 
 /** Hears voice opt-out and bot changes as they commit. */
@@ -181,8 +184,13 @@ export interface Storage {
     handoff: string,
     until: number,
   ) => Promise<boolean>
-  /** Take every waiting `useBot` request, so no other host takes them too. */
+  /**
+   * Take every waiting request: each `useBot` that asked for a host, and each offline bot that a
+   * workflow change left held. No other host takes them too.
+   */
   readonly takeBotRequests: () => Promise<ReadonlyArray<BotRequest>>
+  /** Give a token stored before tokens had marks its mark, if `sealedToken` is still stored. */
+  readonly markToken: (botId: string, sealedToken: string, tokenMark: string) => Promise<void>
   readonly loadBot: (botId: string) => Promise<StoredBot | undefined>
   /**
    * Bring an offline, unrefused bot online until `online.until`, with no sessions to resume, if
@@ -254,7 +262,9 @@ export interface Storage {
   ) => Promise<WorkflowRevision | undefined>
   /**
    * Run `revision`, or nothing when null, with its schedules owing every tick after `at`, the
-   * time of the change. False when the workflow or revision does not exist.
+   * time of the change. False when the workflow or revision does not exist. Any workflow change
+   * lets a bot whose intents Discord refused try again, and asks a bot host to bring an offline
+   * bot it leaves held online.
    */
   readonly setEnabledRevision: (
     botId: string,
@@ -409,6 +419,7 @@ const REMOTE = {
   storeSealedToken: true,
   useBot: true,
   takeBotRequests: true,
+  markToken: true,
   loadBot: true,
   setBotOnline: true,
   keepBotOnline: true,

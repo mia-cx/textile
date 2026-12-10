@@ -423,11 +423,12 @@ const main = Effect.gen(function* () {
   const community = yield* communityConfig
   const context = yield* Effect.context<never>()
   // Central holds no bot tokens: it records agent calls in storage, which bot hosts follow, and
-  // forwards requests, voice sockets, and workflow routes to the bot host that owns each bot.
+  // forwards requests, voice sockets, and workflow routes to the bot host that owns each bot. It
+  // records only where bot hosts host bots, which takes an allowlist naming users.
   const members = tier === 'central' ? yield* membership : undefined
   const centralStorageUrl = members === undefined ? '' : yield* storageUrl
   const record =
-    members === undefined || centralStorageUrl === ''
+    members === undefined || centralStorageUrl === '' || !allowlist?.length
       ? undefined
       : recordAgentCalls(yield* connectStorageWorker(centralStorageUrl), members, (message) =>
           Effect.runForkWith(context)(Effect.logWarning(message)),

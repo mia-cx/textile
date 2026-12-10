@@ -1453,3 +1453,57 @@ it('brings a bot online for an agent call central recorded, once Discord accepts
   await gateway.close()
   await storage.close()
 })
+
+it('brings a bot online once storage alone records a workflow that holds it', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(1000 * HOUR)
+  const clock = manualClock()
+  await createTokenVault(KEY, storage).store(BOT_ID, 'private-token-a')
+  const bots = startHost(storage, clock, gateway.discordFetch(), { leaseTtlMs: 1000 * HOUR })
+
+  // No host hears of it but through storage.
+  await enableWorkflow(storage, 'replies', 512)
+  await vi.waitFor(() =>
+    expect(gateway.connections[0]?.received[0]).toMatchObject({
+      op: 2,
+      d: { token: 'private-token-a', intents: 512 | VOICE_INTENTS },
+    }),
+  )
+
+  await bots.close()
+  await gateway.close()
+  await storage.close()
+})
+
+it('marks a token stored before tokens had marks, leaving its bot online as it was', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(1000 * HOUR)
+  const clock = manualClock()
+  const bots = startHost(storage, clock, gateway.discordFetch())
+  await bots.use(BOT_ID, 'private-token-a')
+  await vi.waitFor(() => expect(gateway.connections[0]?.received[0]).toMatchObject({ op: 2 }))
+  const idle = { since: null, activities: [], status: 'idle', afk: false }
+  await bots.updatePresence(BOT_ID, idle)
+  // As a bot host from before marks stores it: the same token, and no mark.
+  const { sealedToken } = (await storage.loadBot(BOT_ID)) ?? { sealedToken: '' }
+  const storeUnmarked = storage.storeSealedToken as (id: string, sealed: string) => Promise<void>
+  await storeUnmarked(BOT_ID, sealedToken)
+  await storage.setBotOnline(BOT_ID, sealedToken, {
+    shardCount: 1,
+    gatewayUrl: gateway.url,
+    until: IDLE_TIMEOUT_MS,
+  })
+  await storage.setBotPresence(BOT_ID, JSON.stringify(idle))
+  expect(await storage.loadBot(BOT_ID)).toMatchObject({ tokenMark: null })
+
+  await bots.use(BOT_ID, 'private-token-a')
+  expect(await storage.loadBot(BOT_ID)).toMatchObject({
+    tokenMark: tokenMark('private-token-a'),
+    presence: JSON.stringify(idle),
+    online: { shardCount: 1 },
+  })
+
+  await bots.close()
+  await gateway.close()
+  await storage.close()
+})

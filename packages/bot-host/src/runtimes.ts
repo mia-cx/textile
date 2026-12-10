@@ -812,9 +812,13 @@ export const createBotRuntimes = ({
   /** Renew this host's leases and run exactly the shards assigned to it among the live hosts. */
   const reconcile = async () => {
     await leases.renew()
-    // Beside the pass, which would otherwise wait on Discord; `use` starts another once it's done.
-    if (handoff !== undefined)
-      for (const request of await storage.takeBotRequests()) void accept(request)
+    // Beside the pass, which would otherwise wait on Discord; each starts another once it's done.
+    // A storage Worker from before requests has none to give, and the pass goes on without.
+    const requests = await storage.takeBotRequests().catch((cause) => {
+      log(`Taking requests to bring bots online failed: ${reason(cause)}`)
+      return []
+    })
+    for (const request of requests) void accept(request)
     const member = leases.holds(hostLease) || (await leases.claim(hostLease))
     const hosts = (await leases.live(HOST_LEASE)).map((name) => name.slice(HOST_LEASE.length))
     // An agent's voice socket keeps its bot online.
@@ -939,8 +943,9 @@ export const createBotRuntimes = ({
       // Queued behind work that outlasted close: another host serves the bot now.
       if (closed) return
       const stored = await vault.load(botId)
-      // A token stored before tokens had marks is stored again, so central's calls find it.
-      if (stored?.token === latest && stored.tokenMark !== null) {
+      if (stored?.token === latest) {
+        // A token stored before tokens had marks gets one, so central's calls find it.
+        if (stored.tokenMark === null) await vault.mark(botId, latest)
         // Discord refused it on the Gateway; a new token, or for intents new workflows, bring the
         // bot back.
         if (stored.rejectedCode !== null) return
@@ -964,19 +969,54 @@ export const createBotRuntimes = ({
     return user.id === botId && user.bot === true
   }
 
+  /** Bring a bot that enabled workflows hold online from its stored token, if it is offline. */
+  const wake = (botId: string) =>
+    write(lifecycle(botId), async () => {
+      if (closed) return
+      const stored = await vault.load(botId)
+      if (stored === undefined) return log(`Bot ${botId} stays offline: it has no stored token.`)
+      // Discord refused its token, or intents its workflows still declare.
+      if (!stored.held || stored.rejectedCode !== null || stored.online !== undefined) return
+      await bringOnline(botId, stored.token)
+    }).catch((cause) => log(`Bot ${botId} stays offline: ${reason(cause)}`))
+
   /**
-   * An agent call central recorded in storage, as `use` records one here. Central never checks a
-   * token with Discord, so this host does before storing it. A request that fails is dropped: the
-   * agent's next call asks again.
+   * A request storage holds for the bot: an agent call central recorded, run as `use` runs one
+   * here, or workflows that hold the bot. Central never checks a token with Discord, so this host
+   * does before storing it, asking again each minute while Discord can't say.
    */
-  const accept = async ({ botId, handoff: sealed }: BotRequest) => {
+  const accept = async (request: BotRequest): Promise<void> => {
+    const { botId, handoff: sealed } = request
+    if (sealed === null) {
+      await wake(botId)
+      if (!known.has(botId)) await tick()
+      return
+    }
+    let token: string
     try {
-      const token = handoff?.open(botId, sealed)
-      if (token === undefined) return
+      if (handoff === undefined) throw new Error('this host has no key for tokens from central')
+      token = handoff.open(botId, sealed)
+    } catch (cause) {
+      return log(
+        `Bot ${botId} stays offline: opening an agent call's token failed: ${reason(cause)}`,
+      )
+    }
+    try {
       if (await isBot(botId, token)) return await use(botId, token)
       log(`Bot ${botId} stays offline: Discord refused the token an agent call gave for it.`)
     } catch (cause) {
-      log(`Bot ${botId} stays offline: ${reason(cause)}`)
+      if (closed) return
+      log(
+        `Bot ${botId} is offline: checking an agent call's token with Discord failed: ${reason(cause)}. Retrying in a minute.`,
+      )
+      onlineRetries.get(botId)?.()
+      onlineRetries.set(
+        botId,
+        clock.schedule(() => {
+          onlineRetries.delete(botId)
+          void accept(request)
+        }, RETRY_MS),
+      )
     }
   }
 
@@ -991,20 +1031,13 @@ export const createBotRuntimes = ({
       if (closed) return
       if (intents === undefined) holding.delete(botId)
       else holding.add(botId)
-      await write(lifecycle(botId), async () => {
-        if (closed) return
-        // Storage reads the hold and its intents from the enabled workflows; releasing starts the
-        // idle timer over.
-        if (intents === undefined)
-          await storage.keepBotOnline(botId, clock.date() + IDLE_TIMEOUT_MS)
-        const stored = await vault.load(botId)
-        if (stored === undefined) return log(`Bot ${botId} stays offline: it has no stored token.`)
-        // Discord refused the intents the bot had; its workflows just changed, so try again.
-        const retry = stored.rejectedCode !== null && INTENT_CLOSE_CODES.has(stored.rejectedCode)
-        if (retry) await vault.store(botId, stored.token)
-        if (intents === undefined || (stored.rejectedCode !== null && !retry)) return
-        if (stored.online === undefined || retry) await bringOnline(botId, stored.token)
-      }).catch((cause) => log(`Bot ${botId} stays offline: ${reason(cause)}`))
+      // Storage reads the hold and its intents from the enabled workflows, and lets refused
+      // intents try again; releasing starts the idle timer over.
+      if (intents !== undefined) await wake(botId)
+      else
+        await write(lifecycle(botId), async () => {
+          if (!closed) await storage.keepBotOnline(botId, clock.date() + IDLE_TIMEOUT_MS)
+        }).catch((cause) => log(`Bot ${botId} may go offline early: ${reason(cause)}`))
       // This host's shards take up new intents before this resolves; other hosts' on their next
       // pass.
       await tick()

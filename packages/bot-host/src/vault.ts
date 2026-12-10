@@ -28,6 +28,8 @@ export interface TokenVault {
   readonly store: (botId: string, token: string) => Promise<void>
   /** Throws when the vault key differs from the one that sealed the token. */
   readonly load: (botId: string) => Promise<VaultBot | undefined>
+  /** Give a token stored before tokens had marks its mark, while `token` is still stored. */
+  readonly mark: (botId: string, token: string) => Promise<void>
   /**
    * `setBotOnline`, while `token` is still the bot's stored token: an answer for a replaced token
    * says nothing about its successor. Resolves whether it changed.
@@ -120,6 +122,10 @@ export const createTokenVault = (key: Buffer, storage: Storage): TokenVault => {
       if (stored === undefined) return undefined
       const { sealedToken, ...bot } = stored
       return { ...bot, token: open(botId, sealedToken) }
+    },
+    mark: async (botId, token) => {
+      const sealedToken = await sealedAs(botId, token)
+      if (sealedToken !== undefined) await storage.markToken(botId, sealedToken, tokenMark(token))
     },
     setOnline: async (botId, token, online) => {
       const sealedToken = await sealedAs(botId, token)
