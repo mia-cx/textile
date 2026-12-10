@@ -157,6 +157,11 @@ recovery decision. `PLAN.md` describes that historical design.
   online is state in storage that bot hosts read: an agent call records itself there instead of
   calling a host. Only voice connects to a bot host directly. The gateway sits behind its own
   seam, so it can move to Rust if measurements show per-pod cost matters.
+- Each bot gets its own D1 database, bound to every user Worker its workflows run as, so a bot's
+  real data (tables, ledgers) lives beside its per-workflow KV, through D1's own API. Textile
+  creates it the first time a workflow declares it, and agents query and migrate it over MCP
+  (#142). Workers for Platforms is already paid for, so the database rides on it, not on a
+  storage layer of Textile's own.
 - The website at `textile.cx`: one SvelteKit app on Cloudflare Workers for marketing, docs, and
   later the dashboard, where humans manage their bots and workflows beside the agents that do so
   over MCP. Every page has a Markdown twin, served to agents by `Accept` or user agent and at
