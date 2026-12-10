@@ -36,6 +36,10 @@ const HOSTS = {
   'http://textile-bot-host-2.textile-bot-host:3000': 'https://down.test',
   // Its Tunnel is connected, but cloudflared reaches no pod, so Cloudflare answers 502 itself.
   'http://textile-bot-host-3.textile-bot-host:3000': 'https://no-pod.test',
+  // Its Tunnel has no connection, and Cloudflare answers 530 (error 1033) in JSON.
+  'http://textile-bot-host-4.textile-bot-host:3000': 'https://no-tunnel.test',
+  // Cloudflare answers for it in JSON, marked as its own error by its headers.
+  'http://textile-bot-host-5.textile-bot-host:3000': 'https://edge-error.test',
 }
 
 /** A bot token for a bot the host named `name` owns. */
@@ -46,12 +50,11 @@ const tokenOwnedBy = (name: string) => {
   }
 }
 type Bot = ReturnType<typeof tokenOwnedBy>
-const [SERVING, REJECTING, DOWN, NO_POD] = Object.keys(HOSTS).map(tokenOwnedBy) as [
-  Bot,
-  Bot,
-  Bot,
-  Bot,
-]
+const [SERVING, REJECTING, DOWN, NO_POD, NO_TUNNEL, EDGE_ERROR] = Object.keys(HOSTS).map(
+  tokenOwnedBy,
+) as [Bot, Bot, Bot, Bot, Bot, Bot]
+/** Bots whose owner Cloudflare can't reach, whichever way it says so. */
+const UNREACHABLE = [DOWN, NO_POD, NO_TUNNEL, EDGE_ERROR]
 
 /**
  * The network the Worker sends to: Discord goes to the fake in Node, and each bot host answers
@@ -65,6 +68,10 @@ export default {
     if (url.hostname === 'down.test') throw new Error('No Tunnel connection')
     if (url.hostname === 'no-pod.test')
       return new Response('<html><body>Bad gateway</body></html>', { status: 502, headers: { 'content-type': 'text/html' } })
+    if (url.hostname === 'no-tunnel.test')
+      return Response.json({ error_code: 1033, error_name: 'argo_tunnel_error' }, { status: 530 })
+    if (url.hostname === 'edge-error.test')
+      return Response.json({ error_code: 522 }, { status: 522, headers: { 'cf-error-type': '52x', 'cf-error-origin': 'edge' } })
     // Wherever a redirect points, a request that follows it lands here, carrying what it carried.
     if (url.hostname === 'elsewhere.test') return Response.json({ followed: true })
     if (url.hostname === 'rejecting.test' || request.headers.get('authorization') !== 'Bearer ${SECRET}')
@@ -91,6 +98,16 @@ export default {
         else new Response(event.data).arrayBuffer().then((bytes) => server.send(bytes))
       })
       return new Response(null, { status: 101, webSocket: client })
+    }
+    if (url.pathname.startsWith('/workflows/')) {
+      const { method, url: called, headers, body } = await request.json()
+      // A workflow's fetch handler may answer any status, 530 included, in JSON.
+      if (headers.some(([name, value]) => name === 'x-test-answer' && value === '530'))
+        return Response.json({ answered: 'by the workflow' }, { status: 530 })
+      return Response.json(
+        { ...seen, method, called, headers, body: atob(body) },
+        { status: 201, headers: { 'set-cookie': 'session=host' } },
+      )
     }
     // The bot host's own failure, such as Discord being down, which its agent must see as it is.
     if (request.headers.has('x-test-discord-down'))
@@ -260,8 +277,7 @@ describe('central on the auth Worker', () => {
   })
 
   it('answers 503 to retry when the owner is unreachable, and 502 when it refuses central', async () => {
-    // No Tunnel connection, and a connected Tunnel whose cloudflared reaches no pod.
-    for (const bot of [DOWN, NO_POD]) {
+    for (const bot of UNREACHABLE) {
       const unreachable = await mcp(bot.token)
       expect(unreachable.status).toBe(503)
       expect(unreachable.headers.get('retry-after')).toBe('1')
@@ -350,11 +366,55 @@ describe('central on the auth Worker', () => {
     expect(moved.headers.get('x-host-only')).toBeNull()
     expect(await moved.json()).toEqual({ error: 'bot_moved' })
     expect((await voice(REJECTING.token)).status).toBe(502)
-    const noPod = await voice(NO_POD.token)
-    expect(noPod.status).toBe(503)
-    expect(noPod.headers.get('retry-after')).toBe('1')
+    for (const bot of UNREACHABLE) {
+      const unreachable = await voice(bot.token)
+      expect(unreachable.status).toBe(503)
+      expect(unreachable.headers.get('retry-after')).toBe('1')
+    }
     const plainGet = await central.fetch(new Request(`${ORIGIN}/voice`))
     expect(plainGet.status).toBe(426)
+  })
+
+  it("forwards an anonymous workflow route to its bot's owner, with its caller's own credentials", async () => {
+    const response = await central.fetch(
+      new Request(`${ORIGIN}/workflows/${SERVING.id}/hook/deep?x=1`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer caller-own-secret', 'content-type': 'text/plain' },
+        body: 'payload',
+      }),
+    )
+    expect(response.status).toBe(201)
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(response.headers.get('content-security-policy')).toBe('sandbox')
+    const seen = await response.json()
+    expect(seen).toMatchObject({
+      host: 'bot-host-0.test',
+      path: `/workflows/${SERVING.id}/hook`,
+      access: ACCESS.clientId,
+      method: 'POST',
+      called: `${ORIGIN}/workflows/${SERVING.id}/hook/deep?x=1`,
+      body: 'payload',
+    })
+    expect(seen.headers).toContainEqual(['authorization', 'Bearer caller-own-secret'])
+    // A bare JSON 530 could be the workflow's own answer, so only Cloudflare's marked or non-JSON
+    // errors count as the hop's on a route.
+    for (const bot of [DOWN, NO_POD, EDGE_ERROR]) {
+      const unreachable = await central.fetch(new Request(`${ORIGIN}/workflows/${bot.id}/hook`))
+      expect(unreachable.status).toBe(503)
+      expect(unreachable.headers.get('retry-after')).toBe('1')
+    }
+  })
+
+  it("passes on a workflow's own 530, which /mcp and /voice would take for a disconnected Tunnel", async () => {
+    const answered = await central.fetch(
+      new Request(`${ORIGIN}/workflows/${SERVING.id}/hook`, {
+        headers: { 'x-test-answer': '530' },
+      }),
+    )
+    expect(answered.status).toBe(530)
+    expect(await answered.json()).toEqual({ answered: 'by the workflow' })
+    // The same bare JSON 530 from the hop to a bot host, on /mcp, asks the agent to retry.
+    expect((await mcp(NO_TUNNEL.token)).status).toBe(503)
   })
 
   it('never follows a redirect from the owner, which would carry the bot token elsewhere', async () => {

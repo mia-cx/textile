@@ -510,8 +510,8 @@ jobs:
           HEAD_SHA: ${{ steps.head.outputs.sha }}
         run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
 
-  # Staging's central on Cloudflare: the auth server Worker's `env.staging`, which serves `/mcp` and `/voice` and
-  # forwards them to bot hosts through the Tunnel. Until the cutover gives it routes, nothing reaches it
+  # Staging's central on Cloudflare: the auth server Worker's `env.staging`, which serves sign-in, `/mcp`, `/voice`,
+  # and `/workflows/*` on staging.textile.cx and forwards them to bot hosts through the Tunnel
   # (apps/docs/research/central-on-workers.md). It deploys only while the repository variable CENTRAL_WORKER is `on`.
   staging-central:
     name: Deploy staging central
@@ -578,7 +578,7 @@ jobs:
           HEAD_SHA: ${{ steps.head.outputs.sha }}
         run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
 
-  # Staging's central, bot hosts, and tunnel run on GKE from deploy/staging. Deploys take turns, and
+  # Staging's bot hosts and tunnel run on GKE from deploy/staging. Deploys take turns, and
   # each one, when its turn comes, applies main's head with that commit's server image. A stale run
   # that displaced the head's own job deploys the head in its place, so staging never moves back or
   # stalls; a head whose image isn't published yet is left to its own run. Bot hosts call the
@@ -674,6 +674,6 @@ jobs:
       - name: Wait for the rollouts
         if: steps.head.outputs.sha != ''
         run: |
-          for workload in deployment/cloudflared deployment/textile-central statefulset/textile-bot-host; do
+          for workload in deployment/cloudflared statefulset/textile-bot-host; do
             kubectl --namespace textile-staging rollout status "$workload" --timeout=10m
           done

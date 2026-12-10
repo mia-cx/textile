@@ -25,7 +25,7 @@ Docs cited here:
 | Recording each agent call in storage, so bot hosts bring the bot online (`recordAgentCalls`) | The auth Worker, through a service binding to storage |
 | Running MCP requests: forwarded to the bot host that owns the bot (`forwardToBotHosts`) | Discord API tools and scripts on the auth Worker through the broker; workflow tools on the auth Worker against storage and the dispatch Worker; voice tools on the owning bot host |
 | `/voice` WebSockets: forwarded to the owning bot host (`forwardVoiceToBotHosts`) | The auth Worker, through the Tunnel to the owning bot host |
-| `/workflows/*` routes (`forwardRoutesToBotHosts`) | The dispatch Worker, already (#173) |
+| `/workflows/*` routes (`forwardRoutesToBotHosts`) | The dispatch Worker (#173) once its route switch is made; until then the auth Worker, forwarding to the owning bot host |
 | `/health/*` | The auth Worker |
 
 So central and the auth server become one Worker. They already share their sign-in code, their
@@ -54,17 +54,21 @@ stores the token.
 
 1. **Forwarded.** The Worker forwards every MCP request to the bot host that owns the bot, as
    central does today, through the Tunnel. This lets the central Deployment go first.
-2. **Discord API tools and scripts on Cloudflare.** A `tools/call` for a Discord API tool or
-   `discord_script_run` runs on the Worker. Its Discord calls go to the bot's `Bot` Durable Object
+2. **Discord API tools on Cloudflare.** A `tools/call` for a Discord API tool runs on the Worker.
+   First, its request validation must run there: `validateBody` compiles each operation's JSON
+   Schema with Ajv when called, and Workers refuse code generated from strings at run time, so the
+   validators are compiled at build time instead (Ajv's standalone code) and checked against the
+   runtime ones. Its Discord calls go to the bot's `Bot` Durable Object
    through a new RPC method, `agent(token, call)`, that only service bindings reach: the token
    comes from the agent's request, Discord has just accepted it, and the call shares the bot's one
    rate limiter with its workflows. Without grants, as on a bot host today: the agent holding the
    bot's token may do anything the bot may. The outbound Worker's `fetch` path stays grant-checked,
-   so no path from user code reaches the ungranted method. Scripts go to the dispatch Worker's
-   `/scripts` through its service binding. Every other message (`initialize`, `tools/list`, workflow
-   and voice tools, the guide resource) is still forwarded, so the tool list stays the bot host's
-   until the last stage.
-3. **Workflow tools on Cloudflare.** Publishing bundles through the bundling Worker and probes
+   so no path from user code reaches the ungranted method. Every other message (`initialize`,
+   `tools/list`, scripts, workflow and voice tools, the guide resource) is still forwarded, so the
+   tool list stays the bot host's until the last stage.
+3. **Scripts and workflow tools on Cloudflare.** `discord_script_run` bundles its source with
+   esbuild before it runs, which a Worker can't, so it moves with publishing: both bundle through
+   the bundling Worker, and run through the dispatch Worker's `/scripts`. Publishing probes
    through the dispatch Worker; enabling, disabling, and deleting write storage, which already
    announces the bot's change to bot hosts (`announceBot`); secrets seal with the workflow secret
    key, as the broker opens them. Bot hosts drop their cached enabled revisions when storage
@@ -92,11 +96,17 @@ the host's and the Worker relays no frames in JavaScript. Any other answer is pa
 status, `Content-Type`, and `Retry-After`, with three exceptions. The host's 401 means it refused
 the Worker's secret, not the caller's login, and becomes 502 `bot_host_rejected_central` as today.
 A redirect is never followed, since it would carry the bot token and the Access token elsewhere,
-and becomes 502 `bot_host_redirected`. And a 5xx that isn't JSON came from Cloudflare, not the bot
-host, which answers every error in JSON: `cloudflared` reached no pod (502) or the Tunnel has no
-connection (530). It becomes 503 `bot_host_unavailable` with `Retry-After`, as an unreachable
-owner does; `/mcp` maps it the same way. Close codes pass both ways, so a bot going offline still
-closes the agent's socket with 1001.
+and becomes 502 `bot_host_redirected`. And a 5xx Cloudflare generated for the hop becomes 503
+`bot_host_unavailable` with `Retry-After`, as an unreachable owner does. Cloudflare marks its own
+errors with `cf-error-type` or `cf-error-origin`, headers present "only on Cloudflare-generated
+error pages, not on errors forwarded from your origin server"
+([Cloudflare error headers](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-error-headers/)).
+A Tunnel with no connection answers 530 (error 1033), possibly in JSON, and `cloudflared`
+reaching no pod answers 502 in HTML. Bot hosts answer every error in JSON and never 530, so 530,
+either header, or a 5xx in anything but JSON is the hop's, and `/mcp` maps it the same way. A
+workflow route passes on what the workflow's fetch handler answered, which may be a JSON 530 of
+its own, so there only the headers or a 5xx in anything but JSON count. Close codes pass both
+ways, so a bot going offline still closes the agent's socket with 1001.
 
 **Addressing.** Each bot host gets a public hostname on the Tunnel, such as
 `staging-bot-host-0.textile.cx`, pointing at its own pod
@@ -146,16 +156,21 @@ Each step is one PR into `main`, and staging keeps working between them.
    routes. Bot hosts admit `cloudflared`, so their Tunnel hostnames work once they exist. The
    staging site's `AUTH` binding names it, so the site signs people in through it from then on;
    the Worker must exist, with its secrets, before this merges. MCP clients don't reach it yet.
-2. **Discord API tools and scripts on the broker** (stage 2 above).
-3. **Cutover.** The Worker's staging routes take central's paths on `staging.textile.cx`, except
-   `/workflows/*`, which the dispatch Worker owns. The central Deployment, its Service,
-   NetworkPolicy, and secret mounts go from `deploy/staging/`. Rolling back is reverting this PR:
-   the routes go, and the Deployment comes back.
-4. **Workflow tools on Cloudflare** (stage 3 above): the Tunnel carries voice alone.
+2. **Cutover.** The Worker also forwards `/workflows/*` to the owning bot host, since staging's
+   dispatch switch waits on #149, and `deploy/staging/` drops the central Deployment, its Service,
+   NetworkPolicy, and secret mounts. Merging changes no traffic: `kubectl apply` doesn't delete
+   the running Deployment, and bot hosts keep letting it in. The owner then points central's
+   Worker routes, which are Worker-less today, at the Worker by hand, as the dispatch switch is
+   made, checks staging end to end, and deletes the Deployment. Pointing the routes back at no
+   Worker switches back while the Deployment runs. A later PR drops the Deployment from the bot
+   hosts' NetworkPolicy.
+3. **Workers-safe request validation**, compiled at build time (stage 2 above).
+4. **Discord API tools on the broker** (stage 2 above).
+5. **Scripts and workflow tools on Cloudflare** (stage 3 above): the Tunnel carries voice alone.
 
-Hand steps before step 3, all in `ops/production.md`: the Worker's secrets, the per-host Tunnel
-hostnames and their Access application and service token, the repository variable, and removing
-the Worker-less routes for central's paths, which the Worker's routes replace.
+The hand steps are in `ops/production.md`, under "Central on Cloudflare": the Worker's secrets, the
+per-host Tunnel hostnames with their Access application and service token, the repository
+variable, the route switch, and retiring the Deployment.
 
 ## Production
 

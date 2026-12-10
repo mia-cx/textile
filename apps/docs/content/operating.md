@@ -200,9 +200,10 @@ To update a deployment, apply any new migrations in `apps/auth/migrations/` with
 lets nobody in, and `*` is refused. Change it with `wrangler secret put` again, which deploys
 it at once.
 
-The site can also sign people in through central instead of the auth server, as when both share
-one hostname: set its `AUTH_URL` to central's origin and leave out the `AUTH` binding, so `/register`
-and `/token` go out over the internet. When Cloudflare Access guards that hostname, give the site an
+The site can also sign people in through a central that isn't a Worker in its zone, such as one
+self-hosted: set its `AUTH_URL` to central's origin and leave out the `AUTH` binding, so `/register`
+and `/token` go out over the internet. Central on Cloudflare, sharing the site's hostname, needs
+the binding instead, as [below](#bot-hosts-on-gke-central-on-cloudflare). When Cloudflare Access guards that hostname, give the site an
 Access service token with `wrangler secret put ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`; it sends
 them on both requests.
 
@@ -303,29 +304,31 @@ deploy the Worker, and only then set `BUNDLER_URL` on the bot hosts: a bot host 
 `BUNDLER_URL` but no `BUNDLER_SECRET` fails to start. Imports built from a variable,
 like `require('./locales/' + name)`, don't bundle on either path.
 
-## Central and bot hosts on GKE, behind Cloudflare
+## Bot hosts on GKE, central on Cloudflare
 
-Central and the bot hosts can run on GKE Autopilot with everything else on Cloudflare: the storage
-Worker [above](#bot-host-storage-on-cloudflare), the site, and a Cloudflare Tunnel as central's
-only way in. One hostname serves both: the tunnel takes central's paths, and the site's Worker takes
-the rest. Cloudflare Access guards the hostname. `deploy/staging/` in the repository is a working
-kustomization of this setup; copy it and replace its project, hostnames, and names with your own.
+The bot hosts can run on GKE Autopilot with everything else on Cloudflare: the storage Worker
+[above](#bot-host-storage-on-cloudflare), the site, and central, which is the auth server's Worker
+with `BOT_HOSTS` set (`apps/auth/README.md` lists its settings). Central reaches each bot host
+through a Cloudflare Tunnel the cluster dials out, at a hostname of its own, so nothing on GKE takes
+inbound traffic. One public hostname serves central and the site: central's Worker takes its paths,
+and the site's Worker takes the rest. Cloudflare Access guards it. `deploy/staging/` in the
+repository is a working kustomization of this setup; copy it and replace its project, hostnames,
+and names with your own.
 
 | Piece | What runs |
 | --- | --- |
-| `central.yaml` | Central, a Deployment, and its Service on port 3000, which only cloudflared reaches. |
-| `bot-host.yaml` | The bot hosts, a StatefulSet of two on separate nodes, with the headless Service `BOT_HOSTS` names. Only central and each other reach them. They call the storage Worker through its Access application. |
+| `bot-host.yaml` | The bot hosts, a StatefulSet of two on separate nodes, with the headless Service `BOT_HOSTS` names. Only cloudflared and each other reach them. They call the storage Worker through its Access application. |
 | `cloudflared.yaml` | `cloudflared`, running the remotely managed tunnel from its token. Nothing reaches it. |
 | `secrets.yaml` | One `SecretProviderClass` per workload, for GKE's Secret Manager add-on. |
 | `service-account.yaml` | The Kubernetes service account the pods run as, bound by Workload Identity to a Google service account that can read the secrets. |
 
 Every secret is a Secret Manager secret, mounted as a file named after the environment variable it
 feeds. The server's command exports each file in `/secrets` before it starts, and cloudflared
-reads `TUNNEL_TOKEN` with `--token-file`. Central gets `BOT_HOST_SECRET`,
-`DISCORD_OAUTH_CLIENT_SECRET`, `DISCORD_OAUTH_ALLOWED_USER_IDS`, `OAUTH_ENCRYPTION_KEY`, and the
-[community settings](#community-server-and-waitlist). Bot hosts get `BOT_HOST_SECRET`,
+reads `TUNNEL_TOKEN` with `--token-file`. Bot hosts get `BOT_HOST_SECRET`,
 `DISCORD_OAUTH_ALLOWED_USER_IDS`, `TOKEN_VAULT_KEY`, `STORAGE_SECRET`, and the storage Worker's
-Access service token. Only bot hosts hold the vault key.
+Access service token. Only bot hosts hold the vault key. Central's Worker holds its own secrets:
+`BOT_HOST_SECRET`, the sign-in's, `STORAGE_SECRET`, and the service token for the bot hosts'
+hostnames.
 
 Set it up once:
 
@@ -342,15 +345,21 @@ Set it up once:
    kubectl apply -k .
    ```
 
-4. Deploy the site's Worker on `<your domain>/*` as a route, with `AUTH_URL` set to
-   `https://<your domain>`, no `AUTH` binding, and the Access service token, as
-   [above](#the-auth-server-and-the-site-on-cloudflare).
-5. Add Worker routes with no Worker for central's paths, so they go to the tunnel instead of the
-   site: `/mcp`, `/voice*`, `/register`, `/authorize*`, `/token`, `/auth/discord/*`,
-   `/.well-known/*`, `/workflows/*`, and `/health/*`, each on `<your domain>`. Route patterns match
-   the query string too, so the paths that carry one end in `*`.
-6. Give the tunnel the public hostname `<your domain>` with the service
-   `http://<central's Service>.<namespace>.svc.cluster.local:3000`. That creates the DNS record.
+4. Give the tunnel one public hostname per bot host, each with the service
+   `http://<bot host pod>.<headless Service>.<namespace>.svc.cluster.local:3000`, and put an Access
+   application on those hostnames that admits only central's service token.
+5. Deploy central: the auth server's Worker with `BOT_HOSTS` mapping each bot host's name, exactly
+   as the bot hosts' `BOT_HOSTS` lists it, to its tunnel hostname, a `STORAGE` service binding, and
+   its secrets. Its `global_fetch_strictly_public` flag sends its requests to those hostnames in
+   through Cloudflare's front door, so Access checks them; a Worker's fetch to its own zone would
+   otherwise skip Access. Give it Worker routes on `<your domain>` for `/mcp`, `/voice*`, `/register`,
+   `/authorize*`, `/token`, `/auth/discord/*`, `/.well-known/*`, `/workflows/*`, and `/health/*`.
+   Route patterns match the query string too, so the paths that carry one end in `*`.
+6. Deploy the site's Worker on `<your domain>/*` as a route, with `AUTH_URL` set to
+   `https://<your domain>`, the `AUTH` binding to central's Worker, and the Access service token, as
+   [above](#the-auth-server-and-the-site-on-cloudflare). The binding matters: a Worker's fetch to
+   its own zone skips Worker routes and goes to the zone's origin, so without it the site's
+   `/register` and `/token` calls would never reach central.
 
 Check it: `https://<your domain>/health/ready` answers central's `{"ok":true}` with the service
 token's headers and Access's sign-in without them, and `node scripts/login.mjs https://<your domain>/mcp`

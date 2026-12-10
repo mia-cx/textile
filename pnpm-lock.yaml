@@ -32,6 +32,9 @@ importers:
 
   apps/auth:
     dependencies:
+      '@textile/isolate':
+        specifier: workspace:*
+        version: link:../../packages/isolate
       '@textile/login':
         specifier: workspace:*
         version: link:../../packages/login

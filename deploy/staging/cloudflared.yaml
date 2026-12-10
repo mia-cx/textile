@@ -1,5 +1,6 @@
-# The Cloudflare Tunnel `textile-staging`, remotely managed: its ingress, set in Cloudflare, sends
-# staging.textile.cx's central paths to textile-central:3000. Cloudflare Access guards the hostname.
+# The Cloudflare Tunnel `textile-staging`, remotely managed: its ingress, set in Cloudflare, gives
+# each bot host a hostname of its own, which only central on Cloudflare calls. Cloudflare Access
+# guards those hostnames with central's service token.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

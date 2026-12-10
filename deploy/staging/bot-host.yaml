@@ -2,7 +2,7 @@
 # decrypted tokens, rate limiters, Gateway shards, voice and workflows. Scripts and workflows run in
 # workerd processes inside this pod. One host per node; a stopped host's shards resume on the other
 # within seconds. Their state lives in staging's storage Worker on Cloudflare, behind Access.
-# BOT_HOSTS must match central's, and the names in apps/auth/wrangler.jsonc's `env.staging` BOT_HOSTS; change all
+# BOT_HOSTS must match the names in apps/auth/wrangler.jsonc's `env.staging` BOT_HOSTS, central's; change both
 # together.
 apiVersion: apps/v1
 kind: StatefulSet
@@ -137,9 +137,11 @@ spec:
       port: 3000
       targetPort: http
 ---
-# The hop from central is plain HTTP carrying bot tokens: only central, the other bot host, which
-# forwards its shards' events, and cloudflared, which carries central's requests from Cloudflare to
-# each bot host's own Tunnel hostname, reach a bot host.
+# The hop to a bot host is plain HTTP carrying bot tokens: only cloudflared, which carries
+# central's requests from Cloudflare to each bot host's own Tunnel hostname, the other bot host,
+# which forwards its shards' events, and the textile-central Deployment reach a bot host. The
+# Deployment serves staging until its routes switch to central's Worker, and takes them back on a
+# switch-back; its entry goes when the Deployment does (ops/production.md, Central on Cloudflare).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -155,7 +157,7 @@ spec:
             matchExpressions:
               - key: app
                 operator: In
-                values: [textile-central, textile-bot-host, cloudflared]
+                values: [textile-bot-host, cloudflared, textile-central]
       ports:
         - protocol: TCP
           port: 3000

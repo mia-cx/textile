@@ -695,12 +695,10 @@ esac
     /gcloud container clusters get-credentials textile --project=textile-515510 --location=us-east1 --dns-endpoint/,
   )
   const rollouts = step(staging, 'Wait for the rollouts')
-  for (const workload of [
-    'deployment/cloudflared',
-    'deployment/textile-central',
-    'statefulset/textile-bot-host',
-  ])
+  for (const workload of ['deployment/cloudflared', 'statefulset/textile-bot-host'])
     assert.match(rollouts, new RegExp(`\\b${workload}\\b`))
+  // Central runs on Cloudflare, so no rollout waits for it.
+  assert.doesNotMatch(rollouts, /textile-central/)
   assert.match(rollouts, /kubectl --namespace textile-staging rollout status "\$workload"/)
 })
 

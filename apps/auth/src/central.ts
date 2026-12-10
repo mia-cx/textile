@@ -1,10 +1,12 @@
 /**
- * Central on Cloudflare: the `/mcp` and `/voice` front the Node server's central tier served on
- * GKE. It checks each request's relay token and the bot token's shape, records the agent call in
- * storage so bot hosts bring the bot online, and forwards the request, or the voice socket, to the
- * bot host that owns the bot, through the Cloudflare Tunnel. It holds no bot tokens.
- * apps/docs/research/central-on-workers.md has the design.
+ * Central on Cloudflare: the `/mcp`, `/voice`, and `/workflows/*` front the Node server's central
+ * tier served on GKE. It checks each agent request's relay token and the bot token's shape,
+ * records the agent call in storage so bot hosts bring the bot online, and forwards the request,
+ * the voice socket, or the workflow route to the bot host that owns the bot, through the
+ * Cloudflare Tunnel. It holds no bot tokens. apps/docs/research/central-on-workers.md has the
+ * design.
  */
+import { handleRoute, ROUTE_PREFIX, routePath, type ServeRoute } from '@textile/isolate/cloud'
 import type { createDiscordLogin } from '@textile/login'
 import type { Storage } from '@textile/storage'
 import { botIdFromToken, handoffSealer, ownerOf, tokenMark } from './hosts.ts'
@@ -14,6 +16,9 @@ export const VOICE_PATH = '/voice'
 const MCP_PATH = '/mcp'
 const HEALTH_PATHS = ['/health/live', '/health/ready']
 const SWITCHING_PROTOCOLS = 101
+const SERVER_ERROR = 500
+/** Cloudflare's answer for a Tunnel with no connection to it (error 1033). */
+const TUNNEL_DOWN = 530
 
 /**
  * The Discord user ID of the human whose login was checked. Always replaced, so a client can't
@@ -54,6 +59,8 @@ export interface CentralSettings {
   readonly access?: { readonly clientId: string; readonly clientSecret: string } | undefined
   /** Browser origins besides this one that may call `/mcp` and `/voice`. */
   readonly allowedOrigins: ReadonlyArray<string>
+  /** The public origin, which a workflow route's handler sees its caller's URL under. */
+  readonly publicBaseUrl: string
   readonly authorize: Login['authorize']
   /** Records an agent call, so the bot comes online whether or not its owner answers. */
   readonly record?: ((botId: string, token: string) => Promise<void>) | undefined
@@ -75,13 +82,24 @@ const moving = (error: string) => json(503, { error }, { 'retry-after': '1' })
 const rejectedCentral = () => json(502, { error: 'bot_host_rejected_central' })
 
 /**
- * Whether Cloudflare answered for the hop rather than the bot host: `cloudflared` reached no pod
- * (502) or the Tunnel has no connection (530). Bot hosts answer every error in JSON, so a 5xx in
- * anything else is the hop's, and worth a retry.
+ * Whether Cloudflare answered a workflow route for the hop rather than the bot host, which is
+ * worth a retry. Errors Cloudflare generates carry `cf-error-type` or `cf-error-origin`, which
+ * errors from an origin never do. `cloudflared` reaching no pod answers 502 in HTML, while bot
+ * hosts answer their own errors in JSON, so a 5xx in anything else counts too. A bare 530 doesn't:
+ * a workflow may answer one itself.
+ */
+const routeHopFailed = ({ status, headers }: Response) =>
+  status >= SERVER_ERROR &&
+  (headers.has('cf-error-type') ||
+    headers.has('cf-error-origin') ||
+    !(headers.get('content-type') ?? '').startsWith('application/json'))
+
+/**
+ * Whether Cloudflare answered `/mcp` or `/voice` for the hop: as for a route, or a 530 from a
+ * Tunnel with no connection (error 1033), even in JSON, since bot hosts never answer 530 there.
  */
 const hopFailed = (response: Response) =>
-  response.status >= 500 &&
-  !(response.headers.get('content-type') ?? '').startsWith('application/json')
+  response.status === TUNNEL_DOWN || routeHopFailed(response)
 
 const isRedirect = (status: number) => status >= 300 && status < 400
 
@@ -125,6 +143,7 @@ export const createCentral = ({
   secret,
   access,
   allowedOrigins,
+  publicBaseUrl,
   authorize,
   record,
 }: CentralSettings) => {
@@ -253,11 +272,39 @@ export const createCentral = ({
     return new Response(response.body, { status: response.status, headers: passed })
   }
 
+  /**
+   * A workflow route, already read and bounded, goes to the bot's owner as JSON, so its caller's
+   * own `Authorization` header and the public URL reach the workflow beside central's secret.
+   */
+  const route: ServeRoute = async (botId, name, inbound, signal) => {
+    const owner = await ownerUrl(botId)
+    if (owner === undefined) return moving('bot_host_unavailable')
+    let response: Response
+    try {
+      response = await fetch(`${owner}${routePath(botId, name)}`, {
+        method: 'POST',
+        headers: toHost(new Headers({ 'content-type': 'application/json' }), undefined),
+        body: JSON.stringify(inbound),
+        // A workflow may answer with a redirect status, which reaches its caller unfollowed.
+        redirect: 'manual',
+        signal,
+      })
+    } catch (error) {
+      if (signal.aborted) throw error
+      return moving('bot_host_unavailable')
+    }
+    if (!routeHopFailed(response)) return response
+    await response.body?.cancel()
+    return moving('bot_host_unavailable')
+  }
+
   return {
     /** Answers central's own paths; undefined for any other, which the auth server serves. */
     fetch: async (request: Request, waitUntil: WaitUntil): Promise<Response | undefined> => {
       const { pathname } = new URL(request.url)
       if (HEALTH_PATHS.includes(pathname)) return json(200, { ok: true })
+      // Anyone may call a route; each workflow authenticates its own callers.
+      if (pathname.startsWith(ROUTE_PREFIX)) return handleRoute(request, publicBaseUrl, route)
       if (pathname !== MCP_PATH && pathname !== VOICE_PATH) return undefined
       if (!allowedOrigin(request, allowedOrigins)) return json(403, { error: 'invalid_origin' })
       if (pathname === VOICE_PATH) return voice(request)

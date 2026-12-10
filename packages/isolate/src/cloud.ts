@@ -56,10 +56,12 @@ export {
   forwardRoute,
   handleRoute,
   ROUTE_DEADLINE_MS,
+  ROUTE_PREFIX,
   ROUTE_REQUESTS_PER_BOT,
   ROUTE_TIMEOUT_MS,
   readBody,
   refuseRoute,
+  routePath,
   type ServeRoute,
 } from './routes.ts'
 export {
