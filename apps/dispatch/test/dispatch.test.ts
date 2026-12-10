@@ -677,6 +677,38 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
     expect(workflow?.cursor.getTime()).toBeGreaterThan(since.getTime())
   })
 
+  it('fires work a run scheduled once, from its cron trigger, with its payload', async () => {
+    const TEMP_BAN = `
+      import { schedule } from 'textile'
+
+      export async function lift({ userId }) {
+        console.log('lifted', userId)
+      }
+
+      export default {
+        async fetch(request) {
+          const { userId } = await request.json()
+          // Due at once, so the next trigger lifts it.
+          return new Response(await schedule(0, lift, { userId }))
+        },
+      }
+    `
+    await enable('temp-ban', TEMP_BAN, NO_GRANTS)
+    expect((await request(`/workflows/${BOT.id}/temp-ban`, { userId: HUMAN })).status).toBe(200)
+    const dispatch = await worker('dispatch')
+
+    await dispatch.scheduled({ cron: '* * * * *' })
+    await dispatch.scheduled({ cron: '* * * * *' })
+
+    await expect
+      .poll(async () => recorded('temp-ban'))
+      .toEqual([
+        { outcome: 'completed', error: null, logs: [`lifted ${HUMAN}`] },
+        // The route request that scheduled it.
+        { outcome: 'completed', error: null, logs: [] },
+      ])
+  })
+
   /** The interaction callbacks Discord received since `before` calls. */
   const callbacksSince = async (before: number) =>
     (await discordCalls()).slice(before).filter(({ url }) => url.includes('/callback'))

@@ -163,3 +163,28 @@ describe('workflow runs', () => {
     expect(await names(storage, BOT, { name: 'quiet' })).toHaveLength(1)
   })
 })
+
+describe('scheduled work', () => {
+  it("stops at the bot's limit across its workflows, and frees a place as one is cancelled", async () => {
+    const { storage, publish } = await setup()
+    const [reminders, bans, elsewhere] = await Promise.all([
+      publish('reminders'),
+      publish('bans'),
+      publish('reminders', OTHER_BOT),
+    ])
+    const add = (workflowId: string) =>
+      storage.addSchedule(
+        { workflowId, handler: 'lift', payload: '{}', cron: null, dueAt: new Date(DAY) },
+        2,
+      )
+
+    const first = await add(reminders)
+    expect(await add(bans)).toEqual(expect.any(String))
+    expect(await add(bans)).toBeUndefined()
+    // Another bot's limit is its own.
+    expect(await add(elsewhere)).toEqual(expect.any(String))
+
+    expect(await storage.cancelSchedule(reminders, first ?? '')).toBe(true)
+    expect(await add(bans)).toEqual(expect.any(String))
+  })
+})

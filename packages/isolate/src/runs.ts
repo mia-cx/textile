@@ -1,5 +1,14 @@
 // What a run reports and what its record keeps. Workers-safe, for the dispatch Worker too.
-import type { ScriptOutcome } from './isolate-host.ts'
+import type { ScriptOutcome, WorkflowTrigger } from './isolate-host.ts'
+
+/**
+ * What a run was for, as its logs and record name it: the Gateway event, `schedule <cron>` for a
+ * tick, or `schedule <export>` for work the workflow scheduled.
+ */
+export const causeOf = (trigger: WorkflowTrigger): string => {
+  if ('event' in trigger) return trigger.event.t
+  return `schedule ${'tick' in trigger ? trigger.tick.cron : trigger.scheduled.handler}`
+}
 
 /**
  * How long after its shard received it an interaction may still start and be answered in time.

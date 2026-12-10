@@ -2,6 +2,7 @@ import type {
   BotOnline,
   BotRanAs,
   BotRequest,
+  DueSchedule,
   EnabledRevision,
   Fence,
   Lease,
@@ -19,6 +20,7 @@ import type {
   WorkflowRevision,
   WorkflowRun,
   WorkflowRunQuery,
+  WorkflowSchedule,
   WorkflowSummary,
 } from '../index.ts'
 import { decode, encode } from '../wire.ts'
@@ -147,6 +149,24 @@ const bundleParts = (bundle: string): ReadonlyArray<string> => {
 }
 
 const bytes = (text: string) => new TextEncoder().encode(text).length
+
+interface ScheduleRow {
+  id: string
+  workflow_id: string
+  handler: string
+  payload: string
+  cron: string | null
+  due_at: number
+}
+
+const schedule = (row: ScheduleRow): WorkflowSchedule => ({
+  id: row.id,
+  workflowId: row.workflow_id,
+  handler: row.handler,
+  payload: row.payload,
+  cron: row.cron,
+  dueAt: new Date(row.due_at),
+})
 
 /**
  * Every storage operation the Worker serves, by name. D1 holds bots, workflows, and opt-outs;
@@ -623,6 +643,77 @@ export const methods = (env: Env) => {
           .bind(to.getTime(), botId, name, revision, from.getTime())
           .run(),
       ),
+    addSchedule: async (
+      { workflowId, handler, payload, cron, dueAt }: Omit<WorkflowSchedule, 'id'>,
+      maxPending: number,
+    ) => {
+      const id = crypto.randomUUID()
+      // One statement, so concurrent schedules of one bot can't pass its limit together.
+      const added = await changed(
+        db
+          .prepare(
+            `INSERT INTO workflow_schedules (id, workflow_id, handler, payload, cron, due_at, created_at)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE (
+               SELECT count(*) FROM workflow_schedules s JOIN workflows w ON w.id = s.workflow_id
+               WHERE w.bot_id = (SELECT bot_id FROM workflows WHERE id = ?2)
+             ) < ?8`,
+          )
+          .bind(id, workflowId, handler, payload, cron, dueAt.getTime(), Date.now(), maxPending)
+          .run(),
+      ).catch((error: unknown) => {
+        if (String(error).includes('FOREIGN KEY'))
+          throw new Error(`Workflow ${workflowId} no longer exists.`)
+        throw error
+      })
+      return added ? id : undefined
+    },
+    cancelSchedule: (workflowId: string, id: string) =>
+      changed(
+        db
+          .prepare('DELETE FROM workflow_schedules WHERE id = ? AND workflow_id = ?')
+          .bind(id, workflowId)
+          .run(),
+      ),
+    dueSchedules: async (now: Date, limit: number): Promise<ReadonlyArray<DueSchedule>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT s.*, w.bot_id, w.name, w.enabled_revision FROM workflow_schedules s
+           JOIN workflows w ON w.id = s.workflow_id
+           WHERE s.due_at <= ? AND w.enabled_revision IS NOT NULL ORDER BY s.due_at LIMIT ?`,
+        )
+        .bind(now.getTime(), limit)
+        .all<ScheduleRow & { bot_id: string; name: string; enabled_revision: number }>()
+      return results.map((row) => ({
+        ...schedule(row),
+        botId: row.bot_id,
+        name: row.name,
+        revision: row.enabled_revision,
+      }))
+    },
+    claimSchedule: ({ id, dueAt }: Pick<WorkflowSchedule, 'id' | 'dueAt'>, next: Date | null) =>
+      changed(
+        (next === null
+          ? db.prepare('DELETE FROM workflow_schedules WHERE id = ?1 AND due_at = ?2')
+          : db.prepare('UPDATE workflow_schedules SET due_at = ?3 WHERE id = ?1 AND due_at = ?2')
+        )
+          .bind(id, dueAt.getTime(), ...(next === null ? [] : [next.getTime()]))
+          .run(),
+      ),
+    pendingSchedules: async (botId: string, limit: number) => {
+      const from = `FROM workflow_schedules s JOIN workflows w ON w.id = s.workflow_id
+        WHERE w.bot_id = ?`
+      const [counted, listed] = await db.batch<{ total: number } & ScheduleRow & { name: string }>([
+        db.prepare(`SELECT count(*) AS total ${from}`).bind(botId),
+        db.prepare(`SELECT s.*, w.name ${from} ORDER BY s.due_at LIMIT ?`).bind(botId, limit),
+      ])
+      return {
+        total: counted?.results[0]?.total ?? 0,
+        soonest: (listed?.results ?? []).map(({ name, ...row }) => {
+          const { workflowId: _, ...pending } = schedule(row)
+          return { ...pending, workflowName: name }
+        }),
+      }
+    },
 
     loadWorkflowValue: async (workflowId: string, key: string) => {
       const row = await db

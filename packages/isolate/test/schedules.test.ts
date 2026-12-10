@@ -355,3 +355,166 @@ describe('workflow schedules', () => {
     expect(b.ticks()).toEqual([])
   })
 })
+
+describe('work a workflow schedules', () => {
+  /**
+   * A bot host running real isolates, with `source` published and enabled as workflow `later`,
+   * and a way to send its route a request, as its callers do.
+   */
+  const scheduling = async (source: string) => {
+    const storage = await inMemoryStorage()
+    cleanup.push(() => storage.close())
+    const host = botHost(storage, { isolates: makeIsolateHost() })
+    await host.host.publish(caller, { name: 'later', source, grants })
+    await host.host.enable(caller, 'later', undefined, 0)
+    await host.start()
+    const request = async (path = '') => {
+      const response = await host.host.serve(
+        BOT.id,
+        'later',
+        {
+          method: 'GET',
+          url: `https://relay.test/workflows/${BOT.id}/later${path}`,
+          headers: [],
+          body: '',
+        },
+        new AbortController().signal,
+      )
+      return response.text()
+    }
+    /** The scheduled calls that ran, oldest first, as their records show them. */
+    const calls = async () =>
+      (await host.host.runs(BOT.id, { limit: 100 }))
+        .filter(({ event }) => event.startsWith('schedule '))
+        .map(({ event, outcome, logs }) => ({ event, outcome, logs }))
+        .reverse()
+    return { ...host, request, calls }
+  }
+
+  const REMINDER = `
+    import { schedule, unschedule } from 'textile'
+
+    export async function remind({ text }, { scheduledAt }) {
+      console.log(text, scheduledAt.toISOString())
+    }
+
+    export default {
+      async fetch(request) {
+        const { searchParams } = new URL(request.url)
+        const cancel = searchParams.get('cancel')
+        if (cancel !== null) return new Response(String(await unschedule(cancel)))
+        return new Response(await schedule(searchParams.get('when'), remind, { text: 'stretch' }))
+      },
+    }
+  `
+
+  it('fire a one-off once, in the minute after it falls due, with its payload', async () => {
+    const host = await scheduling(REMINDER)
+    // At 08:58:30, so it falls due at 09:01:30.
+    await host.request('?when=3m')
+
+    // 08:59, 09:00, and 09:01 pass without it; 09:02 fires it, and 09:03 to 09:05 don't again.
+    for (let minute = 0; minute < 3; minute += 1) await host.nextMinute()
+    expect(await host.calls()).toEqual([])
+    for (let minute = 0; minute < 4; minute += 1) await host.nextMinute()
+
+    await vi.waitFor(async () =>
+      expect(await host.calls()).toEqual([
+        {
+          event: 'schedule remind',
+          outcome: 'completed',
+          logs: ['stretch 2026-11-02T09:01:30.000Z'],
+        },
+      ]),
+    )
+  })
+
+  it('repeat a cron schedule until it is cancelled', async () => {
+    const host = await scheduling(REMINDER)
+    const id = await host.request(`?when=${encodeURIComponent('*/5 * * * *')}`)
+
+    // Through 09:05, then cancelled, through 09:10.
+    for (let minute = 0; minute < 7; minute += 1) await host.nextMinute()
+    await vi.waitFor(async () => expect(await host.calls()).toHaveLength(2))
+    expect(await host.request(`?cancel=${id}`)).toBe('true')
+    for (let minute = 0; minute < 5; minute += 1) await host.nextMinute()
+
+    expect((await host.calls()).map(({ logs }) => logs)).toEqual([
+      ['stretch 2026-11-02T09:00:00.000Z'],
+      ['stretch 2026-11-02T09:05:00.000Z'],
+    ])
+  })
+
+  it('never fire a one-off cancelled before it falls due', async () => {
+    const host = await scheduling(REMINDER)
+    const id = await host.request('?when=2m')
+
+    expect(await host.request(`?cancel=${id}`)).toBe('true')
+    for (let minute = 0; minute < 5; minute += 1) await host.nextMinute()
+
+    expect(await host.calls()).toEqual([])
+    // Nothing is left to cancel.
+    expect(await host.request(`?cancel=${id}`)).toBe('false')
+  })
+
+  it('refuse a payload past its limit, and say where larger data goes', async () => {
+    const host = await scheduling(`
+      import { schedule } from 'textile'
+      export async function remind() {}
+      export default {
+        async fetch() {
+          try {
+            await schedule('1h', remind, 'x'.repeat(9000))
+            return new Response('scheduled')
+          } catch (error) {
+            return new Response(error.message)
+          }
+        },
+      }
+    `)
+
+    expect(await host.request()).toMatch(/over the 8192-byte limit\. Store the data with kv/)
+  })
+
+  it('warn about a timer a run leaves waiting, pointing to schedule()', async () => {
+    const host = await scheduling(`
+      export default {
+        async fetch() {
+          setTimeout(() => console.log('too late'), 60_000)
+          return new Response('ok')
+        },
+      }
+    `)
+
+    await host.request()
+
+    await vi.waitFor(async () =>
+      expect((await host.host.runs(BOT.id, { limit: 1 }))[0]?.logs).toEqual([
+        "warn: The run ended with 1 timer still waiting, which won't fire for it: a run ends with its listeners. To run code later, use schedule() from 'textile'.",
+      ]),
+    )
+  })
+
+  it.each([
+    ['an arrow function', 'async () => {}', 'async () => { }'],
+    ['a function it does not export', 'remind', 'remind'],
+  ])('refuse to publish a schedule() given %s, naming it', async (_case, handler, named) => {
+    const storage = await inMemoryStorage()
+    cleanup.push(() => storage.close())
+    const { host } = botHost(storage, { isolates: makeIsolateHost() })
+    const source = `
+      import { schedule } from 'textile'
+      async function remind() {}
+      export default {
+        async fetch() {
+          await schedule('1h', ${handler}, {})
+          return new Response('ok')
+        },
+      }
+    `
+
+    await expect(host.publish(caller, { name: 'later', source, grants })).rejects.toMatchObject({
+      message: `schedule() is given ${named} as its handler, which is not a top-level export.`,
+    })
+  })
+})

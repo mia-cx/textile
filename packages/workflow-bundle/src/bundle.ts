@@ -2,7 +2,7 @@ import type { BuildOptions, build, Message, transform } from 'esbuild'
 import { type Dependencies, type Installed, install } from './dependencies.ts'
 import { ScriptBuildError } from './errors.ts'
 import { ENTRY, GLOB_IMPORT, inMemory, NAMESPACE } from './resolve.ts'
-import { unsupportedUses } from './unsupported.ts'
+import { unexportedHandlers, unsupportedUses } from './unsupported.ts'
 
 /** esbuild's API: the native binary in Node, or esbuild-wasm in the bundling Worker. */
 export interface Esbuild {
@@ -125,6 +125,15 @@ export const makeBundler =
       throw new ScriptBuildError(
         misuses,
         "The workflow uses discord.js features workflows can't run.",
+      )
+    }
+    const handlers = await unexportedHandlers(source, esbuild)
+    if (handlers.length > 0) {
+      throw new ScriptBuildError(
+        [
+          'source: each run ends with its work, so a later run can only call a top-level export. Export the handler, as in `export async function lift(payload) { ... }`, and pass it to schedule() by name.',
+        ],
+        `schedule() is given ${handlers.join(', ')} as its handler, which is not a top-level export.`,
       )
     }
     const { files, packages } =

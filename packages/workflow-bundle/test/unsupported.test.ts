@@ -1,9 +1,50 @@
 import * as esbuild from 'esbuild'
 import { describe, expect, it } from 'vitest'
-import { unsupportedUses as find, hardCodedIds as findIds } from '../src/unsupported.ts'
+import {
+  unsupportedUses as find,
+  unexportedHandlers as findHandlers,
+  hardCodedIds as findIds,
+} from '../src/unsupported.ts'
 
 const unsupportedUses = (source: string) => find(source, esbuild)
 const hardCodedIds = (source: string) => findIds(source, esbuild)
+const unexportedHandlers = (source: string) => findHandlers(source, esbuild)
+
+describe("finding schedule() handlers that aren't top-level exports", () => {
+  const IMPORT = "import { schedule } from 'textile'\n"
+  it.each([
+    ['an exported function', `${IMPORT}export async function lift() {}\nschedule('1h', lift)`, []],
+    ['an exported const', `${IMPORT}export const lift = () => {}\nschedule('1h', lift)`, []],
+    [
+      'an export by another name',
+      `${IMPORT}const a = () => {}\nexport { a as lift }\nschedule('1h', a)`,
+      [],
+    ],
+    ['a default export', `${IMPORT}export default function lift() {}\nschedule('1h', lift)`, []],
+    [
+      'a function it keeps to itself',
+      `${IMPORT}function lift() {}\nschedule('1h', lift)`,
+      ['lift'],
+    ],
+    ['a closure', `${IMPORT}schedule('1h', () => unban(id))`, ['() => unban(id)']],
+    ['a method', `${IMPORT}schedule('1h', handlers.lift)`, ['handlers.lift']],
+    [
+      'a renamed import',
+      "import { schedule as later } from 'textile'\nfunction lift() {}\nlater('1h', lift)",
+      ['lift'],
+    ],
+    [
+      'the module as a namespace',
+      "import * as textile from 'textile'\nfunction lift() {}\ntextile.schedule('1h', lift)",
+      ['lift'],
+    ],
+    // Another module's `schedule`, such as a cron library's, is none of Textile's business.
+    ['a schedule from elsewhere', "import { schedule } from 'cron'\nschedule('1h', () => {})", []],
+    ['source that does not compile', `${IMPORT}schedule('1h', (`, []],
+  ])('%s', async (_, source, handlers) => {
+    expect(await unexportedHandlers(source)).toEqual(handlers)
+  })
+})
 
 const ROLE = '523456789012345678'
 const CHANNEL = '12345678901234567890'

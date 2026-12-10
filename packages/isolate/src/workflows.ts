@@ -3,9 +3,10 @@ import type { OperationEntry } from '@mia-cx/discord-catalog'
 import { McpRequestContext, type Principal, ValidationError } from '@textile/core'
 import type { DiscordRest } from '@textile/discord-api/relay'
 import type {
+  DueSchedule,
   EnabledRevision,
+  PendingSchedule,
   RecordedWorkflowRun,
-  ScheduledWorkflow,
   SecretSummary,
   Storage,
   WorkflowGrants,
@@ -14,7 +15,7 @@ import type {
 } from '@textile/storage'
 import type { Bundler, WorkflowSource } from '@textile/workflow-bundle'
 import { Effect, Redacted } from 'effect'
-import { type KvStore, makeBroker, type Presence, storedKv } from './broker.ts'
+import { type KvStore, makeBroker, type Presence, type ScheduleStore, storedKv } from './broker.ts'
 import {
   bundleWorkflow,
   localBundler,
@@ -36,8 +37,7 @@ import {
   type IsolateHost,
   makeRunQueue,
   type RouteRequest,
-  type ScheduleTick,
-  type ScriptOutcome,
+  type WorkflowTrigger,
 } from './isolate-host.ts'
 import {
   answer,
@@ -50,6 +50,7 @@ import {
   WORKFLOW_NAME,
 } from './routes.ts'
 import {
+  causeOf,
   clippedError,
   EVENT_TIMEOUT_MS,
   failure,
@@ -59,18 +60,27 @@ import {
   storable,
   storedLogs,
 } from './runs.ts'
-import { makeScheduler, type SchedulerClock } from './schedules.ts'
+import {
+  MAX_PENDING_SCHEDULES,
+  makeScheduler,
+  SCHEDULE_PAYLOAD_LIMIT_BYTES,
+  type SchedulerClock,
+  scheduledCall,
+  storedSchedules,
+} from './schedules.ts'
 import { SECRET_NAME, SECRET_VALUE_LIMIT_BYTES, type SecretVault, withSecrets } from './secrets.ts'
 
 export { KV_KEY_LIMIT_BYTES, KV_LIMIT_BYTES } from './broker.ts'
 export {
   EVENT_TIMEOUT_MS,
   INTERACTION_ADMISSION_MS,
+  MAX_PENDING_SCHEDULES,
   ROUTE_BODY_LIMIT_BYTES,
   ROUTE_PREFIX,
   ROUTE_TIMEOUT_MS,
   RUNS_KEPT,
   routePath,
+  SCHEDULE_PAYLOAD_LIMIT_BYTES,
   WORKFLOW_NAME,
 }
 
@@ -414,6 +424,16 @@ export interface WorkflowListing {
       readonly database: boolean
     } | null
   }>
+  /**
+   * What the bot's workflows scheduled with `schedule()`: how many are pending, and the soonest,
+   * each with its payload as JSON parses it.
+   */
+  readonly scheduled: {
+    readonly pending: number
+    readonly soonest: ReadonlyArray<
+      Omit<PendingSchedule, 'payload'> & { readonly payload: unknown }
+    >
+  }
   readonly changes: Awaited<ReturnType<Storage['workflowChanges']>>
 }
 
@@ -669,6 +689,9 @@ const SECRET_NAME_HINT =
 /** Each schedule is searched for its next firing every minute, so a workflow declares few. */
 export const MAX_SCHEDULES = 10
 
+/** How many of a bot's pending schedules its workflow listing shows, soonest first. */
+export const SCHEDULES_LISTED = 20
+
 /** Each line a run logs is searched for each secret it read, so a workflow declares few. */
 export const MAX_SECRETS = 20
 
@@ -827,18 +850,37 @@ export const makeWorkflowHost = ({
   /** Route requests each bot has waiting or running. */
   const serving = new Map<string, number>()
 
-  /** A workflow's own KV store, whichever revision runs. Its failures reach the operator. */
-  const kvFor = (workflowId: string, label: string, redact: (text: string) => string): KvStore => {
-    const reported = <A>(operation: Promise<A>) =>
+  /** `operation`, its failure told to the operator as what `failed`, redacted. */
+  const reporting =
+    (failed: string, redact: (text: string) => string) =>
+    <A>(operation: Promise<A>) =>
       operation.catch((error: unknown) => {
-        log(`${label}: KV failed: ${redact(String(error))}`)
+        log(`${failed}: ${redact(String(error))}`)
         throw error
       })
+
+  /** A workflow's own KV store, whichever revision runs. Its failures reach the operator. */
+  const kvFor = (workflowId: string, label: string, redact: (text: string) => string): KvStore => {
+    const reported = reporting(`${label}: KV failed`, redact)
     const store = storedKv(storage, workflowId)
     return {
       get: (key) => reported(store.get(key)),
       set: (key, value) => reported(store.set(key, value)),
       delete: (key) => reported(store.delete(key)),
+    }
+  }
+
+  /** A workflow's scheduled work, whichever revision runs. Its failures reach the operator. */
+  const schedulesFor = (
+    workflowId: string,
+    label: string,
+    redact: (text: string) => string,
+  ): ScheduleStore => {
+    const reported = reporting(`${label}: scheduling failed`, redact)
+    const store = storedSchedules(storage, workflowId, now)
+    return {
+      add: (when, handler, payload) => reported(store.add(when, handler, payload)),
+      cancel: (id) => reported(store.cancel(id)),
     }
   }
 
@@ -885,6 +927,7 @@ export const makeWorkflowHost = ({
       ...(interaction === undefined ? {} : { interaction }),
       updatePresence: async (presence) => bots.updatePresence(revision.botId, presence),
       kv: kvFor(revision.workflowId, label, redact),
+      schedules: schedulesFor(revision.workflowId, label, redact),
       egress: fetchPublic,
       // The URL can hold an interaction token, so only the reason is logged.
       onDenied: ({ method, reason }) => log(`${label}: refused ${method}: ${reason}`),
@@ -929,13 +972,13 @@ export const makeWorkflowHost = ({
         )
 
   /**
-   * Queue one workflow's run of one Gateway event or schedule tick, received at `receivedAt`.
-   * Enqueues before returning, so callers keep order.
+   * Queue one workflow's run of one Gateway event, schedule tick, or scheduled call, received at
+   * `receivedAt`. Enqueues before returning, so callers keep order.
    */
   const run = (
     botId: string,
     token: string,
-    trigger: { readonly event: GatewayEvent } | { readonly tick: ScheduleTick },
+    trigger: WorkflowTrigger,
     workflow: Enabled,
     botUser: unknown,
     modules: ReadonlyArray<ScriptModule>,
@@ -946,7 +989,7 @@ export const makeWorkflowHost = ({
     const { name } = workflow.revision
     const label = labelOf(workflow.revision)
     /** What it ran for, as its logs and run record name it. */
-    const cause = packet?.t ?? `schedule ${'tick' in trigger ? trigger.tick.cron : ''}`
+    const cause = causeOf(trigger)
     const isInteraction = packet?.t === 'INTERACTION_CREATE'
     const hidden = [
       token,
@@ -1157,12 +1200,18 @@ export const makeWorkflowHost = ({
     }
   }
 
-  /** Run one tick of a scheduled revision, if it still runs and its bot is online. */
-  const tick = async ({ botId, name, revision }: ScheduledWorkflow, tick: ScheduleTick) => {
+  /**
+   * Run a scheduled revision on a tick or a scheduled call, if it still runs and its bot is
+   * online.
+   */
+  const fireOn = async (
+    { botId, name, revision }: Pick<EnabledRevision, 'botId' | 'name' | 'revision'>,
+    trigger: WorkflowTrigger,
+  ) => {
     const label = `Workflow ${name} (revision ${revision}) of bot ${botId}`
     const token = bots.tokenOf(botId)
     if (token === undefined) {
-      log(`${label} skipped its ${tick.cron} tick: the bot is offline.`)
+      log(`${label} skipped its ${causeOf(trigger)}: the bot is offline.`)
       return
     }
     const find = async () =>
@@ -1172,11 +1221,11 @@ export const makeWorkflowHost = ({
     // Another bot host enabled the revision, so this one's list is stale.
     const workflow = (await find()) ?? (await refresh(botId).then(find))
     if (workflow === undefined) {
-      log(`${label} skipped its ${tick.cron} tick: it no longer runs here.`)
+      log(`${label} skipped its ${causeOf(trigger)}: it no longer runs here.`)
       return
     }
     const [botUser, modules] = await Promise.all([userFor(botId, token), modulesOf(workflow)])
-    if (modules !== undefined) await run(botId, token, { tick }, workflow, botUser, modules)
+    if (modules !== undefined) await run(botId, token, trigger, workflow, botUser, modules)
   }
 
   /**
@@ -1186,17 +1235,24 @@ export const makeWorkflowHost = ({
   const eventModulesOf = (workflow: Enabled) =>
     dispatch === undefined ? modulesOf(workflow) : Promise.resolve(NO_MODULES)
 
+  /** Fire `trigger` on `workflow`, telling the operator when it could not. */
+  const missable = (
+    workflow: Pick<EnabledRevision, 'botId' | 'name' | 'revision'>,
+    trigger: WorkflowTrigger,
+  ) =>
+    void fireOn(workflow, trigger).catch((error: unknown) =>
+      log(
+        `Workflow ${workflow.name} of bot ${workflow.botId} missed its ${causeOf(trigger)}: ${String(error)}`,
+      ),
+    )
+
   const scheduler = makeScheduler({
     storage,
     clock,
     online: (botId) => bots.tokenOf(botId) !== undefined,
     log,
-    fire: (workflow, next) =>
-      void tick(workflow, next).catch((error: unknown) =>
-        log(
-          `Workflow ${workflow.name} of bot ${workflow.botId} missed its ${next.cron} tick: ${String(error)}`,
-        ),
-      ),
+    fire: (workflow, tick) => missable(workflow, { tick }),
+    call: (schedule: DueSchedule) => missable(schedule, { scheduled: scheduledCall(schedule) }),
   })
 
   /** Load the revision once, on the dispatch Worker when there is one, calling nothing. */
@@ -1344,9 +1400,10 @@ export const makeWorkflowHost = ({
     listSecrets: (botId) => secrets.list(botId),
 
     list: async (botId) => {
-      const [workflows, running, changes] = await Promise.all([
+      const [workflows, running, scheduled, changes] = await Promise.all([
         storage.listWorkflows(botId),
         storage.enabledRevisions(botId),
+        storage.pendingSchedules(botId, SCHEDULES_LISTED),
         storage.workflowChanges(botId, 20),
       ])
       return {
@@ -1371,6 +1428,13 @@ export const makeWorkflowHost = ({
                   },
           }
         }),
+        scheduled: {
+          pending: scheduled.total,
+          soonest: scheduled.soonest.map(({ payload, ...pending }) => ({
+            ...pending,
+            payload: JSON.parse(payload),
+          })),
+        },
         changes,
       }
     },

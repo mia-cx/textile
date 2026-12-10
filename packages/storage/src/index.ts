@@ -183,6 +183,31 @@ export interface ScheduledWorkflow {
   readonly cursor: Date
 }
 
+/** Work a workflow's code scheduled with `schedule()`: a call of one of its top-level exports. */
+export interface WorkflowSchedule {
+  readonly id: string
+  readonly workflowId: string
+  /** The name of the top-level export it calls. */
+  readonly handler: string
+  /** What it calls the handler with, as JSON text. */
+  readonly payload: string
+  /** The five-field cron, in UTC, it repeats on; null for a one-off. */
+  readonly cron: string | null
+  readonly dueAt: Date
+}
+
+/** A due schedule of an enabled workflow, with the revision that runs it. */
+export interface DueSchedule extends WorkflowSchedule {
+  readonly botId: string
+  readonly name: string
+  readonly revision: number
+}
+
+/** A pending schedule as a bot's listing shows it. */
+export interface PendingSchedule extends Omit<WorkflowSchedule, 'workflowId'> {
+  readonly workflowName: string
+}
+
 /**
  * What bot hosts store, in the storage Worker on Cloudflare: leases and Gateway sessions in its
  * Durable Object, the rest in D1. Every workflow change records its actor in the same transaction.
@@ -332,6 +357,34 @@ export interface Storage {
    */
   readonly lockSchedules: (botId: string) => Promise<boolean>
   readonly unlockSchedules: (botId: string) => Promise<void>
+  /**
+   * Store work a workflow scheduled, unless its bot already has `maxPending` pending. Resolves
+   * the schedule's ID, or undefined at the limit. Rejects once the workflow no longer exists.
+   */
+  readonly addSchedule: (
+    schedule: Omit<WorkflowSchedule, 'id'>,
+    maxPending: number,
+  ) => Promise<string | undefined>
+  /** Cancel one of the workflow's schedules. False when it has none pending by that ID. */
+  readonly cancelSchedule: (workflowId: string, id: string) => Promise<boolean>
+  /**
+   * Enabled workflows' schedules due by `now`, soonest first, at most `limit`. A disabled
+   * workflow's wait until it is enabled again.
+   */
+  readonly dueSchedules: (now: Date, limit: number) => Promise<ReadonlyArray<DueSchedule>>
+  /**
+   * Take a due schedule to fire: delete a one-off, or move a repeating one to `next`. False,
+   * changing nothing, when it is no longer due at `dueAt`: someone else took it, or it was cancelled.
+   */
+  readonly claimSchedule: (
+    schedule: Pick<WorkflowSchedule, 'id' | 'dueAt'>,
+    next: Date | null,
+  ) => Promise<boolean>
+  /** How many schedules a bot's workflows have pending, and the soonest `limit` of them. */
+  readonly pendingSchedules: (
+    botId: string,
+    limit: number,
+  ) => Promise<{ readonly total: number; readonly soonest: ReadonlyArray<PendingSchedule> }>
   /** A workflow's stored value for `key`, as JSON text. */
   readonly loadWorkflowValue: (workflowId: string, key: string) => Promise<string | undefined>
   /**
@@ -504,6 +557,11 @@ const REMOTE = {
   workflowChanges: true,
   scheduledWorkflows: true,
   advanceScheduleCursor: true,
+  addSchedule: true,
+  cancelSchedule: true,
+  dueSchedules: true,
+  claimSchedule: true,
+  pendingSchedules: true,
   loadWorkflowValue: true,
   storeWorkflowValue: true,
   deleteWorkflowValue: true,
