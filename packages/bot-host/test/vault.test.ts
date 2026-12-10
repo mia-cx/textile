@@ -1,3 +1,4 @@
+import { createCipheriv, randomBytes } from 'node:crypto'
 import { inMemoryStorage } from '@textile/storage/testing'
 import { expect, it } from 'vitest'
 import { createTokenVault, tokenMark } from '../src/vault.ts'
@@ -26,7 +27,33 @@ it('keeps the sealed token out of a failed write', async () => {
   const failure = await vault.store(BOT_ID, 'private-bot-token').catch((e) => e)
 
   expect(failure).toBeInstanceOf(Error)
-  expect(failure.message).not.toContain('v1.')
+  expect(failure.message).not.toContain('v2.')
+})
+
+/** A token as the vault sealed it before tokens had a key of their own: under the vault key. */
+const sealedUnderVaultKey = (key: Buffer, botId: string, token: string) => {
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', key, iv).setAAD(Buffer.from(botId))
+  const ciphertext = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()])
+  return ['v1', iv, cipher.getAuthTag(), ciphertext]
+    .map((part) => (typeof part === 'string' ? part : part.toString('base64url')))
+    .join('.')
+}
+
+it('seals a token stored under the vault key again under the token key once it reads it', async () => {
+  const storage = await inMemoryStorage()
+  const key = Buffer.alloc(32, 1)
+  await storage.storeSealedToken(BOT_ID, sealedUnderVaultKey(key, BOT_ID, 'old-bot-token'))
+  const vault = createTokenVault(key, storage)
+  await vault.setOnline(BOT_ID, 'old-bot-token', ONLINE)
+
+  expect((await vault.loadOnline())[0]?.token).toBe('old-bot-token')
+
+  const resealed = (await storage.loadBot(BOT_ID))?.sealedToken ?? ''
+  expect(resealed).toMatch(/^v2\./)
+  // Still online, with its token unchanged: resealing is not storing a new token.
+  expect(await vault.loadOnline()).toMatchObject([{ botId: BOT_ID, token: 'old-bot-token' }])
+  await storage.close()
 })
 
 it('stores shard sessions that only the vault key can read, alongside their token', async () => {

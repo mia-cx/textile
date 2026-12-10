@@ -191,6 +191,11 @@ export interface Storage {
   readonly takeBotRequests: () => Promise<ReadonlyArray<BotRequest>>
   /** Give a token stored before tokens had marks its mark, if `sealedToken` is still stored. */
   readonly markToken: (botId: string, sealedToken: string, tokenMark: string) => Promise<void>
+  /**
+   * Replace the envelope `from` with `to`, which seals the same token anew, if `from` is still
+   * stored. Unlike `storeSealedToken`, the bot keeps its online state and sessions.
+   */
+  readonly resealToken: (botId: string, from: string, to: string) => Promise<void>
   readonly loadBot: (botId: string) => Promise<StoredBot | undefined>
   /**
    * Bring an offline, unrefused bot online until `online.until`, with no sessions to resume, if
@@ -402,6 +407,11 @@ export interface StorageConnection {
   readonly secret: string
   /** The Cloudflare Access service token in front of the Worker, when one guards it. */
   readonly access?: { readonly clientId: string; readonly clientSecret: string }
+  /**
+   * How requests reach it: the global `fetch` by default, or a Worker's service binding to it,
+   * which stays inside Cloudflare, so `url` then only names the paths.
+   */
+  readonly fetch?: (request: Request) => Promise<Response>
 }
 
 const REQUEST_TIMEOUT_MS = 30_000
@@ -420,6 +430,7 @@ const REMOTE = {
   useBot: true,
   takeBotRequests: true,
   markToken: true,
+  resealToken: true,
   loadBot: true,
   setBotOnline: true,
   keepBotOnline: true,
@@ -472,6 +483,7 @@ export const connectStorage = async ({
   url,
   secret,
   access,
+  fetch: send = (request) => fetch(request),
 }: StorageConnection): Promise<Storage> => {
   const headers = {
     Authorization: `Bearer ${secret}`,
@@ -481,11 +493,13 @@ export const connectStorage = async ({
     }),
   }
   const request = async (path: string, init: RequestInit = {}) => {
-    const response = await fetch(new URL(path, url), {
-      ...init,
-      headers,
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    })
+    const response = await send(
+      new Request(new URL(path, url), {
+        ...init,
+        headers,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      }),
+    )
     const text = await response.text()
     if (!response.ok) throw new Error(`${response.status} ${errorIn(text)}`)
     return text
