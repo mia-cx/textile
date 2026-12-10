@@ -29,6 +29,11 @@ export interface DispatchedScript {
   readonly script: string
   readonly grants: ScriptGrants
   readonly timeoutMs: number
+  /**
+   * The mark (`tokenMark`) of the token the agent's call was verified with, once storage holds
+   * it, so a broker that cached an older token reads the bot's token again before acting.
+   */
+  readonly tokenMark?: string
 }
 
 /** How a script or probe ended, and the calls it was refused, for the agent. */

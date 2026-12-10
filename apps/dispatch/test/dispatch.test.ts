@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { createSecretVault, createTokenVault, deriveVaultKeys } from '@textile/bot-host'
+import { createSecretVault, createTokenVault, deriveVaultKeys, tokenMark } from '@textile/bot-host'
 import { prepareScript } from '@textile/isolate'
 import { INTERACTION_ADMISSION_MS, makeBroker, withSecrets } from '@textile/isolate/cloud'
 import type { Storage, WorkflowGrants } from '@textile/storage'
@@ -800,5 +800,60 @@ export default async ({ client }) => {
     })
     expect((await discordCalls()).slice(before)).toEqual([])
     await expect.poll(ephemeral).toEqual([])
+  })
+
+  it('keeps a timed-out script from calling Discord while its user Worker is still up', async () => {
+    const LATE = `
+export default async ({ client }) => {
+  await new Promise((resolve) => setTimeout(resolve, 1_500))
+  await client.rest.post('/channels/${CHANNEL}/messages', { body: { content: 'too late' } })
+}
+`
+    // Its deletion is slow, so its user Worker is still up when it tries.
+    await (await worker('cloudflare')).fetch('https://api.test/__delay?delete=4000', {
+      method: 'PUT',
+    })
+    const before = (await discordCalls()).length
+    try {
+      const response = await post(
+        { ...(await scriptBody('script', LATE)), timeoutMs: 1_000 },
+        DISPATCH_SECRET,
+        '/scripts',
+      )
+      expect(((await response.json()) as { outcome: { outcome: string } }).outcome).toEqual({
+        outcome: 'timed_out',
+        timeoutMs: 1_000,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 2_000))
+    } finally {
+      await (await worker('cloudflare')).fetch('https://api.test/__delay?delete=0', {
+        method: 'PUT',
+      })
+    }
+
+    expect((await discordCalls()).slice(before)).toEqual([])
+  })
+
+  // Last: it leaves the bot with a new token.
+  it('acts with the token its agent call stored, even after the broker cached an older one', async () => {
+    const rotated = 'rotated-bot-token'
+    // The broker has acted with the old token, so it holds it.
+    await post(await scriptBody('script', SCRIPT), DISPATCH_SECRET, '/scripts')
+    // The agent's call with a reset token stores it before the script is sent, as the relay does.
+    await createTokenVault(VAULT_KEY, storage, { derivedKeys: true }).store(BOT.id, rotated)
+    const before = (await discordCalls()).length
+
+    const response = await post(
+      { ...(await scriptBody('script', SCRIPT)), tokenMark: tokenMark(rotated) },
+      DISPATCH_SECRET,
+      '/scripts',
+    )
+
+    expect(((await response.json()) as { outcome: { outcome: string } }).outcome).toMatchObject({
+      outcome: 'completed',
+    })
+    expect((await discordCalls()).slice(before)).toEqual([
+      expect.objectContaining({ method: 'POST', authorization: `Bot ${rotated}` }),
+    ])
   })
 })

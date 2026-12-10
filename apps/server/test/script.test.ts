@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { tokenMark } from '@textile/bot-host'
 import { DiscordRest } from '@textile/discord-api'
 import type { DispatchedScript, ScriptResult } from '@textile/isolate/cloud'
 import { Effect, Layer, Redacted } from 'effect'
@@ -213,9 +214,40 @@ describe('discord_script_run', () => {
         script: expect.stringContaining('ran here'),
         grants: expect.objectContaining({ families: ['message'] }),
         timeoutMs: 5_000,
+        tokenMark: tokenMark(TOKEN),
       },
     ])
     // Only the bot's own profile, which checks the token and names the bot, was read here.
     expect(new Set(calls.map(({ route }) => route))).toEqual(new Set(['/users/@me']))
+  })
+
+  it("sends a script there only once its call's token is stored, named by its mark", async () => {
+    const STORE_MS = 1_500
+    const stored: string[] = []
+    const sent: Array<{ storedBefore: ReadonlyArray<string>; tokenMark?: string }> = []
+    const { relay } = relayWithFakeDiscord({
+      // Storing a token takes a while, longer here than the script takes to reach dispatch.
+      bots: {
+        use: async (_botId, token) => {
+          await new Promise((resolve) => setTimeout(resolve, STORE_MS))
+          stored.push(token)
+        },
+        voice: () => undefined,
+      },
+      scriptDispatch: {
+        script: async (script): Promise<ScriptResult> => {
+          sent.push({
+            storedBefore: [...stored],
+            ...(script.tokenMark === undefined ? {} : { tokenMark: script.tokenMark }),
+          })
+          return { outcome: { outcome: 'completed', result: null, logs: [] }, denied: [] }
+        },
+      },
+    })
+
+    // The bot's first run: nothing was stored for it until this call.
+    await runScript(relay, { source: 'export default async () => {}', grants: {} })
+
+    expect(sent).toEqual([{ storedBefore: [TOKEN], tokenMark: tokenMark(TOKEN) }])
   })
 })

@@ -57,6 +57,13 @@ export interface Run {
    * call nothing. A workflow's run when absent.
    */
   readonly mode?: 'script' | 'probe'
+  /** The mark of the token a script's agent call verified, for the broker to act with. */
+  readonly tokenMark?: string
+  /**
+   * When the run's time is up, in epoch milliseconds. Past it the broker refuses its calls, since
+   * a user Worker can go on after its caller stopped waiting.
+   */
+  readonly deadline?: number
 }
 
 export interface Env extends DeployEnv {
@@ -218,7 +225,8 @@ export const invoke = async (
 ): Promise<ScriptOutcome> => {
   const deadline = AbortSignal.timeout(timeoutMs)
   const stopped = AbortSignal.any([signal, deadline])
-  const outbound: { run: Run } = { run: params }
+  // The deadline below stops the wait; this one stops the run acting once the wait is over.
+  const outbound: { run: Run } = { run: { ...params, deadline: Date.now() + timeoutMs } }
   const attempt = async () => {
     if (startBy !== undefined && Date.now() > startBy) {
       throw new TooLate(`It could not start by its deadline, ${new Date(startBy).toISOString()}.`)

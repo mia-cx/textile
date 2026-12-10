@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server'
-import type { BotRuntimes, BotVoice } from '@textile/bot-host'
+import { type BotRuntimes, type BotVoice, tokenMark } from '@textile/bot-host'
 import {
   authorizeWithPrincipal,
   type Principal,
@@ -397,8 +397,9 @@ export const createExecutor = ({
       }
       // A token whose first segment names another bot was routed by a lie.
       if (!isBot(verified.value) || verified.value.id !== botId) return invalidBot()
-      // Hosting never delays or fails the agent's call; `use` logs its own failures.
-      void bots?.use(botId, credential)
+      // Hosting never delays or fails the agent's call; `use` logs its own failures, and never
+      // rejects. Only a script run on the dispatch Worker waits for it, below.
+      const recorded = bots?.use(botId, credential)
       lane ??= acquire(botId)
       const limiter = limiterFor(lane, fingerprint)
       if (lane.accepted?.fingerprint !== fingerprint) {
@@ -409,7 +410,16 @@ export const createExecutor = ({
         scripts && workflows !== undefined && actorId !== undefined
           ? { host: workflows, actorId }
           : undefined
-      const runtime = relayRuntime(restLayer(token, limiter), isolates, access, scriptDispatch)
+      // The broker there acts with the token storage holds. So a script waits until this call's
+      // token is stored, and names it by its mark, so a broker that cached an older one reads it
+      // again rather than act with a token Discord reset.
+      const dispatched = scriptDispatch && {
+        script: async (...[script, signal]: Parameters<typeof scriptDispatch.script>) => {
+          await recorded
+          return scriptDispatch.script({ ...script, tokenMark: tokenMark(credential) }, signal)
+        },
+      }
+      const runtime = relayRuntime(restLayer(token, limiter), isolates, access, dispatched)
       return await run(request, runtime, {
         scripts,
         workflows: access !== undefined,

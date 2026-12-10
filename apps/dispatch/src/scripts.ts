@@ -42,6 +42,7 @@ export const scripted = async (
         grants: probe ? NONE : posted.grants,
         secrets: [],
         mode: posted.kind,
+        ...(posted.tokenMark === undefined ? {} : { tokenMark: posted.tokenMark }),
       },
       input: probe ? { user: posted.user, probe: true } : { user: posted.user },
       timeoutMs: Math.min(posted.timeoutMs, SCRIPT_TIMEOUT_LIMIT_MS),

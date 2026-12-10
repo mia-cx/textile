@@ -43,6 +43,13 @@ export interface Run {
    * call nothing. A workflow's run when absent.
    */
   readonly mode?: 'script' | 'probe'
+  /**
+   * The mark of the token a script's agent call verified, which storage holds by then. A cached
+   * token with another mark is read again first, so a reset token is never used after its reset.
+   */
+  readonly tokenMark?: string
+  /** When the run's time is up, in epoch milliseconds: its calls after it are refused. */
+  readonly deadline?: number
 }
 
 export interface Env {
@@ -138,11 +145,20 @@ const egress = (zone: string) => (request: Request) => {
 export class Bot extends DurableObject<Env> {
   readonly #storage = retained(() => storageOf(this.env))
   #botId = ''
+  /** The mark of the token `#token` holds, as storage gave it, once it has read one. */
+  #tokenMark: string | null | undefined
   readonly #token = retained(async () => {
     const bot = await (await this.#storage.get()).loadBot(this.#botId)
     if (bot === undefined) throw new Error(`Bot ${this.#botId} has no stored token.`)
     const key = await importKey(this.env.BOT_TOKEN_KEY)
-    return openEnvelope(key, this.#botId, bot.sealedToken, `Bot ${this.#botId}'s token`)
+    const token = await openEnvelope(
+      key,
+      this.#botId,
+      bot.sealedToken,
+      `Bot ${this.#botId}'s token`,
+    )
+    this.#tokenMark = bot.tokenMark
+    return token
   })
   readonly #user = retained(() =>
     Effect.runPromise(
@@ -208,6 +224,18 @@ export class Bot extends DurableObject<Env> {
   async serve(request: Request, run: Run | undefined): Promise<Response> {
     if (run === undefined) {
       return Response.json({ code: 0, message: 'Refused: no run.' }, { status: 403 })
+    }
+    // Its caller stopped waiting, and reported it timed out: the run must not act on after that.
+    if (run.deadline !== undefined && Date.now() > run.deadline) {
+      return Response.json(
+        { code: 0, message: 'Refused: the run is past its deadline.' },
+        { status: 403 },
+      )
+    }
+    // A script's agent call was verified with this token, now stored; a cached other one is stale.
+    if (run.tokenMark !== undefined && this.#tokenMark !== run.tokenMark) {
+      this.#token.forget()
+      this.#tokenMark = undefined
     }
     // As on a bot host, a workflow calls nothing while it loads.
     if (run.mode === 'probe') {
