@@ -415,6 +415,20 @@ Do these once, in order, after the route switch above:
    for a schedule tick; check each run with `discord_workflow_logs`. To switch back, revert that
    pull request.
 
+### Bots' databases on staging
+
+The dispatch Worker creates each bot's D1 database, `textile-staging-bot-<bot ID>`, the first time
+one of its workflows declares it, and runs `discord_database_query` against it. Both go through
+D1's API with `CLOUDFLARE_D1_TOKEN`, which is optional: without it, those runs fail and say so.
+
+1. Create an account API token (Manage Account, Account API Tokens) with the permission
+   **D1 Edit** on this account, and put it on the dispatch Worker:
+   ```sh
+   (cd apps/dispatch && pnpm exec wrangler secret put CLOUDFLARE_D1_TOKEN --env staging)
+   ```
+2. Publish a workflow with `database: true`, enable it, and run it. Its run should complete, the
+   database should appear under Workers & Pages, D1, and `discord_database_query` should read it.
+
 ## The old relay on olympus
 
 Public routing and Athena's forwarding units live in `mia-cx/yggdrasil-spec`.

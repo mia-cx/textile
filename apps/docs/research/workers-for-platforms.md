@@ -91,10 +91,20 @@ broker as today (`kv.textile.internal`). It is strongly consistent, which the do
 second click reads the balance the first click wrote. Workers KV is eventually consistent, and
 would need a namespace per workflow. Bindings bypass the outbound Worker
 ([Outbound Workers](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/outbound-workers/)),
-so a user Worker gets only bindings scoped to its own bot. The bot's D1 (#142) is the first:
-`{ "type": "d1", "name": "DB", "id": "<the bot's database>" }`, read from storage at upload. A
-bot that gains a database redeploys its enabled revisions, with `keep_bindings` or a fresh upload
-under the same immutable name.
+so a user Worker gets only bindings scoped to its own bot. The bot's D1 (#142) is the only one:
+`{ "type": "d1", "name": "DB", "id": "<the bot's database>" }`, for a revision published with
+`database: true`. Before uploading such a revision, the dispatch Worker reads the bot's database
+ID from storage (`bot_databases`), or creates the database through D1's API as
+`<namespace>-bot-<bot ID>` in `enam` and records it. Cloudflare refuses a second database of one
+name and storage keeps the ID recorded first, so concurrent uploads end on one database. Whether
+a revision declares it never changes, and the database exists before its first upload, so no
+revision is redeployed for it.
+
+Agents query it with `discord_database_query`. The bot host posts the SQL to the dispatch
+Worker's `/database`, for the bot the agent's token belongs to, and the dispatch Worker runs it
+through D1's API, since it holds no binding of its own to any bot's database. A read runs at
+once. A write first gets a one-use preview token from the bot's `Bot` object, kept in memory as
+the bot's route slots are, and runs only when the same SQL and parameters come back with it.
 
 **Probes and scripts.** A publish probe and `discord_script_run` also run agent code, so they
 leave bot hosts too. The dispatch Worker uploads them as `probe-<sha256 of the modules>` and
@@ -371,6 +381,15 @@ For step 3:
    service token.
 8. **Dispatch secret.** A random `DISPATCH_SECRET`, put on the dispatch Worker and in Secret
    Manager as `textile-staging-dispatch-secret`, which the bot host manifest mounts.
+
+For bots' databases (#142):
+
+9. **D1 token.** An account-owned API token with **D1 Edit**, which creates and queries bots'
+   databases. Put it on the dispatch Worker:
+   `wrangler secret put CLOUDFLARE_D1_TOKEN --env staging`. Without it, enabling a revision that
+   declares the database still succeeds, but its runs fail and say the token is missing.
+10. **Binding check.** Enable a workflow published with `database: true`, and check that the
+    namespace token's upload of a user Worker bound to the new database succeeds.
 
 For production, the same list with `textile`, plus creating the namespace:
 `wrangler dispatch-namespace create textile`.

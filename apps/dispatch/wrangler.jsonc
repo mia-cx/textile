@@ -32,7 +32,8 @@
     "DISPATCH_NAMESPACE": "textile-staging",
     "FIRE_SCHEDULES": "off"
   },
-  // DISPATCH_SECRET too, once bot hosts post events here; until it is set, `/runs` answers 401.
+  // DISPATCH_SECRET too, once bot hosts post events here; until it is set, `/runs` answers 401. CLOUDFLARE_D1_TOKEN
+  // (D1 Edit) creates and queries bots' databases; until it is set, workflows that declare one fail and say so.
   "secrets": { "required": ["STORAGE_SECRET", "CLOUDFLARE_NAMESPACE_TOKEN"] },
   "env": {
     // CI deploys it on every push to `main`, once the repository variable WORKFLOW_DISPATCH is `on`.
