@@ -6,7 +6,13 @@
  * Cloudflare Tunnel. It holds no bot tokens. apps/docs/research/central-on-workers.md has the
  * design.
  */
-import { handleRoute, ROUTE_PREFIX, routePath, type ServeRoute } from '@textile/isolate/cloud'
+import {
+  handleRoute,
+  ROUTE_PREFIX,
+  readBody,
+  routePath,
+  type ServeRoute,
+} from '@textile/isolate/cloud'
 import type { createDiscordLogin } from '@textile/login'
 import type { Storage } from '@textile/storage'
 import { botIdFromToken, handoffSealer, ownerOf, tokenMark } from './hosts.ts'
@@ -19,6 +25,11 @@ const SWITCHING_PROTOCOLS = 101
 const SERVER_ERROR = 500
 /** Cloudflare's answer for a Tunnel with no connection to it (error 1033). */
 const TUNNEL_DOWN = 530
+/** The largest MCP request body read here: the MCP SDK's `DEFAULT_MAX_REQUEST_BODY_SIZE`. */
+export const MCP_BODY_LIMIT_BYTES = 4 * 1024 * 1024
+const PAYLOAD_TOO_LARGE = 413
+/** The body read runs to the limit or the end; nothing cancels it. */
+const NEVER = new AbortController().signal
 
 /**
  * The Discord user ID of the human whose login was checked. Always replaced, so a client can't
@@ -112,6 +123,17 @@ const invalidBot = () =>
   json(403, {
     error: 'invalid_bot_token',
     error_description: 'Supply a valid bot token in X-Discord-Bot-Token.',
+  })
+
+/** A body past the limit, answered as the MCP SDK answers it. */
+const tooLarge = () =>
+  json(PAYLOAD_TOO_LARGE, {
+    jsonrpc: '2.0',
+    error: {
+      code: -32000,
+      message: `Payload Too Large: Request body must not exceed ${MCP_BODY_LIMIT_BYTES} bytes`,
+    },
+    id: null,
   })
 
 /** Retry soon: the bot's owner is unreachable or the hosts are changing. */
@@ -239,8 +261,14 @@ export const createCentral = ({
     if (admitted instanceof Response) return admitted
     // Kept alive past the response, and never delaying it.
     if (record !== undefined) waitUntil(record(admitted.botId, admitted.token))
-    // Read only when some tool runs here, since which message it is decides where it runs.
-    const body = tools !== undefined && request.method === 'POST' ? await request.text() : undefined
+    // Read only when some tool runs here, since which message it is decides where it runs, and
+    // only up to the limit the SDK would apply, so an oversized body is never buffered whole.
+    const read =
+      tools !== undefined && request.method === 'POST'
+        ? await readBody(request, NEVER, MCP_BODY_LIMIT_BYTES)
+        : undefined
+    if (typeof read === 'number') return tooLarge()
+    const body = read?.toString('utf8')
     if (tools !== undefined) {
       const local = await tools()
       if (local.serves(body)) {
