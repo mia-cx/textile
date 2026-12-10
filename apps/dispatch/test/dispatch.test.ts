@@ -735,6 +735,7 @@ client.on('messageDelete', (message) => console.log('deleted', message.content, 
         main_module: 'entry.js',
         compatibility_date: '2026-10-01',
         compatibility_flags: [],
+        tags: [`bot-${BOT.id}`, `workflow-${enabled.workflowId}`],
       }),
     )
     const staleEntry = `export default { fetch: () => Response.json({ outcome: 'completed', result: null, logs: ['earlier runtime'] }) }`
