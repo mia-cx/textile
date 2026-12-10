@@ -28,7 +28,7 @@ import { connectStorage } from '@textile/storage'
 import { Effect, Redacted } from 'effect'
 import { activitySignIn, type SignInAnswer, type TokenOwner } from './activity.ts'
 import { agentCalls } from './agent.ts'
-import { importKey, openEnvelope } from './envelope.ts'
+import { importKey, openEnvelope, sealEnvelope } from './envelope.ts'
 import { previewTokens } from './previews.ts'
 import { servedValues } from './served.ts'
 import { routeSlots } from './slots.ts'
@@ -306,6 +306,18 @@ export class Bot extends DurableObject<Env> {
       this.#served.of(run.runId, SERVED_TTL_MS),
       (error) => log(`${label}: its secrets did not load: ${String(error)}`),
     )(request)
+  }
+
+  /**
+   * Seal `value` with the secret key and store it as the bot's secret `name`, replacing any value
+   * it had, for an agent's `discord_secret_set` through central, which holds no key. Only central's
+   * binding calls it; no run's request reaches it.
+   */
+  async setSecret(botId: string, name: string, value: string): Promise<void> {
+    this.#serving(botId)
+    const key = await importKey(this.env.WORKFLOW_SECRET_KEY)
+    const sealed = await sealEnvelope(key, `secret:${botId}:${name}`, value)
+    await (await this.#storage.get()).storeSealedSecret(botId, name, sealed)
   }
 
   /** The bot's secrets among `names` that are set, opened with the secret key. */

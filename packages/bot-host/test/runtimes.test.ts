@@ -1605,3 +1605,35 @@ it('marks a token stored before tokens had marks, leaving its bot online as it w
   await gateway.close()
   await storage.close()
 })
+
+it('hears from storage that a workflow was enabled or disabled elsewhere, and of no other change', async () => {
+  const storage = await inMemoryStorage()
+  const heard: Array<string | undefined> = []
+  const bots = startHost(storage, manualClock(), async () => new Response(null, { status: 503 }), {
+    onWorkflowsChanged: (botId) => heard.push(botId),
+  })
+  await storage.publishWorkflow({
+    botId: BOT_ID,
+    name: 'greeter',
+    source: '',
+    grants: { operations: [], families: [], hosts: [] },
+    events: [],
+    intents: 1,
+    actorId: ACTOR_ID,
+  })
+  // Toggled until this host's push is live, since a change before that isn't heard.
+  let enabled = false
+  await vi.waitFor(async () => {
+    enabled = !enabled
+    await storage.setEnabledRevision(BOT_ID, 'greeter', enabled ? 1 : null, ACTOR_ID, new Date())
+    expect(heard).toContain(BOT_ID)
+  })
+  const before = heard.length
+  await storage.useBot(OTHER_BOT_ID, 'mark', 'handoff', 1_000)
+  await storage.setEnabledRevision(BOT_ID, 'greeter', enabled ? null : 1, ACTOR_ID, new Date())
+  await vi.waitFor(() => expect(heard.length).toBe(before + 1))
+  expect(heard.slice(before)).toEqual([BOT_ID])
+
+  await bots.close()
+  await storage.close()
+})

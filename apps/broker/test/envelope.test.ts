@@ -1,7 +1,7 @@
 import { createSecretVault, createTokenVault, deriveVaultKeys } from '@textile/bot-host'
 import { inMemoryStorage } from '@textile/storage/testing'
 import { expect, it } from 'vitest'
-import { importKey, openEnvelope } from '../src/envelope.ts'
+import { importKey, openEnvelope, sealEnvelope } from '../src/envelope.ts'
 
 const BOT_ID = '345678901234567890'
 const VAULT_KEY = Buffer.alloc(32, 3)
@@ -46,5 +46,19 @@ it('opens, with only the secret key, the workflow secret a bot host sealed, as i
   await expect(
     openEnvelope(await imported(keys.token), `secret:${BOT_ID}:API_KEY`, sealedValue, 'secret'),
   ).rejects.toThrow()
+  await storage.close()
+})
+
+it('seals, with only the secret key, a workflow secret bot hosts open, as itself only', async () => {
+  const storage = await inMemoryStorage()
+  const secretKey = await imported(keys.secret)
+  const sealed = await sealEnvelope(secretKey, `secret:${BOT_ID}:API_KEY`, 'private-api-key')
+  await storage.storeSealedSecret(BOT_ID, 'API_KEY', sealed)
+  const vault = createSecretVault(VAULT_KEY, storage, { derivedKeys: true })
+
+  expect(await vault.load(BOT_ID, ['API_KEY'])).toEqual(new Map([['API_KEY', 'private-api-key']]))
+  // Copied under another name, it opens for neither.
+  await storage.storeSealedSecret(BOT_ID, 'OTHER', sealed)
+  await expect(vault.load(BOT_ID, ['OTHER'])).rejects.toThrow()
   await storage.close()
 })

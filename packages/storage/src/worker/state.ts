@@ -205,9 +205,12 @@ export class State {
         })),
     announceVoiceOptOut: (change: VoiceOptOutChange) =>
       this.announce(OPT_OUT_LISTENERS, JSON.stringify(change)),
-    /** A bot's online state, token, intents, presence, or requests changed. */
-    announceBot: (botId: string) =>
-      this.announce(BOT_LISTENERS, JSON.stringify({ bot: botId } satisfies BotChange)),
+    /** A bot's online state, token, intents, presence, requests, or running workflows changed. */
+    announceBot: (botId: string, workflows = false) =>
+      this.announce(
+        BOT_LISTENERS,
+        JSON.stringify({ bot: botId, ...(workflows && { workflows }) } satisfies BotChange),
+      ),
   }
 
   private announce(tag: string, message: string) {

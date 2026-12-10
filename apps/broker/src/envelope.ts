@@ -13,7 +13,32 @@ type CryptoKey = webcrypto.CryptoKey
 
 /** A derived key from its Worker secret, in base64. */
 export const importKey = (base64: string): Promise<CryptoKey> =>
-  crypto.subtle.importKey('raw', Buffer.from(base64, 'base64'), 'AES-GCM', false, ['decrypt'])
+  crypto.subtle.importKey('raw', Buffer.from(base64, 'base64'), 'AES-GCM', false, [
+    'encrypt',
+    'decrypt',
+  ])
+
+const IV_BYTES = 12
+const TAG_BYTES = 16
+
+/** `value` sealed under `key` for `context`, as a bot host's vault seals under a derived key. */
+export const sealEnvelope = async (key: CryptoKey, context: string, value: string) => {
+  const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES))
+  const sealed = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: Buffer.from(context), tagLength: TAG_BYTES * 8 },
+      key,
+      new TextEncoder().encode(value),
+    ),
+  )
+  // WebCrypto puts the tag after the ciphertext; the envelope puts it first.
+  const ciphertext = sealed.subarray(0, sealed.length - TAG_BYTES)
+  const tag = sealed.subarray(sealed.length - TAG_BYTES)
+  return [
+    DERIVED,
+    ...[iv, tag, ciphertext].map((part) => Buffer.from(part).toString('base64url')),
+  ].join('.')
+}
 
 /** What `sealed` holds; `what` names it in the error when it isn't sealed under a derived key. */
 export const openEnvelope = async (

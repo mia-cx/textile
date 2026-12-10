@@ -190,8 +190,11 @@ export const methods = (env: Env) => {
   const inState = call(env)
   const changed = async (statement: Promise<{ meta: { changes: number } }>) =>
     (await statement).meta.changes > 0
-  /** Tell every bot host the bot changed, so it catches up now rather than on its next pass. */
-  const announce = (botId: string) => inState('announceBot', botId)
+  /**
+   * Tell every bot host the bot changed, so it catches up now rather than on its next pass, and
+   * whether which revisions of its workflows run changed too.
+   */
+  const announce = (botId: string, workflows = false) => inState('announceBot', botId, workflows)
   /**
    * What follows a change to a bot's workflows in its batch, after the `change` it records: its
    * intents, and whether they hold it online, may differ. Intents Discord refused may try again,
@@ -588,7 +591,7 @@ export const methods = (env: Env) => {
         ...workflowsChanged(botId),
       ])
       if ((updated?.meta.changes ?? 0) === 0) return false
-      await announce(botId)
+      await announce(botId, true)
       return true
     },
     deleteWorkflow: async (botId: string, name: string, actorId: string) => {
@@ -598,7 +601,7 @@ export const methods = (env: Env) => {
         ...workflowsChanged(botId),
       ])
       if ((deleted?.meta.changes ?? 0) === 0) return false
-      await announce(botId)
+      await announce(botId, true)
       return true
     },
     enabledRevisions: async (botId: string | null): Promise<ReadonlyArray<EnabledRevision>> => {
