@@ -136,6 +136,16 @@ const tooLarge = () =>
     id: null,
   })
 
+/**
+ * An MCP request's body, read only up to the limit the SDK would apply, so an oversized one is
+ * never buffered whole, and decoded as `request.text()` decodes it, dropping a byte order mark.
+ * Past the limit, the answer to send instead.
+ */
+const mcpBody = async (request: Request) => {
+  const bytes = await readBody(request, NEVER, MCP_BODY_LIMIT_BYTES)
+  return typeof bytes === 'number' ? tooLarge() : new TextDecoder().decode(bytes)
+}
+
 /** Retry soon: the bot's owner is unreachable or the hosts are changing. */
 const moving = (error: string) => json(503, { error }, { 'retry-after': '1' })
 
@@ -261,14 +271,10 @@ export const createCentral = ({
     if (admitted instanceof Response) return admitted
     // Kept alive past the response, and never delaying it.
     if (record !== undefined) waitUntil(record(admitted.botId, admitted.token))
-    // Read only when some tool runs here, since which message it is decides where it runs, and
-    // only up to the limit the SDK would apply, so an oversized body is never buffered whole.
-    const read =
-      tools !== undefined && request.method === 'POST'
-        ? await readBody(request, NEVER, MCP_BODY_LIMIT_BYTES)
-        : undefined
-    if (typeof read === 'number') return tooLarge()
-    const body = read?.toString('utf8')
+    // Read only when some tool runs here, since which message it is decides where it runs.
+    const body =
+      tools !== undefined && request.method === 'POST' ? await mcpBody(request) : undefined
+    if (body instanceof Response) return body
     if (tools !== undefined) {
       const local = await tools()
       if (local.serves(body)) {

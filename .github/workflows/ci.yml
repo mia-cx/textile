@@ -508,7 +508,8 @@ jobs:
   staging-workflows:
     name: Deploy staging workflows
     needs: [check, staging-broker]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.WORKFLOW_DISPATCH == 'on'
+    # Only a run with a commit to deploy queues, so an empty one never displaces a pending one that has one.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.WORKFLOW_DISPATCH == 'on' && needs.staging-broker.outputs.sha != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
@@ -569,7 +570,8 @@ jobs:
   staging-central:
     name: Deploy staging central
     needs: [check, staging-broker]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CENTRAL_WORKER == 'on'
+    # Only a run with a commit to deploy queues, so an empty one never displaces a pending one that has one.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CENTRAL_WORKER == 'on' && needs.staging-broker.outputs.sha != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:

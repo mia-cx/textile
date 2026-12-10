@@ -836,7 +836,7 @@ test("staging's workflow Workers deploy main's head after its checks and the bro
     'staging-workflows',
     [...SETUP, 'Build the workspace', ...wrangler],
     wrangler,
-    " && vars.WORKFLOW_DISPATCH == 'on'",
+    " && vars.WORKFLOW_DISPATCH == 'on' && needs.staging-broker.outputs.sha != ''",
     '[check, staging-broker]',
   )
   assert.match(step(workflows, 'Deploy the dispatch Worker'), /working-directory: apps\/dispatch\n/)
@@ -850,7 +850,7 @@ test("staging's central Worker deploys main's head after its checks and the brok
     'staging-central',
     [...SETUP, "Build the auth server's packages", ...wrangler],
     wrangler,
-    " && vars.CENTRAL_WORKER == 'on'",
+    " && vars.CENTRAL_WORKER == 'on' && needs.staging-broker.outputs.sha != ''",
     '[check, staging-broker]',
   )
   assert.match(
