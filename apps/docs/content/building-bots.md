@@ -69,8 +69,8 @@ answer the command, `guild` checks who may choose a role, and `role` gives it.
   interaction it returns `false`. Every answer is ephemeral and pings no one, and one too long
   for a message comes as a file. Members without Manage Server are refused.
 - **Roles:** the bot gives a role with its own permissions, so `set` takes a role only from a
-  member who could give it out themselves: the owner, or a member with Manage Roles choosing a
-  role below their highest. No one can choose @everyone or a role an integration manages.
+  member who could give it out themselves: the owner, or a member whose roles grant Manage Roles
+  server-wide, choosing a role below their highest. A channel's overwrites don't count. No one can choose @everyone or a role an integration manages.
   Checking this fetches the guild, so grant the `guild` family.
 - **`command`** is the command to register. It shows only to members with Manage Server, only in
   servers.

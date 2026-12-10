@@ -17,23 +17,28 @@ const OTHER_CHANNEL = '123456789012345679'
 const MANAGE_GUILD = '32'
 const MANAGE_GUILD_AND_ROLES = String((1n << 5n) | (1n << 28n))
 
-/** The guild's roles, lowest first. The member configuring autorole holds MOD. */
+/**
+ * The guild's roles, lowest first, with what each grants server-wide. The member configuring
+ * autorole holds MOD; HELPER manages the server but not its roles.
+ */
 const ROLE = '523456789012345678'
 const INTEGRATION = '523456789012345679'
+const HELPER = '523456789012345682'
 const MOD = '523456789012345680'
 const ADMIN = '523456789012345681'
+const ADMINISTRATOR = String(1n << 3n)
 const ROLES = [
-  { id: GUILD, position: 0, managed: false },
-  { id: ROLE, position: 1, managed: false },
-  { id: INTEGRATION, position: 2, managed: true },
-  { id: MOD, position: 5, managed: false },
-  { id: ADMIN, position: 10, managed: false },
+  { id: GUILD, position: 0, managed: false, permissions: '0' },
+  { id: ROLE, position: 1, managed: false, permissions: '0' },
+  { id: INTEGRATION, position: 2, managed: true, permissions: '0' },
+  { id: HELPER, position: 4, managed: false, permissions: MANAGE_GUILD },
+  { id: MOD, position: 5, managed: false, permissions: MANAGE_GUILD_AND_ROLES },
+  { id: ADMIN, position: 10, managed: false, permissions: ADMINISTRATOR },
 ].map((role) => ({
   ...role,
   name: role.id,
   color: 0,
   hoist: false,
-  permissions: '0',
   mentionable: false,
   flags: 0,
 }))
@@ -48,6 +53,7 @@ const SETTINGS = `{
     bots: { type: 'boolean', default: false, description: 'Give bots the role too' },
     quiet: { type: 'channel', list: true, description: 'Channels to stay quiet in' },
     greeting: { type: 'string', maxLength: 1500, description: 'What to tell new members' },
+    extra: { type: 'role', list: true, description: 'More roles new members get' },
   },
 }`
 
@@ -249,6 +255,13 @@ describe('defineSettings', () => {
               required: false,
               max_length: 1500,
             },
+            {
+              type: 3,
+              name: 'extra',
+              description: 'More roles new members get',
+              required: false,
+              max_length: 1000,
+            },
           ],
         },
         {
@@ -266,6 +279,7 @@ describe('defineSettings', () => {
                 { name: 'bots', value: 'bots' },
                 { name: 'quiet', value: 'quiet' },
                 { name: 'greeting', value: 'greeting' },
+                { name: 'extra', value: 'extra' },
               ],
             },
           ],
@@ -293,6 +307,7 @@ describe('defineSettings', () => {
         '- bots: false',
         `- quiet: <#${CHANNEL}>, <#${OTHER_CHANNEL}>`,
         '- greeting: not set',
+        '- extra: not set',
       ].join('\n'),
     )
     expect(stored()).toEqual({ role: ROLE, quiet: [CHANNEL, OTHER_CHANNEL] })
@@ -310,6 +325,7 @@ describe('defineSettings', () => {
         '- bots: false',
         '- quiet: not set',
         '- greeting: not set',
+        '- extra: not set',
       ].join('\n'),
     )
 
@@ -334,9 +350,9 @@ describe('defineSettings', () => {
     // The bot would grant these with its own permissions, past what the manager may.
     expect(await answer(setRole(ADMIN))).toBe(below(ADMIN))
     expect(await answer(setRole(MOD))).toBe(below(MOD))
-    expect(await answer(setRole(ROLE, { ...MANAGER, permissions: MANAGE_GUILD }))).toBe(
-      'You need Manage Roles to choose roles.',
-    )
+    expect(
+      await answer(setRole(ROLE, { ...MANAGER, permissions: MANAGE_GUILD, roles: [HELPER] })),
+    ).toBe('You need Manage Roles to choose roles.')
     expect(await answer(setRole(INTEGRATION))).toBe(
       `<@&${INTEGRATION}> belongs to an integration, so no one can give it out.`,
     )
@@ -348,6 +364,33 @@ describe('defineSettings', () => {
     expect(stored()).toEqual({ role: ADMIN })
     await answer(setRole(ROLE))
     expect(stored()).toEqual({ role: ROLE })
+  })
+
+  it('counts Manage Roles only from the member’s roles, never from a channel’s overwrites', async () => {
+    const { kv, answer, stored } = autorole()
+    // The command's channel grants HELPER Manage Roles, so the interaction reports it.
+    const overwritten = { user: USER, permissions: MANAGE_GUILD_AND_ROLES, roles: [HELPER] }
+
+    expect(await answer(setRole(ROLE, overwritten))).toBe('You need Manage Roles to choose roles.')
+    expect([...kv.keys()]).toEqual([])
+
+    // Administrator, from a role, grants it.
+    await answer(setRole(MOD, { user: USER, permissions: MANAGE_GUILD, roles: [ADMIN] }))
+    expect(stored()).toEqual({ role: MOD })
+  })
+
+  it('checks every role in a list before saving any', async () => {
+    const { answer, stored } = autorole()
+    const setExtra = (value: string) =>
+      interaction(GUILD, 'set', [{ name: 'extra', type: 3, value }])
+
+    expect(await answer(setExtra(`<@&${ROLE}> <@&${ADMIN}>`))).toBe(
+      `<@&${ADMIN}> isn't below your highest role, so you can't give it out.`,
+    )
+    expect(stored()).toBeNull()
+
+    await answer(setExtra(`<@&${ROLE}>, ${ROLE}`))
+    expect(stored()).toEqual({ extra: [ROLE] })
   })
 
   it('answers in one message, with long settings in a file, and refuses values past their length', async () => {
@@ -377,6 +420,7 @@ describe('defineSettings', () => {
       '- bots: false',
       `- quiet: ${channels.map((id) => `<#${id}>`).join(', ')}`,
       `- greeting: ${greeting}`,
+      '- extra: not set',
     ].join('\n')
     expect(summary.length).toBeGreaterThan(2000)
     expect(saved).toEqual({

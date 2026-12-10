@@ -103,14 +103,16 @@ const textLimit = (setting) =>
 /**
  * Why the member behind `interaction` can't hand out the roles `ids`, or undefined when they can.
  * The bot grants a configured role with its own permissions, so the member choosing it must be
- * able to grant it themselves: the owner, or a member with Manage Roles choosing a role below
- * their highest. No one can choose @everyone or a role an integration manages.
+ * able to grant it themselves: the owner, or a member with Manage Roles server-wide choosing a
+ * role below their highest. No one can choose @everyone or a role an integration manages.
  */
 const roleRefusal = async (interaction, ids) => {
   // A run's guild is a stand-in: fetching it fills in its owner and its roles.
   const guild = await interaction.guild.fetch()
   const owner = guild.ownerId === interaction.user.id
-  if (!owner && !interaction.memberPermissions.has(MANAGE_ROLES)) {
+  // Server-wide, from the member's roles and @everyone, with Administrator implying it:
+  // `memberPermissions` counts the channel's overwrites, and roles are granted server-wide.
+  if (!owner && !interaction.member.permissions.has(MANAGE_ROLES)) {
     return 'You need Manage Roles to choose roles.'
   }
   for (const id of ids) {
