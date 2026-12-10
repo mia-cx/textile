@@ -520,64 +520,76 @@ done
 Worker. Signing in at `https://staging.textile.cx/access` registers a client and redeems its code
 through the Worker, by the site's `AUTH` binding.
 
-Staging's central runs on the Worker alone. Central's routes on `staging.textile.cx` point at
-`textile-auth-staging`, the hostname is a proxied `AAAA` record to `100::` that only Workers serve,
-tunnel `textile-staging` carries only the bot hosts' hostnames, and bot hosts admit only
-`cloudflared` and each other. Staging moved its MCP clients, voice, and workflow routes from the
-`textile-central` Deployment onto the Worker in the two steps below. They fit only an environment
-laid out as staging is, with bot hosts on GKE behind a Tunnel and a Worker configured with
-`BOT_HOSTS`; production's public relay runs elsewhere, and its Worker has no bot hosts configured:
+Central's routes on `staging.textile.cx` point at `textile-auth-staging`: `/mcp`, `/voice*`,
+`/register`, `/authorize*`, `/token`, `/auth/discord/*`, `/.well-known/*`, `/health/*`, and
+`/workflows/*`, until [the dispatch switch](#workflow-routes-on-workers-for-platforms) points
+that last one at `textile-dispatch-staging`. `staging.textile.cx` is a proxied `AAAA` record to
+`100::`, the Tunnel carries only the bot hosts' hostnames, bot hosts admit only `cloudflared` and
+each other, and no central runs on GKE.
 
-1. Switch: in the `textile.cx` zone's Workers Routes, point each of central's routes on
-   `staging.textile.cx` at `textile-auth-staging` instead of no Worker: `/mcp`, `/voice*`,
-   `/register`, `/authorize*`, `/token`, `/auth/discord/*`, `/.well-known/*`, `/health/*`, and
-   `/workflows/*`, unless [the dispatch switch](#workflow-routes-on-workers-for-platforms) already
-   points that one at `textile-dispatch-staging`. Then check that requests through the Worker
-   reach a bot host, end to end. `TEST_BOT_TOKEN` is a test bot's token, `TEST_GUILD_ID` the ID of
-   a server it's in, and the Access pair the MCP clients' service token. The check signs in to its
-   own file, so your saved relay login stays as it is:
-   ```sh
-   check_login="$(mktemp -d)/login.json"
-   node scripts/login.mjs https://staging.textile.cx/mcp --output "$check_login"
-   headers=(
-     -H "CF-Access-Client-Id: $TEXTILE_ACCESS_CLIENT_ID"
-     -H "CF-Access-Client-Secret: $TEXTILE_ACCESS_CLIENT_SECRET"
-     -H "Authorization: Bearer $(jq -r .access_token "$check_login")"
-     -H "X-Discord-Bot-Token: $TEST_BOT_TOKEN"
-   )
-   curl -s "${headers[@]}" https://staging.textile.cx/health/ready   # {"ok":true}
-   # The bot host's MCP server answers, as "textile": the Worker serves none of its own.
-   curl -s "${headers[@]}" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-     -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}' \
-     https://staging.textile.cx/mcp | grep -o '"serverInfo":{[^}]*}'
-   # The bot host answers the upgrade itself, so its status and body come back.
-   voice() {
-     curl -s --http1.1 --max-time 5 -w '\n%{http_code}\n' "${headers[@]}" \
-       -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
-       -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
-       "https://staging.textile.cx/voice?guild_id=$TEST_GUILD_ID&codec=opus"
-   }
-   voice   # {"error":"not_joined",...} then 409, while the bot is in no voice channel there
-   ```
-   Then join a voice channel in that server with `discord_voice_join` and run `voice` again: it
-   answers `101`, and curl gives up on the open socket after five seconds. Any other answer names
-   where the hop failed: 503 `bot_host_unavailable` is the Tunnel or the pod, 502
-   `bot_host_rejected_central` a `BOT_HOST_SECRET` that differs between the Worker and the bot
-   hosts, and Access's 403 page the Worker's service token. 400 `invalid_request` means the query
-   lacks a server ID. Last, call an enabled workflow's route, and delete `$check_login`. To switch
-   back, point the routes at no Worker again; the Deployment still serves them, and bot hosts still
-   let it in, until step 2.
-2. Retire the Deployment. `deploy/staging/` no longer lists it, but `kubectl apply` doesn't delete
-   what an earlier apply made:
-   ```sh
-   kubectl -n textile-staging delete deployment/textile-central service/textile-central \
-     networkpolicy/textile-central secretproviderclass/textile-central
-   ```
-   Then remove the public hostname `staging.textile.cx` from tunnel `textile-staging`. The routes
-   need the hostname proxied, so first replace its DNS record, which names the tunnel, with a
-   proxied `AAAA` record to `100::`. Last, in a pull request, remove `textile-central` from the
-   sources the `textile-bot-host` NetworkPolicy in `deploy/staging/bot-host.yaml` admits, so only
-   `cloudflared` and the bot hosts reach them.
+To check staging end to end, run this. `TEST_BOT_TOKEN` is a test bot's token, `TEST_GUILD_ID` the
+ID of a server it's in, and the Access pair the MCP clients' service token. The check signs in to
+its own file, so your saved relay login stays as it is:
+
+```sh
+check_login="$(mktemp -d)/login.json"
+node scripts/login.mjs https://staging.textile.cx/mcp --output "$check_login"
+headers=(
+  -H "CF-Access-Client-Id: $TEXTILE_ACCESS_CLIENT_ID"
+  -H "CF-Access-Client-Secret: $TEXTILE_ACCESS_CLIENT_SECRET"
+  -H "Authorization: Bearer $(jq -r .access_token "$check_login")"
+  -H "X-Discord-Bot-Token: $TEST_BOT_TOKEN"
+)
+mcp() {
+  curl -s "${headers[@]}" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -H 'MCP-Protocol-Version: 2025-06-18' -d "$1" https://staging.textile.cx/mcp
+}
+curl -s "${headers[@]}" https://staging.textile.cx/health/ready   # {"ok":true}
+# The bot host's MCP server answers, as "textile".
+mcp '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}' \
+  | grep -o '"serverInfo":{[^}]*}'
+# The bot's own user, from Discord.
+mcp '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"discord_api_read","arguments":{"operationId":"get_my_user"}}}'
+# The bot host answers the upgrade itself, so its status and body come back.
+voice() {
+  curl -s --http1.1 --max-time 5 -w '\n%{http_code}\n' "${headers[@]}" \
+    -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+    -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+    "https://staging.textile.cx/voice?guild_id=$TEST_GUILD_ID&codec=opus"
+}
+voice   # {"error":"not_joined",...} then 409, while the bot is in no voice channel there
+```
+
+Joining a voice channel in that server with `discord_voice_join` makes `voice` answer `101`, and
+curl gives up on the open socket after five seconds. Any other answer names where the hop failed:
+503 `bot_host_unavailable` is the Tunnel or the pod, 502 `bot_host_rejected_central` a
+`BOT_HOST_SECRET` that differs between the Worker and the bot hosts, and Access's 403 page the
+Worker's service token. 400 `invalid_request` means the query lacks a server ID. Last, call an
+enabled workflow's route, and delete `$check_login`.
+
+#### Tools on the Worker
+
+With `TOOLS_ON_WORKER` set to `on` in `env.staging.vars` in `apps/auth/wrangler.jsonc`, the Discord
+API tools run on the Worker, their calls through the broker's `Bot` object for each bot, and
+every other MCP message still reaches the bot host. Off, every message reaches the bot host.
+Either way the Worker binds the broker, `textile-broker-staging`, which `staging-central` in
+`ci.yml` deploys just before it, from the same commit. The broker refuses to deploy without its
+secrets, so put them first, from `apps/broker` after `pnpm install && pnpm build`, if they aren't
+there already (`pnpm exec wrangler secret list --env staging`):
+
+```sh
+for key in BOT_TOKEN_KEY WORKFLOW_SECRET_KEY; do
+  gcloud secrets versions access latest --secret textile-staging-token-vault-key --project textile-515510 \
+    | node ../../packages/bot-host/scripts/broker-key.ts "$key" \
+    | pnpm exec wrangler secret put "$key" --env staging
+done
+gcloud secrets versions access latest --secret textile-staging-storage-secret --project textile-515510 \
+  | pnpm exec wrangler secret put STORAGE_SECRET --env staging
+```
+
+To turn the tools on, set `TOOLS_ON_WORKER` to `on` in a pull request. Once it deploys, the end to
+end check's `get_my_user` call runs on the Worker: the bot host's logs show no request for it. To
+turn them off, set it back.
 
 ## The old relay on olympus
 

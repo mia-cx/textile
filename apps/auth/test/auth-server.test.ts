@@ -58,6 +58,8 @@ beforeAll(async () => {
   const secret = (value: string) => ({ type: 'secret_text', value }) as const
   worker = await unstable_startWorker({
     config: new URL('../wrangler.jsonc', import.meta.url).pathname,
+    // Its build command names paths from this directory, as `wrangler` run here does.
+    build: { custom: { workingDirectory: new URL('../', import.meta.url).pathname } },
     bindings: {
       PUBLIC_BASE_URL: text(ORIGIN),
       DISCORD_OAUTH_CLIENT_ID: text(loginConfig.clientId),

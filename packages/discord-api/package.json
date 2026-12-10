@@ -19,6 +19,10 @@
     "./rest": {
       "types": "./dist/rest.d.ts",
       "default": "./dist/rest.js"
+    },
+    "./remote": {
+      "types": "./dist/remote.d.ts",
+      "default": "./dist/remote.js"
     }
   },
   "dependencies": {

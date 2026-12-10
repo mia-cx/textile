@@ -8,6 +8,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import { OperationCatalog } from '@mia-cx/discord-catalog'
 import { DiscordApiError, McpRequestContext, type Principal } from '@textile/core'
+import type { RemoteAnswer, RemoteCall } from '@textile/discord-api/remote'
 import { createRateLimiter, DiscordRest } from '@textile/discord-api/rest'
 import {
   ACTIVITY_CLIENT_SECRET,
@@ -26,6 +27,7 @@ import {
 import { connectStorage } from '@textile/storage'
 import { Effect, Redacted } from 'effect'
 import { activitySignIn, type SignInAnswer, type TokenOwner } from './activity.ts'
+import { agentCalls } from './agent.ts'
 import { importKey, openEnvelope } from './envelope.ts'
 import { previewTokens } from './previews.ts'
 import { servedValues } from './served.ts'
@@ -179,6 +181,8 @@ export class Bot extends DurableObject<Env> {
   readonly #denied = servedValues<Denial>()
   readonly #previews = previewTokens()
   readonly #limiter = createRateLimiter(REST)
+  /** Agents' calls through central, on the same buckets as the bot's workflows. */
+  readonly #agent = agentCalls(this.#limiter, REST)
   /** The bot's Activity sign-in: its OAuth2 budget, and whom tokens belong to, kept briefly. */
   #activitySignIn: ReturnType<typeof activitySignIn> | undefined
 
@@ -384,6 +388,21 @@ export class Bot extends DurableObject<Env> {
   #activity(botId: string) {
     this.#activitySignIn ??= activitySignIn(botId)
     return this.#activitySignIn
+  }
+
+  /**
+   * Check an agent's bot token with Discord, as a bot host does before it runs an MCP request:
+   * the bot's user, or why it's refused. Only central calls it (`agent.ts`).
+   */
+  verifyAgent(botId: string, token: string): Promise<RemoteAnswer> {
+    this.#serving(botId)
+    return this.#agent.verify(botId, token)
+  }
+
+  /** One Discord call for an agent's MCP request, as its own token. Only central calls it. */
+  agent(botId: string, token: string, call: RemoteCall): Promise<RemoteAnswer> {
+    this.#serving(botId)
+    return this.#agent.call(botId, token, call)
   }
 
   /** The bot's own user, which a run's client reports as `client.user`. Read once. */

@@ -3,7 +3,8 @@
 // Ajv can't compile a schema there when it's used, as it does in Node; a Worker imports this module
 // instead and provides it as `BodyValidators`. Ajv's options and formats are `validateBody`'s own,
 // so both report the same errors.
-import { writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { OperationCatalog } from '@mia-cx/discord-catalog'
 import { _ } from 'ajv'
 import { Ajv2020 } from 'ajv/dist/2020.js'
@@ -44,15 +45,23 @@ export const bodyValidatorsSource = async () => {
   return [
     "import { fullFormats as formats } from 'ajv-formats/dist/formats.js'",
     ...imports,
-    code.replaceAll(RUNTIME_REQUIRE, (_match, helper: string) => helperName(helper)),
+    // A helper is CommonJS marked `__esModule`: Node's default import is its `module.exports`,
+    // whose `default` is the function, while a bundler's is that function itself.
+    code.replaceAll(RUNTIME_REQUIRE, (_match, helper: string) => {
+      const name = helperName(helper)
+      return `(${name}.default ?? ${name})`
+    }),
+    // All of them, keyed by schema name, as `BodyValidators` takes them.
+    `export default { ${names.join(', ')} }`,
   ].join('\n')
 }
 
-const RUNTIME_REQUIRE = /require\("ajv\/dist\/runtime\/([a-z0-9]+)"\)/g
+const RUNTIME_REQUIRE = /require\("ajv\/dist\/runtime\/([a-z0-9]+)"\)\.default/g
 const helperName = (helper: string) => `ajvRuntime_${helper}`
 
 if (import.meta.main) {
   const [out] = process.argv.slice(2)
   if (out === undefined) throw new Error('Name the file to write: body-validators.ts <out.js>')
+  await mkdir(dirname(out), { recursive: true })
   await writeFile(out, await bodyValidatorsSource())
 }

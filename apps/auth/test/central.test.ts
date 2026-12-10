@@ -1,21 +1,16 @@
-import { execFile } from 'node:child_process'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { promisify } from 'node:util'
 import { createHandoff, ownerOf } from '@textile/bot-host'
 import type { Storage } from '@textile/storage'
 import { storageServer } from '@textile/storage/testing'
 import { Redacted } from 'effect'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { unstable_readConfig } from 'wrangler'
 import {
   community,
   discordOAuth,
   login,
   loginConfig,
 } from '../../../packages/login/test/fake-discord.ts'
+import { bundle, plain } from './workerd.ts'
 
 /**
  * Central on the auth Worker, as `wrangler deploy --env staging` bundles it, in workerd: a signed-in
@@ -117,30 +112,6 @@ export default {
 }
 `
 
-const run = promisify(execFile)
-
-/** The Worker as `wrangler deploy --env staging` would upload it. */
-const bundle = async () => {
-  const cwd = new URL('../', import.meta.url).pathname
-  const outdir = await mkdtemp(join(tmpdir(), 'textile-auth-'))
-  await run(
-    join(cwd, 'node_modules/.bin/wrangler'),
-    ['deploy', '--dry-run', '--env', 'staging', '--outdir', outdir],
-    { cwd },
-  )
-  return {
-    modulesRoot: outdir,
-    modules: [{ type: 'ESModule' as const, path: join(outdir, 'index.js') }],
-  }
-}
-
-/** The fake's requests and answers are Node's; the Worker's are Miniflare's. */
-const plain = async (request: { method: string; headers: Headers; text(): Promise<string> }) => ({
-  method: request.method,
-  headers: Object.fromEntries(request.headers),
-  ...(['GET', 'HEAD'].includes(request.method) ? {} : { body: await request.text() }),
-})
-
 const oauth = discordOAuth()
 let mf: Miniflare
 let server: Awaited<ReturnType<typeof storageServer>>
@@ -184,17 +155,16 @@ const voice = async (token: string, query = '?codec=opus') =>
 
 beforeAll(async () => {
   const [bundled] = await Promise.all([
-    bundle(),
+    bundle('auth'),
     (async () => {
       server = await storageServer()
     })(),
   ])
   storage = await server.connect()
-  const { compatibility_date, compatibility_flags } = unstable_readConfig({
-    config: new URL('../wrangler.jsonc', import.meta.url).pathname,
-    env: 'staging',
-  })
-  const shared = { compatibilityDate: compatibility_date, compatibilityFlags: compatibility_flags }
+  const shared = {
+    compatibilityDate: bundled.compatibilityDate,
+    compatibilityFlags: bundled.compatibilityFlags,
+  }
   mf = new Miniflare(
     convertV4MiniflareOptions({
       workers: [

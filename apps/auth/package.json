@@ -8,9 +8,15 @@
     "dev": "tsc --build . && wrangler dev"
   },
   "dependencies": {
+    "@mia-cx/discord-catalog": "workspace:*",
+    "@modelcontextprotocol/server": "2.3.1",
+    "@textile/core": "workspace:*",
+    "@textile/discord-api": "workspace:*",
     "@textile/isolate": "workspace:*",
     "@textile/login": "workspace:*",
     "@textile/storage": "workspace:*",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
     "effect": "4.0.0-beta.101"
   },
   "devDependencies": {

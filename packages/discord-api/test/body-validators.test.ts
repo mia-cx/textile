@@ -23,7 +23,7 @@ let compiled: Readonly<Record<string, BodyValidator>>
 beforeAll(async () => {
   await mkdir(DIRECTORY, { recursive: true })
   await writeFile(MODULE, await bodyValidatorsSource())
-  compiled = await import(MODULE.href)
+  compiled = (await import(MODULE.href)).default
 }, 120_000)
 
 afterAll(() => rm(DIRECTORY, { recursive: true, force: true }))
