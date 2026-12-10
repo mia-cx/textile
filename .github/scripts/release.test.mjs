@@ -725,15 +725,32 @@ const checkStagingWorkerJob = (t, name, steps, wrangler, condition = '', needs =
   // A Worker binding the broker deploys the very commit the broker job deployed, never a newer
   // head, so it never runs against an older broker than its own.
   const first = needs === 'check' ? "Resolve main's checked head" : "Take the broker's commit"
+  const directory = mkdtempSync(join(tmpdir(), `textile-${name}-`))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  fakeGh(directory)
+  const head = 'b'.repeat(40)
+  const old = 'a'.repeat(40)
   if (first === "Take the broker's commit") {
     assert.match(step(deploy, first), /SHA: \$\{\{ needs\.staging-broker\.outputs\.sha \}\}\n/)
-    assert.doesNotMatch(deploy, /gh api/)
+    const take = (sha) =>
+      runStep(step(deploy, first), directory, {
+        GH_LOG: join(directory, 'gh-log'),
+        MAIN_HEAD: head,
+        SHA: sha,
+      })
+    // The broker's commit, while it is still main's head.
+    const current = take(head)
+    assert.equal(current.status, 0, current.stderr)
+    assert.equal(current.output, `sha=${head}\n`)
+    // A retry after main moved on deploys nothing, so staging never rolls back.
+    const retried = take(old)
+    assert.equal(retried.status, 0, retried.stderr)
+    assert.equal(retried.output, '')
+    // Nor does a run whose broker job deployed nothing.
+    const empty = take('')
+    assert.equal(empty.status, 0, empty.stderr)
+    assert.equal(empty.output, '')
   } else {
-    const directory = mkdtempSync(join(tmpdir(), `textile-${name}-`))
-    t.after(() => rmSync(directory, { recursive: true, force: true }))
-    fakeGh(directory)
-    const head = 'b'.repeat(40)
-    const old = 'a'.repeat(40)
     const resolve = (sha, headChecked) =>
       runStep(step(deploy, first), directory, {
         GH_LOG: join(directory, 'gh-log'),
