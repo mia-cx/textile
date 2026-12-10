@@ -1,5 +1,6 @@
 /** Stateless API tools and their request-scoped Discord client, without control-plane storage. */
 export { OperationCatalog } from '@mia-cx/discord-catalog'
+export { type BodyValidator, BodyValidators } from './dispatch/validate.ts'
 export { DEFAULT_WINDOW_MS, RateGuard } from './rate-guard.ts'
 export {
   createRateLimiter,

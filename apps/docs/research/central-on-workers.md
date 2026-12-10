@@ -57,8 +57,9 @@ stores the token.
 2. **Discord API tools on Cloudflare.** A `tools/call` for a Discord API tool runs on the Worker.
    First, its request validation must run there: `validateBody` compiles each operation's JSON
    Schema with Ajv when called, and Workers refuse code generated from strings at run time, so the
-   validators are compiled at build time instead (Ajv's standalone code) and checked against the
-   runtime ones. Its Discord calls go to the bot's `Bot` Durable Object
+   validators are compiled at build time instead (Ajv's standalone code, written by
+   `packages/discord-api/scripts/body-validators.ts` and provided as `BodyValidators`), and tests
+   check they judge every body as the runtime ones do. Its Discord calls go to the bot's `Bot` Durable Object
    through a new RPC method, `agent(token, call)`, that only service bindings reach: the token
    comes from the agent's request, Discord has just accepted it, and the call shares the bot's one
    rate limiter with its workflows. Without grants, as on a bot host today: the agent holding the
