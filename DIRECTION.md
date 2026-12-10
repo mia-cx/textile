@@ -85,8 +85,14 @@ and serialise refreshes with a lock file, and every other machine signs in separ
 - **Workflows.** Published discord.js code with pinned npm dependencies, bundled at publish into
   immutable revisions. Triggers: Gateway events (interactions included), cron schedules (each tick
   at most once, by a per-bot advisory lock), and inbound HTTP routes (bounded, each handler
-  authenticates its own callers). Workflows keep state in a per-workflow KV store, and agents read
-  their runs and logs, with tokens redacted.
+  authenticates its own callers). Workflows keep small state in a per-workflow KV store, and
+  agents read their runs and logs, with tokens redacted.
+- **Database.** Each bot gets its own D1 database, which every workflow that declares it shares
+  through D1's own API, for real data like tables and ledgers; `db.batch()` commits as one
+  transaction. Textile creates it the first time a workflow declares it, and agents query and
+  migrate it over MCP, where every write returns a preview first. Workers for Platforms is already
+  paid for, so the database rides on it, not on a storage layer of Textile's own; it exists only
+  where workflows run as user Workers.
 - **Scheduling.** Each run is short-lived, so code schedules later work with `schedule(when,
   handler, payload)`: a cron string repeats, and a duration or `Date` runs once. Each fire calls
   the handler in a fresh isolate with the plain-data payload; `unschedule(id)` cancels it. The
@@ -200,11 +206,6 @@ recovery decision. `PLAN.md` describes that historical design.
 - Bot hosts never bundle: the CLI bundles locally, and a publish that sends only source, as an
   agent does over MCP, is bundled by a Worker on Cloudflare. So nothing on GKE builds user code,
   and the Tunnel carries voice alone.
-- Each bot gets its own D1 database, bound to every user Worker its workflows run as, so a bot's
-  real data (tables, ledgers) lives beside its per-workflow KV, through D1's own API. Textile
-  creates it the first time a workflow declares it, and agents query and migrate it over MCP
-  (#142). Workers for Platforms is already paid for, so the database rides on it, not on a
-  storage layer of Textile's own.
 - Staging's workflows move onto their own dispatch namespace in the same Workers for Platforms
   subscription, with a D1 per bot, so staging tests the path production runs. Cloudflare Access
   already locks the staging hostname to the owner, since staging runs `main` before release and
