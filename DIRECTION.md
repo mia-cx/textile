@@ -69,10 +69,11 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   where one writer per lease matters, and D1 for the rest: stored tokens (still encrypted, the key
   only on bot hosts), voice opt-outs, the audit log, workflows, KV, schedules, routes and run
   records. Bot hosts reach it over HTTPS with a shared secret. Production runs no database of its
-  own; one can join the GKE cluster once revenue pays for it. Staging runs the same storage Worker
-  on Miniflare on olympus (`docker/storage.Dockerfile`), next to its bot hosts, so it tests
-  production's code at local latency; olympus's CNPG retires once nothing reads it. Real Cloudflare behaviour (location pinning, the `us-east1` to `enam` round trip, limits)
-  gets measured against real Durable Objects before launch.
+  own; one can join the GKE cluster once revenue pays for it. Staging runs the same Worker on
+  Cloudflare at its own hostname, `--env staging`, with its own D1 and Durable Object, behind a
+  Cloudflare Access service token that only its bot hosts hold. Real Cloudflare behaviour
+  (location pinning, the `us-east1` to `enam` round trip, limits) gets measured on staging before
+  launch.
 
 ## Bots, workflows, and voice
 
@@ -149,7 +150,12 @@ ships by release, as Caelestis and Svartz do: Changesets keeps a release PR open
 merging it deploys that exact commit to production. Feature work branches from `main` and merges
 back through reviewed PRs.
 
-The olympus k3s homelab is dev and staging. Production at `textile.cx` runs on Cloudflare: the
+Staging runs where production will: the website and storage Worker on Cloudflare (`--env
+staging`), and central, bot hosts and `cloudflared` on GKE in namespace `textile-staging`.
+`staging.textile.cx` reaches central through a Cloudflare Tunnel the cluster dials out, behind
+Cloudflare Access. Every push to `main` deploys all of it from CI, signing in to GKE through
+Workload Identity Federation with no key; `ops/production.md` has the setup. Olympus no longer
+runs Textile staging; its retired copy keeps only its data. Production at `textile.cx` runs on Cloudflare: the
 site and the auth server are Workers, and Workers for Platforms (bought) is planned to run agent
 code as user Workers, with an outbound Worker as the broker and central as the dispatch Worker.
 Bot hosts hold long-lived Gateway connections and voice over UDP, which Workers can't, so they run
@@ -164,8 +170,7 @@ Today's public relay on olympus is the earlier stateless relay, still serving re
 namespace `discord-mcp`: a single-replica Deployment pinned to a tested image, its encryption key
 in `discord-mcp-crypto`, and the Discord application's ID and secret in `discord-mcp-oauth`.
 Traefik routes the configured public origin to `discord-mcp-relay`; the Discord redirect is that
-origin plus `/auth/discord/callback`. Textile staging will run separately in namespace `textile`
-with its own CloudNativePG cluster. The owner manages DNS. Routing manifests and recovery instructions
+origin plus `/auth/discord/callback`. The owner manages DNS. Routing manifests and recovery instructions
 live in `mia-cx/yggdrasil-spec` under `argocd/discord-mcp/` and `hosts/athena-hephaestus/`. The
 old Athena PAT/OIDC stack remains intact but off the public route; restoring it needs an explicit
 recovery decision. `PLAN.md` describes that historical design.
@@ -196,13 +201,12 @@ recovery decision. `PLAN.md` describes that historical design.
   creates it the first time a workflow declares it, and agents query and migrate it over MCP
   (#142). Workers for Platforms is already paid for, so the database rides on it, not on a
   storage layer of Textile's own.
-- Staging runs as production does, on its own dispatch namespace in the same Workers for
-  Platforms subscription, with a D1 per bot, so it tests the path production runs. Its bot hosts
-  run on GKE in a staging environment of their own, so staging leaves olympus entirely.
-  Cloudflare Access locks the staging hostname to the owner, since staging runs `main` before
-  release and holds real bot tokens: people sign in through Access, MCP clients and bot hosts
-  send an Access service token, and only workflow routes bypass it, as their handlers
-  authenticate their own callers. Discord sign-in and the allowlist still apply behind it.
+- Staging's workflows move onto their own dispatch namespace in the same Workers for Platforms
+  subscription, with a D1 per bot, so staging tests the path production runs. Cloudflare Access
+  already locks the staging hostname to the owner, since staging runs `main` before release and
+  holds real bot tokens: people sign in through Access, MCP clients and the website send an
+  Access service token, and only workflow routes bypass it, as their handlers authenticate their
+  own callers. Discord sign-in and the allowlist still apply behind it.
 - The website at `textile.cx`: one SvelteKit app on Cloudflare Workers for marketing, docs, and
   later the dashboard, where humans manage their bots and workflows beside the agents that do so
   over MCP. Every page has a Markdown twin, served to agents by `Accept` or user agent and at
