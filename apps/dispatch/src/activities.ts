@@ -45,20 +45,41 @@ const signIn = async (env: Env, botId: string, request: Request) => {
   } catch {
     return refuseRoute(400, 'invalid_request')
   }
-  const { status, body: answer } = await botOf(env, botId).signIn(botId, code)
-  return Response.json(answer, { status, headers: { 'cache-control': 'no-store' } })
+  const { status, body: answer, retryAfter } = await botOf(env, botId).signIn(botId, code)
+  return Response.json(answer, {
+    status,
+    headers: {
+      'cache-control': 'no-store',
+      ...(retryAfter === undefined ? {} : { 'retry-after': String(retryAfter) }),
+    },
+  })
+}
+
+/** Where the Activity's own static assets live, as its user Worker sees them. */
+const ASSETS_ORIGIN = 'https://activity.internal'
+
+/**
+ * A redirect to public path `to`, written relative to `from`, the path the browser asked for, when
+ * it shares its directory. Discord's proxy serves the Activity at its own root, so only a relative
+ * `Location` resolves right both there and opened directly on the Activity host.
+ */
+const relativeLocation = (from: string, to: string) => {
+  const directory = from.slice(0, from.lastIndexOf('/') + 1)
+  return to.startsWith(directory) ? `./${to.slice(directory.length)}` : to
 }
 
 /**
- * The Activity's file at `path`, from its user Worker's static assets, uploading the user Worker
- * first when the namespace lacks it. The run it starts may call nothing.
+ * The Activity's file at `path` and `search`, from its user Worker's static assets, uploading the
+ * user Worker first when the namespace lacks it. The run it starts may call nothing. A redirect
+ * the assets answer, such as `help` to `help/`, goes back to the browser under the Activity's
+ * public path, `root`, so relative URLs in the page it lands on resolve inside its directory.
  */
 const serveFile = async (
   env: Env,
   storage: Storage,
   revision: EnabledRevision,
   request: Request,
-  path: string,
+  { root, path, search }: { readonly root: string; readonly path: string; readonly search: string },
 ) => {
   const read = async () => {
     const worker = await env.DISPATCHER.get(
@@ -79,12 +100,14 @@ const serveFile = async (
       },
     )
     return worker.fetch(
-      new Request(new URL(path, 'https://activity.internal/'), {
+      new Request(`${ASSETS_ORIGIN}${path}${search}`, {
         method: request.method,
         headers: FILE_HEADERS.flatMap((name) => {
           const value = request.headers.get(name)
           return value === null ? [] : [[name, value] as [string, string]]
         }),
+        // Followed here, a directory's redirect would serve its index.html at the wrong URL.
+        redirect: 'manual',
       }),
     )
   }
@@ -96,6 +119,17 @@ const serveFile = async (
   const headers = new Headers(response.headers)
   headers.delete('set-cookie')
   headers.set('x-content-type-options', 'nosniff')
+  const location = headers.get('location')
+  if (location !== null) {
+    const target = new URL(location, `${ASSETS_ORIGIN}${path}`)
+    if (target.origin === ASSETS_ORIGIN) {
+      const query = target.search === '' ? search : target.search
+      headers.set(
+        'location',
+        `${relativeLocation(`${root}${path}`, `${root}${target.pathname}`)}${query}`,
+      )
+    }
+  }
   return new Response(response.body, { status: response.status, headers })
 }
 
@@ -112,21 +146,35 @@ export const serveActivity =
       (enabled) => enabled.name === name && enabled.activity,
     )
     if (revision === undefined) return refuseRoute(404, 'not_found')
+    const root = `/${botId}/${name}`
+    // The Activity's root is its directory: without the slash, its page's relative URLs would
+    // resolve beside it, outside the Activity.
+    if (url.pathname === root) {
+      return new Response(null, {
+        status: 308,
+        headers: { location: `${relativeLocation(root, `${root}/`)}${url.search}` },
+      })
+    }
     if (path === ACTIVITY_TOKEN_PATH) return signIn(env, botId, request)
     if (path.startsWith(ACTIVITY_API_PREFIX)) {
       // Checked with Discord before anything runs: no valid token, no run.
       const token = request.headers.get('authorization')?.match(BEARER)?.[1]
-      const user =
-        token === undefined ? undefined : await botOf(env, botId).activityUser(botId, token)
-      if (user === undefined) {
+      const owner =
+        token === undefined
+          ? { invalid: true as const }
+          : await botOf(env, botId).activityUser(botId, token)
+      if ('retryAfter' in owner) {
+        return refuseRoute(503, 'try_again_later', { 'retry-after': String(owner.retryAfter) })
+      }
+      if ('invalid' in owner) {
         return refuseRoute(401, 'unauthorized', { 'www-authenticate': 'Bearer' })
       }
-      return forwardRoute(request, activity, url.href, serveRoute(env, ctx), user)
+      return forwardRoute(request, activity, url.href, serveRoute(env, ctx), owner.userId)
     }
     if (!READS.has(request.method)) {
       return new Response(null, { status: 405, headers: { allow: 'GET, HEAD' } })
     }
-    return serveFile(env, storage, revision, request, `${path}${url.search}`).catch(() =>
-      refuseRoute(502, 'activity_unavailable'),
+    return serveFile(env, storage, revision, request, { root, path, search: url.search }).catch(
+      () => refuseRoute(502, 'activity_unavailable'),
     )
   }

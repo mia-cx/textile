@@ -161,12 +161,16 @@ export class Outbound extends WorkerEntrypoint {
 
 /**
  * A user Worker's ASSETS binding: its manifest's file at the request's path, a directory's
- * index.html, or else index.html, as single-page-application handling serves.
+ * index.html, or else index.html, as single-page-application handling serves. A directory asked
+ * for without its slash redirects to it, as auto-trailing-slash handling does.
  */
 export class Assets extends WorkerEntrypoint {
   fetch(request) {
     const { manifest } = scripts.get(this.ctx.props.script)
-    const { pathname } = new URL(request.url)
+    const { pathname, search } = new URL(request.url)
+    if (!pathname.endsWith('/') && manifest[pathname + '/index.html'] !== undefined) {
+      return new Response(null, { status: 307, headers: { location: pathname + '/' + search } })
+    }
     const entry = manifest[pathname.endsWith('/') ? pathname + 'index.html' : pathname] ?? manifest['/index.html']
     const { base64, type } = files.get(entry.hash)
     const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
@@ -251,8 +255,15 @@ export default {
         scope: 'identify',
       })
     }
-    // A token's authorization: \`access-<user ID>\` is this application's, \`foreign-<user ID>\` another's.
+    // A token's authorization: \`access-<user ID>\` is this application's, \`foreign-<user ID>\` another's,
+    // and \`limited\` meets Discord's rate limit.
     if (url.pathname === '/api/v10/oauth2/@me') {
+      if (request.headers.get('authorization') === 'Bearer limited') {
+        return Response.json(
+          { message: 'You are being rate limited.', retry_after: 2.5, global: false },
+          { status: 429, headers: { 'retry-after': '3' } },
+        )
+      }
       const [, kind, userId] = (request.headers.get('authorization') ?? '').match(/^Bearer (access|foreign)-(\\d+)$/) ?? []
       if (userId === undefined) return Response.json({ code: 0, message: '401: Unauthorized' }, { status: 401 })
       return Response.json({

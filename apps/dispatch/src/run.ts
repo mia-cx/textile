@@ -35,9 +35,20 @@ export interface BotBroker extends DatabasePreviews {
   signIn(
     botId: string,
     code: unknown,
-  ): { readonly status: number; readonly body: Readonly<Record<string, unknown>> }
-  /** The Discord user an Activity's access token belongs to, or undefined when it is not valid. */
-  activityUser(botId: string, token: string): string | undefined
+  ): {
+    readonly status: number
+    readonly body: Readonly<Record<string, unknown>>
+    /** Seconds to wait, when Discord isn't to be asked now. */
+    readonly retryAfter?: number
+  }
+  /**
+   * Whom an Activity's access token belongs to: a user, nobody Discord accepts, or not known
+   * until `retryAfter` seconds pass, while the bot's OAuth2 calls are throttled.
+   */
+  activityUser(
+    botId: string,
+    token: string,
+  ): { readonly userId: string } | { readonly invalid: true } | { readonly retryAfter: number }
   redact(
     botId: string,
     runId: string,

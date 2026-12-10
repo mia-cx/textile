@@ -878,6 +878,22 @@ export default {
       ])
     })
   }, 30_000)
+
+  // Proves the Activity's client secret stays with Textile's sign-in: no run can read it.
+  it("refuses a workflow that declares the Activity's client secret", async () => {
+    const { agent } = await platform()
+    const asA = await agent(HUMAN_A)
+
+    const published = await asA('discord_workflow_publish', {
+      name: 'reader',
+      source: 'export default { fetch: () => new Response("ok") }',
+      grants: {},
+      secrets: ['DISCORD_CLIENT_SECRET'],
+    })
+
+    expect(published.isError).toBe(true)
+    expect(published.content[0].text).toContain('DISCORD_CLIENT_SECRET')
+  })
 })
 
 describe("a bot's shared limiter", () => {

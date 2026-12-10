@@ -14,7 +14,12 @@ import type {
 } from '@textile/storage'
 import type { Bundler, WorkflowSource } from '@textile/workflow-bundle'
 import { Effect, Redacted } from 'effect'
-import { type ActivityInput, activityFiles, activityTarget } from './activities.ts'
+import {
+  ACTIVITY_CLIENT_SECRET,
+  type ActivityInput,
+  activityFiles,
+  activityTarget,
+} from './activities.ts'
 import { type KvStore, makeBroker, type Presence, storedKv } from './broker.ts'
 import {
   bundleWorkflow,
@@ -1324,6 +1329,12 @@ export const makeWorkflowHost = ({
       const misnamed = declaredSecrets.filter((secret) => !SECRET_NAME.test(secret))
       if (misnamed.length > 0) {
         throw invalid(`Secret names ${misnamed.join(', ')} are not valid.`, SECRET_NAME_HINT)
+      }
+      if (declaredSecrets.includes(ACTIVITY_CLIENT_SECRET)) {
+        throw invalid(
+          `${ACTIVITY_CLIENT_SECRET} is the application's client secret, which only Textile's Activity sign-in reads; no workflow can.`,
+          `secrets: leave out ${ACTIVITY_CLIENT_SECRET}.`,
+        )
       }
       if (Buffer.byteLength(source) > SOURCE_LIMIT_BYTES) {
         throw invalid(`The source exceeds ${SOURCE_LIMIT_BYTES} bytes.`)

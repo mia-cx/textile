@@ -24,7 +24,7 @@ import {
 } from '@textile/isolate/cloud'
 import { connectStorage } from '@textile/storage'
 import { Effect, Redacted } from 'effect'
-import { activityUsers, exchangeCode, type SignInAnswer } from './activity.ts'
+import { activitySignIn, type SignInAnswer, type TokenOwner } from './activity.ts'
 import { importKey, openEnvelope } from './envelope.ts'
 import { previewTokens } from './previews.ts'
 import { servedValues } from './served.ts'
@@ -178,8 +178,8 @@ export class Bot extends DurableObject<Env> {
   readonly #denied = servedValues<Denial>()
   readonly #previews = previewTokens()
   readonly #limiter = createRateLimiter(REST)
-  /** Which users the bot's Activity access tokens belong to, kept briefly. */
-  #activityUsers: ReturnType<typeof activityUsers> | undefined
+  /** The bot's Activity sign-in: its OAuth2 budget, and whom tokens belong to, kept briefly. */
+  #activitySignIn: ReturnType<typeof activitySignIn> | undefined
 
   /** Each object serves the bot it is named for, which every call names too. */
   #serving(botId: string) {
@@ -368,14 +368,19 @@ export class Bot extends DurableObject<Env> {
         },
       }
     }
-    return exchangeCode(botId, secret, code)
+    return this.#activity(botId).exchange(secret, code)
   }
 
-  /** The Discord user an Activity's access token belongs to, or undefined when it is not valid. */
-  activityUser(botId: string, token: string): Promise<string | undefined> {
+  /** Whom an Activity's access token belongs to, or that it is invalid, or when to ask again. */
+  activityUser(botId: string, token: string): Promise<TokenOwner> {
     this.#serving(botId)
-    this.#activityUsers ??= activityUsers(botId)
-    return this.#activityUsers(token)
+    return this.#activity(botId).owner(token)
+  }
+
+  /** The bot's Activity sign-in, made once, so its OAuth2 budget and known tokens are the bot's. */
+  #activity(botId: string) {
+    this.#activitySignIn ??= activitySignIn(botId)
+    return this.#activitySignIn
   }
 
   /** The bot's own user, which a run's client reports as `client.user`. Read once. */

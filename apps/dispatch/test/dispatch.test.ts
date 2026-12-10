@@ -12,6 +12,7 @@ import { storageServer } from '@textile/storage/testing'
 import { Effect } from 'effect'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { OAUTH_CALLS_PER_MINUTE } from '../../broker/src/activity.ts'
 import {
   BUNDLER_SECRET,
   D1_POOL,
@@ -1277,9 +1278,14 @@ export default {
 const INDEX_HTML =
   '<!doctype html><title>Board</title><script type="module" src="main.js"></script>'
 const MAIN_JS = 'console.log("board")'
+/** A page in a directory of its own, whose script is beside it. */
+const HELP_HTML = '<!doctype html><title>Help</title><script type="module" src="main.js"></script>'
+const HELP_JS = 'console.log("help")'
 const BOARD_FILES: ReadonlyArray<ActivityFile> = [
   { path: '/index.html', contentType: 'text/html; charset=utf-8', base64: btoa(INDEX_HTML) },
   { path: '/main.js', contentType: 'text/javascript; charset=utf-8', base64: btoa(MAIN_JS) },
+  { path: '/help/index.html', contentType: 'text/html; charset=utf-8', base64: btoa(HELP_HTML) },
+  { path: '/help/main.js', contentType: 'text/javascript; charset=utf-8', base64: btoa(HELP_JS) },
 ]
 const CLIENT_SECRET = 'oauth-client-secret-value'
 const PLAYER = '567890123456789012'
@@ -1448,5 +1454,85 @@ describe('Discord Activities', () => {
         },
       ],
     })
+  })
+
+  it('sends the bare Activity root to its directory, keeping the query', async () => {
+    const bare = `${ACTIVITIES}/${BOT.id}/board?frame_id=frame&instance_id=one`
+
+    const response = await (await worker('dispatch')).fetch(bare, { redirect: 'manual' })
+
+    expect(response.status).toBe(308)
+    expect(new URL(response.headers.get('location') ?? '', bare).href).toBe(
+      `${ACTIVITIES}/${BOT.id}/board/?frame_id=frame&instance_id=one`,
+    )
+  })
+
+  it("lands a directory's page where its relative script resolves to the script", async () => {
+    const dispatch = await worker('dispatch')
+    const asked = `${ACTIVITIES}/${BOT.id}/board/help?tab=faq`
+
+    const redirected = await dispatch.fetch(asked, { redirect: 'manual' })
+    const landed = new URL(redirected.headers.get('location') ?? '', asked)
+    const page = await dispatch.fetch(landed.href)
+    const script = await dispatch.fetch(new URL('main.js', landed).href)
+
+    expect(landed.href).toBe(`${ACTIVITIES}/${BOT.id}/board/help/?tab=faq`)
+    expect(await page.text()).toBe(HELP_HTML)
+    expect(await script.text()).toBe(HELP_JS)
+  })
+
+  /** The token checks fake Discord received with tokens starting `prefix`. */
+  const checks = async (prefix: string) =>
+    (await discordCalls()).filter(
+      ({ url, authorization }) =>
+        url.endsWith('/oauth2/@me') && authorization?.startsWith(`Bearer ${prefix}`),
+    )
+
+  it('asks Discord about a refused token once, not on each request', async () => {
+    const first = await api('whoami', 'refused-token')
+    const again = await api('whoami', 'refused-token')
+
+    expect([first.status, again.status]).toEqual([401, 401])
+    expect(await checks('refused-token')).toHaveLength(1)
+  })
+
+  it('answers 503 with Retry-After while Discord rate-limits the checks, not 401', async () => {
+    const limitedBot = '678901234567890123'
+    await enable('board', BOARD, NO_GRANTS, [], { botId: limitedBot, activity: BOARD_FILES })
+    const check = async (token: string) =>
+      (await worker('dispatch')).fetch(`${ACTIVITIES}/${limitedBot}/board/api/whoami`, {
+        headers: { authorization: `Bearer ${token}` },
+      })
+
+    const limited = await check('limited')
+    const asked = (await discordCalls()).length
+    // Backing off, it asks Discord nothing, even about a token it would accept.
+    const meanwhile = await check(`access-${PLAYER}`)
+
+    expect([limited.status, limited.headers.get('retry-after')]).toEqual([503, '3'])
+    expect([meanwhile.status, meanwhile.headers.get('retry-after')]).toEqual([503, '3'])
+    expect((await discordCalls()).length).toBe(asked)
+  })
+
+  it("bounds a burst of bad tokens to the bot's budget of Discord calls", async () => {
+    const burstBot = '789012345678901234'
+    await enable('board', BOARD, NO_GRANTS, [], { botId: burstBot, activity: BOARD_FILES })
+    const burst = OAUTH_CALLS_PER_MINUTE + 20
+    const statuses: number[] = []
+
+    for (let sent = 0; sent < burst; sent += 20) {
+      const answers = await Promise.all(
+        Array.from({ length: 20 }, async (_, index) =>
+          (await worker('dispatch')).fetch(`${ACTIVITIES}/${burstBot}/board/api/whoami`, {
+            headers: { authorization: `Bearer burst-${sent + index}` },
+          }),
+        ),
+      )
+      statuses.push(...answers.map(({ status }) => status))
+    }
+
+    expect((await checks('burst-')).length).toBeLessThanOrEqual(OAUTH_CALLS_PER_MINUTE)
+    expect(statuses.filter((status) => status === 503).length).toBeGreaterThanOrEqual(20)
+    expect(new Set(statuses)).toEqual(new Set([401, 503]))
   })
 })

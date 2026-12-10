@@ -599,8 +599,8 @@ Platforms; elsewhere, publishing one fails and says so.
    **OAuth2**, add a redirect; `https://127.0.0.1` will do, since the SDK brings the user back.
    Copy the **Client Secret** from **OAuth2**.
 3. **Give Textile the client secret.** Set it as the bot's secret `DISCORD_CLIENT_SECRET` with
-   `discord_secret_set`. Textile trades sign-in codes with it; the workflow need not declare it,
-   and no run ever reads it.
+   `discord_secret_set`. Textile trades sign-in codes with it. The name is reserved: no workflow
+   can declare it, so no run ever reads it.
 4. **Enable the workflow** with `discord_workflow_enable`.
 
 The client signs in with Discord's
@@ -652,7 +652,10 @@ to `cdn.jsdelivr.net/npm`, listed above `/`:
 The `identify` scope is required: Textile reads the user from it. Every request under `api/`
 other than `api/token` must carry the access token. Textile asks Discord whom it belongs to, and
 that it was issued to this bot's application, before anything runs; a request without a valid one
-gets 401 and runs nothing. A token Discord accepted is trusted for up to a minute.
+gets 401 and runs nothing. A token Discord accepted is trusted for up to a minute, and one it
+refused stays refused for 30 seconds. Each bot's sign-ins and token checks share a budget of
+calls to Discord; past it, or while Discord says to wait, a request gets 503 with `Retry-After`,
+so the client tries again then rather than signing its user out.
 
 The fetch handler then gets the signed-in user's Discord ID in the `x-textile-discord-user-id`
 header. Textile removes that header from everything callers send, on Activity and webhook
@@ -693,9 +696,9 @@ route requests do: 10 seconds each, within the bot's eight at once, recorded as 
 To open the Activity from Discord, users pick it from the Activity launcher, or run its entry
 point command. Enabling Activities creates one, **Launch**, which Discord answers itself. For the
 workflow to answer it instead, for example to check something first, register the
-`PRIMARY_ENTRY_POINT` command with handler `1` (`APP_HANDLER`) from a script granted
-`create_application_command`. An application has one, global only, so this edits Discord's
-**Launch** if it exists:
+`PRIMARY_ENTRY_POINT` command with handler `1` (`APP_HANDLER`) from a script. An application has
+one, global only, so this script edits Discord's **Launch** if it exists, granted
+`list_application_commands`, `create_application_command`, and `update_application_command`:
 
 ```ts
 import { ApplicationCommandType, EntryPointCommandHandlerType } from 'discord.js'
@@ -715,8 +718,7 @@ export default async ({ client }) => {
 }
 ```
 
-Editing needs `update_application_command` too. The workflow then answers it, granted the
-`interaction` family:
+The workflow then answers it, granted the `interaction` family:
 
 ```ts
 client.on(Events.InteractionCreate, async (interaction) => {

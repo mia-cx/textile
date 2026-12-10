@@ -76,9 +76,12 @@ pages, so a published Activity could act as whoever opened it. Routes avoid this
 CSP, but a sandboxed page has an opaque origin, which the Embedded App SDK's messaging with
 Discord's client can't be relied on to accept. So the dispatch Worker serves Activities on
 `ACTIVITY_HOST` (staging: `staging-activities.textile.cx`) and nothing else there; its other paths
-never answer on that host. The host is still same-site with `textile.cx`, so its pages could set
-cookies for the parent domain; the website's cookies should move to the `__Host-` prefix, which no
-other host can set.
+never answer on that host. The host is still same-site with `textile.cx`, so its pages can set
+cookies for the parent domain, which would shadow the website's. So the website's session and
+sign-in cookies are named with the `__Host-` prefix: browsers accept such a cookie only when it is
+Secure, on `/`, and names no Domain, so no sibling host can set or shadow it
+([cookie prefixes](https://httpwg.org/http-extensions/draft-ietf-httpbis-rfc6265bis.html#name-cookie-name-prefixes)).
+A registrable domain of its own would also isolate the Activity host, at the cost of a second zone.
 
 **Files ride on the user Worker as static assets.** Publishing stores them with the revision in
 storage's D1, cut into row-sized parts as bundles are, so the lazy upload after a missing Worker
@@ -88,12 +91,23 @@ hands GETs to `ASSETS` itself. `not_found_handling: single-page-application` ser
 an unknown path, as an Activity's client-side routes need. Textile's limits are 200 files and 8 MiB
 together: a publish carries them in one request, and Activities are small.
 
+`html_handling: auto-trailing-slash` redirects a directory asked for without its slash, `help` to
+`help/`, so relative URLs on its `index.html` resolve inside it. The dispatch Worker asks the
+user Worker with `redirect: 'manual'` and hands the redirect to the browser: followed internally,
+the page would arrive at `help`, and its `main.js` would resolve to the Activity's root, which the
+single-page fallback answers with HTML. The `Location` it hands over is relative to the path the
+browser asked for, with the query kept. Discord's proxy serves the Activity at its own root, so a
+relative `Location` resolves right there and on the Activity host alike, where an absolute
+`/<bot ID>/<name>/help/` would point Discord's proxy below the mapping a second time. The bare root,
+`/<bot ID>/<name>`, redirects to `/<bot ID>/<name>/` before anything else, for the same reason.
+
 **Sign-in happens in the bot's `Bot` object.** `POST <Activity>/api/token` is answered by Textile,
 matching Discord's starter code. The client secret is the bot's secret `DISCORD_CLIENT_SECRET`
 (#143), which only the broker can open; the `Bot` object opens it, calls Discord, and answers
 with the access token, its type, lifetime, and scope. The refresh token stays out: refreshing needs
 the client secret, so the client can't use it. A missing secret answers 500, naming the secret to
-set. The client ID is the bot's ID, which Textile treats as its application's ID throughout.
+set. The client ID is the bot's ID, which Textile treats as its application's ID throughout. The
+name is reserved: publishing refuses a workflow that declares it, so no run can read it.
 
 **Every other `api/` request is signed in or runs nothing.** The dispatch Worker reads `Authorization:
 Bearer <token>` and asks the `Bot` object who it belongs to. The object calls `GET /oauth2/@me`
@@ -101,8 +115,19 @@ rather than `/users/@me`: both name the user, but only the first names the appli
 was issued to, and a token from another app (which any app that user authorized holds) is
 refused. That needs the `identify` scope. Without a user, the request gets 401 before it takes a
 route slot or starts a run. The answer is kept for 60 seconds, or until the token expires if that
-is sooner, for at most 1,000 tokens per bot, keyed by the token's SHA-256, so a busy Activity asks
-Discord about once a minute per player. A revoked token keeps working for at most that minute.
+is sooner, and a refusal for 30 seconds, for at most 1,000 tokens per bot, keyed by the token's
+SHA-256, so a busy Activity asks Discord about once a minute per player. A revoked token keeps
+working for at most that minute.
+
+**Calls to Discord are budgeted per bot.** Anyone who reaches the Activity host can make Textile
+call Discord: a code to exchange, or a token it hasn't seen. Discord bans an egress address after
+10,000 invalid requests in ten minutes, whichever bot sent them, and Workers share their egress
+([invalid request limit](https://docs.discord.com/developers/topics/rate-limits#invalid-request-limit-aka-cloudflare-bans)).
+So each bot's `Bot` object lets at most 8 OAuth2 calls wait on Discord at once and 120 start a
+minute, exchanges and checks together, and refuses the rest with 503 and `Retry-After`, as it
+does while Discord's own 429 says to wait (its `retry_after`, else its header). A throttled check
+is a 503, never a 401, so a client retries a good token rather than signing its user out. One bot
+under attack stops itself well short of the address-wide limit, and other bots keep their budgets.
 
 **The route gets the user's ID, not their token.** The request reaches the fetch handler through
 the route machinery, with its bounds, slots, and records, plus `x-textile-discord-user-id`, and
@@ -118,10 +143,9 @@ workflow published with `database: true` reads and writes `db` with the user ID 
 
 ## Limits and follow-ups
 
-- Discord bans an IP that sends 10,000 invalid requests in ten minutes. Bad tokens cost one
-  `/oauth2/@me` call each from the broker's egress, so a flood of them could count against
-  Cloudflare's shared addresses. Tokens longer than Discord issues are refused without a call.
-  If abuse shows up, add a per-bot budget of verifications in the `Bot` object.
+- The budget is per bot, so many bots attacked at once still add up: 120 calls a minute each.
+  A budget across bots would need one more Durable Object on every cache miss.
+- A global 429 backs off only the bot that met it; each other bot backs off when it meets one.
 - One hostname serves every bot's Activity, so Activities share an origin when opened directly.
   Inside Discord each runs on its own `discordsays.com` origin, where its tokens live.
 - Production needs its own Activity host (`activities.textile.cx`) once production runs workflows
