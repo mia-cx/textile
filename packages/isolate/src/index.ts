@@ -12,7 +12,9 @@ export { type Dispatch, type DispatchConnection, remoteDispatch } from './dispat
 export { EgressBlockedError, fetchPublic, isPublicAddress } from './egress.ts'
 export { checkHost, checkOperation, matchOperation, type ScriptGrants } from './grants.ts'
 export {
+  type EventInput,
   type GatewayEvent,
+  type GatewaySlice,
   type IsolateHost,
   makeIsolateHost,
   type RouteRequest,

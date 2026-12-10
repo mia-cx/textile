@@ -17,9 +17,9 @@ import {
   SCRIPTS_PATH,
 } from '@textile/isolate/cloud'
 import { answerQuery, query } from './database.ts'
-import { deployed, dispatched, fireSchedules, fromBotHost } from './events.ts'
+import { deployed, dispatched, fireSchedules, fromBotHost, rollOutRuntime } from './events.ts'
 import { serveRoute } from './routes.ts'
-import { botOf, type Env, storageOf } from './run.ts'
+import { botOf, type Env, log, storageOf } from './run.ts'
 import { scripted, sweepScripts } from './scripts.ts'
 
 export type { Env } from './run.ts'
@@ -49,5 +49,13 @@ export default {
     return handle(env, ctx, (await request.json()) as never)
   },
   scheduled: (_controller: unknown, env: Env, ctx: ExecutionContext): void =>
-    ctx.waitUntil(Promise.all([fireSchedules(env, ctx), sweepScripts(env)])),
+    ctx.waitUntil(
+      Promise.all([
+        fireSchedules(env, ctx),
+        sweepScripts(env),
+        rollOutRuntime(env).catch((error: unknown) =>
+          log(`Rolling out the runtime failed: ${String(error)}`),
+        ),
+      ]),
+    ),
 }

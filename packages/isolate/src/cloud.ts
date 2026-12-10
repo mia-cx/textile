@@ -36,7 +36,9 @@ export {
 } from './dispatch.ts'
 export { checkHost, type ForwardedInteraction, type ScriptGrants } from './grants.ts'
 export type {
+  EventInput,
   GatewayEvent,
+  GatewaySlice,
   RouteRequest,
   ScheduledCall,
   ScheduleTick,
