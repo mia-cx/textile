@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  // workers.dev and preview URLs are off. textile.cx is `env.production`; staging runs this build in self-hosted workerd
-  // (workerd/site.capnp).
+  // workers.dev and preview URLs are off. textile.cx is `env.production` and staging.textile.cx `env.staging`; the same
+  // build also runs in self-hosted workerd (workerd/site.capnp).
   "name": "textile-web",
   // Not later than the workerd bundled with the pinned wrangler. workerd/site.capnp names the same date.
   "compatibility_date": "2026-10-01",
@@ -37,6 +37,17 @@
       "services": [{ "binding": "AUTH", "service": "textile-auth-production" }],
       // Environments don't inherit secrets, so they repeat here.
       "secrets": { "required": ["SESSION_KEY"] }
+    },
+    // staging.textile.cx, behind Cloudflare Access. Central serves its own paths there through the Cloudflare Tunnel,
+    // with routes of their own; this route takes the rest. The site reaches /register and /token on its own hostname,
+    // which goes to the tunnel, carrying the Access service token. CI deploys it on every push to `main`.
+    "staging": {
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [{ "pattern": "staging.textile.cx/*", "zone_name": "textile.cx" }],
+      "vars": { "AUTH_URL": "https://staging.textile.cx" },
+      // Put by hand before CI's first deploy (ops/production.md).
+      "secrets": { "required": ["SESSION_KEY", "ACCESS_CLIENT_ID", "ACCESS_CLIENT_SECRET"] }
     }
   }
 }

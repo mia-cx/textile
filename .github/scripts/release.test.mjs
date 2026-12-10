@@ -15,7 +15,6 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { isReleaseMerge, newestReleaseMerge, releaseValidated } from './release-merge.mjs'
-import { parsePin, repinDirectory } from './staging-pins.mjs'
 
 const workflow = (name) =>
   readFileSync(new URL(`../workflows/${name}.yml`, import.meta.url), 'utf8')
@@ -559,7 +558,7 @@ test("only a run on main's head versions the release PR, and a stale one hands o
     assert.match(body, /\n {8}if: steps.fresh.outputs.current == 'true'\n/, body.split('\n')[0])
 })
 
-test("each main commit builds on its own, and staging always moves to main's head", (t) => {
+test("each main commit builds on its own, and GKE staging always moves to main's head", (t) => {
   const ci = workflow('ci')
   // A re-run of an old push gets its own group, so it never displaces the head's queued build.
   assert.match(
@@ -570,8 +569,19 @@ test("each main commit builds on its own, and staging always moves to main's hea
   const tags = step(job(ci, 'manifest'), 'Compute tags')
   assert.match(tags, /type=sha,format=long/)
   assert.doesNotMatch(tags, /type=ref|type=raw|type=edge/)
-  const staging = job(ci, 'staging')
-  assert.match(staging, /concurrency:\n\s+group: staging-pins\n\s+cancel-in-progress: false/)
+  const staging = job(ci, 'staging-gke')
+  assert.match(staging, /\n {4}needs: manifest\n/)
+  assert.match(
+    staging,
+    /\n {4}if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'\n/,
+  )
+  assert.match(staging, /concurrency:\n\s+group: staging-gke\n\s+cancel-in-progress: false/)
+  assert.match(
+    staging,
+    /permissions:\n\s+contents: read\n\s+packages: read\n(\s+#.*\n)?\s+id-token: write\n/,
+  )
+  // Staging no longer pins images in mia-cx/yggdrasil-spec.
+  assert.doesNotMatch(ci, /yggdrasil|YGG_/)
 
   const directory = mkdtempSync(join(tmpdir(), 'textile-staging-head-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
@@ -592,69 +602,114 @@ esac
 `,
     { mode: 0o755 },
   )
-  const image = (name, sha) => `ghcr.io/mia-cx/textile/${name}:sha-${sha}`
-  const pin = (name, sha) =>
-    `ghcr.io/mia-cx/textile/${name}@sha256:${createHash('sha256').update(image(name, sha)).digest('hex')}`
+  const image = (sha) => `ghcr.io/mia-cx/textile/server:sha-${sha}`
+  const pin = (sha) =>
+    `ghcr.io/mia-cx/textile/server@sha256:${createHash('sha256').update(image(sha)).digest('hex')}`
   const head = 'b'.repeat(40)
   const old = 'a'.repeat(40)
   const resolve = (sha, published, env = {}) =>
-    runStep(step(staging, "Resolve main's image digests"), directory, {
+    runStep(step(staging, "Resolve main's server image"), directory, {
       GH_LOG: join(directory, 'gh-log'),
       MAIN_HEAD: head,
       GITHUB_SHA: sha,
       PUBLISHED: published.join(' '),
       ...env,
     })
-  const images = ['server', 'web', 'storage']
-  const headImages = images.map((name) => image(name, head))
-  const headPins = `head=${head}\npins=${images.map((name) => pin(name, head)).join(' ')}\n`
+  const headDeploy = `sha=${head}\nserver=${pin(head)}\n`
 
-  const current = resolve(head, headImages)
+  const current = resolve(head, [image(head)])
   assert.equal(current.status, 0, current.stderr)
-  assert.equal(current.output, headPins)
-  // A re-run of an old push, or one that displaced the head's staging job, proposes the head.
-  const stale = resolve(old, [...headImages, ...images.map((name) => image(name, old))])
+  assert.equal(current.output, headDeploy)
+  // A re-run of an old push, or one that displaced the head's staging job, deploys the head.
+  const stale = resolve(old, [image(head), image(old)])
   assert.equal(stale.status, 0)
-  assert.equal(stale.output, headPins)
-  // Until the head's images exist, its own CI run proposes them.
-  const early = resolve(old, [image('server', head)])
+  assert.equal(stale.output, headDeploy)
+  // Until the head's image exists, its own CI run deploys it.
+  const early = resolve(old, [image(old)])
   assert.equal(early.status, 0)
   assert.equal(early.output, '')
   assert.match(
     early.stdout,
-    new RegExp(`::notice::main is at ${head}, whose images aren't published yet`),
+    new RegExp(`::notice::main is at ${head}, whose server image isn't published yet`),
   )
-  // This run's own images just published, so their absence is a failure.
+  // This run's own image just published, so its absence is a failure.
   assert.notEqual(resolve(head, []).status, 0)
   // Any other registry error fails, even for an older run, so the run shows red and can be re-run.
-  const down = resolve(old, headImages, { REGISTRY_DOWN: 'true' })
+  const down = resolve(old, [image(head)], { REGISTRY_DOWN: 'true' })
   assert.notEqual(down.status, 0)
   assert.equal(down.output, '')
   assert.doesNotMatch(down.stdout, /::notice::/)
 
-  const update = step(staging, 'Open or update the staging pull request')
-  assert.match(update, /if: steps.digests.outputs.pins != ''/)
-  assert.match(update, /HEAD_SHA: \$\{\{ steps.digests.outputs.head \}\}/)
-  assert.doesNotMatch(update, /GITHUB_SHA/)
+  const order = [
+    "Resolve main's server image",
+    'Check out repository',
+    'Sign in to Google Cloud',
+    'Set up gcloud',
+    'Get cluster credentials',
+    'Apply the manifests',
+    'Wait for the rollouts',
+  ]
+  const positions = order.map((name) => staging.indexOf(`- name: ${name}\n`))
+  assert.ok(
+    positions.every((position, i) => position >= 0 && (i === 0 || position > positions[i - 1])),
+    `GKE staging steps out of order: ${positions}`,
+  )
+  // Every step after the resolve works on the head it resolved, or doesn't run.
+  for (const name of order.slice(1))
+    assert.match(step(staging, name), /if: steps.head.outputs.sha != ''\n/, name)
+  // The head's manifests, with the head's image.
+  assert.match(step(staging, 'Check out repository'), /ref: \$\{\{ steps.head.outputs.sha \}\}\n/)
+  const apply = step(staging, 'Apply the manifests')
+  assert.match(apply, /working-directory: deploy\/staging\n/)
+  assert.match(apply, /SERVER: \$\{\{ steps.head.outputs.server \}\}\n/)
+  assert.match(
+    apply,
+    /kustomize edit set image "ghcr.io\/mia-cx\/textile\/server=\$SERVER"\n\s+kubectl apply -k \.\n/,
+  )
+  assert.match(
+    step(staging, 'Sign in to Google Cloud'),
+    /workload_identity_provider: projects\/248969293116\/locations\/global\/workloadIdentityPools\/github\/providers\/textile\n\s+service_account: textile-staging-deployer@textile-515510.iam.gserviceaccount.com\n/,
+  )
+  assert.match(step(staging, 'Set up gcloud'), /install_components: gke-gcloud-auth-plugin\n/)
+  assert.match(
+    step(staging, 'Get cluster credentials'),
+    /gcloud container clusters get-credentials textile --project=textile-515510 --location=us-east1 --dns-endpoint/,
+  )
+  const rollouts = step(staging, 'Wait for the rollouts')
+  for (const workload of [
+    'deployment/cloudflared',
+    'deployment/textile-central',
+    'statefulset/textile-bot-host',
+  ])
+    assert.match(rollouts, new RegExp(`\\b${workload}\\b`))
+  assert.match(rollouts, /kubectl --namespace textile-staging rollout status "\$workload"/)
 })
 
-test("staging's storage Worker deploys main's head after its checks, migrations first", (t) => {
-  const storage = job(workflow('ci'), 'staging-storage')
-  assert.match(storage, /\n {4}needs: check\n/)
+/**
+ * Checks a staging Worker's deploy job: it runs on pushes to `main` after `check`, one at a time, and
+ * deploys main's head once that head has passed its checks. `steps` are the job's steps after the
+ * resolve, in order, and `wrangler` the ones among them that get the Cloudflare token.
+ */
+const checkStagingWorkerJob = (t, name, steps, wrangler) => {
+  const deploy = job(workflow('ci'), name)
+  assert.match(deploy, /\n {4}needs: check\n/)
   assert.match(
-    storage,
+    deploy,
     /\n {4}if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'\n/,
   )
-  assert.match(storage, /concurrency:\n\s+group: staging-storage\n\s+cancel-in-progress: false/)
-  assert.match(storage, /permissions:\n\s+contents: read\n\s+checks: read\n/)
+  assert.match(
+    deploy,
+    new RegExp(`concurrency:\\n\\s+group: ${name}\\n\\s+cancel-in-progress: false`),
+  )
+  assert.match(deploy, /permissions:\n\s+contents: read\n\s+checks: read\n/)
 
-  const directory = mkdtempSync(join(tmpdir(), 'textile-staging-storage-'))
+  const directory = mkdtempSync(join(tmpdir(), `textile-${name}-`))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   fakeGh(directory)
   const head = 'b'.repeat(40)
   const old = 'a'.repeat(40)
   const resolve = (sha, headChecked) =>
-    runStep(step(storage, "Resolve main's checked head"), directory, {
+    runStep(step(deploy, "Resolve main's checked head"), directory, {
       GH_LOG: join(directory, 'gh-log'),
       MAIN_HEAD: head,
       GITHUB_SHA: sha,
@@ -674,40 +729,56 @@ test("staging's storage Worker deploys main's head after its checks, migrations 
   assert.equal(unchecked.status, 0, unchecked.stderr)
   assert.equal(unchecked.output, '')
 
-  const wrangler = ['Apply storage database migrations', 'Deploy the storage Worker']
-  const order = [
-    "Resolve main's checked head",
-    'Check out repository',
-    'Set up pnpm',
-    'Set up Node.js',
-    'Install dependencies',
-    ...wrangler,
-  ]
-  const positions = order.map((name) => storage.indexOf(`- name: ${name}\n`))
+  const order = ["Resolve main's checked head", ...steps]
+  const positions = order.map((step) => deploy.indexOf(`- name: ${step}\n`))
   assert.ok(
     positions.every((position, i) => position >= 0 && (i === 0 || position > positions[i - 1])),
-    `staging storage steps out of order: ${positions}`,
+    `${name} steps out of order: ${positions}`,
   )
   // Every step after the resolve works on the head it resolved, or doesn't run.
-  for (const name of order.slice(1))
-    assert.match(step(storage, name), /if: steps.head.outputs.sha != ''\n/, name)
-  assert.match(step(storage, 'Check out repository'), /ref: \$\{\{ steps.head.outputs.sha \}\}\n/)
+  for (const later of steps)
+    assert.match(step(deploy, later), /if: steps.head.outputs.sha != ''\n/, later)
+  assert.match(step(deploy, 'Check out repository'), /ref: \$\{\{ steps.head.outputs.sha \}\}\n/)
   assert.match(
-    step(storage, wrangler[0]),
-    /wrangler d1 migrations apply textile-storage-staging --remote --env staging/,
-  )
-  assert.match(
-    step(storage, wrangler[1]),
+    step(deploy, wrangler.at(-1)),
     /wrangler deploy --env staging --message "main \$HEAD_SHA"/,
   )
   // Only Wrangler sees the token.
-  const tokenSteps = storage
+  const tokenSteps = deploy
     .split('\n      - name: ')
     .slice(1)
     .filter((body) => body.includes('secrets.CLOUDFLARE_API_TOKEN'))
     .map((body) => body.slice(0, body.indexOf('\n')))
   assert.deepEqual(tokenSteps, wrangler)
-  assert.equal(storage.match(/secrets\.CLOUDFLARE_API_TOKEN/g).length, wrangler.length)
+  assert.equal(deploy.match(/secrets\.CLOUDFLARE_API_TOKEN/g).length, wrangler.length)
+  return deploy
+}
+
+const SETUP = ['Check out repository', 'Set up pnpm', 'Set up Node.js', 'Install dependencies']
+
+test("staging's storage Worker deploys main's head after its checks, migrations first", (t) => {
+  const wrangler = ['Apply storage database migrations', 'Deploy the storage Worker']
+  const storage = checkStagingWorkerJob(t, 'staging-storage', [...SETUP, ...wrangler], wrangler)
+  assert.match(
+    step(storage, wrangler[0]),
+    /wrangler d1 migrations apply textile-storage-staging --remote --env staging/,
+  )
+})
+
+test("staging's website deploys main's head after its checks, built with its docs", (t) => {
+  const wrangler = ['Deploy the site']
+  const web = checkStagingWorkerJob(
+    t,
+    'staging-web',
+    [...SETUP, 'Build the site', ...wrangler],
+    wrangler,
+  )
+  assert.match(
+    step(web, 'Install dependencies'),
+    /pnpm install --frozen-lockfile --filter @textile\/web --filter @textile\/docs/,
+  )
+  assert.match(step(web, 'Build the site'), /run: pnpm site:build\n/)
+  assert.match(step(web, 'Deploy the site'), /working-directory: apps\/web\n/)
 })
 
 test('every third-party action is pinned to a full commit SHA', () => {
@@ -908,40 +979,4 @@ console.log(JSON.stringify([{ workflow_runs: [{
   const missing = run()
   assert.equal(missing.stdout, 'validated=false\n', missing.stderr)
   assert.match(missing.stderr, /::warning::Unable to reuse/)
-})
-
-test('staging pins move each image to its new digest and fail when ygg no longer pins one', (t) => {
-  const directory = mkdtempSync(join(tmpdir(), 'textile-staging-pins-'))
-  t.after(() => rmSync(directory, { recursive: true, force: true }))
-  const old = `sha256:${'0'.repeat(64)}`
-  const server = `sha256:${'1'.repeat(64)}`
-  const web = `sha256:${'2'.repeat(64)}`
-  const manifest = (image, digest) =>
-    `spec:\n  containers:\n    - image: ghcr.io/mia-cx/textile/${image}@${digest}\n`
-  writeFileSync(join(directory, 'central.yaml'), manifest('server', old))
-  writeFileSync(join(directory, 'bot-host.yaml'), manifest('server', old))
-  writeFileSync(join(directory, 'web.yaml'), manifest('web', web))
-  writeFileSync(join(directory, 'README.md'), `ghcr.io/mia-cx/textile/server@${old}\n`)
-  const pins = [
-    parsePin(`ghcr.io/mia-cx/textile/server@${server}`),
-    parsePin(`ghcr.io/mia-cx/textile/web@${web}`),
-  ]
-
-  assert.deepEqual(repinDirectory(directory, pins), ['bot-host.yaml', 'central.yaml'])
-  const read = (name) => readFileSync(join(directory, name), 'utf8')
-  assert.equal(read('central.yaml'), manifest('server', server))
-  assert.equal(read('bot-host.yaml'), manifest('server', server))
-  assert.equal(read('web.yaml'), manifest('web', web))
-  assert.equal(read('README.md'), `ghcr.io/mia-cx/textile/server@${old}\n`)
-
-  assert.throws(
-    () => repinDirectory(directory, [parsePin(`ghcr.io/mia-cx/textile/voice@${server}`)]),
-    /pins ghcr.io\/mia-cx\/textile\/voice/,
-  )
-  for (const ref of [
-    'ghcr.io/mia-cx/textile/server:sha-abc',
-    'ghcr.io/mia-cx/textile/server@sha256:short',
-    `ghcr.io/mia-cx/textile/server@${server}extra`,
-  ])
-    assert.throws(() => parsePin(ref), /pinned by digest/, ref)
 })

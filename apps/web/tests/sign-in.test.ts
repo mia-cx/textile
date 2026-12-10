@@ -14,10 +14,15 @@ const ACCESS_TOKEN = 'auth-server-access-token'
  */
 function fakeAuthServer({ binding = false } = {}) {
   const calls: Array<string> = []
+  /** The Cloudflare Access service token each call carried, as `id:secret`, or null. */
+  const access: Array<string | null> = []
   let challenge: string | undefined
   const answer = async (input: Request | URL | string, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input)
     calls.push(url.pathname)
+    const headers = new Headers(init?.headers)
+    const id = headers.get('cf-access-client-id')
+    access.push(id === null ? null : `${id}:${headers.get('cf-access-client-secret')}`)
     if (url.origin !== AUTH_ORIGIN) throw new Error(`Unexpected request to ${url}`)
     if (url.pathname === '/register') {
       expect(JSON.parse(String(init?.body))).toMatchObject({
@@ -55,6 +60,7 @@ function fakeAuthServer({ binding = false } = {}) {
   } else vi.stubGlobal('fetch', answer)
   return {
     calls,
+    access,
     /** What the auth server's `/authorize` would remember from the browser's visit. */
     authorized: (location: URL) => {
       challenge = location.searchParams.get('code_challenge') ?? undefined
@@ -82,6 +88,8 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   delete env.AUTH
+  delete env.ACCESS_CLIENT_ID
+  delete env.ACCESS_CLIENT_SECRET
 })
 
 describe('Sign in through the auth server', () => {
@@ -130,8 +138,24 @@ describe('Sign in through the auth server', () => {
       expect(page).toContain('href="/docs/connecting/"')
       expect(page).toContain('Sign out')
       expect(auth.calls).toEqual(['/register', '/token'])
+      expect(auth.access).toEqual([null, null])
     },
   )
+
+  // Staging's auth server is central behind Cloudflare Access, which admits the site by service token.
+  it('sends the Access service token on every request to the auth server when one is set', async () => {
+    env.ACCESS_CLIENT_ID = 'access-id'
+    env.ACCESS_CLIENT_SECRET = 'access-secret'
+    const auth = fakeAuthServer()
+    const { authorize, cookie } = await start(auth)
+    const response = await callback(cookie, {
+      code: 'the-code',
+      state: authorize.searchParams.get('state') ?? '',
+      iss: AUTH_ORIGIN,
+    })
+    expect(response.headers.get('location')).toBe('/access')
+    expect(auth.access).toEqual(['access-id:access-secret', 'access-id:access-secret'])
+  })
 
   // The auth server answers access_denied for its allowlist and for a cancelled sign-in alike, so neither may stick.
   it('keeps a denied or cancelled sign-in signed out and offers another attempt', async () => {

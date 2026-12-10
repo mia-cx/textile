@@ -26,6 +26,12 @@ declare global {
      * central inside the cluster when self-hosted.
      */
     AUTH?: { fetch(input: string, init?: RequestInit): Promise<Response> }
+    /**
+     * A Cloudflare Access service token, where Access guards the auth server's hostname, as on staging. Requests to
+     * the auth server carry it when both halves are set.
+     */
+    ACCESS_CLIENT_ID?: string
+    ACCESS_CLIENT_SECRET?: string
     /** Base64 of 32 random bytes: the AES-256-GCM key for the sign-in cookies. */
     SESSION_KEY?: string
   }

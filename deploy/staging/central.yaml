@@ -1,0 +1,137 @@
+# Central: MCP, OAuth, voice sockets and workflow routes. Stateless: it holds no bot tokens, and
+# login state travels in encrypted tokens. It forwards each bot's requests to the bot host that owns
+# it. cloudflared is its only way in.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: textile-central
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: textile-central
+  template:
+    metadata:
+      labels:
+        app: textile-central
+    spec:
+      serviceAccountName: textile-bot-host
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: server
+          image: ghcr.io/mia-cx/textile/server
+          # Each file in /secrets becomes the environment variable it is named after.
+          command:
+            - /bin/sh
+            - -c
+            - |
+              for file in /secrets/*; do export "${file##*/}=$(cat "$file")"; done
+              exec node /app/apps/server/dist/bin.js
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: DISCORD_MCP_TIER
+              value: central
+            - name: MCP_TRANSPORT
+              value: http
+            - name: MCP_HTTP_HOST
+              value: 0.0.0.0
+            - name: MCP_HTTP_PORT
+              value: "3000"
+            - name: PUBLIC_BASE_URL
+              value: https://staging.textile.cx
+            - name: ALLOWED_HOSTS
+              value: staging.textile.cx
+            # Must match the bot hosts' list; change both together.
+            - name: BOT_HOSTS
+              value: http://textile-bot-host-0.textile-bot-host.textile-staging.svc.cluster.local:3000,http://textile-bot-host-1.textile-bot-host.textile-staging.svc.cluster.local:3000
+            # The Textile Discord application.
+            - name: DISCORD_OAUTH_CLIENT_ID
+              value: "1162037890742759424"
+          volumeMounts:
+            - name: secrets
+              mountPath: /secrets
+              readOnly: true
+          # Central answers only its public hostname, health checks included.
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: staging.textile.cx
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: staging.textile.cx
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: staging.textile.cx
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+      volumes:
+        - name: secrets
+          csi:
+            driver: secrets-store-gke.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: textile-central
+---
+# cloudflared's ingress for staging.textile.cx points here.
+apiVersion: v1
+kind: Service
+metadata:
+  name: textile-central
+spec:
+  selector:
+    app: textile-central
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+---
+# Only the tunnel reaches central; the website reaches it through the tunnel too.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: textile-central
+spec:
+  podSelector:
+    matchLabels:
+      app: textile-central
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: cloudflared
+      ports:
+        - protocol: TCP
+          port: 3000

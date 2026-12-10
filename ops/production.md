@@ -86,11 +86,7 @@ open on `main`. The workflows are `.github/workflows/ci.yml` (images and staging
 3. In Settings, Actions, General, Workflow permissions, check that "Allow GitHub Actions to create
    and approve pull requests" is on. The Release workflow opens the release pull request with
    `GITHUB_TOKEN`, which can't do that while this is off.
-4. Create a fine-grained GitHub token for staging. Set the resource owner to `mia-cx`, select only
-   `mia-cx/yggdrasil-spec`, and give it Contents and Pull requests, both Read and write. Save it
-   here as the Actions secret `YGG_STAGING_TOKEN`. The staging pull requests it opens show your
-   name. Until it exists, CI warns and staging keeps its pins.
-5. Keep `main` as the default branch, and merge into it only through pull requests. Branch
+4. Keep `main` as the default branch, and merge into it only through pull requests. Branch
    protection needs GitHub Pro while the repository is private, so nothing enforces this yet.
 
 ### Day to day
@@ -98,10 +94,9 @@ open on `main`. The workflows are `.github/workflows/ci.yml` (images and staging
 1. In a pull request into `main`, run `pnpm changeset` for each app the change ships
    ([`.changeset/README.md`](../.changeset/README.md)).
 2. Merge it. CI publishes `ghcr.io/mia-cx/textile/server` and `ghcr.io/mia-cx/textile/web`
-   tagged `sha-<commit>`, then moves staging's digest pins on the `textile-staging` pull request
-   in `mia-cx/yggdrasil-spec`. Merge that pull request, and ArgoCD rolls staging on olympus. The
-   pins always move to the images of `main`'s newest commit, so re-running an older CI run never
-   moves staging back.
+   tagged `sha-<commit>`, and deploys [staging](#staging): its two Workers to Cloudflare and its
+   server image to GKE. Each staging deploy ships `main`'s newest commit, so re-running an older CI
+   run never moves staging back.
 3. The Release workflow opens or updates `chore(release): version apps`, which bumps each app's
    version and writes its `CHANGELOG.md`. Only a run on `main`'s newest commit touches it. A
    re-run of an older Release run starts a fresh run on `main` instead.
@@ -135,7 +130,125 @@ publish each server image. A missing image fails only the server tag. CI builds 
 `main` in its own run, so if one failed, re-run that commit's CI run, then re-run the tag job. Bot
 hosts on GKE will deploy from `deploy.yml` after the Workers.
 
-## Staging and the old relay on olympus
+## Staging
+
+Staging runs `main` at `https://staging.textile.cx`, behind Cloudflare Access, as
+[the operating guide](../apps/docs/content/operating.md#central-and-bot-hosts-on-gke-behind-cloudflare)
+describes.
+
+| What | Value |
+| --- | --- |
+| GKE cluster | `textile`, Autopilot, project `textile-515510`, region `us-east1`, namespace `textile-staging` |
+| Manifests | `deploy/staging/`: central, two bot hosts, and cloudflared |
+| Pod service account | `textile-bot-host`, as `textile-staging-bot-host@textile-515510.iam.gserviceaccount.com` |
+| Secrets | Secret Manager, `projects/textile-515510/secrets/textile-staging-*` |
+| Tunnel | `textile-staging`, remotely managed, to `http://textile-central.textile-staging.svc.cluster.local:3000` |
+| Site Worker | `textile-web-staging` (`apps/web`, `env.staging`) on route `staging.textile.cx/*` |
+| Storage Worker | `textile-storage-staging` (`packages/storage`, `env.staging`) at `https://staging-storage.textile.cx`, D1 `textile-storage-staging` |
+| CI deployer | `textile-staging-deployer@textile-515510.iam.gserviceaccount.com`, through Workload Identity Federation provider `projects/248969293116/locations/global/workloadIdentityPools/github/providers/textile` |
+
+Every push to `main` runs three deploys in `ci.yml`, each one at a time and each shipping `main`'s
+newest commit: `staging-storage` applies the storage migrations and deploys that Worker,
+`staging-web` builds and deploys the site, and `staging-gke` applies `deploy/staging` with the
+commit's server image digest and waits for the rollouts. The deployer can only be assumed from
+`ci.yml` on `main`, and edits only `textile-staging`.
+
+Central's paths, `/mcp`, `/voice`, `/register`, `/authorize`, `/token`, `/auth/discord/*`,
+`/.well-known/*`, `/workflows/*` and `/health/*`, have Worker routes with no Worker, so they go to
+the tunnel. Everything else goes to the site, which signs people in through central's OAuth on the
+same hostname: its calls to `/register` and `/token` go out to `staging.textile.cx` with the Access
+service token. Access admits the owner by login and MCP clients by service token, and bypasses
+`/workflows/*`.
+
+The Secret Manager secrets, each mounted as the file its variable is named after:
+
+| Secret | Variable | Read by |
+| --- | --- | --- |
+| `textile-staging-token-vault-key` | `TOKEN_VAULT_KEY` | bot hosts |
+| `textile-staging-bot-host-secret` | `BOT_HOST_SECRET` | central, bot hosts |
+| `textile-staging-allowed-user-ids` | `DISCORD_OAUTH_ALLOWED_USER_IDS` | central, bot hosts |
+| `textile-staging-storage-secret` | `STORAGE_SECRET` | bot hosts |
+| `textile-staging-storage-access-client-id` | `STORAGE_ACCESS_CLIENT_ID` | bot hosts |
+| `textile-staging-storage-access-client-secret` | `STORAGE_ACCESS_CLIENT_SECRET` | bot hosts |
+| `textile-staging-tunnel-token` | `TUNNEL_TOKEN` | cloudflared |
+| `textile-staging-oauth-client-secret` | `DISCORD_OAUTH_CLIENT_SECRET` | central |
+| `textile-staging-oauth-encryption-key` | `OAUTH_ENCRYPTION_KEY` | central |
+| `textile-staging-community-bot-token` | `DISCORD_COMMUNITY_BOT_TOKEN` | central |
+| `textile-staging-community-guild-id` | `DISCORD_COMMUNITY_GUILD_ID` | central |
+| `textile-staging-community-waitlist-role-id` | `DISCORD_COMMUNITY_WAITLIST_ROLE_ID` | central |
+
+A secret's new version reaches a pod when it restarts:
+`kubectl -n textile-staging rollout restart deployment/textile-central statefulset/textile-bot-host`.
+
+### Moving staging from olympus
+
+Do these once, in order. GKE runs central and the bot hosts from the first push to `main`, but
+nothing reaches them until step 5.
+
+1. Put the storage Worker's secret, from `packages/storage`, before CI's first storage deploy,
+   which fails without it. Use the value in `textile-staging-storage-secret`:
+   ```sh
+   printf %s "$STORAGE_SECRET" | pnpm exec wrangler secret put STORAGE_SECRET --env staging
+   ```
+2. Put the site's secrets, from `apps/web`, before CI's first site deploy, which fails without
+   them. The Access pair is a service token the Access application admits, such as the MCP
+   clients' one:
+   ```sh
+   openssl rand -base64 32 | pnpm exec wrangler secret put SESSION_KEY --env staging
+   pnpm exec wrangler secret put ACCESS_CLIENT_ID --env staging
+   pnpm exec wrangler secret put ACCESS_CLIENT_SECRET --env staging
+   ```
+3. Stop staging's bot hosts on olympus, so no voice opt-out lands after the export: set
+   `textile-bot-host`'s `replicas` to 0 in `argocd/textile/bot-host.yaml` in mia-cx/yggdrasil-spec
+   and merge, since ArgoCD undoes a `kubectl scale`.
+4. Copy the voice opt-outs from olympus's storage Worker, `textile-storage` in namespace
+   `textile`, to `textile-storage-staging`. Bots come back online on their agents' next call, but
+   a lost opt-out lets the bot hear that user again. The old store's D1 is a SQLite file under
+   `/data/v3/d1/` in that pod, which wrangler reads with `--local --persist-to /data`. From
+   `packages/storage`:
+
+   ```sh
+   cat > export.sql <<'SQL'
+   SELECT 'INSERT OR IGNORE INTO voice_global_opt_outs (user_id) VALUES (' || quote(user_id) || ');' AS statement
+   FROM voice_global_opt_outs
+   UNION ALL
+   SELECT 'INSERT OR IGNORE INTO voice_opt_outs (bot_id, guild_id, user_id) VALUES ('
+     || quote(bot_id) || ', ' || quote(guild_id) || ', ' || quote(user_id) || ');'
+   FROM voice_opt_outs
+   SQL
+   kubectl -n textile exec -i deploy/textile-storage -- sh -c \
+     'node_modules/.bin/wrangler d1 execute textile-storage --local --persist-to /data --json --command "$(cat)"' \
+     < export.sql | jq -r '.[0].results[].statement' > opt-outs.sql
+   pnpm exec wrangler d1 execute textile-storage-staging --remote --env staging --file opt-outs.sql
+   ```
+
+   Skip the last command when `opt-outs.sql` is empty. Then check both tables' counts match:
+
+   ```sh
+   count='SELECT (SELECT count(*) FROM voice_global_opt_outs) AS global, (SELECT count(*) FROM voice_opt_outs) AS per_guild'
+   kubectl -n textile exec deploy/textile-storage -- \
+     node_modules/.bin/wrangler d1 execute textile-storage --local --persist-to /data --command "$count"
+   pnpm exec wrangler d1 execute textile-storage-staging --remote --env staging --command "$count"
+   ```
+
+5. In Cloudflare, give tunnel `textile-staging` the public hostname `staging.textile.cx` with the
+   service above, add the Worker routes with no Worker for central's paths, and put the Access
+   application on `staging.textile.cx`. Remove olympus's `staging.textile.cx` DNS record from
+   NetBird first, so mesh devices resolve the public one.
+6. Re-run the newest `main` CI run's failed staging jobs, if any, and check staging:
+   ```sh
+   curl -sf -H "CF-Access-Client-Id: $TEXTILE_ACCESS_CLIENT_ID" \
+     -H "CF-Access-Client-Secret: $TEXTILE_ACCESS_CLIENT_SECRET" \
+     https://staging.textile.cx/health/ready
+   node scripts/login.mjs https://staging.textile.cx/mcp --replace
+   ```
+   Sign in to the site at `https://staging.textile.cx/access`, then call any tool with a test bot's
+   token and watch the bot come online and run a workflow.
+7. Retire olympus's staging: remove `argocd/textile` and its ArgoCD Application from
+   mia-cx/yggdrasil-spec, close any open `textile-staging` pull request there, and delete this
+   repository's `YGG_STAGING_TOKEN` Actions secret.
+
+## The old relay on olympus
 
 Public routing and Athena's forwarding units live in `mia-cx/yggdrasil-spec`.
 The public IngressRoute targets the native `discord-mcp-relay` Service.
