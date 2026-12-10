@@ -6,15 +6,19 @@ const CONFIG = new URL('../wrangler.jsonc', import.meta.url).pathname
 
 /**
  * The bundling Worker as wrangler bundles it, running in a local workerd and installing from
- * `registry`, such as a fixture registry, so tests never reach npm.
+ * `registry`, such as a fixture registry, so tests never reach npm. `turnMs` shortens how long one
+ * build holds the Worker.
  */
-export const bundlerServer = async (registry: string) => {
+export const bundlerServer = async (registry: string, { turnMs }: { turnMs?: number } = {}) => {
   const secret = randomBytes(16).toString('hex')
   const worker = await unstable_startWorker({
     config: CONFIG,
     bindings: {
       BUNDLER_SECRET: { type: 'secret_text', value: secret },
       NPM_REGISTRY: { type: 'plain_text', value: registry },
+      ...(turnMs !== undefined && {
+        BUILD_TURN_MS: { type: 'plain_text', value: String(turnMs) },
+      }),
     },
     dev: {
       persist: false,

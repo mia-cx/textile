@@ -431,7 +431,12 @@ export const install = async (
     const queue = [...placed]
     const download = async () => {
       for (let placement = queue.shift(); placement; placement = queue.shift()) {
-        for (const [file, contents] of await unpack(placement, budget, signal)) {
+        const unpacked = await unpack(placement, budget, signal).catch((error: unknown) => {
+          // The install has failed: no other download starts.
+          queue.length = 0
+          throw error
+        })
+        for (const [file, contents] of unpacked) {
           files.set(`/${placement.path}/${file}`, contents)
         }
         const manifest = files.get(`/${placement.path}/package.json`)
@@ -443,7 +448,10 @@ export const install = async (
         packages.add(`${String(name)}@${String(version)}`)
       }
     }
-    await Promise.all(Array.from({ length: DOWNLOADS }, download))
+    // Downloads already running finish before the install answers, so none outlives it.
+    const downloads = await Promise.allSettled(Array.from({ length: DOWNLOADS }, download))
+    const failure = downloads.find((result) => result.status === 'rejected')
+    if (failure !== undefined) throw failure.reason
     return { files, packages: [...packages].sort() }
   } catch (error) {
     if (signal.aborted) {

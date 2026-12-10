@@ -7,6 +7,8 @@ interface Env {
   readonly BUNDLER_SECRET?: string
   /** The registry packages install from. Tests point it at a local one. */
   readonly NPM_REGISTRY: string
+  /** How long a build's turn lasts, in milliseconds; tests shorten it. */
+  readonly BUILD_TURN_MS?: string
 }
 
 const digest = (text: string) => createHash('sha256').update(text).digest()
@@ -20,10 +22,42 @@ const authorized = (request: Request, { BUNDLER_SECRET: secret }: Env) =>
 let started: Promise<void> | undefined
 
 /**
- * The build this isolate runs now. Builds take turns, so one install's packages and esbuild's heap
- * have the isolate's memory to themselves.
+ * How long one build holds the isolate before the next goes anyway: the install's two-minute
+ * deadline and esbuild's time after it. A build whose request was cancelled stops without ever
+ * saying it finished, so its turn ends by the clock.
  */
-let building: Promise<unknown> = Promise.resolve()
+const TURN_MS = 150_000
+
+/** The build this isolate runs now, and when its turn began. */
+let turn: { readonly finished: Promise<void>; readonly since: number } | undefined
+
+/**
+ * Run `build` once no other build holds the isolate, so one install's packages and esbuild's heap
+ * have its memory to themselves.
+ */
+const inTurn = async <A>(turnMs: number, build: () => Promise<A>): Promise<A> => {
+  for (let current = turn; current !== undefined; current = turn) {
+    const left = current.since + turnMs - Date.now()
+    if (left <= 0) break
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      current.finished,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, left)
+      }),
+    ])
+    clearTimeout(timer)
+  }
+  let finish = () => {}
+  const mine = { finished: new Promise<void>((resolve) => (finish = resolve)), since: Date.now() }
+  turn = mine
+  try {
+    return await build()
+  } finally {
+    if (turn === mine) turn = undefined
+    finish()
+  }
+}
 
 const isStrings = (value: unknown): value is Record<string, string> =>
   typeof value === 'object' &&
@@ -61,10 +95,11 @@ export default {
       started = starting
     }
     await started
-    const build = building.then(() => makeBundler(esbuild, env.NPM_REGISTRY)(workflow))
-    building = build.catch(() => {})
+    const turnMs = env.BUILD_TURN_MS === undefined ? TURN_MS : Number(env.BUILD_TURN_MS)
     try {
-      return Response.json(await build)
+      return Response.json(
+        await inTurn(turnMs, () => makeBundler(esbuild, env.NPM_REGISTRY)(workflow)),
+      )
     } catch (error) {
       if (!(error instanceof ScriptBuildError)) throw error
       return Response.json({ message: error.message, issues: error.issues }, { status: 422 })
