@@ -27,7 +27,9 @@ import type { Dispatch } from './dispatch.ts'
 import { fetchPublic } from './egress.ts'
 import type { ForwardedInteraction } from './grants.ts'
 import {
+  type EventInput,
   type GatewayEvent,
+  type GatewaySlice,
   type IsolateHost,
   makeRunQueue,
   type RouteRequest,
@@ -323,6 +325,8 @@ export interface WorkflowEvent {
   readonly botId: string
   readonly token: string
   readonly dispatch: GatewayEvent
+  /** What the bot's Gateway cache held for it before it applied, when it held anything. */
+  readonly slice?: GatewaySlice
   /**
    * When a shard received it, in epoch milliseconds, so an interaction's wait to start counts
    * from there, not from its arrival on the bot's REST owner. Now by default.
@@ -603,6 +607,20 @@ const visibleTo = (revision: EnabledRevision, kind: GatewayDispatch, event: Work
     default:
       return event.dispatch
   }
+}
+
+/**
+ * What a revision may see of an event's cache slice, under the rules `visibleTo` applies: in a
+ * guild, the old message's content only with MessageContent. The cache keeps no presences.
+ */
+const visibleSlice = (
+  revision: EnabledRevision,
+  { botId, dispatch, slice }: WorkflowEvent,
+): GatewaySlice | undefined => {
+  const message = slice?.message
+  if (message === undefined || guildOf(dispatch) === undefined) return slice
+  if ((revision.intents & INTENT.MessageContent) !== 0) return slice
+  return { ...slice, message: visibleMessage(message, botId) }
 }
 
 type Message = Record<string, unknown>
@@ -915,7 +933,7 @@ export const makeWorkflowHost = ({
   const run = (
     botId: string,
     token: string,
-    trigger: { readonly event: GatewayEvent } | { readonly tick: ScheduleTick },
+    trigger: EventInput | { readonly tick: ScheduleTick },
     workflow: Enabled,
     botUser: unknown,
     modules: ReadonlyArray<ScriptModule>,
@@ -1105,11 +1123,12 @@ export const makeWorkflowHost = ({
     const matching = (await enabledFor(event.botId)).flatMap((workflow) => {
       if (!kind.events.some((name) => workflow.revision.events.includes(name))) return []
       const dispatch = visibleTo(workflow.revision, kind, event)
-      return dispatch === undefined ? [] : [{ workflow, dispatch }]
+      if (dispatch === undefined) return []
+      return [{ workflow, dispatch, slice: visibleSlice(workflow.revision, event) }]
     })
     if (matching.length === 0) return
     const botUser = userBefore ?? userFor(event.botId, event.token)
-    for (const { workflow, dispatch } of matching) {
+    for (const { workflow, dispatch, slice } of matching) {
       const lines = enqueuing.get(workflow) ?? new Map<string, Promise<void>>()
       enqueuing.set(workflow, lines)
       const line = queueOf(dispatch)
@@ -1120,7 +1139,7 @@ export const makeWorkflowHost = ({
           void run(
             event.botId,
             event.token,
-            { event: dispatch },
+            { event: dispatch, ...(slice && { slice }) },
             workflow,
             user,
             modules,

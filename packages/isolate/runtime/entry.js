@@ -153,22 +153,31 @@ const channelTypeOf = (t, data) =>
     : (data.channel_type ?? ChannelType.GuildText)
 
 /**
- * A thread whose payload doesn't say which kind it is. A public thread stands in for any: the
- * kinds differ only in their type.
+ * A thread whose payload doesn't say which kind it is, unless the slice brought it. A public
+ * thread stands in for any: the kinds differ only in their type.
  */
 const threadOf = (client, guild, id) =>
+  client.channels.cache.get(id) ??
   client.channels._add({ id, type: ChannelType.PublicThread, guild_id: guild.id }, guild)
 
-/** A channel or thread as it was before an update: only its ID, type, and parent are known. */
+/**
+ * A channel or thread as it was before an update: as the slice brought it, or else standing in
+ * with only its ID, type, and parent.
+ */
 const channelBefore = (client, guild, data) =>
+  client.channels.cache.get(data.id) ??
   client.channels._add(
     { id: data.id, type: data.type, parent_id: data.parent_id, guild_id: guild.id },
     guild,
   )
 
+/** A role as the slice brought it with its guild, or standing in with only its ID. */
+const roleOf = (guild, id) => guild.roles.cache.get(id) ?? guild.roles._add({ id })
+
 /**
  * What discord.js must find cached to emit an update or a delete: the object it updates or
- * deletes. An update's object before stands in with only its IDs; a delete hands over the payload.
+ * deletes. Each comes from the slice where it has it; otherwise an update's object before stands
+ * in with only its IDs, and a delete hands over the payload.
  */
 const SUBJECTS = {
   CHANNEL_UPDATE: channelBefore,
@@ -178,29 +187,55 @@ const SUBJECTS = {
   THREAD_MEMBERS_UPDATE: (client, guild, data) => threadOf(client, guild, data.id),
   THREAD_MEMBER_UPDATE: (client, guild, data) =>
     threadOf(client, guild, data.id).members._add({ user_id: data.user_id }),
-  GUILD_ROLE_UPDATE: (_, guild, data) => guild.roles._add({ id: data.role.id }),
-  GUILD_ROLE_DELETE: (_, guild, data) => guild.roles._add({ id: data.role_id }),
+  GUILD_ROLE_UPDATE: (_, guild, data) => roleOf(guild, data.role.id),
+  GUILD_ROLE_DELETE: (_, guild, data) => roleOf(guild, data.role_id),
   AUTO_MODERATION_RULE_DELETE: (_, guild, data) => guild.autoModerationRules._add(data),
+}
+
+/** The event's guild with its roles, as the slice brought it, or a stand-in with only its ID. */
+const guildOf = (client, id, cached) => {
+  if (cached === undefined) return client.guilds._add({ id, unavailable: true })
+  const guild = client.guilds._add({ ...cached, id })
+  // discord.js counts a guild that came without its channels as unavailable.
+  guild.available = true
+  return guild
+}
+
+/** The message an update or delete changes, as it was, in its channel. */
+const seedMessage = (client, message) => {
+  if (message !== undefined) client.channels.cache.get(message.channel_id)?.messages?._add(message)
 }
 
 /**
  * discord.js drops an event for a guild, channel, or other object it has not cached, and an
- * isolate caches nothing between events. So each event brings a stand-in for its own guild and
- * channel, and for what it updates or deletes.
+ * isolate starts each run with empty caches. So each event brings the slice of the bot host's
+ * cache its listeners need, as it stood before the event: its guild with roles, its channel and a
+ * thread's parent, the member who acted, and the message it updates or deletes. What the slice
+ * lacks stands in by ID: the guild, the channel, and what the event updates or deletes.
  */
-const seed = (client, { t, d: data }) => {
+const seed = (client, { t, d: data }, slice = {}) => {
   const guildId = GUILD_ITSELF.has(t) ? data.id : data.guild_id
   if (guildId == null) {
     if (data.channel_id != null) seedDirectMessage(client, data)
+    seedMessage(client, slice.message)
     return
   }
-  const guild = client.guilds._add({ id: guildId, unavailable: true })
+  const guild = guildOf(client, guildId, slice.guild)
+  // The slice's channels have their real type, so they are seeded even where stand-ins are not.
+  for (const channel of [slice.parent, slice.channel]) {
+    if (channel !== undefined) client.channels._add({ ...channel, guild_id: guildId }, guild)
+  }
+  if (slice.member !== undefined) guild.members._add(slice.member)
   SUBJECTS[t]?.(client, guild, data)
-  if (UNSEEDED_CHANNEL.has(t)) return
-  const channel =
-    data.channel ??
-    (data.channel_id == null ? undefined : { id: data.channel_id, type: channelTypeOf(t, data) })
-  if (channel !== undefined) client.channels._add({ ...channel, guild_id: guildId }, guild)
+  if (!UNSEEDED_CHANNEL.has(t)) {
+    const standIn =
+      data.channel_id == null || client.channels.cache.has(data.channel_id)
+        ? undefined
+        : { id: data.channel_id, type: channelTypeOf(t, data) }
+    const channel = data.channel ?? standIn
+    if (channel !== undefined) client.channels._add({ ...channel, guild_id: guildId }, guild)
+  }
+  seedMessage(client, slice.message)
 }
 
 /**
@@ -252,11 +287,14 @@ const userBefore = (client, { t, d }, user) => {
   return after._update(d).equals(after) ? { id: user.id } : user
 }
 
-/** Hand one Gateway event to each client the workflow created, as its own shard would. */
-const deliver = async (event, user) => {
+/**
+ * Hand one Gateway event to each client the workflow created, as its own shard would, seeded with
+ * its cache slice.
+ */
+const deliver = async (event, slice, user) => {
   for (const client of workflowClients()) {
     signIn(client, userBefore(client, event, user))
-    seed(client, event)
+    seed(client, event, slice)
     client.ws.handlePacket(event, { id: 0, status: client.ws.status })
   }
   await settle()
@@ -345,12 +383,12 @@ const probe = (script) => {
 }
 
 /** Run what `input` asks for and report it, with `logs`, the run's own console lines. */
-const execute = async ({ user, event, tick, probe: probing, request: inbound }, logs) => {
+const execute = async ({ user, event, slice, tick, probe: probing, request: inbound }, logs) => {
   try {
     // Loaded here, not at the top, so a failing import is the agent's error, not workerd's.
     const script = (await import('./script.js')).default.default
     let result
-    if (event !== undefined) result = await deliver(event, user)
+    if (event !== undefined) result = await deliver(event, slice, user)
     else if (tick !== undefined) result = await fire(tick, user)
     else if (inbound !== undefined) result = await respond(script, inbound, user)
     else if (probing) result = probe(script)

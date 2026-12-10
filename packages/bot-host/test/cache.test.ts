@@ -1,0 +1,69 @@
+import { describe, expect, it } from 'vitest'
+import { createGatewayCache } from '../src/cache.ts'
+
+const BOT = '345678901234567890'
+const GUILD = '223456789012345678'
+const CHANNEL = '123456789012345678'
+const USER = { id: '456789012345678901', username: 'mia' }
+
+const guildCreate = {
+  id: GUILD,
+  name: 'Textile',
+  owner_id: USER.id,
+  roles: [{ id: GUILD, name: '@everyone', permissions: '0', position: 0 }],
+  channels: [{ id: CHANNEL, type: 0, name: 'general' }],
+  members: [],
+}
+const messageId = (id: number) => String(900000000000000000n + BigInt(id))
+const message = (id: number, content: string) => ({
+  id: messageId(id),
+  channel_id: CHANNEL,
+  guild_id: GUILD,
+  author: USER,
+  content,
+})
+/** The message a delete of message `id` finds cached, or undefined. */
+const deleted = (cache: ReturnType<typeof createGatewayCache>, id: number) =>
+  cache.apply(BOT, 0, 'MESSAGE_DELETE', {
+    id: messageId(id),
+    channel_id: CHANNEL,
+    guild_id: GUILD,
+  })?.message?.content
+
+describe("a bot's Gateway cache", () => {
+  it('stays within its memory bound by evicting the least recent messages before its guilds', async () => {
+    const maxBytes = 4_000
+    const cache = createGatewayCache({ maxBytes, messagesPerChannel: 1_000 })
+    cache.apply(BOT, 0, 'GUILD_CREATE', guildCreate)
+
+    for (let id = 1; id <= 100; id += 1) {
+      cache.apply(BOT, 0, 'MESSAGE_CREATE', message(id, `message ${id} `.padEnd(100, '.')))
+    }
+
+    expect(cache.bytes(BOT)).toBeLessThanOrEqual(maxBytes)
+    expect(deleted(cache, 1)).toBeUndefined()
+    expect(deleted(cache, 100)).toMatch(/^message 100 /)
+    // The guild outlasts the messages.
+    expect(cache.apply(BOT, 0, 'MESSAGE_CREATE', message(101, 'new'))?.channel?.name).toBe(
+      'general',
+    )
+  })
+
+  it("keeps only each channel's most recent messages", async () => {
+    const cache = createGatewayCache({ messagesPerChannel: 2 })
+    for (const id of [1, 2, 3]) cache.apply(BOT, 0, 'MESSAGE_CREATE', message(id, `m${id}`))
+
+    expect([1, 2, 3].map((id) => deleted(cache, id))).toEqual([undefined, 'm2', 'm3'])
+  })
+
+  it("forgets a shard's guilds when it starts a new session", async () => {
+    const cache = createGatewayCache()
+    cache.apply(BOT, 0, 'GUILD_CREATE', guildCreate)
+    cache.apply(BOT, 0, 'MESSAGE_CREATE', message(1, 'kept until the session ends'))
+
+    cache.apply(BOT, 0, 'READY', { guilds: [{ id: GUILD, unavailable: true }] })
+
+    expect(deleted(cache, 1)).toBeUndefined()
+    expect(cache.bytes(BOT)).toBe(0)
+  })
+})

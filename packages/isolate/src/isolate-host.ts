@@ -34,6 +34,30 @@ export interface GatewayEvent {
   readonly d: Record<string, unknown>
 }
 
+/**
+ * What the bot host's Gateway cache held for an event before it applied, which the isolate seeds
+ * discord.js's managers with: raw Discord objects, any of them missing. Bot hosts build it
+ * (`GatewaySlice` in @textile/bot-host).
+ */
+export interface GatewaySlice {
+  /** The event's guild: its ID, name, icon, owner, and roles. */
+  readonly guild?: Record<string, unknown>
+  /** The event's channel or thread. */
+  readonly channel?: Record<string, unknown>
+  /** A thread's parent channel. */
+  readonly parent?: Record<string, unknown>
+  /** The member who acted, or whom the event is about, with their roles. */
+  readonly member?: Record<string, unknown>
+  /** The message an update or delete changes, as it was. */
+  readonly message?: Record<string, unknown>
+}
+
+/** A Gateway dispatch to run a workflow's listeners on, with its cache slice when there is one. */
+export interface EventInput {
+  readonly event: GatewayEvent
+  readonly slice?: GatewaySlice
+}
+
 /** An inbound HTTP request for a workflow's fetch handler. */
 export interface RouteRequest {
   readonly method: string
@@ -87,12 +111,12 @@ export interface ScriptExecution {
   readonly modules: ReadonlyArray<ScriptModule>
   /**
    * What to run. Omitted, the script's default export; `event`, a workflow's listeners for one
-   * Gateway dispatch; `tick`, its `schedule` listeners for one firing of a cron schedule;
+   * Gateway dispatch, seeded with its `slice`; `tick`, its `schedule` listeners for one firing of a cron schedule;
    * `request`, its fetch handler, answering with a `RouteResult`; `probe`, a report of the events,
    * intents, and schedules a workflow's clients declare and whether it has a fetch handler.
    */
   readonly input?:
-    | { readonly event: GatewayEvent }
+    | EventInput
     | { readonly tick: ScheduleTick }
     | { readonly request: RouteRequest }
     | { readonly probe: true }

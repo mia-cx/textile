@@ -700,6 +700,35 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
     expect(await callbacksSince(before)).toHaveLength(1)
   })
 
+  it("seeds the user Worker with the event's cache slice, so a delete reads the message it removed", async () => {
+    await enable(
+      'deletes',
+      `
+import { Client } from 'discord.js'
+const client = new Client({ intents: [] })
+client.on('messageDelete', (message) => console.log('deleted', message.content, 'in', message.channel.name))
+`,
+      LISTENER_GRANTS,
+    )
+    const { d: cached } = message('gone now')
+
+    const response = await post(
+      await runOf('deletes', {
+        event: { t: 'MESSAGE_DELETE', d: { id: cached.id, channel_id: CHANNEL, guild_id: GUILD } },
+        slice: {
+          guild: { id: GUILD, name: 'Textile', roles: [] },
+          channel: { id: CHANNEL, type: 0, name: 'general', guild_id: GUILD },
+          message: cached,
+        },
+      }),
+    )
+
+    expect(await response.json()).toEqual({ outcome: 'completed' })
+    await expect
+      .poll(async () => (await recorded('deletes'))[0])
+      .toEqual({ outcome: 'completed', error: null, logs: ['deleted gone now in general'] })
+  })
+
   it('runs a revision stored before bundles, built from its source by the bundling Worker', async () => {
     await enable('legacy', LISTENER, LISTENER_GRANTS, [], { legacy: true })
     expect((await storage.loadWorkflowRevision(BOT.id, 'legacy'))?.bundle).toBeNull()

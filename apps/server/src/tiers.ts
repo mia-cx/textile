@@ -5,6 +5,7 @@ import type { Duplex } from 'node:stream'
 import { type BotRuntimes, createHandoff, IDLE_TIMEOUT_MS, tokenMark } from '@textile/bot-host'
 import {
   type GatewayEvent,
+  type GatewaySlice,
   INTERACTION_ADMISSION_MS,
   interactionLine,
   type RouteRequest,
@@ -240,7 +241,7 @@ export const routeDispatches = (
         [RECEIVED_AT_HEADER]: String(event.receivedAt),
         'content-type': 'application/json',
       },
-      body: JSON.stringify(event.dispatch),
+      body: JSON.stringify({ ...event.dispatch, ...(event.slice && { slice: event.slice }) }),
       redirect: 'error',
       signal: AbortSignal.timeout(Math.min(DISPATCH_TIMEOUT_MS, deadline - Date.now())),
     })
@@ -370,15 +371,9 @@ export const createBotHost = (
         return execute(request, credential, botId, request.headers.get(ACTOR_HEADER) ?? undefined)
       }
       if (workflows === undefined) return json(404, { error: 'not_found' })
-      const dispatch: unknown = await request.json().catch(() => undefined)
-      if (!isGatewayEvent(dispatch)) return json(400, { error: 'invalid_dispatch' })
-      const receivedAt = Number(request.headers.get(RECEIVED_AT_HEADER) ?? Number.NaN)
-      workflows.dispatch({
-        botId,
-        token: credential,
-        dispatch,
-        ...(Number.isFinite(receivedAt) ? { receivedAt } : {}),
-      })
+      const event = await forwardedEvent(request, botId, credential)
+      if (event === undefined) return json(400, { error: 'invalid_dispatch' })
+      workflows.dispatch(event)
       return new Response(null, { status: 204 })
     },
     /** Serves voice sockets central forwards; attach it to the HTTP server's `upgrade` event. */
@@ -405,11 +400,33 @@ export const createBotHost = (
   }
 }
 
-const isGatewayEvent = (value: unknown): value is GatewayEvent =>
-  typeof value === 'object' &&
-  value !== null &&
-  'd' in value &&
-  typeof value.d === 'object' &&
-  value.d !== null &&
-  't' in value &&
-  typeof value.t === 'string'
+/** A dispatch another bot host's shard received, with its cache slice when there is one. */
+type ForwardedEvent = GatewayEvent & { readonly slice?: GatewaySlice }
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null
+
+const isForwardedEvent = (value: unknown): value is ForwardedEvent =>
+  isObject(value) &&
+  isObject(value.d) &&
+  typeof value.t === 'string' &&
+  (value.slice === undefined || isObject(value.slice))
+
+/** The workflow event another bot host posted to `/dispatch`, or undefined when it's malformed. */
+const forwardedEvent = async (
+  request: Request,
+  botId: string,
+  token: string,
+): Promise<WorkflowEvent | undefined> => {
+  const forwarded: unknown = await request.json().catch(() => undefined)
+  if (!isForwardedEvent(forwarded)) return undefined
+  const { t, d, slice } = forwarded
+  const receivedAt = Number(request.headers.get(RECEIVED_AT_HEADER) ?? Number.NaN)
+  return {
+    botId,
+    token,
+    dispatch: { t, d },
+    ...(slice && { slice }),
+    ...(Number.isFinite(receivedAt) ? { receivedAt } : {}),
+  }
+}

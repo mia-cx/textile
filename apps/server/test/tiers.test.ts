@@ -486,17 +486,21 @@ describe('workflow events across bot hosts', () => {
       log,
     )
     const shardReceipt = Date.now() - 1_000
+    // The shard's Gateway cache held the message the second one changes.
+    const slice = { message: { id: '900000000000000001', content: 'before' } }
     for (const n of [1, 2, 3]) {
       route({
         botId,
         token,
         dispatch: { t: 'MESSAGE_CREATE', d: { n } },
         ...(n === 1 ? { receivedAt: shardReceipt } : {}),
+        ...(n === 2 ? { slice } : {}),
       })
     }
 
     await vi.waitFor(() => expect(ran).toHaveLength(3))
-    // Each carries when it was received, so the owner counts an interaction's wait from there.
+    // Each carries when it was received, so the owner counts an interaction's wait from there,
+    // and its cache slice.
     expect(ran).toEqual(
       [1, 2, 3].map((n) => ({
         self: owner,
@@ -504,6 +508,7 @@ describe('workflow events across bot hosts', () => {
         token,
         dispatch: { t: 'MESSAGE_CREATE', d: { n } },
         receivedAt: n === 1 ? shardReceipt : expect.any(Number),
+        ...(n === 2 ? { slice } : {}),
       })),
     )
     expect(log).not.toHaveBeenCalled()

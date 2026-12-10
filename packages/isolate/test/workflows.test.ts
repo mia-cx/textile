@@ -185,6 +185,34 @@ describe('the workflow dispatcher', () => {
     expect([quoted('content'), quoted('no-content')]).toEqual(['quoted', ''])
   })
 
+  it("hands a deleted message's cached content only to workflows with MessageContent", async () => {
+    const { runs, host: isolates } = recordingIsolates()
+    const { host, enable } = await setup(isolates)
+    await enable('content', GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT, ['messageDelete'])
+    await enable('no-content', GUILDS | GUILD_MESSAGES, ['messageDelete'])
+    const cached = {
+      id: '900000000000000001',
+      channel_id: '123456789012345678',
+      guild_id: GUILD,
+      author: { id: HUMAN },
+      content: 'secret',
+      mentions: [],
+    }
+
+    host.dispatch({
+      ...event('MESSAGE_DELETE', { id: cached.id, channel_id: cached.channel_id, guild_id: GUILD }),
+      slice: { message: cached },
+    })
+
+    await vi.waitFor(() => expect(runs).toHaveLength(2))
+    const slicedContent = (name: string) =>
+      runsOf(runs, name).map(
+        ({ execution }) =>
+          (execution.input as { slice: { message: { content: string } } }).slice.message.content,
+      )
+    expect([slicedContent('content'), slicedContent('no-content')]).toEqual([['secret'], ['']])
+  })
+
   it('hands voice states and typing to workflows that declare their intents, but never its own typing', async () => {
     const { runs, host: isolates } = recordingIsolates()
     const { host, enable } = await setup(isolates)

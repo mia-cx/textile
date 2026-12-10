@@ -146,6 +146,19 @@ describe('a bot host with the dispatch Worker', () => {
     )
   })
 
+  it("posts an event with its cache slice, as the workflow's intents show it", async () => {
+    const { host, posted } = await setup()
+    const slice = {
+      guild: { id: GUILD, name: 'Textile', roles: [] },
+      member: { user: { id: HUMAN }, roles: [] },
+    }
+
+    host.dispatch({ ...message('with slice'), slice })
+
+    await vi.waitFor(() => expect(posted).toHaveLength(1))
+    expect(posted[0]?.run.input).toEqual({ event: message('with slice').dispatch, slice })
+  })
+
   it('records only a run it never sent, since the dispatch Worker records the rest', async () => {
     const { storage, clock, host, posted } = await setup()
 

@@ -1,4 +1,5 @@
 export * from './assign.ts'
+export * from './cache.ts'
 export * from './clock.ts'
 export * from './identify.ts'
 export * from './leases.ts'
