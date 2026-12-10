@@ -603,8 +603,35 @@ it('paces Identifies in one concurrency bucket across hosts, and splits the budg
   const clock = manualClock()
   // Two hosts that each take their share leave half of the 8 Identifies remaining: 4 in all.
   const discordFetch = gateway.discordFetch({ shards: 8, maxConcurrency: 1, remaining: 8 })
+  let claiming = 0
+  let claimed = 0
+  const turns: Storage = {
+    ...storage,
+    claimLease: async (...args) => {
+      if (!args[0].startsWith('identify:')) return storage.claimLease(...args)
+      claiming += 1
+      try {
+        return await storage.claimLease(...args)
+      } finally {
+        claiming -= 1
+        claimed += 1
+      }
+    },
+  }
+  /**
+   * Resolves once the hosts can send no Identify until the clock moves: no claim on a turn is
+   * waiting on storage, and every shard has handled what the fake Gateway sent it, so shards
+   * with a turn have sent their Identify and the rest wait on the clock.
+   */
+  const idle = () =>
+    vi.waitFor(async () => {
+      const before = claimed
+      await Promise.all(gateway.connections.map((connection) => connection.delivered()))
+      expect(claiming).toBe(0)
+      expect(claimed).toBe(before)
+    })
   const hosts = ['host-a', 'host-b'].map((self) =>
-    startHost(storage, clock, discordFetch, { self, hostCount: 2 }),
+    startHost(turns, clock, discordFetch, { self, hostCount: 2 }),
   )
   await hostsLive(storage, clock, 2)
   const owners = [0, 1, 2, 3, 4, 5, 6, 7].map((id) => shardOwner(['host-a', 'host-b'], BOT_ID, id))
@@ -615,12 +642,12 @@ it('paces Identifies in one concurrency bucket across hosts, and splits the budg
   // One Identify a turn, whichever host sends it.
   for (const count of [1, 2, 3, 4]) {
     await vi.waitFor(() => expect(identified(gateway)).toHaveLength(count))
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await idle()
     expect(identified(gateway)).toHaveLength(count)
     clock.advance(TURN_MS)
   }
   clock.advance(HOUR)
-  await new Promise((resolve) => setTimeout(resolve, 100))
+  await idle()
   expect(identified(gateway)).toHaveLength(4)
 
   for (const host of hosts) await host?.close()
