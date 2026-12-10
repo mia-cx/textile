@@ -21,7 +21,12 @@
   "durable_objects": {
     "bindings": [{ "name": "BOT", "class_name": "Bot", "script_name": "textile-broker" }]
   },
-  "services": [{ "binding": "STORAGE", "service": "textile-storage" }],
+  // BUNDLER builds revisions stored before bundles were, with BUNDLER_SECRET, which is optional: without it, such a
+  // revision's runs fail and say to publish it again.
+  "services": [
+    { "binding": "STORAGE", "service": "textile-storage" },
+    { "binding": "BUNDLER", "service": "textile-bundler" }
+  ],
   "vars": {
     "CLOUDFLARE_ACCOUNT_ID": "492214885e7a580ccc1d141dfdb4dc5f",
     "DISPATCH_NAMESPACE": "textile-staging",
@@ -52,7 +57,10 @@
           { "name": "BOT", "class_name": "Bot", "script_name": "textile-broker-staging" }
         ]
       },
-      "services": [{ "binding": "STORAGE", "service": "textile-storage-staging" }],
+      "services": [
+        { "binding": "STORAGE", "service": "textile-storage-staging" },
+        { "binding": "BUNDLER", "service": "textile-bundler-staging" }
+      ],
       "vars": {
         "CLOUDFLARE_ACCOUNT_ID": "492214885e7a580ccc1d141dfdb4dc5f",
         "DISPATCH_NAMESPACE": "textile-staging",

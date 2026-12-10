@@ -12,7 +12,12 @@ export {
   storedKv,
 } from './broker.ts'
 export type { ScriptModule } from './bundle.ts'
-export { type DispatchedRun, RUNS_PATH } from './dispatch.ts'
+export {
+  DEPLOY_PATH,
+  type DispatchedRevision,
+  type DispatchedRun,
+  RUNS_PATH,
+} from './dispatch.ts'
 export { checkHost, type ForwardedInteraction, type ScriptGrants } from './grants.ts'
 export type { GatewayEvent, RouteRequest, ScheduleTick, ScriptOutcome } from './isolate-host.ts'
 export {

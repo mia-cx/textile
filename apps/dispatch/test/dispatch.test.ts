@@ -6,13 +6,19 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { createSecretVault, createTokenVault, deriveVaultKeys } from '@textile/bot-host'
 import { prepareScript } from '@textile/isolate'
-import { makeBroker, withSecrets } from '@textile/isolate/cloud'
+import { INTERACTION_ADMISSION_MS, makeBroker, withSecrets } from '@textile/isolate/cloud'
 import type { Storage, WorkflowGrants } from '@textile/storage'
 import { storageServer } from '@textile/storage/testing'
 import { Effect } from 'effect'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { fakeCloudflare, fakeDiscord, NAMESPACE_TOKEN } from './fakes.ts'
+import {
+  BUNDLER_SECRET,
+  fakeBundler,
+  fakeCloudflare,
+  fakeDiscord,
+  NAMESPACE_TOKEN,
+} from './fakes.ts'
 
 /**
  * Inbound routes end to end without Cloudflare: the dispatch Worker and the broker as wrangler
@@ -210,13 +216,24 @@ const slashCommand = {
   },
 }
 
-/** Post one run as a bot host does, signed with `secret`. */
-const post = async (run: unknown, secret = DISPATCH_SECRET) =>
-  (await worker('dispatch')).fetch(`https://staging-dispatch.textile.test/runs`, {
+/** Post one run, or to `path`, as a bot host does, signed with `secret`. */
+const post = async (body: unknown, secret = DISPATCH_SECRET, path = '/runs') =>
+  (await worker('dispatch')).fetch(`https://staging-dispatch.textile.test${path}`, {
     method: 'POST',
     headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
-    body: JSON.stringify(run),
+    body: JSON.stringify(body),
   })
+
+/** How long the fake API takes over each upload from now on. */
+const uploadsTake = async (ms: number) =>
+  (await worker('cloudflare')).fetch(`https://api.test/__delay?ms=${ms}`, { method: 'PUT' })
+
+/** The bundle publishing stores for `source`, which a revision runs as `script.js`. */
+const scriptOf = async (source: string) => {
+  const script = (await prepareScript(source)).find((module) => module.name === 'script.js')
+  if (script === undefined) throw new Error('No script module')
+  return script.source
+}
 
 let server: Awaited<ReturnType<typeof storageServer>>
 let storage: Storage
@@ -235,15 +252,22 @@ const enable = async (
   source: string,
   grants: WorkflowGrants,
   secrets: ReadonlyArray<string> = [],
-  { schedules = [], since = new Date() }: { schedules?: ReadonlyArray<string>; since?: Date } = {},
+  {
+    schedules = [],
+    since = new Date(),
+    legacy = false,
+  }: {
+    schedules?: ReadonlyArray<string>
+    since?: Date
+    /** Stored with no bundle, as revisions were before revisions kept one. */
+    legacy?: boolean
+  } = {},
 ) => {
-  const script = (await prepareScript(source)).find((module) => module.name === 'script.js')
-  if (script === undefined) throw new Error('No script module')
   const published = await storage.publishWorkflow({
     botId: BOT.id,
     name,
     source,
-    bundle: script.source,
+    bundle: await scriptOf(source),
     packages: [],
     grants,
     events: [],
@@ -253,6 +277,14 @@ const enable = async (
     secrets,
     actorId: HUMAN,
   })
+  if (legacy) {
+    // No parts, no bundle: as revisions were stored before revisions kept one.
+    await server.sql(
+      'DELETE FROM workflow_bundle_parts WHERE workflow_id = ? AND revision = ?',
+      published.workflowId,
+      published.revision,
+    )
+  }
   // Its schedules owe every tick after `since`.
   await storage.setEnabledRevision(BOT.id, name, published.revision, HUMAN, since)
   return published
@@ -291,10 +323,12 @@ beforeAll(async () => {
             STORAGE_SECRET: server.connection.secret,
             DISPATCH_SECRET,
             FIRE_SCHEDULES: 'on',
+            BUNDLER_SECRET,
           },
           serviceBindings: {
             DISPATCHER: { name: 'cloudflare', entrypoint: 'Namespace' },
             STORAGE: storageBinding,
+            BUNDLER: 'bundler',
           },
           durableObjects: { BOT: { className: 'Bot', scriptName: 'broker' } },
           outboundService: 'cloudflare',
@@ -322,6 +356,12 @@ beforeAll(async () => {
           durableObjects: { BOT: { className: 'Bot', scriptName: 'broker' } },
         },
         { ...shared, name: 'discord', modules: true, script: fakeDiscord(BOT) },
+        {
+          ...shared,
+          name: 'bundler',
+          modules: true,
+          script: fakeBundler(await scriptOf(LISTENER)),
+        },
       ],
     }),
   )
@@ -619,5 +659,63 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
       .toEqual([{ outcome: 'completed', error: null, logs: ['tick 0 0 1 1 *'] }])
     const [workflow] = (await storage.scheduledWorkflows()).filter(({ name }) => name === 'yearly')
     expect(workflow?.cursor.getTime()).toBeGreaterThan(since.getTime())
+  })
+
+  /** The interaction callbacks Discord received since `before` calls. */
+  const callbacksSince = async (before: number) =>
+    (await discordCalls()).slice(before).filter(({ url }) => url.includes('/callback'))
+
+  it('skips an interaction whose first upload outlasts its deadline, running nothing', async () => {
+    await enable('slow-upload', LISTENER, LISTENER_GRANTS)
+    await uploadsTake(INTERACTION_ADMISSION_MS + 500)
+    const before = (await discordCalls()).length
+    try {
+      const response = await post(await runOf('slow-upload', { event: slashCommand }))
+
+      expect(await response.json()).toEqual({ outcome: 'skipped' })
+    } finally {
+      await uploadsTake(0)
+    }
+    expect(await callbacksSince(before)).toEqual([])
+    await expect
+      .poll(async () => recorded('slow-upload'))
+      .toEqual([{ outcome: 'skipped', error: 'It could not start within 2000 ms.', logs: [] }])
+  })
+
+  it('answers the first interaction in time once its revision was uploaded as it was enabled', async () => {
+    const { workflowId, revision } = await enable('uploaded-ahead', LISTENER, LISTENER_GRANTS)
+    expect(
+      (await post({ botId: BOT.id, workflowId, revision }, DISPATCH_SECRET, '/deploy')).status,
+    ).toBe(204)
+    // Uploads are slow from now on, but this revision needs none.
+    await uploadsTake(INTERACTION_ADMISSION_MS + 500)
+    const before = (await discordCalls()).length
+    try {
+      const response = await post(await runOf('uploaded-ahead', { event: slashCommand }))
+
+      expect(await response.json()).toEqual({ outcome: 'completed' })
+    } finally {
+      await uploadsTake(0)
+    }
+    expect(await callbacksSince(before)).toHaveLength(1)
+  })
+
+  it('runs a revision stored before bundles, built from its source by the bundling Worker', async () => {
+    await enable('legacy', LISTENER, LISTENER_GRANTS, [], { legacy: true })
+    expect((await storage.loadWorkflowRevision(BOT.id, 'legacy'))?.bundle).toBeNull()
+
+    const response = await post(await runOf('legacy', { event: message('old') }))
+
+    expect(await response.json()).toEqual({ outcome: 'completed' })
+    const asked = await (await worker('bundler')).fetch('https://bundler.test/__requests')
+    expect(await asked.json()).toEqual([
+      {
+        authorization: `Bearer ${BUNDLER_SECRET}`,
+        workflow: { source: LISTENER, dependencies: {} },
+      },
+    ])
+    await expect
+      .poll(async () => (await recorded('legacy'))[0])
+      .toEqual({ outcome: 'completed', error: null, logs: ['heard old'] })
   })
 })

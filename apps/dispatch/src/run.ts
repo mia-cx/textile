@@ -21,6 +21,7 @@ import {
   type Storage,
   type WorkflowRunOutcome,
 } from '@textile/storage'
+import { remoteBundler } from '@textile/workflow-bundle'
 import { type DeployEnv, deploy, scriptName } from './deploy.ts'
 
 /** The broker's `Bot` object, as the dispatch Worker uses it (apps/broker). */
@@ -57,6 +58,9 @@ export interface Env extends DeployEnv {
   readonly DISPATCH_SECRET: string
   /** `on` once this Worker's cron trigger, not bot hosts, fires workflows' schedules. */
   readonly FIRE_SCHEDULES: string
+  /** The bundling Worker, which builds revisions stored before bundles were. */
+  readonly BUNDLER?: Fetcher
+  readonly BUNDLER_SECRET?: string
 }
 
 /** Where the Bot objects live, as the broker places them. */
@@ -93,8 +97,28 @@ export const botOf = (env: Env, botId: string) =>
 export const labelOf = ({ botId, name, revision }: EnabledRevision) =>
   `Workflow ${name} (revision ${revision}) of bot ${botId}`
 
-/** Upload `revision`'s user Worker from its stored bundle. */
-const deployFromStorage = async (env: Env, storage: Storage, revision: EnabledRevision) => {
+/**
+ * The bundle of a revision stored before revisions kept one, built from its source by the bundling
+ * Worker, as bot hosts build it from source themselves. Those revisions took no npm packages.
+ * Without the bundling Worker bound here, such a revision can't run, and its run says how to fix it.
+ */
+const bundleOf = async (env: Env, source: string) => {
+  if (env.BUNDLER === undefined || env.BUNDLER_SECRET === undefined) {
+    throw new Error(
+      'This revision was published before Textile kept bundles, and the dispatch Worker has no bundling Worker to build it. Publish the workflow again.',
+    )
+  }
+  const { BUNDLER } = env
+  const bundle = remoteBundler({
+    url: 'https://bundler.internal/',
+    secret: env.BUNDLER_SECRET,
+    fetch: (request) => BUNDLER.fetch(request),
+  })
+  return (await bundle({ source, dependencies: {} })).bundle
+}
+
+/** Upload `revision`'s user Worker from its stored bundle, or one built from its source. */
+export const deployFromStorage = async (env: Env, storage: Storage, revision: EnabledRevision) => {
   const stored = await storage.loadWorkflowRevision(
     revision.botId,
     revision.name,
@@ -102,8 +126,12 @@ const deployFromStorage = async (env: Env, storage: Storage, revision: EnabledRe
   )
   // A workflow deleted and published again reuses revision numbers, but not its ID.
   if (stored?.workflowId !== revision.workflowId) throw new Error('The revision no longer exists.')
-  if (stored.bundle === null) throw new Error('The revision was stored before bundles were.')
-  await deploy(env, revision, stored.bundle)
+  await deploy(env, revision, stored.bundle ?? (await bundleOf(env, stored.source)))
+}
+
+/** The run couldn't start by its deadline, so it never ran: an interaction Discord stopped waiting for. */
+export class TooLate extends Error {
+  override name = 'TooLate'
 }
 
 /** `promise`, or a rejection with `signal`'s reason once it aborts first. */
@@ -126,17 +154,22 @@ export interface RunOptions {
   readonly timeoutMs: number
   /** The caller's. The run's own deadline is `timeoutMs`. */
   readonly signal: AbortSignal
+  /**
+   * The latest it may start, in epoch milliseconds, checked as it starts and again after an
+   * upload, which can take seconds: an interaction's answer is no use to Discord past it.
+   */
+  readonly startBy?: number
 }
 
 /**
- * Run `revision`'s user Worker once, deploying it first when the namespace lacks it. Rejects only
- * when `signal` aborts.
+ * Run `revision`'s user Worker once, deploying it first when the namespace lacks it. Rejects when
+ * `signal` aborts, and with `TooLate`, having run nothing, past `startBy`.
  */
 export const run = async (
   env: Env,
   storage: Storage,
   revision: EnabledRevision,
-  { runId, input, interaction, timeoutMs, signal }: RunOptions,
+  { runId, input, interaction, timeoutMs, signal, startBy }: RunOptions,
 ): Promise<ScriptOutcome> => {
   const deadline = AbortSignal.timeout(timeoutMs)
   const stopped = AbortSignal.any([signal, deadline])
@@ -151,6 +184,9 @@ export const run = async (
     },
   }
   const invoke = async () => {
+    if (startBy !== undefined && Date.now() > startBy) {
+      throw new TooLate(`It could not start by its deadline, ${new Date(startBy).toISOString()}.`)
+    }
     const worker = await env.DISPATCHER.get(
       scriptName(revision),
       {},
@@ -173,7 +209,7 @@ export const run = async (
       return invoke()
     })
   } catch (error) {
-    if (signal.aborted) throw error
+    if (signal.aborted || error instanceof TooLate) throw error
     if (deadline.aborted) return { outcome: 'timed_out', timeoutMs }
     return { outcome: 'crashed', message: `The run failed: ${String(error)}` }
   }

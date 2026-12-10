@@ -4,6 +4,7 @@
  */
 import { createHash, timingSafeEqual } from 'node:crypto'
 import {
+  type DispatchedRevision,
   type DispatchedRun,
   dueTicks,
   EVENT_TIMEOUT_MS,
@@ -11,7 +12,18 @@ import {
   INTERACTION_ADMISSION_MS,
 } from '@textile/isolate/cloud'
 import type { EnabledRevision, ScheduledWorkflow, Storage } from '@textile/storage'
-import { botOf, type Env, labelOf, log, recorder, recordOutcome, run, storageOf } from './run.ts'
+import {
+  botOf,
+  deployFromStorage,
+  type Env,
+  labelOf,
+  log,
+  recorder,
+  recordOutcome,
+  run,
+  storageOf,
+  TooLate,
+} from './run.ts'
 
 const digest = (text: string) => createHash('sha256').update(text).digest()
 
@@ -31,6 +43,14 @@ const interactionOf = (run: DispatchedRun): ForwardedInteraction | undefined => 
   return { id: String(id), applicationId: String(applicationId), token: String(token) }
 }
 
+/** The revision storage lists as `posted`'s workflow's enabled one, or undefined. */
+const enabledRevision = async (storage: Storage, posted: DispatchedRevision) =>
+  (await storage.enabledRevisions(posted.botId)).find(
+    (enabled) => enabled.workflowId === posted.workflowId && enabled.revision === posted.revision,
+  )
+
+const NOT_ENABLED = () => Response.json({ error: 'not_enabled' }, { status: 409 })
+
 /**
  * Run one event or tick a bot host posted, and answer once it ended. It runs only the revision
  * storage lists as its workflow's enabled one, which the run's grants and secrets come from: a
@@ -42,10 +62,8 @@ export const dispatched = async (
   posted: DispatchedRun,
 ): Promise<Response> => {
   const storage = await storageOf(env)
-  const revision = (await storage.enabledRevisions(posted.botId)).find(
-    (enabled) => enabled.workflowId === posted.workflowId && enabled.revision === posted.revision,
-  )
-  if (revision === undefined) return Response.json({ error: 'not_enabled' }, { status: 409 })
+  const revision = await enabledRevision(storage, posted)
+  if (revision === undefined) return NOT_ENABLED()
   const interaction = interactionOf(posted)
   const runId = crypto.randomUUID()
   const record = recorder(ctx, storage, botOf(env, posted.botId), revision, {
@@ -54,20 +72,39 @@ export const dispatched = async (
     receivedAt: new Date(posted.receivedAt),
     hidden: interaction === undefined ? [] : [interaction.token],
   })
-  // Discord drops an interaction not answered within three seconds of the event.
-  if (interaction !== undefined && Date.now() - posted.receivedAt > INTERACTION_ADMISSION_MS) {
+  const skipped = () => {
     record('skipped', `It could not start within ${INTERACTION_ADMISSION_MS} ms.`, [])
     return Response.json({ outcome: 'skipped' })
   }
-  const outcome = await run(env, storage, revision, {
-    runId,
-    input: { user: posted.user, ...posted.input },
-    ...(interaction === undefined ? {} : { interaction }),
-    timeoutMs: EVENT_TIMEOUT_MS,
-    signal: UNCANCELLED,
-  })
-  recordOutcome(record, outcome)
-  return Response.json({ outcome: outcome.outcome })
+  try {
+    const outcome = await run(env, storage, revision, {
+      runId,
+      input: { user: posted.user, ...posted.input },
+      ...(interaction === undefined
+        ? {}
+        : // Discord drops an interaction not answered within three seconds of the event.
+          { interaction, startBy: posted.receivedAt + INTERACTION_ADMISSION_MS }),
+      timeoutMs: EVENT_TIMEOUT_MS,
+      signal: UNCANCELLED,
+    })
+    recordOutcome(record, outcome)
+    return Response.json({ outcome: outcome.outcome })
+  } catch (error) {
+    if (error instanceof TooLate) return skipped()
+    throw error
+  }
+}
+
+/**
+ * Upload a revision a bot host just enabled, so its first run doesn't wait for it. Only an enabled
+ * revision is uploaded, as `dispatched` runs only one.
+ */
+export const deployed = async (env: Env, posted: DispatchedRevision): Promise<Response> => {
+  const storage = await storageOf(env)
+  const revision = await enabledRevision(storage, posted)
+  if (revision === undefined) return NOT_ENABLED()
+  await deployFromStorage(env, storage, revision)
+  return new Response(null, { status: 204 })
 }
 
 /** Fire `workflow`'s ticks between its cursor and `now`, in order, if this call wins them. */

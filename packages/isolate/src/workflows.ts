@@ -953,7 +953,7 @@ export const makeWorkflowHost = ({
       return dispatched
         .run(queued, () => {
           sent = true
-          return dispatch(
+          return dispatch.run(
             {
               botId,
               workflowId: workflow.revision.workflowId,
@@ -1353,6 +1353,17 @@ export const makeWorkflowHost = ({
       )
       if (!enabled) throw invalid(`No workflow is named ${name}.`)
       await refresh(caller.botId)
+      // Uploaded now, so its first event, an interaction most of all, doesn't wait for it. The
+      // dispatch Worker uploads on first use too, so a failure here only costs that run time.
+      await dispatch
+        ?.deploy({
+          botId: caller.botId,
+          workflowId: revision.workflowId,
+          revision: revision.revision,
+        })
+        .catch((error: unknown) =>
+          log(`${labelOf(revision)} was not uploaded ahead of its first run: ${String(error)}`),
+        )
       return revision
     },
 

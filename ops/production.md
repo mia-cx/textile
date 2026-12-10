@@ -388,6 +388,14 @@ Do these once, in order, after the route switch above:
    ```
    Then grant the bot hosts' service account `textile-staging-bot-host@textile-515510.iam.gserviceaccount.com`
    the Secret Accessor role on it, as on the other `textile-staging-*` secrets.
+
+   Give the dispatch Worker the bundling Worker's secret too. It builds any revision stored
+   before revisions kept bundles from its source, as bot hosts do; without it, such a revision's
+   runs fail and say to publish it again:
+   ```sh
+   gcloud secrets versions access latest --secret textile-staging-bundler-secret --project textile-515510 \
+     | (cd apps/dispatch && pnpm exec wrangler secret put BUNDLER_SECRET --env staging)
+   ```
 4. Check the dispatch Worker lets a bot host in. Without the secret it answers 401; with it, a
    `GET` answers 405:
    ```sh

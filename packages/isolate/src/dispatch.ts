@@ -6,12 +6,18 @@ import { EVENT_TIMEOUT_MS } from './runs.ts'
 
 /** Where bot hosts post runs on the dispatch Worker. */
 export const RUNS_PATH = '/runs'
+/** Where bot hosts ask the dispatch Worker to upload a newly enabled revision. */
+export const DEPLOY_PATH = '/deploy'
 
-/** One run of one workflow revision, for one Gateway event or schedule tick. */
-export interface DispatchedRun {
+/** One enabled workflow revision, by its bot, workflow, and number. */
+export interface DispatchedRevision {
   readonly botId: string
   readonly workflowId: string
   readonly revision: number
+}
+
+/** One run of one workflow revision, for one Gateway event or schedule tick. */
+export interface DispatchedRun extends DispatchedRevision {
   /** The bot's own user, which the run's client reports as `client.user`. */
   readonly user: unknown
   readonly input: { readonly event: GatewayEvent } | { readonly tick: ScheduleTick }
@@ -19,11 +25,16 @@ export interface DispatchedRun {
   readonly receivedAt: number
 }
 
-/**
- * Runs one run on the dispatch Worker, resolving once it ended there and was recorded. It rejects
- * when the run may not have happened: refused, or its answer lost.
- */
-export type Dispatch = (run: DispatchedRun, signal: AbortSignal) => Promise<void>
+/** The dispatch Worker, as a bot host uses it. */
+export interface Dispatch {
+  /**
+   * Run one run there, resolving once it ended and was recorded. Rejects when it may not have
+   * happened: refused, or its answer lost.
+   */
+  readonly run: (run: DispatchedRun, signal: AbortSignal) => Promise<void>
+  /** Upload a newly enabled revision's user Worker, so its first run doesn't wait for it. */
+  readonly deploy: (revision: DispatchedRevision) => Promise<void>
+}
 
 /** Where the dispatch Worker is, and what lets a bot host in. */
 export interface DispatchConnection {
@@ -36,12 +47,13 @@ export interface DispatchConnection {
 
 /** Past a run's own deadline, the time its answer may take to come back. */
 const ANSWER_MARGIN_MS = 15_000
+/** An upload, which can bundle a revision stored before bundles were, as publishing does. */
+const DEPLOY_TIMEOUT_MS = 2 * 60 * 1000
 
-/** Posts each run to the dispatch Worker at `url`, as a bot host does. */
-export const remoteDispatch =
-  ({ url, secret, access }: DispatchConnection): Dispatch =>
-  async (run, signal) => {
-    const response = await fetch(new URL(RUNS_PATH, url), {
+/** The dispatch Worker at `url`, as a bot host reaches it. */
+export const remoteDispatch = ({ url, secret, access }: DispatchConnection): Dispatch => {
+  const post = async (path: string, body: unknown, signal: AbortSignal) => {
+    const response = await fetch(new URL(path, url), {
       method: 'POST',
       headers: {
         authorization: `Bearer ${secret}`,
@@ -51,11 +63,21 @@ export const remoteDispatch =
           'CF-Access-Client-Secret': access.clientSecret,
         }),
       },
-      body: JSON.stringify(run),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(EVENT_TIMEOUT_MS + ANSWER_MARGIN_MS)]),
+      body: JSON.stringify(body),
+      signal,
     })
     const answer = await response.text()
     if (!response.ok) {
       throw new Error(`The dispatch Worker answered ${response.status}: ${answer.slice(0, 200)}`)
     }
   }
+  return {
+    run: (run, signal) =>
+      post(
+        RUNS_PATH,
+        run,
+        AbortSignal.any([signal, AbortSignal.timeout(EVENT_TIMEOUT_MS + ANSWER_MARGIN_MS)]),
+      ),
+    deploy: (revision) => post(DEPLOY_PATH, revision, AbortSignal.timeout(DEPLOY_TIMEOUT_MS)),
+  }
+}

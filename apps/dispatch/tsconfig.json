@@ -5,5 +5,9 @@
     "outDir": "dist"
   },
   "include": ["src/**/*", "scripts/**/*", "../../types/globals.d.ts", "../../types/workers.d.ts"],
-  "references": [{ "path": "../../packages/isolate" }, { "path": "../../packages/storage" }]
+  "references": [
+    { "path": "../../packages/isolate" },
+    { "path": "../../packages/storage" },
+    { "path": "../../packages/workflow-bundle" }
+  ]
 }

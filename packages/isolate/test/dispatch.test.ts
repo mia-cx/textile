@@ -4,7 +4,7 @@ import { manualClock } from '@textile/bot-host/testing'
 import { inMemoryStorage } from '@textile/storage/testing'
 import { Effect } from 'effect'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Dispatch, DispatchedRun } from '../src/dispatch.ts'
+import type { Dispatch, DispatchedRevision, DispatchedRun } from '../src/dispatch.ts'
 import type { IsolateHost } from '../src/isolate-host.ts'
 import { makeWorkflowHost, type WorkflowEvent } from '../src/workflows.ts'
 
@@ -32,17 +32,23 @@ const noIsolates: IsolateHost = {
 /** The dispatch Worker, as a bot host sees it: each post waits until the test finishes it. */
 const recordingDispatch = () => {
   const posted: Array<{ run: DispatchedRun; finish: () => void; fail: (e: Error) => void }> = []
-  const dispatch: Dispatch = (run) =>
-    new Promise<void>((finish, fail) => {
-      posted.push({ run, finish, fail })
-    })
-  return { dispatch, posted }
+  const deployed: DispatchedRevision[] = []
+  const dispatch: Dispatch = {
+    run: (run) =>
+      new Promise<void>((finish, fail) => {
+        posted.push({ run, finish, fail })
+      }),
+    deploy: async (revision) => {
+      deployed.push(revision)
+    },
+  }
+  return { dispatch, posted, deployed }
 }
 
 const setup = async () => {
   const storage = await inMemoryStorage()
   cleanup.push(() => storage.close())
-  const { dispatch, posted } = recordingDispatch()
+  const { dispatch, posted, deployed } = recordingDispatch()
   const clock = manualClock(0.5, Date.parse('2026-11-02T09:00:30Z'))
   const host = makeWorkflowHost({
     storage,
@@ -77,7 +83,7 @@ const setup = async () => {
     actorId: HUMAN,
   })
   const revision = await host.enable(caller, 'listener', undefined, ALL_FLAGS)
-  return { storage, clock, host, posted, revision }
+  return { storage, clock, host, posted, deployed, revision }
 }
 
 const event = (t: string, d: Record<string, unknown>, receivedAt?: number): WorkflowEvent => ({
@@ -111,6 +117,14 @@ const carried = (posted: ReturnType<typeof recordingDispatch>['posted']) =>
   })
 
 describe('a bot host with the dispatch Worker', () => {
+  it('has a revision uploaded as it enables it, ahead of its first event', async () => {
+    const { deployed, revision } = await setup()
+
+    expect(deployed).toEqual([
+      { botId: BOT.id, workflowId: revision.workflowId, revision: revision.revision },
+    ])
+  })
+
   it("posts a guild's events one at a time, in order, and its interactions without waiting", async () => {
     const { host, posted, revision } = await setup()
 
