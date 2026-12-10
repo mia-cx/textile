@@ -60,6 +60,9 @@ spec:
             # The Textile Discord application.
             - name: DISCORD_OAUTH_CLIENT_ID
               value: "1162037890742759424"
+            # Where central records agent calls, so bot hosts bring bots online from storage.
+            - name: STORAGE_URL
+              value: https://staging-storage.textile.cx
           volumeMounts:
             - name: secrets
               mountPath: /secrets
