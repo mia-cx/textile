@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdtemp, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -20,9 +20,17 @@ export const bundle = async (app: string) => {
     config: join(cwd, 'wrangler.jsonc'),
     env: 'staging',
   })
+  // Text modules, such as the guide central serves, sit beside the bundle; wrangler's own README
+  // and the source map don't load.
+  const texts = (await readdir(outdir)).filter(
+    (file) => file !== 'index.js' && file !== 'README.md' && !file.endsWith('.map'),
+  )
   return {
     modulesRoot: outdir,
-    modules: [{ type: 'ESModule' as const, path: join(outdir, 'index.js') }],
+    modules: [
+      { type: 'ESModule' as const, path: join(outdir, 'index.js') },
+      ...texts.map((file) => ({ type: 'Text' as const, path: join(outdir, file) })),
+    ],
     compatibilityDate: compatibility_date,
     compatibilityFlags: compatibility_flags,
   }

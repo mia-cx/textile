@@ -45,12 +45,17 @@ Central's settings, all optional; `BOT_HOSTS` turns central on:
 | `BOT_HOST_ACCESS_CLIENT_ID`, `BOT_HOST_ACCESS_CLIENT_SECRET` | secret | Together: the Cloudflare Access service token guarding the bot hosts' Tunnel hostnames. |
 | `ALLOWED_ORIGINS` | var | Comma-separated browser origins, besides `PUBLIC_BASE_URL`'s, that may call `/mcp` and `/voice`. |
 | `STORAGE`, `STORAGE_SECRET` | service binding, secret | Together: the storage Worker, where each agent call is recorded so bot hosts bring its bot online. |
-| `TOOLS_ON_WORKER` | var | `on` runs the Discord API tools here: a `tools/call` for one of them runs in this Worker, and every other MCP message still goes to the bot's owner. Anything else sends them all there. |
-| `BOT` | Durable Object binding | Required with `TOOLS_ON_WORKER` on: the broker's `Bot` class (`apps/broker`), one object per bot, which checks the agent's token with Discord and makes the tools' calls on the bot's rate limiter. |
+| `TOOLS_ON_WORKER` | var | Which MCP messages run in this Worker rather than on the bot's owner. `api`: a `tools/call` for a Discord API tool. `all`: every message but a voice tool's call, scripts and workflows included. `off`, or unset: none. |
+| `BOT` | Durable Object binding | Required unless `TOOLS_ON_WORKER` is `off`: the broker's `Bot` class (`apps/broker`), one object per bot, which checks the agent's token with Discord, makes the tools' calls on the bot's rate limiter, and seals workflow secrets. |
+| `BUNDLER`, `BUNDLER_SECRET` | service binding, secret | Required with `TOOLS_ON_WORKER` all: the bundling Worker (`apps/bundler`), which compiles scripts and bundles and scans workflows. |
+| `DISPATCH`, `DISPATCH_SECRET` | service binding, secret | Required with `TOOLS_ON_WORKER` all: the dispatch Worker (`apps/dispatch`), which runs scripts and publish probes, uploads enabled revisions, and serves bots' databases. |
+| `ACTIVITY_HOST` | var | With `TOOLS_ON_WORKER` all: the dispatch Worker's hostname for Discord Activities, where it serves them. |
 
 The build (`build` in `wrangler.jsonc`) compiles every request body's validator ahead of time into `.generated/`,
 which the tools import as `textile:body-validators`, since Workers refuse code generated at run time.
-`test/tools.test.ts` runs the tools with the broker, both as wrangler bundles them, against a fake Discord.
+`test/tools.test.ts` runs the Discord API tools with the broker, both as wrangler bundles them, against a fake
+Discord; `test/tools-all.test.ts` runs every tool, with the storage Worker too and stand-ins for the bundling and
+dispatch Workers.
 
 ## Run it
 

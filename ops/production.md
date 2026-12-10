@@ -568,10 +568,16 @@ enabled workflow's route, and delete `$check_login`.
 
 #### Tools on the Worker
 
-With `TOOLS_ON_WORKER` set to `on` in `env.staging.vars` in `apps/auth/wrangler.jsonc`, the Discord
-API tools run on the Worker, their calls through the broker's `Bot` object for each bot, and
-every other MCP message still reaches the bot host. Off, every message reaches the bot host.
-Either way the Worker binds the broker, `textile-broker-staging`, which `staging-central` in
+`TOOLS_ON_WORKER` in `env.staging.vars` in `apps/auth/wrangler.jsonc` says which MCP messages run
+on the Worker rather than on the bot host:
+
+| Setting | On the Worker | On the bot host |
+| --- | --- | --- |
+| `off` | nothing | every message |
+| `api` | the Discord API tools, their calls through the broker's `Bot` object for each bot | every other message |
+| `all` | every message, scripts and workflows through the bundling and dispatch Workers | the voice tools' calls, and voice sockets |
+
+Whatever the setting, the Worker binds the broker, `textile-broker-staging`, which `staging-central` in
 `ci.yml` deploys just before it, from the same commit. The broker refuses to deploy without its
 secrets, so put them first, from `apps/broker` after `pnpm install && pnpm build`, if they aren't
 there already (`pnpm exec wrangler secret list --env staging`):
@@ -586,9 +592,29 @@ gcloud secrets versions access latest --secret textile-staging-storage-secret --
   | pnpm exec wrangler secret put STORAGE_SECRET --env staging
 ```
 
-To turn the tools on, set `TOOLS_ON_WORKER` to `on` in a pull request. Once it deploys, the end to
-end check's `get_my_user` call runs on the Worker: the bot host's logs show no request for it. To
-turn them off, set it back.
+To run the Discord API tools here, set `TOOLS_ON_WORKER` to `api` in a pull request. Once it
+deploys, the end to end check's `get_my_user` call runs on the Worker: the bot host's logs show no
+request for it. To turn them off, set it back.
+
+`all` runs scripts and publish probes on the dispatch Worker, so it waits for
+[workflows on Workers for Platforms](#workflow-routes-on-workers-for-platforms): the dispatch
+Worker must exist before anything binds it. Once it does:
+
+1. Put the Worker's two new secrets, from `apps/auth`:
+   ```sh
+   gcloud secrets versions access latest --secret textile-staging-bundler-secret --project textile-515510 \
+     | pnpm exec wrangler secret put BUNDLER_SECRET --env staging
+   gcloud secrets versions access latest --secret textile-staging-dispatch-secret --project textile-515510 \
+     | pnpm exec wrangler secret put DISPATCH_SECRET --env staging
+   ```
+2. In one pull request, add `env.staging.services` entries `{ "binding": "BUNDLER", "service":
+   "textile-bundler-staging" }` and `{ "binding": "DISPATCH", "service":
+   "textile-dispatch-staging" }`, set `ACTIVITY_HOST` to `staging-activities.textile.cx`, and set
+   `TOOLS_ON_WORKER` to `all`.
+
+Once it deploys, the end to end check's `initialize` answers from the Worker, and only voice
+reaches a bot host: publish and enable a workflow, set a secret, and run a script, and the bot
+host's logs show none of them. Setting it back to `api` switches back.
 
 ## The old relay on olympus
 

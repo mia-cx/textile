@@ -15,9 +15,10 @@ import {
 } from '@discordjs/voice'
 import type { RawData, WebSocket } from 'ws'
 import type { Clock } from './clock.ts'
+import { PCM_SAMPLE_RATES } from './voice-tools.ts'
 
-/** Sample rates Opus encodes natively, so `pcm16` needs no resampler. */
-export const PCM_SAMPLE_RATES = [8000, 12000, 16000, 24000, 48000] as const
+export { PCM_SAMPLE_RATES }
+
 type SampleRate = (typeof PCM_SAMPLE_RATES)[number]
 
 /** How an agent's audio arrives on its voice socket, chosen when it connects. */

@@ -60,7 +60,7 @@ stores the token.
    validators are compiled at build time instead (Ajv's standalone code, written by
    `packages/discord-api/scripts/body-validators.ts` and provided as `BodyValidators`), and tests
    check they judge every body as the runtime ones do. The auth Worker's build writes them, and it
-   loads the tools only when `TOOLS_ON_WORKER` is `on`, so an auth server that runs none never
+   loads the tools only when `TOOLS_ON_WORKER` is `api` or `all`, so an auth server that runs none never
    evaluates them. Its Discord calls go to the bot's `Bot` Durable Object through two RPC methods
    that only central's Durable Object binding reaches, never the outbound Worker's `fetch` path,
    which stays grant-checked: `verifyAgent(botId, token)` checks the agent's token with Discord
@@ -176,7 +176,7 @@ Each step is one PR into `main`, and staging keeps working between them.
 3. **Workers-safe request validation**, compiled at build time (stage 2 above).
 4. **Discord API tools on the broker** (stage 2 above). Central binds the broker's `Bot` objects,
    so CI deploys the broker before it, and the broker's secrets must be put before that deploy.
-   The tools run here once `TOOLS_ON_WORKER` is `on`, in a change of its own; until then, every
+   The tools run here once `TOOLS_ON_WORKER` is `api`, in a change of its own; until then, every
    message still reaches the bot host.
 5. **Scripts and workflow tools on Cloudflare** (stage 3 above), in three steps:
    1. **Workers-safe.** Workflow management, the script and workflow tools' definitions, and the
@@ -188,9 +188,16 @@ Each step is one PR into `main`, and staging keeps working between them.
    2. **Bot hosts follow storage.** A bot host reloads a bot's enabled revisions when storage
       announces the bot changed, rather than only after its own changes, and the broker seals
       workflow secrets, which only it and bot hosts hold the key for.
-   3. **The tools on central.** Central runs scripts and workflow tools through the bundling and
-      dispatch Workers, behind a flag that needs `WORKFLOW_DISPATCH` on, and answers `initialize`
-      and `tools/list` itself. Then the Tunnel carries voice alone.
+   3. **The tools on central.** With `TOOLS_ON_WORKER` set to `all`, central answers every MCP
+      message but a voice tool's call: it lists every tool, voice's included, from definitions
+      that load in Workers (`@textile/bot-host/voice-tools`), compiles scripts on the bundling
+      Worker and runs them on the dispatch Worker, and manages workflows with
+      `makeWorkflowManager`, probing on the dispatch Worker and asking the broker to seal
+      secrets. A script runs as the token its agent's call was checked with: the broker keeps the
+      token Discord last accepted in memory, and the run names it by its mark. Releasing a bot's
+      last workflow keeps it online for its idle time, as a bot host does. The setting needs the
+      dispatch Worker, so it waits for workflows on Workers for Platforms (#149). Then the Tunnel
+      carries voice alone.
 
 The hand steps are in `ops/production.md`, under "Central on Cloudflare": the Worker's secrets, the
 per-host Tunnel hostnames with their Access application and service token, the repository

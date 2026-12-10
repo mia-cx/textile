@@ -1,0 +1,300 @@
+import { createSecretVault, deriveVaultKeys, tokenMark } from '@textile/bot-host'
+import type { Storage } from '@textile/storage'
+import { storageServer } from '@textile/storage/testing'
+import { Redacted } from 'effect'
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import {
+  community,
+  discordOAuth,
+  login,
+  loginConfig,
+} from '../../../packages/login/test/fake-discord.ts'
+import { bundle, plain } from './workerd.ts'
+
+/**
+ * Central with `TOOLS_ON_WORKER` set to `all`: every MCP message but a voice tool's call answered
+ * on Cloudflare. The auth Worker, the broker, and the storage Worker as wrangler bundles them;
+ * the bundling and dispatch Workers are fakes that record what central sends them and answer as
+ * the real ones do; Discord's API answers the bot's own token.
+ */
+const ORIGIN = 'https://staging.textile.test'
+const HUMAN = '234567890123456789'
+const BOT = { id: '345678901234567890', username: 'Textile Test' }
+const TOKEN = `${Buffer.from(BOT.id).toString('base64')}.G1x2y3.private-real`
+const VAULT_KEY = Buffer.alloc(32, 9)
+const BUNDLER_SECRET = 'bundler-secret'
+const DISPATCH_SECRET = 'dispatch-secret'
+
+/** The bundling Worker: a bundle for any workflow, a script compiled, and no hard-coded IDs. */
+const BUNDLER = `
+const calls = []
+export default {
+  async fetch(request) {
+    const { pathname } = new URL(request.url)
+    if (pathname === '/calls') return Response.json(calls)
+    if (request.headers.get('authorization') !== 'Bearer ${BUNDLER_SECRET}') return new Response(null, { status: 401 })
+    const body = await request.json()
+    calls.push({ path: pathname, source: body.source })
+    if (pathname === '/script') return Response.json({ code: 'compiled:' + body.source })
+    if (pathname === '/ids') return Response.json({ ids: [] })
+    return Response.json({ bundle: 'bundled:' + body.source, packages: [] })
+  },
+}
+`
+
+/**
+ * The dispatch Worker: a probe finds a message listener, a script returns 42, and a deploy is
+ * taken. It records what each request named.
+ */
+const DISPATCH = `
+const calls = []
+export default {
+  async fetch(request) {
+    const { pathname } = new URL(request.url)
+    if (pathname === '/calls') return Response.json(calls)
+    if (request.headers.get('authorization') !== 'Bearer ${DISPATCH_SECRET}') return new Response(null, { status: 401 })
+    const body = await request.json()
+    calls.push({ path: pathname, ...body })
+    if (pathname === '/scripts' && body.kind === 'probe')
+      return Response.json({
+        outcome: { outcome: 'completed', result: { events: ['messageCreate'], intents: 513, route: false, schedules: [] }, logs: [] },
+        denied: [],
+      })
+    if (pathname === '/scripts') return Response.json({ outcome: { outcome: 'completed', result: 42, logs: [] }, denied: [] })
+    return Response.json({})
+  },
+}
+`
+
+/** Discord's API for the bot's own token, the sign-in fake for the rest, and the bot host. */
+const NETWORK = `
+const forwarded = []
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url)
+    if (url.hostname === 'calls.test') return Response.json(forwarded)
+    if (url.hostname === 'bot-host.test') {
+      forwarded.push(JSON.parse(await request.text()).params?.name ?? 'message')
+      return Response.json({ jsonrpc: '2.0', id: 1, result: { forwarded: true } })
+    }
+    if (url.hostname === 'discord.com' && request.headers.get('authorization') === 'Bot ${TOKEN}') {
+      const route = url.pathname.replace('/api/v10', '')
+      if (route === '/users/@me') return Response.json({ id: '${BOT.id}', username: '${BOT.username}', bot: true })
+      if (route === '/applications/@me') return Response.json({ id: '${BOT.id}', flags: 0 })
+      return Response.json({ message: 'Unknown', code: 10003 }, { status: 404 })
+    }
+    return env.DISCORD.fetch(request)
+  },
+}
+`
+
+const oauth = discordOAuth()
+let mf: Miniflare
+let server: Awaited<ReturnType<typeof storageServer>>
+let storage: Storage
+let accessToken: string
+
+const central = {
+  fetch: async (request: Request) => {
+    const response = await mf.dispatchFetch(request.url, {
+      ...(await plain(request)),
+      redirect: 'manual',
+    })
+    return new Response(response.body, response)
+  },
+}
+
+/** One MCP message as an agent sends it, signed in, as the bot. */
+const send = async (method: string, params: Record<string, unknown> = {}) => {
+  const response = await central.fetch(
+    new Request(`${ORIGIN}/mcp`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        'x-discord-bot-token': TOKEN,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': '2025-06-18',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    }),
+  )
+  // One JSON message, or an event stream whose `data:` line holds it.
+  const text = await response.text()
+  const data = text.startsWith('{') ? text : (/^data: (.*)$/m.exec(text)?.[1] ?? text)
+  return JSON.parse(data) as { result?: Record<string, unknown> & { isError?: boolean } }
+}
+
+const call = async (name: string, args: Record<string, unknown> = {}) => {
+  const { result } = await send('tools/call', { name, arguments: args })
+  if (result === undefined) throw new Error(`${name} answered no result`)
+  return result as { isError?: boolean; structuredContent: { data: unknown } }
+}
+
+const callsOf = async <A>(worker: string, url: string): Promise<A> =>
+  (await (await mf.getWorker(worker)).fetch(url)).json() as Promise<A>
+
+beforeAll(async () => {
+  const [auth, broker] = await Promise.all([
+    bundle('auth'),
+    bundle('broker'),
+    (async () => {
+      server = await storageServer()
+    })(),
+  ])
+  storage = await server.connect()
+  const storageBinding = {
+    external: { address: new URL(server.connection.url).host, http: {} },
+  }
+  mf = new Miniflare(
+    convertV4MiniflareOptions({
+      workers: [
+        {
+          name: 'central',
+          ...auth,
+          bindings: {
+            PUBLIC_BASE_URL: ORIGIN,
+            DISCORD_OAUTH_CLIENT_ID: loginConfig.clientId,
+            DISCORD_OAUTH_CLIENT_SECRET: Redacted.value(loginConfig.clientSecret),
+            OAUTH_ENCRYPTION_KEY: Redacted.value(loginConfig.encryptionKey),
+            DISCORD_OAUTH_ALLOWED_USER_IDS: HUMAN,
+            DISCORD_COMMUNITY_GUILD_ID: community.guildId,
+            DISCORD_COMMUNITY_BOT_TOKEN: Redacted.value(community.botToken),
+            DISCORD_COMMUNITY_WAITLIST_ROLE_ID: community.waitlistRoleId,
+            BOT_HOSTS: {
+              'http://textile-bot-host-0.textile-bot-host:3000': 'https://bot-host.test',
+            },
+            BOT_HOST_SECRET: 'a-bot-host-secret-of-at-least-32-characters',
+            STORAGE_SECRET: server.connection.secret,
+            TOOLS_ON_WORKER: 'all',
+            BUNDLER_SECRET,
+            DISPATCH_SECRET,
+          },
+          serviceBindings: { STORAGE: storageBinding, BUNDLER: 'bundler', DISPATCH: 'dispatch' },
+          durableObjects: { BOT: { className: 'Bot', scriptName: 'broker' } },
+          outboundService: 'network',
+        },
+        {
+          name: 'broker',
+          ...broker,
+          bindings: {
+            STORAGE_SECRET: server.connection.secret,
+            BOT_TOKEN_KEY: deriveVaultKeys(VAULT_KEY).token.toString('base64'),
+            WORKFLOW_SECRET_KEY: deriveVaultKeys(VAULT_KEY).secret.toString('base64'),
+            PLATFORM_ZONE: 'textile.test',
+          },
+          serviceBindings: { STORAGE: storageBinding },
+          durableObjects: { BOT: 'Bot' },
+          outboundService: 'network',
+        },
+        {
+          compatibilityDate: auth.compatibilityDate,
+          name: 'bundler',
+          modules: true,
+          script: BUNDLER,
+        },
+        {
+          compatibilityDate: auth.compatibilityDate,
+          name: 'dispatch',
+          modules: true,
+          script: DISPATCH,
+        },
+        {
+          compatibilityDate: auth.compatibilityDate,
+          name: 'network',
+          modules: true,
+          script: NETWORK,
+          serviceBindings: {
+            DISCORD: async (request: Request) => oauth.fetch(request.url, await plain(request)),
+          },
+        },
+      ],
+    }),
+  )
+  await mf.ready
+  oauth.state.scope = 'identify guilds.join'
+  accessToken = (await login(central, ORIGIN)).tokens.access_token
+}, 120_000)
+
+afterAll(async () => {
+  await mf?.dispose()
+  await storage?.close()
+  await server?.close()
+})
+
+describe('every tool but voice on central', () => {
+  it('lists every tool, voice included, without asking a bot host', async () => {
+    const { result } = await send('tools/list')
+    const names = ((result?.tools ?? []) as Array<{ name: string }>).map(({ name }) => name)
+    expect(names).toEqual(
+      expect.arrayContaining([
+        'discord_api_read',
+        'discord_script_run',
+        'discord_workflow_publish',
+        'discord_secret_set',
+        'discord_voice_join',
+      ]),
+    )
+    expect(await callsOf('network', 'https://calls.test/')).toEqual([])
+  })
+
+  it('runs a script compiled on the bundling Worker, on the dispatch Worker, as the agent’s token', async () => {
+    const result = await call('discord_script_run', {
+      source: 'export default async () => 42',
+      grants: { families: ['message'] },
+    })
+    expect(result.structuredContent.data).toMatchObject({ outcome: 'completed', result: 42 })
+    const [script] = (
+      await callsOf<Array<Record<string, unknown>>>('dispatch', 'https://d/calls')
+    ).filter(({ kind }) => kind === 'script')
+    expect(script).toMatchObject({
+      botId: BOT.id,
+      script: 'compiled:export default async () => 42',
+      grants: { operations: [], families: ['message'], hosts: [] },
+      // The broker runs it as the token this agent's call was checked with.
+      tokenMark: tokenMark(TOKEN),
+    })
+  })
+
+  it('publishes and enables a workflow through storage, the bundling Worker, and the dispatch Worker', async () => {
+    const published = await call('discord_workflow_publish', {
+      name: 'greeter',
+      source: "client.on('messageCreate', () => {})",
+      grants: {},
+    })
+    expect(published.isError).toBeFalsy()
+    const enabled = await call('discord_workflow_enable', { name: 'greeter' })
+    expect(enabled.isError).toBeFalsy()
+
+    const [revision] = await storage.enabledRevisions(BOT.id)
+    expect(revision).toMatchObject({ name: 'greeter', revision: 1, intents: 513 })
+    const dispatched = await callsOf<Array<Record<string, unknown>>>('dispatch', 'https://d/calls')
+    expect(dispatched).toContainEqual(
+      expect.objectContaining({
+        path: '/scripts',
+        kind: 'probe',
+        script: expect.stringMatching(/^bundled:/),
+      }),
+    )
+    expect(dispatched).toContainEqual(
+      expect.objectContaining({ path: '/deploy', botId: BOT.id, revision: 1 }),
+    )
+    const listed = await call('discord_workflow_list')
+    expect(JSON.stringify(listed.structuredContent.data)).toContain('greeter')
+  })
+
+  it('has the broker seal a secret, which bot hosts open, so central never holds the key', async () => {
+    const set = await call('discord_secret_set', { name: 'API_KEY', value: 'private-api-key' })
+    expect(set.isError).toBeFalsy()
+    const opened = await createSecretVault(VAULT_KEY, storage, { derivedKeys: true }).load(BOT.id, [
+      'API_KEY',
+    ])
+    expect(opened).toEqual(new Map([['API_KEY', 'private-api-key']]))
+  })
+
+  it('sends only voice tools’ calls to the bot host', async () => {
+    await call('discord_voice_join', { guildId: BOT.id, channelId: BOT.id }).catch(() => undefined)
+    expect(await callsOf('network', 'https://calls.test/')).toEqual(['discord_voice_join'])
+  })
+})

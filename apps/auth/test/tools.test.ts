@@ -10,7 +10,7 @@ import {
 import { bundle, plain } from './workerd.ts'
 
 /**
- * The Discord API tools on central's Worker, with `TOOLS_ON_WORKER` on: the auth Worker and the
+ * The Discord API tools on central's Worker, with `TOOLS_ON_WORKER` set to `api`: the auth Worker and the
  * broker as wrangler bundles them for staging, in workerd. Discord's API is a fake that records
  * each call; sign-in is the Node fake; the bot host answers whatever central forwards to it.
  */
@@ -129,7 +129,7 @@ beforeAll(async () => {
               'http://textile-bot-host-0.textile-bot-host:3000': 'https://bot-host.test',
             },
             BOT_HOST_SECRET: SECRET,
-            TOOLS_ON_WORKER: 'on',
+            TOOLS_ON_WORKER: 'api',
           },
           durableObjects: { BOT: { className: 'Bot', scriptName: 'broker' } },
           outboundService: 'network',

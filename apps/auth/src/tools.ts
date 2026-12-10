@@ -1,14 +1,28 @@
 /**
- * The MCP tools central runs itself, on Cloudflare: the Discord API tools, whose calls go to the
- * bot's `Bot` object in the broker, which holds the bot's one rate limiter. Every other MCP message
- * still goes to the bot host that owns the bot. Loaded only when `TOOLS_ON_WORKER` is `on`, so the
- * auth server alone never evaluates it. apps/docs/research/central-on-workers.md has the design.
+ * The MCP tools central runs itself, on Cloudflare, as `TOOLS_ON_WORKER` says:
+ *
+ * - `api`: the Discord API tools, whose calls go to the bot's `Bot` object in the broker, which
+ *   holds the bot's one rate limiter. Every other MCP message goes to the bot host that owns the bot.
+ * - `all`: every message but a voice tool's call, which goes to the bot host holding the bot's
+ *   voice. Scripts and workflows compile on the bundling Worker and run on the dispatch Worker, and
+ *   the broker seals workflow secrets.
+ *
+ * Loaded only then, so the auth server alone never evaluates it.
+ * apps/docs/research/central-on-workers.md has the design.
  */
 
 import validators from 'textile:body-validators'
 import { OperationCatalog } from '@mia-cx/discord-catalog'
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server'
-import { authorizeWithPrincipal, type Principal, registerTools } from '@textile/core'
+import { VOICE_TOOL_NAMES, voiceTools } from '@textile/bot-host/voice-tools'
+import {
+  type AnyToolDef,
+  authorizeWithPrincipal,
+  type Principal,
+  registerResources,
+  registerTools,
+  ValidationError,
+} from '@textile/core'
 import { BodyValidators, DiscordRest, relayTools } from '@textile/discord-api/relay'
 import {
   type RemoteAnswer,
@@ -16,16 +30,55 @@ import {
   remoteDiscordRest,
   restErrorOf,
 } from '@textile/discord-api/remote'
+import {
+  buildingBotsGuideResource,
+  type DispatchConnection,
+  defineScriptRun,
+  makeWorkflowManager,
+  relayInstructions,
+  remoteDispatch,
+  Workflows,
+  workflowTools,
+} from '@textile/isolate/cloud'
+import type { Storage } from '@textile/storage'
+import {
+  type BundlerConnection,
+  remoteBundler,
+  remoteScriptTools,
+  ScriptBuildError,
+} from '@textile/workflow-bundle'
 import { Effect, Layer, ManagedRuntime } from 'effect'
+import guide from '../../docs/content/building-bots.md'
+import { type Admitted, IDLE_TIMEOUT_MS, type LocalTools, toolCalled } from './central.ts'
+import { tokenMark } from './hosts.ts'
 
 /** What central calls on a bot's `Bot` object in the broker (`apps/broker`). */
 export interface AgentBroker {
   verifyAgent(botId: string, token: string): RemoteAnswer
   agent(botId: string, token: string, call: RemoteCall): RemoteAnswer
+  setSecret(botId: string, name: string, value: string): void
 }
 
-/** The tools this Worker answers `tools/call` for. */
-export const TOOL_NAMES: ReadonlySet<string> = new Set(relayTools.map((tool) => tool.name))
+/** What scripts and workflows reach from here, with `TOOLS_ON_WORKER` set to `all`. */
+export interface AgentCode {
+  readonly storage: () => Promise<Storage>
+  readonly bundler: BundlerConnection
+  readonly dispatch: DispatchConnection
+  /** The dispatch Worker's hostname for Discord Activities, if it serves them. */
+  readonly activityHost?: string | undefined
+  readonly log: (message: string) => void
+}
+
+/** Where `Bot` objects live: beside storage, and Discord, as the broker places them. */
+const BOT_LOCATION = 'enam'
+/** How long a publish's probe may load a revision, as on a bot host. */
+const PROBE_TIMEOUT_MS = 10_000
+/** What a publish probe may call: nothing. */
+const NO_GRANTS = { operations: [], families: [], hosts: [] }
+/** A wait nobody cancels: a publish waits for its probe, which has a deadline of its own. */
+const NEVER = new AbortController().signal
+
+const API_TOOL_NAMES: ReadonlySet<string> = new Set(relayTools.map((tool) => tool.name))
 
 /** Who an agent's calls run as: the request's bot, with every scope the relay grants. */
 const PRINCIPAL: Principal = {
@@ -68,53 +121,169 @@ const refusal = (encoded: unknown) => {
   return json(502, { error: 'discord_unavailable' })
 }
 
+/** The building-bots page, bundled from the docs. */
+const guideResource = buildingBotsGuideResource(() => Effect.succeed(guide))
+
 /**
- * Run one MCP request as the bot `token` names, as a bot host runs it: Discord checks the token
- * first, and every Discord call goes through `bot`.
+ * `discord_script_run` here: compiled on the bundling Worker, then run once on the dispatch
+ * Worker, whose broker acts as the token this request's agent sent, named by its mark.
  */
-export const runTools = async (
-  request: Request,
-  bot: DurableObjectStub<AgentBroker>,
-  botId: string,
-  token: string,
-): Promise<Response> => {
-  const verified = await bot.verifyAgent(botId, token).catch(() => undefined)
-  if (verified === undefined) {
-    return json(503, { error: 'broker_unavailable' }, { 'retry-after': '1' })
-  }
-  if (!verified.ok) return refusal(verified.error)
-  const runtime = ManagedRuntime.make(
-    Layer.merge(
-      shared,
-      Layer.succeed(DiscordRest)(remoteDiscordRest((call) => bot.agent(botId, token, call))),
-    ),
+const scriptRunOn = (code: AgentCode, mark: string) => {
+  const compiler = remoteScriptTools(code.bundler)
+  const dispatch = remoteDispatch(code.dispatch)
+  return defineScriptRun(({ source, grants, timeoutMs }) =>
+    Effect.gen(function* () {
+      const script = yield* Effect.tryPromise({
+        try: () => compiler.compileScript(source),
+        catch: (error) => error,
+      }).pipe(
+        Effect.catch((error) =>
+          error instanceof ScriptBuildError
+            ? Effect.fail(new ValidationError({ message: error.message, issues: error.issues }))
+            : Effect.die(error),
+        ),
+      )
+      const rest = yield* DiscordRest
+      const bot = (yield* rest.request({
+        method: 'GET',
+        route: '/users/@me',
+        operationFamily: 'user',
+      })) as { readonly id: string }
+      const { outcome, denied } = yield* Effect.promise((signal) =>
+        dispatch.script(
+          { kind: 'script', botId: bot.id, user: bot, script, grants, timeoutMs, tokenMark: mark },
+          signal,
+        ),
+      )
+      return { ...outcome, denied }
+    }),
   )
-  const mcp = createMcpHandler(
-    () => {
-      const server = new McpServer({ name: 'textile', version: '0.1.0' })
-      registerTools({
-        server,
-        tools: relayTools,
-        selection: { toolsets: new Set(['operator', 'api']), enabledGates: new Set(['always']) },
-        runtime,
-        authorize: authorizeWithPrincipal(() => Effect.succeed(PRINCIPAL)),
-        authProfile: 'bot',
-      })
-      return server
-    },
-    { legacy: 'stateless', maxSubscriptions: 0 },
-  )
-  try {
-    const response = await mcp.fetch(request)
-    // Complete the bounded response before releasing the runtime, as a bot host does.
-    const body = await response.arrayBuffer()
-    const headers = new Headers(response.headers)
-    headers.set('cache-control', 'no-store')
-    return new Response(body.byteLength === 0 ? null : body, { status: response.status, headers })
-  } catch {
-    return json(502, { error: 'request_failed' })
-  } finally {
-    await mcp.close()
-    await runtime.dispose()
-  }
 }
+
+/** A bot's workflows, managed here as a bot host manages them. */
+const workflowsOn = async (code: AgentCode, bots: DurableObjectNamespace<AgentBroker>) => {
+  const storage = await code.storage()
+  const dispatch = remoteDispatch(code.dispatch)
+  return makeWorkflowManager({
+    storage,
+    bundler: remoteBundler(code.bundler),
+    probe: async (caller, bundle) =>
+      (
+        await dispatch.script(
+          {
+            kind: 'probe',
+            botId: caller.botId,
+            user: caller.botUser,
+            script: bundle,
+            grants: NO_GRANTS,
+            timeoutMs: PROBE_TIMEOUT_MS,
+          },
+          NEVER,
+        )
+      ).outcome,
+    scanIds: remoteScriptTools(code.bundler).hardCodedIds,
+    secrets: {
+      // Sealed by the broker, which holds the secret key; nothing here does.
+      set: (botId, name, value) =>
+        bots
+          .get(bots.idFromName(botId), { locationHint: BOT_LOCATION })
+          .setSecret(botId, name, value),
+      delete: (botId, name) => storage.deleteSecret(botId, name),
+      list: (botId) => storage.listSecrets(botId),
+    },
+    dispatch,
+    activityHost: code.activityHost,
+    now: Date.now,
+    log: code.log,
+    // Storage already holds the bot by its enabled workflows and tells bot hosts. Released, it
+    // stays online for its idle time, as when a bot host releases it.
+    changed: async (botId) => {
+      if ((await storage.enabledRevisions(botId)).length > 0) return
+      await storage.keepBotOnline(botId, Date.now() + IDLE_TIMEOUT_MS)
+    },
+  })
+}
+
+/**
+ * The tools central runs itself, through `bots`, and with `code`, scripts and workflows too.
+ * Each request runs as the bot its token names, as on a bot host: Discord checks the token first.
+ */
+export const localTools = (
+  bots: DurableObjectNamespace<AgentBroker>,
+  code?: AgentCode,
+): LocalTools => ({
+  serves: (body) => {
+    if (code === undefined) {
+      const called = body === undefined ? undefined : toolCalled(body)
+      return called !== undefined && API_TOOL_NAMES.has(called)
+    }
+    const called = body === undefined ? undefined : toolCalled(body)
+    return called === undefined || !VOICE_TOOL_NAMES.has(called)
+  },
+
+  run: async (request, { botId, token, actorId }: Admitted) => {
+    const bot = bots.get(bots.idFromName(botId), { locationHint: BOT_LOCATION })
+    const verified = await bot.verifyAgent(botId, token).catch(() => undefined)
+    if (verified === undefined) {
+      return json(503, { error: 'broker_unavailable' }, { 'retry-after': '1' })
+    }
+    if (!verified.ok) return refusal(verified.error)
+    const workflows =
+      code === undefined || actorId === undefined ? undefined : await workflowsOn(code, bots)
+    const runtime = ManagedRuntime.make(
+      Layer.mergeAll(
+        shared,
+        Layer.succeed(DiscordRest)(remoteDiscordRest((call) => bot.agent(botId, token, call))),
+        workflows === undefined || actorId === undefined
+          ? Layer.empty
+          : Layer.succeed(Workflows)({ host: workflows, actorId }),
+      ),
+    )
+    const tools: ReadonlyArray<AnyToolDef> =
+      code === undefined
+        ? relayTools
+        : [
+            ...relayTools,
+            scriptRunOn(code, await tokenMark(token)),
+            ...(workflows === undefined ? [] : workflowTools),
+            // Listed here; their calls go to the bot host holding the bot's voice.
+            ...voiceTools(() => undefined),
+          ]
+    const mcp = createMcpHandler(
+      () => {
+        const server = new McpServer(
+          { name: 'textile', version: '0.1.0' },
+          { instructions: relayInstructions(workflows !== undefined) },
+        )
+        registerTools({
+          server,
+          tools,
+          selection: { toolsets: new Set(['operator', 'api']), enabledGates: new Set(['always']) },
+          runtime,
+          authorize: authorizeWithPrincipal(() => Effect.succeed(PRINCIPAL)),
+          authProfile: 'bot',
+        })
+        if (workflows !== undefined)
+          registerResources({ server, resources: [guideResource], runtime })
+        return server
+      },
+      { legacy: 'stateless', maxSubscriptions: 0 },
+    )
+    try {
+      const response = await mcp.fetch(request)
+      // Complete the bounded response before releasing the runtime, as a bot host does.
+      const body = await response.arrayBuffer()
+      const headers = new Headers(response.headers)
+      headers.set('cache-control', 'no-store')
+      return new Response(body.byteLength === 0 ? null : body, {
+        status: response.status,
+        headers,
+      })
+    } catch {
+      return json(502, { error: 'request_failed' })
+    } finally {
+      await mcp.close()
+      await runtime.dispose()
+    }
+  },
+})

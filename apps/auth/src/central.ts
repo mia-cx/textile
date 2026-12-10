@@ -73,8 +73,19 @@ export interface CentralSettings {
 
 /** Tools central runs itself: their names, and how one MCP request runs as a bot. */
 export interface LocalTools {
-  readonly names: ReadonlySet<string>
-  readonly run: (request: Request, botId: string, token: string) => Promise<Response>
+  /**
+   * Whether this Worker answers the MCP message in `body`, a `POST`'s, or, with no body, a
+   * request of another method.
+   */
+  readonly serves: (body: string | undefined) => boolean
+  readonly run: (request: Request, admitted: Admitted) => Promise<Response>
+}
+
+/** An MCP request central let in: the bot its token names, and the person whose login it is. */
+export interface Admitted {
+  readonly token: string
+  readonly botId: string
+  readonly actorId: string | undefined
 }
 
 /** The tool a single JSON-RPC `tools/call` names, or undefined for any other body. */
@@ -179,7 +190,7 @@ export const createCentral = ({
   const names = Object.keys(hosts)
 
   /** The relay login and the bot token, or why the request is refused. */
-  const admit = async (request: Request) => {
+  const admit = async (request: Request): Promise<Admitted | Response> => {
     const authenticated = await authorize(request)
     if (authenticated instanceof Response) {
       authenticated.headers.set('cache-control', 'no-store')
@@ -228,16 +239,18 @@ export const createCentral = ({
     if (admitted instanceof Response) return admitted
     // Kept alive past the response, and never delaying it.
     if (record !== undefined) waitUntil(record(admitted.botId, admitted.token))
-    // Read only when some tool runs here, since which one is called decides where it runs.
+    // Read only when some tool runs here, since which message it is decides where it runs.
     const body = tools !== undefined && request.method === 'POST' ? await request.text() : undefined
-    const called = body === undefined ? undefined : toolCalled(body)
-    if (body !== undefined && called !== undefined && tools !== undefined) {
+    if (tools !== undefined) {
       const local = await tools()
-      if (local.names.has(called)) {
+      if (local.serves(body)) {
         return local.run(
-          new Request(request.url, { method: 'POST', headers: request.headers, body }),
-          admitted.botId,
-          admitted.token,
+          new Request(request.url, {
+            method: request.method,
+            headers: request.headers,
+            ...(body === undefined ? {} : { body }),
+          }),
+          admitted,
         )
       }
     }

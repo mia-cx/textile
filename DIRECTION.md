@@ -52,9 +52,13 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   Signing in also puts the person on the waitlist: the Waitlist role in the Textile server, and
   their email in D1, kept only to send one email when they get access. It runs on `textile.cx`
   before the rest of the platform, so the waitlist opens without bot hosts.
-- **Central** (stateless, load-balanced) serves MCP, `/voice`, and workflow HTTP routes. It checks
-  each relay token as the auth server issued it, decodes the bot ID from the bot token, and routes
-  to the bot host that owns the bot by rendezvous hashing over `BOT_HOSTS`. It holds no tokens.
+- **Central** is the auth server Worker: given `BOT_HOSTS`, it also serves MCP, `/voice`, and
+  workflow HTTP routes. It checks each relay token as it issued it, decodes the bot ID from the
+  bot token, and routes to the bot host that owns the bot by rendezvous hashing over `BOT_HOSTS`.
+  It holds no tokens. MCP is stateless here, so it needs no Durable Object. Central runs the
+  Discord API tools itself, calling Discord through the broker; voice reaches the owning bot host
+  through the Cloudflare Tunnel. Workers VPC, which would reach bot hosts without the Tunnel, was
+  ruled out while it is in beta. The design is in `apps/docs/research/central-on-workers.md`.
 - **Bot hosts** (trusted) own bots: the encrypted stored token, the bot's single REST rate
   limiter, voice, the capability broker, and workflow dispatch. Gateway shards spread across bot
   hosts under leases. Each shard's resume state is stored, so another host resumes it after
@@ -164,10 +168,10 @@ ships by release, as Caelestis and Svartz do: Changesets keeps a release PR open
 merging it deploys that exact commit to production. Feature work branches from `main` and merges
 back through reviewed PRs.
 
-Staging runs where production will: the website and storage Worker on Cloudflare (`--env
-staging`), and central, bot hosts and `cloudflared` on GKE in namespace `textile-staging`.
-`staging.textile.cx` reaches central through a Cloudflare Tunnel the cluster dials out, behind
-Cloudflare Access. Every push to `main` deploys all of it from CI, signing in to GKE through
+Staging runs where production will: the website, central, the broker and the storage Worker on
+Cloudflare (`--env staging`), and only bot hosts and `cloudflared` on GKE in namespace
+`textile-staging`. Central reaches bot hosts through a Cloudflare Tunnel the cluster dials out,
+behind Cloudflare Access. Every push to `main` deploys all of it from CI, signing in to GKE through
 Workload Identity Federation with no key; `ops/production.md` has the setup. Olympus no longer
 runs Textile staging; its retired copy keeps only its data. Production at `textile.cx` runs on Cloudflare: the
 site and the auth server are Workers, and Workers for Platforms (bought) is planned to run agent
@@ -208,7 +212,8 @@ recovery decision. `PLAN.md` describes that historical design.
   calling a host, and the storage Durable Object pushes each change to bot hosts over the
   WebSocket they already hold for voice opt-outs; a host that reconnects reads the whole list
   again. Only voice connects to a bot host directly, through a Cloudflare Tunnel the cluster
-  dials out. The gateway sits behind its own seam, so it can move to Rust if measurements show
+  dials out: central runs scripts and workflow tools on the bundling and dispatch Workers once
+  `TOOLS_ON_WORKER` is `all`, which waits for the dispatch Worker. The gateway sits behind its own seam, so it can move to Rust if measurements show
   per-pod cost matters.
 - Bot hosts never bundle: the CLI bundles locally, and a publish that sends only source, as an
   agent does over MCP, is bundled by a Worker on Cloudflare. So nothing on GKE builds user code,

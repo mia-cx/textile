@@ -10,17 +10,18 @@
   "dependencies": {
     "@mia-cx/discord-catalog": "workspace:*",
     "@modelcontextprotocol/server": "2.3.1",
+    "@textile/bot-host": "workspace:*",
     "@textile/core": "workspace:*",
     "@textile/discord-api": "workspace:*",
     "@textile/isolate": "workspace:*",
     "@textile/login": "workspace:*",
     "@textile/storage": "workspace:*",
+    "@textile/workflow-bundle": "workspace:*",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
     "effect": "4.0.0-beta.101"
   },
   "devDependencies": {
-    "@textile/bot-host": "workspace:*",
     "miniflare": "5.20261001.0-alpha",
     "wrangler": "4.147.0"
   }

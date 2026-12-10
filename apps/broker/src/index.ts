@@ -192,10 +192,11 @@ export class Bot extends DurableObject<Env> {
   }
 
   /** Make one Discord call as the bot. A 401 drops the token, so the next call reads it again. */
-  #discord(label: string): BrokerOptions['discord'] {
+  /** Calls as the stored token, or as `given`, an agent's token this object accepted. */
+  #discord(label: string, given?: string): BrokerOptions['discord'] {
     return (call, signal) =>
       Effect.tryPromise({
-        try: () => this.#token.get(),
+        try: () => (given === undefined ? this.#token.get() : Promise.resolve(given)),
         // The run sees a 503 it can retry; the operator sees why.
         catch: (cause) => {
           log(`${label}: its token could not be read: ${String(cause)}`)
@@ -245,8 +246,15 @@ export class Bot extends DurableObject<Env> {
         { status: 403 },
       )
     }
-    // A script's agent call was verified with this token, now stored; a cached other one is stale.
-    if (run.tokenMark !== undefined && this.#tokenMark !== run.tokenMark) {
+    // A script runs as the token its agent call was verified with: the one central's check left
+    // here, or else the one stored by then, read again if a cached other one is stale.
+    const agentToken =
+      run.tokenMark === undefined ? undefined : this.#agent.tokenWith(run.tokenMark)
+    if (
+      agentToken === undefined &&
+      run.tokenMark !== undefined &&
+      this.#tokenMark !== run.tokenMark
+    ) {
       this.#token.forget()
       this.#tokenMark = undefined
     }
@@ -270,7 +278,7 @@ export class Bot extends DurableObject<Env> {
       run.deadline === undefined
         ? undefined
         : AbortSignal.timeout(Math.max(0, run.deadline - Date.now()))
-    const discord = this.#discord(label)
+    const discord = this.#discord(label, agentToken)
     const broker = makeBroker({
       operations,
       grants: run.grants,

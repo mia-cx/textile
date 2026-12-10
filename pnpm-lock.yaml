@@ -38,6 +38,9 @@ importers:
       '@modelcontextprotocol/server':
         specifier: 2.3.1
         version: 2.3.1
+      '@textile/bot-host':
+        specifier: workspace:*
+        version: link:../../packages/bot-host
       '@textile/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -53,6 +56,9 @@ importers:
       '@textile/storage':
         specifier: workspace:*
         version: link:../../packages/storage
+      '@textile/workflow-bundle':
+        specifier: workspace:*
+        version: link:../../packages/workflow-bundle
       ajv:
         specifier: 8.20.0
         version: 8.20.0
@@ -63,9 +69,6 @@ importers:
         specifier: 4.0.0-beta.101
         version: 4.0.0-beta.101
     devDependencies:
-      '@textile/bot-host':
-        specifier: workspace:*
-        version: link:../../packages/bot-host
       miniflare:
         specifier: 5.20261001.0-alpha
         version: 5.20261001.0-alpha(@types/node@24.10.1)
@@ -352,9 +355,15 @@ importers:
       '@snazzah/davey':
         specifier: 0.1.12
         version: 0.1.12(@emnapi/core@1.11.3)(@emnapi/runtime@1.11.3)
+      '@textile/core':
+        specifier: workspace:*
+        version: link:../core
       '@textile/storage':
         specifier: workspace:*
         version: link:../storage
+      effect:
+        specifier: 4.0.0-beta.101
+        version: 4.0.0-beta.101
       ws:
         specifier: 8.22.0
         version: 8.22.0
