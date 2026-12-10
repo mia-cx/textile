@@ -67,6 +67,22 @@ describe('script grants', () => {
     expect(operation && checkOperation(grants, operation, path, interaction).allowed).toBe(allowed)
   })
 
+  it('needs a named grant to remove users from an invite in bulk, as for one user', () => {
+    const invites: ScriptGrants = { operations: [], families: ['invite'], hosts: [] }
+    for (const [method, path, operationId] of [
+      ['POST', '/invites/abc/target-users/bulk-delete', 'bulk_remove_invite_target_users'],
+      ['DELETE', '/invites/abc/target-users/1', 'remove_invite_target_user'],
+    ] as const) {
+      const operation = matchOperation(catalog.all, method, path)
+      expect(operation?.operationId).toBe(operationId)
+      expect(operation?.risk).toBe('destructive')
+      if (operation === undefined) continue
+      expect(checkOperation(invites, operation, path, interaction).allowed).toBe(false)
+      const named = { ...invites, operations: [operationId] }
+      expect(checkOperation(named, operation, path, interaction).allowed).toBe(true)
+    }
+  })
+
   it('matches no operation for an uncataloged route', () => {
     expect(matchOperation(catalog.all, 'GET', '/gateway/bot/extra')).toBeUndefined()
   })

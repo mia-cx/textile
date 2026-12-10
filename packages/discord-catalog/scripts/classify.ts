@@ -26,6 +26,8 @@ const DESTRUCTIVE_OPERATIONS = new Set([
   'bulk_set_guild_application_commands',
   'bulk_update_guild_channels',
   'bulk_update_guild_roles',
+  // A POST that removes up to 1,000 users from an invite; removing one is a DELETE.
+  'bulk_remove_invite_target_users',
 ])
 
 /**
