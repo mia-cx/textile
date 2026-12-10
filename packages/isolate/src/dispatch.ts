@@ -58,9 +58,25 @@ export type DatabaseAnswer =
  * second statement, even inside a string, so doubt always falls on the side of a preview.
  */
 export const readsOnly = (sql: string) => {
-  const statement = sql
-    .replace(/^(\s+|--[^\n]*(\n|$)|\/\*[\s\S]*?\*\/)*/, '')
-    .replace(/[\s;]+$/, '')
+  let start = 0
+  for (;;) {
+    while (/\s/.test(sql.charAt(start))) start++
+    if (sql.startsWith('--', start)) {
+      const newline = sql.indexOf('\n', start + 2)
+      if (newline === -1) return false
+      start = newline + 1
+    } else if (sql.startsWith('/*', start)) {
+      const close = sql.indexOf('*/', start + 2)
+      if (close === -1) return false
+      start = close + 2
+    } else {
+      break
+    }
+  }
+
+  let end = sql.length
+  while (end > start && /[\s;]/.test(sql.charAt(end - 1))) end--
+  const statement = sql.slice(start, end)
   if (statement.includes(';')) return false
   if (/^(select|explain|values)\b/i.test(statement)) return true
   return /^pragma\b/i.test(statement) && !statement.includes('=')
