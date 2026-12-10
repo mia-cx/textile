@@ -101,6 +101,9 @@ export default {
     }
     if (url.pathname.startsWith('/workflows/')) {
       const { method, url: called, headers, body } = await request.json()
+      // A workflow's fetch handler may answer any status, 530 included, in JSON.
+      if (headers.some(([name, value]) => name === 'x-test-answer' && value === '530'))
+        return Response.json({ answered: 'by the workflow' }, { status: 530 })
       return Response.json(
         { ...seen, method, called, headers, body: atob(body) },
         { status: 201, headers: { 'set-cookie': 'session=host' } },
@@ -393,11 +396,25 @@ describe('central on the auth Worker', () => {
       body: 'payload',
     })
     expect(seen.headers).toContainEqual(['authorization', 'Bearer caller-own-secret'])
-    for (const bot of UNREACHABLE) {
+    // A bare JSON 530 could be the workflow's own answer, so only Cloudflare's marked or non-JSON
+    // errors count as the hop's on a route.
+    for (const bot of [DOWN, NO_POD, EDGE_ERROR]) {
       const unreachable = await central.fetch(new Request(`${ORIGIN}/workflows/${bot.id}/hook`))
       expect(unreachable.status).toBe(503)
       expect(unreachable.headers.get('retry-after')).toBe('1')
     }
+  })
+
+  it("passes on a workflow's own 530, which /mcp and /voice would take for a disconnected Tunnel", async () => {
+    const answered = await central.fetch(
+      new Request(`${ORIGIN}/workflows/${SERVING.id}/hook`, {
+        headers: { 'x-test-answer': '530' },
+      }),
+    )
+    expect(answered.status).toBe(530)
+    expect(await answered.json()).toEqual({ answered: 'by the workflow' })
+    // The same bare JSON 530 from the hop to a bot host, on /mcp, asks the agent to retry.
+    expect((await mcp(NO_TUNNEL.token)).status).toBe(503)
   })
 
   it('never follows a redirect from the owner, which would carry the bot token elsewhere', async () => {

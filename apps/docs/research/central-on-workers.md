@@ -103,9 +103,10 @@ error pages, not on errors forwarded from your origin server"
 ([Cloudflare error headers](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-error-headers/)).
 A Tunnel with no connection answers 530 (error 1033), possibly in JSON, and `cloudflared`
 reaching no pod answers 502 in HTML. Bot hosts answer every error in JSON and never 530, so 530,
-either header, or a 5xx in anything but JSON is the hop's. `/mcp` and workflow routes map it the
-same way. Close codes pass both ways, so a bot going offline still closes the agent's socket with
-1001.
+either header, or a 5xx in anything but JSON is the hop's, and `/mcp` maps it the same way. A
+workflow route passes on what the workflow's fetch handler answered, which may be a JSON 530 of
+its own, so there only the headers or a 5xx in anything but JSON count. Close codes pass both
+ways, so a bot going offline still closes the agent's socket with 1001.
 
 **Addressing.** Each bot host gets a public hostname on the Tunnel, such as
 `staging-bot-host-0.textile.cx`, pointing at its own pod
@@ -158,9 +159,11 @@ Each step is one PR into `main`, and staging keeps working between them.
 2. **Cutover.** The Worker also forwards `/workflows/*` to the owning bot host, since staging's
    dispatch switch waits on #149, and `deploy/staging/` drops the central Deployment, its Service,
    NetworkPolicy, and secret mounts. Merging changes no traffic: `kubectl apply` doesn't delete
-   the running Deployment. The owner then points central's Worker routes, which are Worker-less
-   today, at the Worker by hand, as the dispatch switch is made, checks staging, and deletes the
-   Deployment. Pointing the routes back at no Worker switches back while the Deployment runs.
+   the running Deployment, and bot hosts keep letting it in. The owner then points central's
+   Worker routes, which are Worker-less today, at the Worker by hand, as the dispatch switch is
+   made, checks staging end to end, and deletes the Deployment. Pointing the routes back at no
+   Worker switches back while the Deployment runs. A later PR drops the Deployment from the bot
+   hosts' NetworkPolicy.
 3. **Workers-safe request validation**, compiled at build time (stage 2 above).
 4. **Discord API tools on the broker** (stage 2 above).
 5. **Scripts and workflow tools on Cloudflare** (stage 3 above): the Tunnel carries voice alone.

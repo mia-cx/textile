@@ -82,18 +82,24 @@ const moving = (error: string) => json(503, { error }, { 'retry-after': '1' })
 const rejectedCentral = () => json(502, { error: 'bot_host_rejected_central' })
 
 /**
- * Whether Cloudflare answered for the hop rather than the bot host, which is worth a retry. The
- * Tunnel with no connection answers 530 (error 1033), in JSON when asked for it. Errors Cloudflare
- * generates carry `cf-error-type` or `cf-error-origin`, which errors from an origin never do.
- * `cloudflared` reaching no pod answers 502 in HTML, and bot hosts answer every error in JSON, so a
- * 5xx in anything else is the hop's too.
+ * Whether Cloudflare answered a workflow route for the hop rather than the bot host, which is
+ * worth a retry. Errors Cloudflare generates carry `cf-error-type` or `cf-error-origin`, which
+ * errors from an origin never do. `cloudflared` reaching no pod answers 502 in HTML, while bot
+ * hosts answer their own errors in JSON, so a 5xx in anything else counts too. A bare 530 doesn't:
+ * a workflow may answer one itself.
  */
-const hopFailed = ({ status, headers }: Response) =>
+const routeHopFailed = ({ status, headers }: Response) =>
   status >= SERVER_ERROR &&
-  (status === TUNNEL_DOWN ||
-    headers.has('cf-error-type') ||
+  (headers.has('cf-error-type') ||
     headers.has('cf-error-origin') ||
     !(headers.get('content-type') ?? '').startsWith('application/json'))
+
+/**
+ * Whether Cloudflare answered `/mcp` or `/voice` for the hop: as for a route, or a 530 from a
+ * Tunnel with no connection (error 1033), even in JSON, since bot hosts never answer 530 there.
+ */
+const hopFailed = (response: Response) =>
+  response.status === TUNNEL_DOWN || routeHopFailed(response)
 
 const isRedirect = (status: number) => status >= 300 && status < 400
 
@@ -287,7 +293,7 @@ export const createCentral = ({
       if (signal.aborted) throw error
       return moving('bot_host_unavailable')
     }
-    if (!hopFailed(response)) return response
+    if (!routeHopFailed(response)) return response
     await response.body?.cancel()
     return moving('bot_host_unavailable')
   }
