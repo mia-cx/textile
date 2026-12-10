@@ -85,6 +85,11 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   at most once, by a per-bot advisory lock), and inbound HTTP routes (bounded, each handler
   authenticates its own callers). Workflows keep state in a per-workflow KV store, and agents read
   their runs and logs, with tokens redacted.
+- **Scheduling.** Each run is short-lived, so code schedules later work with `schedule(when,
+  handler, payload)`: a cron string repeats, and a duration or `Date` runs once. Each fire calls
+  the handler in a fresh isolate with the plain-data payload; `unschedule(id)` cancels it. The
+  handler must be a top-level export, since closures don't survive the run. Publishing checks
+  every call and fails on any other handler, and `textile check` runs the same check locally.
 - **Grants.** Each workflow and script declares catalog operations and reachable hosts; destructive
   operations need an explicit grant. The broker matches each raw REST call to a catalog operation,
   checks the grant, and swaps in the real token. Egress reaches granted public hosts only: every
@@ -115,7 +120,22 @@ baseline, not an afterthought. Agents and people publish the same bundle format 
 deploy API; the MCP tools are one client of it, and no client sends a whole bot in one request.
 
 - **CLI.** A `wrangler`-style CLI scaffolds a bot, runs it locally, and deploys from a terminal
-  or a GitHub Actions workflow.
+  or a GitHub Actions workflow. A repo's `textile.toml` names the bot's application ID per
+  environment, its workflows, their triggers, and their grants. Each workflow publishes its source
+  and lockfile, and Textile builds the bundle, so every client produces the same revision.
+- **Trusted publishing.** `textile login` uses the same browser sign-in and consent as MCP. CI
+  holds no Textile secret: a bot trusts a repo and branch, and Actions present GitHub's OIDC
+  token, as npm and PyPI do. A scoped deploy token covers other CI. Trusting a repo sets the most
+  it may grant; a publish asking for more waits for a human on textile.cx, and the audit log
+  records the publisher as the repo and commit. An agent maintaining a repo of workflows works
+  through PRs to that branch.
+- **`discordjs_compat`.** Workflows import plain `discord.js`. As `nodejs_compat` does for
+  `node:` modules in workerd, a compatibility flag maps `discord.js` and `@discordjs/*` imports
+  to Textile's build: upstream code where it works, Workers-native versions of the Gateway client,
+  caches, and uploads, and type errors plus clear runtime errors for what can't work, such as
+  collectors. A `compatibility_date` pins the mapping and the discord.js version, so improvements
+  never change a published revision. The compat matrix in the docs lists what works, what is
+  replaced, and what is refused.
 - **Bot environments.** Dev, staging, and production per bot, each its own Discord application,
   with dev tunnels that run local code against live events and reload on save.
 - **Types and bindings.** Published TypeScript types for every hook (Gateway events, cron, HTTP
