@@ -9,7 +9,7 @@ Textile is headed for a public, paid product with a free tier, billed through Di
 It is written first for people building AI agents, then for the Discord communities they serve.
 Discord is the only identity provider, enterprise included: the whole platform builds on
 Discord, so people sign in, join the waitlist, and pay there, and Textile runs no separate auth.
-Access widens in rounds: staging is internal, then a closed alpha of people Mia invites by hand.
+Access widens in rounds: staging is internal, then a closed alpha of people the owner invites by hand.
 The public site at `textile.cx` lets anyone sign in with Discord; until they are invited, it tells
 them they don't have access yet and where to follow progress.
 
@@ -165,7 +165,7 @@ namespace `discord-mcp`: a single-replica Deployment pinned to a tested image, i
 in `discord-mcp-crypto`, and the Discord application's ID and secret in `discord-mcp-oauth`.
 Traefik routes the configured public origin to `discord-mcp-relay`; the Discord redirect is that
 origin plus `/auth/discord/callback`. Textile staging will run separately in namespace `textile`
-with its own CloudNativePG cluster. Mia manages DNS. Routing manifests and recovery instructions
+with its own CloudNativePG cluster. The owner manages DNS. Routing manifests and recovery instructions
 live in `mia-cx/yggdrasil-spec` under `argocd/discord-mcp/` and `hosts/athena-hephaestus/`. The
 old Athena PAT/OIDC stack remains intact but off the public route; restoring it needs an explicit
 recovery decision. `PLAN.md` describes that historical design.
@@ -174,6 +174,29 @@ recovery decision. `PLAN.md` describes that historical design.
 
 - Agent code on Workers for Platforms in production, in place of self-hosted runners and their
   isolation work (gVisor, NetworkPolicy, per-bot cgroup limits).
+- Bot hosts shrink to keeping bots online and forwarding events, plus voice, which Workers can't
+  carry. They hold the Gateway sockets, leases, and resume state, and send only the events a bot's
+  workflows subscribe to, as HTTP, to the dispatch Worker, which runs them as user Workers.
+  The host keeps same-guild order itself, one delivery in flight per guild, and after a Resume
+  skips events it already delivered, tracked beside the resume state (#119); interactions bypass
+  ordinary events (#108). The seam runs one way: every Discord API call, from MCP tools,
+  scripts, or workflows, goes from Cloudflare through a broker, a Durable Object per bot that
+  holds the bot's REST rate limiter and its token, never through a bot host. Which bots stay
+  online is state in storage that bot hosts read: an agent call records itself there instead of
+  calling a host. Only voice connects to a bot host directly. The gateway sits behind its own
+  seam, so it can move to Rust if measurements show per-pod cost matters.
+- Each bot gets its own D1 database, bound to every user Worker its workflows run as, so a bot's
+  real data (tables, ledgers) lives beside its per-workflow KV, through D1's own API. Textile
+  creates it the first time a workflow declares it, and agents query and migrate it over MCP
+  (#142). Workers for Platforms is already paid for, so the database rides on it, not on a
+  storage layer of Textile's own.
+- Staging runs as production does, on its own dispatch namespace in the same Workers for
+  Platforms subscription, with a D1 per bot, so it tests the path production runs. Its bot hosts
+  run on GKE in a staging environment of their own, so staging leaves olympus entirely.
+  Cloudflare Access locks the staging hostname to the owner, since staging runs `main` before
+  release and holds real bot tokens: people sign in through Access, MCP clients and bot hosts
+  send an Access service token, and only workflow routes bypass it, as their handlers
+  authenticate their own callers. Discord sign-in and the allowlist still apply behind it.
 - The website at `textile.cx`: one SvelteKit app on Cloudflare Workers for marketing, docs, and
   later the dashboard, where humans manage their bots and workflows beside the agents that do so
   over MCP. Every page has a Markdown twin, served to agents by `Accept` or user agent and at
