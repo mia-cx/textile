@@ -7,9 +7,11 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import {
   type BotRuntimes,
   createBotRuntimes,
+  createGatewayCache,
   createHandoff,
   createSecretVault,
   createTokenVault,
+  DEFAULT_CACHE_BYTES,
   type Handoff,
   resealStoredEnvelopes,
   systemClock,
@@ -195,6 +197,10 @@ const startBotHosting = (
     const vaultDerivedKeys = yield* Config.boolean('TOKEN_VAULT_DERIVED_KEYS').pipe(
       Config.withDefault(false),
     )
+    // Each bot's Gateway cache, which workflows' events carry slices of. Zero turns it off.
+    const cacheBytes = yield* Config.int('GATEWAY_CACHE_BYTES').pipe(
+      Config.withDefault(DEFAULT_CACHE_BYTES),
+    )
     const storage = yield* connectStorageWorker(url)
     const bundler = yield* configuredBundler
     const dispatch = yield* configuredDispatch
@@ -233,11 +239,13 @@ const startBotHosting = (
           hostCount: placement.hostCount,
           owns: placement.owns,
           ...(placement.handoff && { handoff: placement.handoff }),
-          onDispatch: (botId, t, d) => {
+          cache: createGatewayCache({ maxBytes: cacheBytes }),
+          onDispatch: (botId, t, d, slice) => {
             const token = bots.tokenOf(botId)
             if (route === undefined || token === undefined) return
             if (typeof d !== 'object' || d === null) return
-            route({ botId, token, dispatch: { t, d: d as Record<string, unknown> } })
+            const dispatch = { t, d: d as Record<string, unknown> }
+            route({ botId, token, dispatch, ...(slice && { slice }) })
           },
         })
         serving = bots

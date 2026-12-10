@@ -3,6 +3,7 @@
  * Cloudflare's API. See "Publishing a revision as a user Worker" in
  * apps/docs/research/workers-for-platforms.md.
  */
+import { createHash } from 'node:crypto'
 import type { ScriptModule } from '@textile/isolate/cloud'
 import type { EnabledRevision } from '@textile/storage'
 import runtimeJson from '../.runtime/modules.txt'
@@ -32,15 +33,29 @@ export interface DeployEnv {
   readonly CLOUDFLARE_NAMESPACE_TOKEN: string
 }
 
+/** How many hex digits of the runtime's hash a user Worker's name carries. */
+const RUNTIME_VERSION_DIGITS = 10
 /**
- * A revision's user Worker. Revisions are immutable, so the name never gets new code, and
- * enabling another revision only moves storage's pointer.
+ * Names the runtime this dispatch Worker uploads. A release that changes it names every user
+ * Worker afresh, so each enabled revision is uploaded again, with it, on its next run.
+ */
+export const RUNTIME_VERSION = createHash('sha256')
+  .update(runtimeJson)
+  .digest('hex')
+  .slice(0, RUNTIME_VERSION_DIGITS)
+
+/** The tag every revision's user Worker under this runtime carries. */
+const RUNTIME_TAG = `runtime-${RUNTIME_VERSION}`
+
+/**
+ * A revision's user Worker under this runtime. Revisions are immutable, so the name never gets
+ * new code, and enabling another revision only moves storage's pointer.
  */
 export const scriptName = ({
   workflowId,
   revision,
 }: Pick<EnabledRevision, 'workflowId' | 'revision'>) =>
-  `wf-${workflowId.replaceAll('-', '')}-${revision}`
+  `wf-${workflowId.replaceAll('-', '')}-${revision}-${RUNTIME_VERSION}`
 
 /** A user Worker's binding of its bot's D1 database, the one binding it may have. */
 export interface DatabaseBinding {
@@ -96,7 +111,7 @@ export const deploy = async (
       headers: { authorization: `Bearer ${env.CLOUDFLARE_NAMESPACE_TOKEN}` },
       body: uploadForm(
         modules,
-        [`bot-${revision.botId}`, `workflow-${revision.workflowId}`],
+        [`bot-${revision.botId}`, `workflow-${revision.workflowId}`, RUNTIME_TAG],
         database === undefined ? [] : [{ type: 'd1', name: 'DB', id: database }],
       ),
     },
@@ -121,7 +136,7 @@ const HOUR_MS = 60 * 60 * 1000
  */
 export const ephemeralTag = (at: number) => `${EPHEMERAL}-${Math.floor(at / HOUR_MS)}`
 
-/** The dispatch namespace's scripts API, failing with Cloudflare's errors. */
+/** The dispatch namespace's scripts API: its `result`, or a failure with Cloudflare's errors. */
 const namespaceApi = async (env: DeployEnv, path: string, init: RequestInit, what: string) => {
   const response = await fetch(
     `${API}/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/dispatch/namespaces/${env.DISPATCH_NAMESPACE}/scripts${path}`,
@@ -130,11 +145,25 @@ const namespaceApi = async (env: DeployEnv, path: string, init: RequestInit, wha
   const result = (await response.json().catch(() => ({}))) as {
     readonly success?: boolean
     readonly errors?: ReadonlyArray<{ readonly message?: string }>
+    readonly result?: unknown
   }
   if (!response.ok || result.success !== true) {
     const reasons = (result.errors ?? []).map(({ message }) => message).join('; ')
     throw new Error(`${what} failed with HTTP ${response.status}: ${reasons}`)
   }
+  return result.result
+}
+
+/** The names of the user Workers uploaded under this runtime, by the tag each carries. */
+export const uploadedUnderRuntime = async (env: DeployEnv) => {
+  const listed = await namespaceApi(
+    env,
+    `?tags=${encodeURIComponent(`${RUNTIME_TAG}:yes`)}`,
+    { method: 'GET' },
+    'Listing user Workers',
+  )
+  const scripts = Array.isArray(listed) ? (listed as ReadonlyArray<{ readonly id?: unknown }>) : []
+  return new Set(scripts.flatMap(({ id }) => (typeof id === 'string' ? [id] : [])))
 }
 
 /**

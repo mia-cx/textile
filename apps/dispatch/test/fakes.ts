@@ -80,6 +80,14 @@ export default {
       deleteMs = Number(url.searchParams.get('delete') ?? deleteMs)
       return new Response(null, { status: 204 })
     }
+    // The namespace's scripts, filtered by one tag, as \`?tags=<tag>:yes\` or \`:no\`.
+    if (request.method === 'GET' && url.pathname.endsWith('/scripts')) {
+      const [tag, wanted] = (url.searchParams.get('tags') ?? '').split(':')
+      const result = [...scripts.values()]
+        .filter(({ metadata }) => (metadata.tags ?? []).includes(tag) === (wanted === 'yes'))
+        .map(({ name }) => ({ id: name }))
+      return Response.json({ success: true, errors: [], result })
+    }
     const match = url.pathname.match(UPLOAD)
     if (match !== null && request.method === 'DELETE') {
       await new Promise((resolve) => setTimeout(resolve, deleteMs))

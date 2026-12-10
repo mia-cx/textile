@@ -34,7 +34,14 @@ export {
   type ScriptResult,
 } from './dispatch.ts'
 export { checkHost, type ForwardedInteraction, type ScriptGrants } from './grants.ts'
-export type { GatewayEvent, RouteRequest, ScheduleTick, ScriptOutcome } from './isolate-host.ts'
+export type {
+  EventInput,
+  GatewayEvent,
+  GatewaySlice,
+  RouteRequest,
+  ScheduleTick,
+  ScriptOutcome,
+} from './isolate-host.ts'
 export {
   answer,
   handleRoute,

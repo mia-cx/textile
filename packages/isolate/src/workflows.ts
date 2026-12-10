@@ -32,7 +32,9 @@ import {
 import { fetchPublic } from './egress.ts'
 import type { ForwardedInteraction } from './grants.ts'
 import {
+  type EventInput,
   type GatewayEvent,
+  type GatewaySlice,
   type IsolateHost,
   makeRunQueue,
   type RouteRequest,
@@ -332,6 +334,8 @@ export interface WorkflowEvent {
   readonly botId: string
   readonly token: string
   readonly dispatch: GatewayEvent
+  /** What the bot's Gateway cache held for it before it applied, when it held anything. */
+  readonly slice?: GatewaySlice
   /**
    * When a shard received it, in epoch milliseconds, so an interaction's wait to start counts
    * from there, not from its arrival on the bot's REST owner. Now by default.
@@ -623,6 +627,36 @@ const visibleTo = (revision: EnabledRevision, kind: GatewayDispatch, event: Work
     default:
       return event.dispatch
   }
+}
+
+/** The parts of a slice the bot host's guild cache fills, which discord.js caches under Guilds. */
+const GUILD_STATE: ReadonlyArray<keyof GatewaySlice> = ['guild', 'channel', 'parent', 'me']
+
+/**
+ * What a revision may see of an event's cache slice: what discord.js would have cached with its
+ * intents. Guilds, their roles and channels, and the bot's own member need Guilds; another cached
+ * member needs GuildMembers. The old message comes with the event itself, so its intent already
+ * holds; in a guild, its content follows `visibleMessage` without MessageContent. The cache keeps
+ * no presences. The packet's own fields are untouched.
+ */
+const visibleSlice = (
+  revision: EnabledRevision,
+  { botId, dispatch, slice }: WorkflowEvent,
+): GatewaySlice | undefined => {
+  if (slice === undefined) return undefined
+  const has = (intent: number) => (revision.intents & intent) !== 0
+  const hidesContent = guildOf(dispatch) !== undefined && !has(INTENT.MessageContent)
+  const keys = [
+    ...(has(INTENT.Guilds) ? GUILD_STATE : []),
+    ...(has(INTENT.GuildMembers) ? (['member'] as const) : []),
+  ]
+  const visible: GatewaySlice = {
+    ...Object.fromEntries(keys.flatMap((key) => (slice[key] ? [[key, slice[key]]] : []))),
+    ...(slice.message && {
+      message: hidesContent ? visibleMessage(slice.message, botId) : slice.message,
+    }),
+  }
+  return Object.keys(visible).length === 0 ? undefined : visible
 }
 
 type Message = Record<string, unknown>
@@ -935,7 +969,7 @@ export const makeWorkflowHost = ({
   const run = (
     botId: string,
     token: string,
-    trigger: { readonly event: GatewayEvent } | { readonly tick: ScheduleTick },
+    trigger: EventInput | { readonly tick: ScheduleTick },
     workflow: Enabled,
     botUser: unknown,
     modules: ReadonlyArray<ScriptModule>,
@@ -1125,11 +1159,12 @@ export const makeWorkflowHost = ({
     const matching = (await enabledFor(event.botId)).flatMap((workflow) => {
       if (!kind.events.some((name) => workflow.revision.events.includes(name))) return []
       const dispatch = visibleTo(workflow.revision, kind, event)
-      return dispatch === undefined ? [] : [{ workflow, dispatch }]
+      if (dispatch === undefined) return []
+      return [{ workflow, dispatch, slice: visibleSlice(workflow.revision, event) }]
     })
     if (matching.length === 0) return
     const botUser = userBefore ?? userFor(event.botId, event.token)
-    for (const { workflow, dispatch } of matching) {
+    for (const { workflow, dispatch, slice } of matching) {
       const lines = enqueuing.get(workflow) ?? new Map<string, Promise<void>>()
       enqueuing.set(workflow, lines)
       const line = queueOf(dispatch)
@@ -1140,7 +1175,7 @@ export const makeWorkflowHost = ({
           void run(
             event.botId,
             event.token,
-            { event: dispatch },
+            { event: dispatch, ...(slice && { slice }) },
             workflow,
             user,
             modules,

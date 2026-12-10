@@ -403,11 +403,15 @@ describe('inbound routes on the dispatch Worker', () => {
     const uploads = (await (await worker('cloudflare')).fetch('https://api.test/__uploads')).json()
     expect(await uploads).toEqual([
       {
-        name: expect.stringMatching(/^wf-[0-9a-f]{32}-1$/),
+        name: expect.stringMatching(/^wf-[0-9a-f]{32}-1-[0-9a-f]{10}$/),
         metadata: expect.objectContaining({
           main_module: 'entry.js',
           compatibility_flags: ['nodejs_compat'],
-          tags: [`bot-${BOT.id}`, expect.stringMatching(/^workflow-/)],
+          tags: [
+            `bot-${BOT.id}`,
+            expect.stringMatching(/^workflow-/),
+            expect.stringMatching(/^runtime-[0-9a-f]{10}$/),
+          ],
           bindings: [],
         }),
       },
@@ -716,6 +720,67 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
     expect(await callbacksSince(before)).toHaveLength(1)
   })
 
+  it("seeds a revision enabled under an earlier runtime with the event's cache slice, so a delete reads the message it removed", async () => {
+    const enabled = await enable(
+      'deletes',
+      `
+import { Client } from 'discord.js'
+const client = new Client({ intents: [] })
+client.on('messageDelete', (message) => console.log('deleted', message.content, 'in', message.channel.name))
+`,
+      LISTENER_GRANTS,
+    )
+    // Its user Worker was uploaded before this runtime, which knew nothing of slices.
+    const before = `wf-${enabled.workflowId.replaceAll('-', '')}-${enabled.revision}`
+    const stale = new FormData()
+    stale.set(
+      'metadata',
+      JSON.stringify({
+        main_module: 'entry.js',
+        compatibility_date: '2026-10-01',
+        compatibility_flags: [],
+        tags: [`bot-${BOT.id}`, `workflow-${enabled.workflowId}`],
+      }),
+    )
+    const staleEntry = `export default { fetch: () => Response.json({ outcome: 'completed', result: null, logs: ['earlier runtime'] }) }`
+    stale.set(
+      'entry.js',
+      new Blob([staleEntry], { type: 'application/javascript+module' }),
+      'entry.js',
+    )
+    // Encoded here: a FormData body loses its boundary crossing into Miniflare.
+    const encoded = new Response(stale)
+    const uploaded = await (await worker('cloudflare')).fetch(
+      `https://api.test/client/v4/accounts/account/workers/dispatch/namespaces/textile-test/scripts/${before}`,
+      {
+        method: 'PUT',
+        headers: {
+          authorization: `Bearer ${NAMESPACE_TOKEN}`,
+          'content-type': encoded.headers.get('content-type') ?? '',
+        },
+        body: await encoded.arrayBuffer(),
+      },
+    )
+    expect(uploaded.status).toBe(200)
+    const { d: cached } = message('gone now')
+
+    const response = await post(
+      await runOf('deletes', {
+        event: { t: 'MESSAGE_DELETE', d: { id: cached.id, channel_id: CHANNEL, guild_id: GUILD } },
+        slice: {
+          guild: { id: GUILD, name: 'Textile', roles: [] },
+          channel: { id: CHANNEL, type: 0, name: 'general', guild_id: GUILD },
+          message: cached,
+        },
+      }),
+    )
+
+    expect(await response.json()).toEqual({ outcome: 'completed' })
+    await expect
+      .poll(async () => (await recorded('deletes'))[0])
+      .toEqual({ outcome: 'completed', error: null, logs: ['deleted gone now in general'] })
+  })
+
   it('runs a revision stored before bundles, built from its source by the bundling Worker', async () => {
     await enable('legacy', LISTENER, LISTENER_GRANTS, [], { legacy: true })
     expect((await storage.loadWorkflowRevision(BOT.id, 'legacy'))?.bundle).toBeNull()
@@ -733,6 +798,33 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
     await expect
       .poll(async () => (await recorded('legacy'))[0])
       .toEqual({ outcome: 'completed', error: null, logs: ['heard old'] })
+  })
+
+  it('uploads an enabled revision with no user Worker under this runtime from its cron trigger, ahead of its first run', async () => {
+    // Enabled in storage alone, as a revision enabled before a release that changes the runtime.
+    const enabled = await enable('rolled-out', LISTENER, LISTENER_GRANTS)
+    const uploadsOfIt = async () =>
+      (
+        (await (await (await worker('cloudflare')).fetch('https://api.test/__uploads')).json()) as {
+          name: string
+          metadata: { tags?: string[] }
+        }[]
+      ).filter(({ metadata }) => metadata.tags?.includes(`workflow-${enabled.workflowId}`))
+    expect(await uploadsOfIt()).toEqual([])
+
+    await (await worker('dispatch')).scheduled({ cron: '* * * * *' })
+
+    await expect
+      .poll(async () => (await uploadsOfIt()).map(({ name }) => name))
+      .toEqual([expect.stringMatching(/^wf-[0-9a-f]{32}-1-[0-9a-f]{10}$/)])
+    // Already uploaded, so its first interaction starts at once, however long an upload takes.
+    await uploadsTake(INTERACTION_ADMISSION_MS + 500)
+    try {
+      const response = await post(await runOf('rolled-out', { event: slashCommand }))
+      expect(await response.json()).toEqual({ outcome: 'completed' })
+    } finally {
+      await uploadsTake(0)
+    }
   })
 })
 

@@ -184,18 +184,59 @@ voice, need `GuildPresences`. Without `GuildMembers`, `threadMembersUpdate` repo
 bot joining or leaving a thread.
 
 Each event runs each listening workflow in its own fresh workerd process for at most 30 seconds,
-so nothing in memory lasts between events, and listeners may receive partial objects. A guild's
+so nothing in memory lasts between events, and listeners may receive partial objects beyond
+[what a run has cached](#what-a-run-has-cached). A guild's
 events run in order; [interactions](#interactions) have an order of their own. The bot's own
 messages, typing, presence, audit log entries, and messages AutoMod blocked are not delivered,
 since answering them could loop. Grants work as for scripts, and a workflow may also set the
 bot's presence.
 
+### What a run has cached
+
+A run starts with empty caches, so each event brings what the bot host's own Gateway cache held
+for it, as it stood before the event, and discord.js starts from that. A workflow gets only what
+discord.js would have cached with its own intents:
+
+- with `Guilds`: the event's guild, with its name, owner, and roles, so `guild.roles.cache`,
+  `member.permissions`, and `channel.permissionsFor()` work in that guild; the event's channel or
+  thread, and a thread's parent; and the bot's own member, so `guild.members.me`,
+  `roles.highest`, `kickable`, and `manageable` work;
+- with `GuildMembers`: the member who acted, or whom the event is about, with their roles. An
+  event that carries its member, as a message does, brings it whatever the intents;
+- for `messageUpdate` and `messageDelete`, the message as it was, so a deleted message's content
+  is readable. Without `MessageContent`, its content follows the rule for new messages.
+
+The bot host keeps up to 4 MiB of cache per bot, and the last 50 messages of each channel. Past
+that, it forgets the least recently used messages first, then members, then whole guilds. It
+never keeps presences.
+
+Anything else comes over REST: other guilds, other members, older messages. Handle a missing
+slice: the bot host may have evicted the object, never seen it, or restarted since, and then the
+object is a partial that knows only its IDs. Discord can't return a deleted message, so a
+partial one has no content to fetch:
+
+```ts
+client.on(Events.MessageDelete, async (message) => {
+  if (message.partial) return // deleted before the bot host saw it
+  console.log(`${message.author.username} deleted: ${message.content}`)
+})
+
+client.on(Events.MessageCreate, async (message) => {
+  if (!message.inGuild()) return
+  // No roles means the event came without its guild: fetch them first.
+  if (message.guild.roles.cache.size === 0) await message.guild.roles.fetch()
+  const canManage = message.member?.permissions.has(PermissionFlagsBits.ManageMessages)
+})
+```
+
+### Reading events
+
 `voiceStateUpdate` passes the state before and the state after. The state before is always
 empty: no event knows the one before it, so a workflow that times voice sessions keeps each
-member's join in KV and settles it on the next update. In the state after, `channel` is null,
-since the event doesn't say whether the channel is a voice channel or a stage. Read its
-`channelId` instead, which is null when the member left voice, and fetch the channel with
-`client.channels.fetch(channelId)` when you need it:
+member's join in KV and settles it on the next update. In the state after, `channel` is the bot
+host's cached channel, or null when it has none, since the event doesn't say whether the channel
+is a voice channel or a stage. Read its `channelId` instead, which is null when the member left
+voice, and fetch the channel with `client.channels.fetch(channelId)` when you need it:
 
 ```ts
 client.on(Events.VoiceStateUpdate, async (_, after) => {
@@ -204,11 +245,12 @@ client.on(Events.VoiceStateUpdate, async (_, after) => {
 })
 ```
 
-Other events read the same way. An update's state before is a stand-in that knows only its
-IDs, and a channel's type: the run never saw it, so keep what you compare against in KV. A
-delete hands over what Discord sends: a deleted channel in full, a deleted role by its ID. Pins,
-invites, and webhook updates name their channel without its type, so it stands in as a text
-channel; use its `id`.
+Other events read the same way. An update's state before is the bot host's cached object: a
+channel, thread, role, or message as it was, or the guild for `guildUpdate`. Without one, it is
+a stand-in that knows only its IDs and a channel's type, so keep what you must compare against
+in KV. A delete hands over the cached object, or else what Discord sends: a deleted channel in
+full, a deleted role by its ID. Pins, invites, and webhook updates name their channel without
+its type, so an uncached one stands in as a text channel; use its `id`.
 
 `guildCreate` fires when the bot joins a guild and for each of its guilds whenever its Gateway
 session starts afresh: on startup, after a disconnect it can't resume, and when its workflows'

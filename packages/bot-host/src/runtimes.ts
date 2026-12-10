@@ -1,5 +1,6 @@
 import type { BotRanAs, BotRequest, Storage, VoiceOptOutChange } from '@textile/storage'
 import { shardOwner } from './assign.ts'
+import { createGatewayCache, type GatewayCache, type GatewaySlice } from './cache.ts'
 import type { Clock } from './clock.ts'
 import { createConsent } from './consent.ts'
 import {
@@ -85,9 +86,17 @@ export interface BotRuntimesOptions {
   readonly discordFetch?: typeof fetch
   /**
    * Hears every dispatch from every shard this host runs, replayed ones included, except clicks
-   * on Textile's own voice notice buttons.
+   * on Textile's own voice notice buttons, with the slice of the bot's Gateway cache its
+   * listeners need, read before it applied.
    */
-  readonly onDispatch?: (botId: string, event: string, data: unknown) => void
+  readonly onDispatch?: (
+    botId: string,
+    event: string,
+    data: unknown,
+    slice: GatewaySlice | undefined,
+  ) => void
+  /** Each bot's Gateway cache, which every dispatch updates. A 4 MiB one per bot by default. */
+  readonly cache?: GatewayCache
   /**
    * How long this host's leases last without renewal, `LEASE_TTL_MS` unless a test jumping the
    * clock by hours keeps them from lapsing.
@@ -206,6 +215,7 @@ export const createBotRuntimes = ({
   hostCount = 1,
   discordFetch = fetch,
   onDispatch,
+  cache = createGatewayCache(),
   leaseTtlMs,
   owns = () => true,
   handoff,
@@ -306,6 +316,8 @@ export const createBotRuntimes = ({
     const voice = voices.get(run.botId)?.voice
     if (end) run.shard.stop()
     else run.shard.suspend(voice?.inChannel(run.shardId) ?? false)
+    // Whichever host runs the shard next caches its guilds again.
+    cache.dropShard(run.botId, run.shardId)
     // Its voice joins wait for the shard wherever it comes back.
     voice?.dropped(run.shardId)
   }
@@ -556,9 +568,10 @@ export const createBotRuntimes = ({
         log(`Bot ${botId} is online on shard ${shardId} of ${shardCount}.`)
       },
       onDispatch: (event, data) => {
+        const slice = cache.apply(botId, shardId, event, data)
         voices.get(botId)?.voice.dispatch(shardId, event, data)
         if (event === 'INTERACTION_CREATE' && consent.answer(botId, data)) return
-        onDispatch?.(botId, event, data)
+        onDispatch?.(botId, event, data, slice)
       },
       onDrop: () => {
         run.ready = false

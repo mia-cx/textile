@@ -1,5 +1,5 @@
 import { OperationCatalog } from '@mia-cx/discord-catalog'
-import { createSecretVault } from '@textile/bot-host'
+import { createGatewayCache, createSecretVault } from '@textile/bot-host'
 import { manualClock } from '@textile/bot-host/testing'
 import { inMemoryStorage } from '@textile/storage/testing'
 import { Effect } from 'effect'
@@ -183,6 +183,82 @@ describe('the workflow dispatcher', () => {
     const quoted = (name: string) =>
       (dataOf(runs, name)[1]?.referenced_message as { content: string } | undefined)?.content
     expect([quoted('content'), quoted('no-content')]).toEqual(['quoted', ''])
+  })
+
+  it('hands each workflow only the cached guild state and members its own intents would cache', async () => {
+    const { runs, host: isolates } = recordingIsolates()
+    const { host, enable } = await setup(isolates)
+    const reactions = 1 << 10
+    await enable('reactions', reactions, ['messageReactionRemove'])
+    await enable('guilds', GUILDS | reactions, ['messageReactionRemove'])
+    await enable('members', GUILDS | GUILD_MEMBERS | reactions, ['messageReactionRemove'])
+    const channel = '123456789012345678'
+    const cache = createGatewayCache()
+    cache.apply(BOT.id, 0, 'GUILD_CREATE', {
+      id: GUILD,
+      name: 'Textile',
+      roles: [{ id: GUILD, name: '@everyone', permissions: '0' }],
+      channels: [{ id: channel, type: 0, name: 'general' }],
+      members: [{ user: BOT, roles: [] }],
+    })
+    cache.apply(BOT.id, 0, 'GUILD_MEMBER_ADD', { guild_id: GUILD, user: { id: HUMAN }, roles: [] })
+    // A human removes their reaction, then the bot its own.
+    for (const userId of [HUMAN, BOT.id]) {
+      const removed = {
+        guild_id: GUILD,
+        channel_id: channel,
+        message_id: '900000000000000001',
+        user_id: userId,
+        emoji: { id: null, name: '👍' },
+      }
+      const slice = cache.apply(BOT.id, 0, 'MESSAGE_REACTION_REMOVE', removed)
+      host.dispatch({ ...event('MESSAGE_REACTION_REMOVE', removed), ...(slice && { slice }) })
+    }
+
+    await vi.waitFor(() => expect(runs).toHaveLength(6))
+    const parts = (name: string) =>
+      runsOf(runs, name).map(({ execution }) =>
+        Object.keys((execution.input as { slice?: object }).slice ?? {}).sort(),
+      )
+    expect([parts('reactions'), parts('guilds'), parts('members')]).toEqual([
+      [[], []],
+      [
+        ['channel', 'guild', 'me'],
+        ['channel', 'guild', 'me'],
+      ],
+      [
+        ['channel', 'guild', 'me', 'member'],
+        ['channel', 'guild', 'me', 'member'],
+      ],
+    ])
+  })
+
+  it("hands a deleted message's cached content only to workflows with MessageContent", async () => {
+    const { runs, host: isolates } = recordingIsolates()
+    const { host, enable } = await setup(isolates)
+    await enable('content', GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT, ['messageDelete'])
+    await enable('no-content', GUILDS | GUILD_MESSAGES, ['messageDelete'])
+    const cached = {
+      id: '900000000000000001',
+      channel_id: '123456789012345678',
+      guild_id: GUILD,
+      author: { id: HUMAN },
+      content: 'secret',
+      mentions: [],
+    }
+
+    host.dispatch({
+      ...event('MESSAGE_DELETE', { id: cached.id, channel_id: cached.channel_id, guild_id: GUILD }),
+      slice: { message: cached },
+    })
+
+    await vi.waitFor(() => expect(runs).toHaveLength(2))
+    const slicedContent = (name: string) =>
+      runsOf(runs, name).map(
+        ({ execution }) =>
+          (execution.input as { slice: { message: { content: string } } }).slice.message.content,
+      )
+    expect([slicedContent('content'), slicedContent('no-content')]).toEqual([['secret'], ['']])
   })
 
   it('hands voice states and typing to workflows that declare their intents, but never its own typing', async () => {

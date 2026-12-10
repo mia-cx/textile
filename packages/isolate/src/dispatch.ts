@@ -3,7 +3,7 @@
 // shapes. See apps/docs/research/workers-for-platforms.md.
 import type { Denial } from './broker.ts'
 import type { ScriptGrants } from './grants.ts'
-import type { GatewayEvent, ScheduleTick, ScriptOutcome } from './isolate-host.ts'
+import type { EventInput, ScheduleTick, ScriptOutcome } from './isolate-host.ts'
 import { EVENT_TIMEOUT_MS } from './runs.ts'
 
 /** Where bot hosts post runs on the dispatch Worker. */
@@ -137,7 +137,7 @@ export interface DispatchedRevision {
 export interface DispatchedRun extends DispatchedRevision {
   /** The bot's own user, which the run's client reports as `client.user`. */
   readonly user: unknown
-  readonly input: { readonly event: GatewayEvent } | { readonly tick: ScheduleTick }
+  readonly input: EventInput | { readonly tick: ScheduleTick }
   /** When a shard received the event, or the tick fell due here, in epoch milliseconds. */
   readonly receivedAt: number
 }

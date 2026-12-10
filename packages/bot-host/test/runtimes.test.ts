@@ -266,7 +266,7 @@ it('runs every shard Discord recommends, one Identify per concurrency bucket at 
   }
   await vi.waitFor(() => {
     for (const shardId of [0, 1, 2, 3]) {
-      expect(onDispatch).toHaveBeenCalledWith(BOT_ID, 'MESSAGE_CREATE', { shardId })
+      expect(onDispatch).toHaveBeenCalledWith(BOT_ID, 'MESSAGE_CREATE', { shardId }, undefined)
     }
   })
 
