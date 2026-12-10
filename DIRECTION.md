@@ -66,8 +66,9 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   nothing else and never hold a real token.
 - **Storage** is the storage Worker on Cloudflare (`packages/storage`), pinned to eastern North
   America (`enam`) next to the bot hosts: a Durable Object for shard leases and resume state,
-  where one writer per lease matters, and D1 for the rest: stored tokens (still encrypted, the key
-  only on bot hosts), voice opt-outs, the audit log, workflows, KV, schedules, routes and run
+  where one writer per lease matters, and D1 for the rest: stored tokens and Gateway sessions
+  (encrypted at rest under separate keys: bot hosts hold both, the broker only the token key, and
+  storage neither), voice opt-outs, the audit log, workflows, KV, schedules, routes and run
   records. Bot hosts reach it over HTTPS with a shared secret. Production runs no database of its
   own; one can join the GKE cluster once revenue pays for it. Staging runs the same Worker on
   Cloudflare at its own hostname, `--env staging`, with its own D1 and Durable Object, behind a
@@ -186,7 +187,10 @@ recovery decision. `PLAN.md` describes that historical design.
   skips events it already delivered, tracked beside the resume state (#119); interactions bypass
   ordinary events (#108). The seam runs one way: every Discord API call, from MCP tools,
   scripts, or workflows, goes from Cloudflare through a broker, a Durable Object per bot that
-  holds the bot's REST rate limiter and its token, never through a bot host. Which bots stay
+  holds the bot's REST rate limiter, never through a bot host. The broker opens the bot's token
+  in memory to call Discord, so whoever can deploy the broker is a custodian of every token;
+  agent code never holds one. The design is in `apps/docs/research/workers-for-platforms.md`.
+  Which bots stay
   online is state in storage that bot hosts read: an agent call records itself there instead of
   calling a host, and the storage Durable Object pushes each change to bot hosts over the
   WebSocket they already hold for voice opt-outs; a host that reconnects reads the whole list
