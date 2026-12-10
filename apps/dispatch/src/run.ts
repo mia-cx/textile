@@ -22,10 +22,11 @@ import {
   type WorkflowRunOutcome,
 } from '@textile/storage'
 import { remoteBundler } from '@textile/workflow-bundle'
+import { type DatabaseEnv, type DatabasePreviews, ensureDatabase } from './database.ts'
 import { type DeployEnv, deploy, scriptName } from './deploy.ts'
 
 /** The broker's `Bot` object, as the dispatch Worker uses it (apps/broker). */
-export interface BotBroker {
+export interface BotBroker extends DatabasePreviews {
   admit(limit: number, ttlMs: number): string | undefined
   release(lease: string): void
   user(botId: string): unknown
@@ -48,7 +49,7 @@ interface Run {
   readonly interaction?: ForwardedInteraction
 }
 
-export interface Env extends DeployEnv {
+export interface Env extends DeployEnv, DatabaseEnv {
   /** The dispatch namespace, with the broker as its outbound Worker. */
   readonly DISPATCHER: DispatchNamespace
   readonly BOT: DurableObjectNamespace<BotBroker>
@@ -117,7 +118,10 @@ const bundleOf = async (env: Env, source: string) => {
   return (await bundle({ source, dependencies: {} })).bundle
 }
 
-/** Upload `revision`'s user Worker from its stored bundle, or one built from its source. */
+/**
+ * Upload `revision`'s user Worker from its stored bundle, or one built from its source, bound to
+ * its bot's database when it declares one, which is created first if the bot has none.
+ */
 export const deployFromStorage = async (env: Env, storage: Storage, revision: EnabledRevision) => {
   const stored = await storage.loadWorkflowRevision(
     revision.botId,
@@ -126,7 +130,11 @@ export const deployFromStorage = async (env: Env, storage: Storage, revision: En
   )
   // A workflow deleted and published again reuses revision numbers, but not its ID.
   if (stored?.workflowId !== revision.workflowId) throw new Error('The revision no longer exists.')
-  await deploy(env, revision, stored.bundle ?? (await bundleOf(env, stored.source)))
+  const [bundle, database] = await Promise.all([
+    stored.bundle ?? bundleOf(env, stored.source),
+    stored.database ? ensureDatabase(env, storage, revision.botId) : undefined,
+  ])
+  await deploy(env, revision, bundle, database)
 }
 
 /** The run couldn't start by its deadline, so it never ran: an interaction Discord stopped waiting for. */

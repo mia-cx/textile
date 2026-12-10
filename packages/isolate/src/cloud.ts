@@ -13,10 +13,18 @@ export {
 } from './broker.ts'
 export type { ScriptModule } from './bundle.ts'
 export {
+  DATABASE_PATH,
+  DATABASE_PREVIEW_TTL_MS,
+  DATABASE_REFUSED,
+  DATABASE_ROWS_SHOWN,
+  type DatabaseAnswer,
+  type DatabaseQuery,
+  type DatabaseStatement,
   DEPLOY_PATH,
   type DispatchedRevision,
   type DispatchedRun,
   RUNS_PATH,
+  readsOnly,
 } from './dispatch.ts'
 export { checkHost, type ForwardedInteraction, type ScriptGrants } from './grants.ts'
 export type { GatewayEvent, RouteRequest, ScheduleTick, ScriptOutcome } from './isolate-host.ts'

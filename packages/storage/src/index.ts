@@ -31,6 +31,8 @@ export interface WorkflowRevision {
   readonly schedules: ReadonlyArray<string>
   /** The names of the bot's secrets its runs may read. */
   readonly secrets: ReadonlyArray<string>
+  /** Whether its runs use the bot's D1 database, which its user Worker binds as `DB`. */
+  readonly database: boolean
   /** The Discord user ID of the human who published it. */
   readonly publishedBy: string
   readonly publishedAt: Date
@@ -166,6 +168,8 @@ export interface PublishWorkflow {
   readonly schedules: ReadonlyArray<string>
   /** None when omitted. */
   readonly secrets?: ReadonlyArray<string>
+  /** False when omitted. */
+  readonly database?: boolean
   readonly actorId: string
 }
 
@@ -369,6 +373,13 @@ export interface Storage {
     botId: string,
     names: ReadonlyArray<string>,
   ) => Promise<ReadonlyArray<SealedSecret>>
+  /** The ID of the bot's D1 database on Cloudflare, or undefined before one was created. */
+  readonly botDatabase: (botId: string) => Promise<string | undefined>
+  /**
+   * Record `databaseId` as the bot's D1 database, unless it already has one. Resolves the ID it
+   * has afterwards, so of two concurrent creations both callers use the one recorded first.
+   */
+  readonly recordBotDatabase: (botId: string, databaseId: string) => Promise<string>
   /** Opt a person out of voice relay, or back in, in `scope`. Repeating either changes nothing. */
   readonly setVoiceOptOut: (
     scope: VoiceOptOutScope,
@@ -505,6 +516,8 @@ const REMOTE = {
   resealSecret: true,
   envelopesSealedAs: true,
   loadSealedSecrets: true,
+  botDatabase: true,
+  recordBotDatabase: true,
   setVoiceOptOut: true,
   voiceOptedOut: true,
 } satisfies Record<keyof Remote, true>
@@ -512,6 +525,7 @@ const REMOTE = {
 const declaring = <R extends EnabledRevision>(revision: R): R => ({
   ...revision,
   secrets: revision.secrets ?? [],
+  database: revision.database ?? false,
 })
 
 const rootMessage = (error: unknown): string =>
@@ -587,8 +601,8 @@ export const connectStorage = async ({
 
   return {
     ...remote,
-    // A storage Worker from before secret declarations leaves them out, so a bot host that rolls
-    // out first reads its revisions as declaring none.
+    // A storage Worker from before secret and database declarations leaves them out, so a bot
+    // host that rolls out first reads its revisions as declaring neither.
     publishWorkflow: async (input) => declaring(await remote.publishWorkflow(input)),
     loadWorkflowRevision: async (...args) => {
       const revision = await remote.loadWorkflowRevision(...args)

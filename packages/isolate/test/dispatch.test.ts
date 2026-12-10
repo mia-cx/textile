@@ -41,6 +41,7 @@ const recordingDispatch = () => {
     deploy: async (revision) => {
       deployed.push(revision)
     },
+    query: () => Promise.reject(new Error('No database here.')),
   }
   return { dispatch, posted, deployed }
 }

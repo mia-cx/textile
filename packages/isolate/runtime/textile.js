@@ -31,6 +31,35 @@ exports.kv = {
   },
 }
 
+/**
+ * The bot's D1 database, bound as `DB` to the user Worker of a revision that declares it, which
+ * the entry module hands over as each request starts. A workerd process on a bot host has none.
+ */
+let database
+Object.defineProperty(exports, 'useDatabase', {
+  value: (binding) => {
+    database = binding
+  },
+})
+
+const bound = () => {
+  if (database !== undefined) return database
+  throw new Error(
+    "This workflow has no database. Publish it with `database: true` to use the bot's database. It is there only where workflows run as user Workers on Workers for Platforms, not on a self-hosted runner.",
+  )
+}
+
+/**
+ * The bot's D1 database, shared by every workflow of the bot that declares it, with D1's own API.
+ * `batch` runs its statements as one transaction.
+ */
+exports.db = {
+  prepare: (query) => bound().prepare(query),
+  batch: (statements) => bound().batch(statements),
+  exec: (query) => bound().exec(query),
+  withSession: (constraint) => bound().withSession(constraint),
+}
+
 const SECRETS_URL = 'https://secrets.textile.internal/'
 
 /**

@@ -88,7 +88,7 @@ const online = (row: BotRow): BotOnline | undefined =>
 
 /** A revision's columns but its source, which `enabledRevisions` leaves out with the bundle. */
 const ENABLED_COLUMNS = `w.id AS workflow_id, w.bot_id, w.name, r.revision, r.packages, r.grants,
-  r.events, r.intents, r.route, r.schedules, r.secrets, r.published_by, r.published_at`
+  r.events, r.intents, r.route, r.schedules, r.secrets, r.database, r.published_by, r.published_at`
 const REVISION_COLUMNS = `${ENABLED_COLUMNS}, r.source`
 
 interface EnabledRow {
@@ -103,6 +103,7 @@ interface EnabledRow {
   route: number
   schedules: string
   secrets: string
+  database: number
   published_by: string
   published_at: number
 }
@@ -123,6 +124,7 @@ const revision = (row: EnabledRow): EnabledRevision => ({
   route: row.route === 1,
   schedules: JSON.parse(row.schedules),
   secrets: JSON.parse(row.secrets),
+  database: row.database === 1,
   publishedBy: row.published_by,
   publishedAt: new Date(row.published_at),
 })
@@ -421,6 +423,7 @@ export const methods = (env: Env) => {
       botId,
       name,
       secrets = [],
+      database = false,
       ...published
     }: PublishWorkflow): Promise<WorkflowRevision> => {
       const publishedAt = Date.now()
@@ -437,8 +440,8 @@ export const methods = (env: Env) => {
         db
           .prepare(
             `INSERT INTO workflow_revisions (workflow_id, revision, source, packages, grants,
-             events, intents, route, schedules, secrets, published_by, published_at)
-             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
+             events, intents, route, schedules, secrets, database, published_by, published_at)
+             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
           )
           .bind(
             published.source,
@@ -449,6 +452,7 @@ export const methods = (env: Env) => {
             published.route === true ? 1 : 0,
             JSON.stringify(published.schedules ?? []),
             JSON.stringify(secrets),
+            database ? 1 : 0,
             actorId,
             publishedAt,
             botId,
@@ -480,6 +484,7 @@ export const methods = (env: Env) => {
         publishedBy: actorId,
         publishedAt: new Date(publishedAt),
         secrets,
+        database,
         ...published,
       }
     },
@@ -802,6 +807,27 @@ export const methods = (env: Env) => {
         .bind(botId, JSON.stringify(names))
         .all<{ name: string; sealed_value: string }>()
       return results.map((row) => ({ name: row.name, sealedValue: row.sealed_value }))
+    },
+    botDatabase: async (botId: string) =>
+      (
+        await db
+          .prepare('SELECT database_id FROM bot_databases WHERE bot_id = ?')
+          .bind(botId)
+          .first<{ database_id: string }>()
+      )?.database_id,
+    recordBotDatabase: async (botId: string, databaseId: string) => {
+      const [, recorded] = await db.batch<{ database_id: string }>([
+        db
+          .prepare(
+            `INSERT INTO bot_databases (bot_id, database_id, created_at) VALUES (?, ?, ?)
+             ON CONFLICT (bot_id) DO NOTHING`,
+          )
+          .bind(botId, databaseId, Date.now()),
+        db.prepare('SELECT database_id FROM bot_databases WHERE bot_id = ?').bind(botId),
+      ])
+      const stored = recorded?.results[0]?.database_id
+      if (stored === undefined) throw new Error(`Bot ${botId}'s database was not recorded.`)
+      return stored
     },
 
     setVoiceOptOut: async (scope: VoiceOptOutScope, userId: string, optedOut: boolean) => {

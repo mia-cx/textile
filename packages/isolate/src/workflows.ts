@@ -23,7 +23,12 @@ import {
   withRuntime,
 } from './bundle.ts'
 import { checkScheduleFloor, MIN_SCHEDULE_INTERVAL_MINUTES, parseCron } from './cron.ts'
-import type { Dispatch } from './dispatch.ts'
+import {
+  type DatabaseAnswer,
+  type DatabaseQuery,
+  DatabaseRefusal,
+  type Dispatch,
+} from './dispatch.ts'
 import { fetchPublic } from './egress.ts'
 import type { ForwardedInteraction } from './grants.ts'
 import {
@@ -402,6 +407,7 @@ export interface WorkflowListing {
       readonly grants: WorkflowGrants
       readonly packages: ReadonlyArray<string>
       readonly secrets: ReadonlyArray<string>
+      readonly database: boolean
     } | null
   }>
   readonly changes: Awaited<ReturnType<Storage['workflowChanges']>>
@@ -424,6 +430,8 @@ export interface WorkflowHost {
       readonly lockfile?: string
       /** The names of the bot's secrets its runs may read. */
       readonly secrets?: ReadonlyArray<string>
+      /** Whether its runs use the bot's D1 database as `db`. */
+      readonly database?: boolean
     },
   ) => Promise<WorkflowRevision>
   readonly list: (botId: string) => Promise<WorkflowListing>
@@ -432,6 +440,14 @@ export interface WorkflowHost {
   readonly deleteSecret: (caller: WorkflowCaller, name: string) => Promise<void>
   /** A bot's secrets by name and when each was set, never their values. */
   readonly listSecrets: (botId: string) => Promise<ReadonlyArray<SecretSummary>>
+  /**
+   * Run SQL against the bot's D1 database on the dispatch Worker: a read at once, a write only
+   * with the token its preview returned.
+   */
+  readonly queryDatabase: (
+    caller: WorkflowCaller,
+    query: Omit<DatabaseQuery, 'botId'>,
+  ) => Promise<DatabaseAnswer>
   /**
    * Run a revision, the latest by default, on the bot's events. `applicationFlags` are the bot
    * application's, which decide whether Discord allows its privileged intents.
@@ -1201,7 +1217,10 @@ export const makeWorkflowHost = ({
   }
 
   return {
-    publish: async (caller, { name, source, grants, dependencies = {}, lockfile, ...input }) => {
+    publish: async (
+      caller,
+      { name, source, grants, dependencies = {}, lockfile, database = false, ...input },
+    ) => {
       if (!WORKFLOW_NAME.test(name)) {
         throw invalid(
           'The name is not valid.',
@@ -1262,8 +1281,23 @@ export const makeWorkflowHost = ({
         route: declared.route,
         schedules,
         secrets: declaredSecrets,
+        database,
         actorId: caller.actorId,
       })
+    },
+
+    queryDatabase: async (caller, query) => {
+      if (dispatch === undefined) {
+        throw invalid(
+          "The bot's database needs workflows to run on Workers for Platforms, and this relay runs them on self-hosted runners.",
+        )
+      }
+      try {
+        return await dispatch.query({ ...query, botId: caller.botId })
+      } catch (error) {
+        if (error instanceof DatabaseRefusal) throw invalid(error.message)
+        throw error
+      }
     },
 
     setSecret: async (caller, name, value) => {
@@ -1307,6 +1341,7 @@ export const makeWorkflowHost = ({
                     grants: revision.grants,
                     packages: revision.packages,
                     secrets: revision.secrets,
+                    database: revision.database,
                   },
           }
         }),
