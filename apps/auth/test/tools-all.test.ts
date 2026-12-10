@@ -45,14 +45,17 @@ export default {
 
 /**
  * The dispatch Worker: a probe finds a message listener, a script returns 42, and a deploy is
- * taken. It records what each request named.
+ * taken. It records what each request named, and the most scripts it had running at once.
  */
 const DISPATCH = `
 const calls = []
+let running = 0
+let peak = 0
 export default {
   async fetch(request) {
     const { pathname } = new URL(request.url)
     if (pathname === '/calls') return Response.json(calls)
+    if (pathname === '/peak') return Response.json(peak)
     if (request.headers.get('authorization') !== 'Bearer ${DISPATCH_SECRET}') return new Response(null, { status: 401 })
     const body = await request.json()
     calls.push({ path: pathname, ...body })
@@ -61,7 +64,13 @@ export default {
         outcome: { outcome: 'completed', result: { events: ['messageCreate'], intents: 513, route: false, schedules: [] }, logs: [] },
         denied: [],
       })
-    if (pathname === '/scripts') return Response.json({ outcome: { outcome: 'completed', result: 42, logs: [] }, denied: [] })
+    if (pathname === '/scripts') {
+      running++
+      peak = Math.max(peak, running)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      running--
+      return Response.json({ outcome: { outcome: 'completed', result: 42, logs: [] }, denied: [] })
+    }
     return Response.json({})
   },
 }
@@ -255,6 +264,20 @@ describe('every tool but voice on central', () => {
       // The broker runs it as the token this agent's call was checked with.
       tokenMark: tokenMark(TOKEN),
     })
+  })
+
+  it('runs one script at a time for a bot, as a bot host does', async () => {
+    const script = { source: 'export default async () => 42', grants: { families: ['message'] } }
+    const results = await Promise.all([
+      call('discord_script_run', script),
+      call('discord_script_run', script),
+    ])
+
+    expect(results.map((result) => result.structuredContent.data)).toMatchObject([
+      { outcome: 'completed', result: 42 },
+      { outcome: 'completed', result: 42 },
+    ])
+    expect(await callsOf<number>('dispatch', 'https://d/peak')).toBe(1)
   })
 
   it('publishes and enables a workflow through storage, the bundling Worker, and the dispatch Worker', async () => {

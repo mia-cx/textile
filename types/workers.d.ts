@@ -9,6 +9,8 @@ declare module 'cloudflare:workers' {
     protected readonly env: Env
     constructor(ctx: DurableObjectState, env: Env)
   }
+  /** An object an RPC method returns by reference: its caller gets a stub that calls back here. */
+  export abstract class RpcTarget {}
 }
 
 /** A text module: wrangler.jsonc's `Text` rule imports these files as strings. */

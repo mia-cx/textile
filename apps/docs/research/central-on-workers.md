@@ -194,7 +194,10 @@ Each step is one PR into `main`, and staging keeps working between them.
       Worker and runs them on the dispatch Worker, and manages workflows with
       `makeWorkflowManager`, probing on the dispatch Worker and asking the broker to seal
       secrets. A script runs as the token its agent's call was checked with: the broker keeps the
-      token Discord last accepted in memory, and the run names it by its mark. Releasing a bot's
+      token Discord last accepted in memory, and the run names it by its mark; it never falls back
+      to a stored token with another mark. Each bot runs one script and one probe at a time, as a
+      bot host's run queues order them: central takes a turn from the bot's broker object, which
+      ends with the run or when its caller goes away. Releasing a bot's
       last workflow keeps it online for its idle time, as a bot host does. The setting needs the
       dispatch Worker, so it waits for workflows on Workers for Platforms (#149). Then the Tunnel
       carries voice alone.

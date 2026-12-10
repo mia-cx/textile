@@ -1261,6 +1261,19 @@ export default async ({ client }) => {
     ).toEqual(['first', 'second'])
   })
 
+  it('acts as no other token while storage lacks the one its agent call was checked with', async () => {
+    const before = (await discordCalls()).length
+
+    // Central recorded the agent's new token, but storage doesn't hold it yet.
+    await post(
+      { ...(await scriptBody('script', SCRIPT)), tokenMark: tokenMark('not-stored-yet') },
+      DISPATCH_SECRET,
+      '/scripts',
+    )
+
+    expect((await discordCalls()).slice(before)).toEqual([])
+  })
+
   // Last: it leaves the bot with a new token.
   it('acts with the token its agent call stored, even after the broker cached an older one', async () => {
     const rotated = 'rotated-bot-token'

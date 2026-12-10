@@ -57,6 +57,7 @@ export interface AgentBroker {
   verifyAgent(botId: string, token: string): RemoteAnswer
   agent(botId: string, token: string, call: RemoteCall): RemoteAnswer
   setSecret(botId: string, name: string, value: string): void
+  turn(queue: string, holdMs: number): Disposable
 }
 
 /** What scripts and workflows reach from here, with `TOOLS_ON_WORKER` set to `all`. */
@@ -77,6 +78,33 @@ const PROBE_TIMEOUT_MS = 10_000
 const NO_GRANTS = { operations: [], families: [], hosts: [] }
 /** A wait nobody cancels: a publish waits for its probe, which has a deadline of its own. */
 const NEVER = new AbortController().signal
+/**
+ * How long past its own timeout a script or probe may hold its bot's turn, should its request
+ * vanish without ending it: room for the upload to the dispatch Worker.
+ */
+const TURN_GRACE_MS = 60_000
+
+const botOf = (bots: DurableObjectNamespace<AgentBroker>, botId: string) =>
+  bots.get(bots.idFromName(botId), { locationHint: BOT_LOCATION })
+
+/**
+ * Run `work` in the bot's turn in `queue`: one at a time per bot, as a bot host's run queues
+ * order scripts and publish probes. The turn ends with `work`, or `timeoutMs` and some grace later.
+ */
+const inTurn = async <A>(
+  bots: DurableObjectNamespace<AgentBroker>,
+  botId: string,
+  queue: 'script' | 'publish',
+  timeoutMs: number,
+  work: () => Promise<A>,
+) => {
+  const turn = await botOf(bots, botId).turn(queue, timeoutMs + TURN_GRACE_MS)
+  try {
+    return await work()
+  } finally {
+    turn[Symbol.dispose]()
+  }
+}
 
 const API_TOOL_NAMES: ReadonlySet<string> = new Set(relayTools.map((tool) => tool.name))
 
@@ -126,9 +154,10 @@ const guideResource = buildingBotsGuideResource(() => Effect.succeed(guide))
 
 /**
  * `discord_script_run` here: compiled on the bundling Worker, then run once on the dispatch
- * Worker, whose broker acts as the token this request's agent sent, named by its mark.
+ * Worker, in the bot's turn, whose broker acts as the token this request's agent sent, named by
+ * its mark.
  */
-const scriptRunOn = (code: AgentCode, mark: string) => {
+const scriptRunOn = (code: AgentCode, bots: DurableObjectNamespace<AgentBroker>, mark: string) => {
   const compiler = remoteScriptTools(code.bundler)
   const dispatch = remoteDispatch(code.dispatch)
   return defineScriptRun(({ source, grants, timeoutMs }) =>
@@ -150,9 +179,19 @@ const scriptRunOn = (code: AgentCode, mark: string) => {
         operationFamily: 'user',
       })) as { readonly id: string }
       const { outcome, denied } = yield* Effect.promise((signal) =>
-        dispatch.script(
-          { kind: 'script', botId: bot.id, user: bot, script, grants, timeoutMs, tokenMark: mark },
-          signal,
+        inTurn(bots, bot.id, 'script', timeoutMs, () =>
+          dispatch.script(
+            {
+              kind: 'script',
+              botId: bot.id,
+              user: bot,
+              script,
+              grants,
+              timeoutMs,
+              tokenMark: mark,
+            },
+            signal,
+          ),
         ),
       )
       return { ...outcome, denied }
@@ -169,25 +208,24 @@ const workflowsOn = async (code: AgentCode, bots: DurableObjectNamespace<AgentBr
     bundler: remoteBundler(code.bundler),
     probe: async (caller, bundle) =>
       (
-        await dispatch.script(
-          {
-            kind: 'probe',
-            botId: caller.botId,
-            user: caller.botUser,
-            script: bundle,
-            grants: NO_GRANTS,
-            timeoutMs: PROBE_TIMEOUT_MS,
-          },
-          NEVER,
+        await inTurn(bots, caller.botId, 'publish', PROBE_TIMEOUT_MS, () =>
+          dispatch.script(
+            {
+              kind: 'probe',
+              botId: caller.botId,
+              user: caller.botUser,
+              script: bundle,
+              grants: NO_GRANTS,
+              timeoutMs: PROBE_TIMEOUT_MS,
+            },
+            NEVER,
+          ),
         )
       ).outcome,
     scanIds: remoteScriptTools(code.bundler).hardCodedIds,
     secrets: {
       // Sealed by the broker, which holds the secret key; nothing here does.
-      set: (botId, name, value) =>
-        bots
-          .get(bots.idFromName(botId), { locationHint: BOT_LOCATION })
-          .setSecret(botId, name, value),
+      set: (botId, name, value) => botOf(bots, botId).setSecret(botId, name, value),
       delete: (botId, name) => storage.deleteSecret(botId, name),
       list: (botId) => storage.listSecrets(botId),
     },
@@ -222,7 +260,7 @@ export const localTools = (
   },
 
   run: async (request, { botId, token, actorId }: Admitted) => {
-    const bot = bots.get(bots.idFromName(botId), { locationHint: BOT_LOCATION })
+    const bot = botOf(bots, botId)
     const verified = await bot.verifyAgent(botId, token).catch(() => undefined)
     if (verified === undefined) {
       return json(503, { error: 'broker_unavailable' }, { 'retry-after': '1' })
@@ -244,7 +282,7 @@ export const localTools = (
         ? relayTools
         : [
             ...relayTools,
-            scriptRunOn(code, await tokenMark(token)),
+            scriptRunOn(code, bots, await tokenMark(token)),
             ...(workflows === undefined ? [] : workflowTools),
             // Listed here; their calls go to the bot host holding the bot's voice.
             ...voiceTools(() => undefined),
