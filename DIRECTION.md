@@ -96,8 +96,15 @@ and serialise refreshes with a lock file, and every other machine signs in separ
 - **Scheduling.** Each run is short-lived, so code schedules later work with `schedule(when,
   handler, payload)`: a cron string repeats, and a duration or `Date` runs once. Each fire calls
   the handler in a fresh isolate with the plain-data payload; `unschedule(id)` cancels it. The
-  handler must be a top-level export, since closures don't survive the run. Publishing checks
-  every call and fails on any other handler, and `textile check` runs the same check locally.
+  handler must be a top-level export, since closures don't survive the run. `schedule()` refuses
+  any other handler when called, and publishing also fails where it can prove the mistake, so a
+  valid workflow never fails to publish. Each firing runs at most once, claimed in storage.
+- **Activities.** A workflow can carry a Discord Activity: its static files are served from a
+  hostname of their own, apart from the website's sessions, at a stable path per bot and workflow
+  for the Developer Portal's URL mapping. Textile does the OAuth exchange with the client secret,
+  which only the broker reads, and verifies the user's token with Discord before the workflow's
+  route sees the request, so the route trusts the Discord user ID it's handed and never holds the
+  user's token. Activities exist only where workflows run as user Workers.
 - **Grants.** Each workflow and script declares catalog operations and reachable hosts; destructive
   operations need an explicit grant. The broker matches each raw REST call to a catalog operation,
   checks the grant, and swaps in the real token. Egress reaches granted public hosts only: every
