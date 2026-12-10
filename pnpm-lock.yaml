@@ -32,6 +32,18 @@ importers:
 
   apps/auth:
     dependencies:
+      '@mia-cx/discord-catalog':
+        specifier: workspace:*
+        version: link:../../packages/discord-catalog
+      '@modelcontextprotocol/server':
+        specifier: 2.3.1
+        version: 2.3.1
+      '@textile/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@textile/discord-api':
+        specifier: workspace:*
+        version: link:../../packages/discord-api
       '@textile/isolate':
         specifier: workspace:*
         version: link:../../packages/isolate
@@ -41,6 +53,12 @@ importers:
       '@textile/storage':
         specifier: workspace:*
         version: link:../../packages/storage
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
+      ajv-formats:
+        specifier: 3.0.1
+        version: 3.0.1(ajv@8.20.0)
       effect:
         specifier: 4.0.0-beta.101
         version: 4.0.0-beta.101

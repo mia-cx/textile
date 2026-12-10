@@ -64,6 +64,34 @@ export interface CentralSettings {
   readonly authorize: Login['authorize']
   /** Records an agent call, so the bot comes online whether or not its owner answers. */
   readonly record?: ((botId: string, token: string) => Promise<void>) | undefined
+  /**
+   * The tools this Worker runs itself, loaded on first use. A `tools/call` for one of them runs
+   * here; every other MCP message goes to the bot's owner. Without it, every message does.
+   */
+  readonly tools?: (() => Promise<LocalTools>) | undefined
+}
+
+/** Tools central runs itself: their names, and how one MCP request runs as a bot. */
+export interface LocalTools {
+  readonly names: ReadonlySet<string>
+  readonly run: (request: Request, botId: string, token: string) => Promise<Response>
+}
+
+/** The tool a single JSON-RPC `tools/call` names, or undefined for any other body. */
+export const toolCalled = (body: string): string | undefined => {
+  try {
+    const message: unknown = JSON.parse(body)
+    if (typeof message !== 'object' || message === null || Array.isArray(message)) return undefined
+    if (!('method' in message) || message.method !== 'tools/call') return undefined
+    if (!('params' in message) || typeof message.params !== 'object' || message.params === null) {
+      return undefined
+    }
+    return 'name' in message.params && typeof message.params.name === 'string'
+      ? message.params.name
+      : undefined
+  } catch {
+    return undefined
+  }
 }
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -146,6 +174,7 @@ export const createCentral = ({
   publicBaseUrl,
   authorize,
   record,
+  tools,
 }: CentralSettings) => {
   const names = Object.keys(hosts)
 
@@ -199,6 +228,19 @@ export const createCentral = ({
     if (admitted instanceof Response) return admitted
     // Kept alive past the response, and never delaying it.
     if (record !== undefined) waitUntil(record(admitted.botId, admitted.token))
+    // Read only when some tool runs here, since which one is called decides where it runs.
+    const body = tools !== undefined && request.method === 'POST' ? await request.text() : undefined
+    const called = body === undefined ? undefined : toolCalled(body)
+    if (body !== undefined && called !== undefined && tools !== undefined) {
+      const local = await tools()
+      if (local.names.has(called)) {
+        return local.run(
+          new Request(request.url, { method: 'POST', headers: request.headers, body }),
+          admitted.botId,
+          admitted.token,
+        )
+      }
+    }
     const owner = await ownerUrl(admitted.botId)
     if (owner === undefined) return moving('bot_host_unavailable')
     let response: Response
@@ -206,7 +248,7 @@ export const createCentral = ({
       response = await fetch(`${owner}${MCP_PATH}`, {
         method: request.method,
         headers: toHost(request.headers, admitted.actorId),
-        body: request.body,
+        body: body ?? request.body,
         redirect: 'manual',
       })
     } catch {

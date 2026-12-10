@@ -1,0 +1,126 @@
+/**
+ * Agents' Discord calls, which central on Cloudflare makes for an MCP request with the token the
+ * agent sent. They carry no grants: holding the bot's token is an agent's whole authority, as on a
+ * bot host. Only central's binding to the `Bot` object reaches them; the outbound Worker calls
+ * `serve` alone, so no path from user code does.
+ *
+ * As on a bot host, only the token Discord last accepted for the bot checks in through the bot's
+ * buckets, with rejections counted in a guard of its own. Any other token, forged or freshly reset,
+ * is checked on a limiter of its own first, so anyone who can name the bot's public ID can't fill
+ * its buckets or trip its guard.
+ */
+import { DiscordApiError } from '@textile/core'
+import {
+  fromRemoteCall,
+  type Outcome,
+  outcomeOf,
+  type RemoteAnswer,
+  type RemoteCall,
+  remoteAnswer,
+} from '@textile/discord-api/remote'
+import {
+  createRateLimiter,
+  type DiscordRequest,
+  DiscordRest,
+  type RateLimiter,
+  type RestConfig,
+} from '@textile/discord-api/rest'
+import { Effect, Redacted } from 'effect'
+
+const UNAUTHORIZED = 401
+const WHO_AM_I: DiscordRequest = {
+  method: 'GET',
+  route: '/users/@me',
+  operationFamily: 'authentication',
+}
+
+const markOf = async (token: string) =>
+  Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))).toString(
+    'base64url',
+  )
+
+const isBotNamed = (value: unknown, botId: string) =>
+  typeof value === 'object' &&
+  value !== null &&
+  'bot' in value &&
+  value.bot === true &&
+  'id' in value &&
+  value.id === botId
+
+const rejected = (error: Outcome) =>
+  !error.ok && error.error._tag === 'DiscordApiError' && error.error.httpStatus === UNAUTHORIZED
+
+/** Not this bot's token, though Discord accepted it: refused as Discord refuses a bad one. */
+const ANOTHER_BOT: Outcome = {
+  ok: false,
+  error: new DiscordApiError({
+    message: 'The token belongs to another bot.',
+    httpStatus: UNAUTHORIZED,
+    retryable: false,
+    issues: [],
+  }),
+}
+
+/** One bot's agent calls, through `limiter`, the bot's shared buckets. */
+export const agentCalls = (limiter: RateLimiter, rest: Omit<RestConfig, 'token'>) => {
+  /** The token Discord last accepted, by its mark, and the guard its rejections count in. */
+  let accepted: { readonly mark: string; readonly guard: RateLimiter['guard'] } | undefined
+
+  const send = (token: string, through: RateLimiter, call: DiscordRequest) =>
+    Effect.runPromise(
+      outcomeOf(Effect.flatMap(DiscordRest, (client) => client.request(call))).pipe(
+        Effect.provide(DiscordRest.shared(Redacted.make(token), through)),
+      ),
+    )
+
+  /** Discord's answer to who `token` is, through `through`: the bot's user, or why it's refused. */
+  const whoAmI = async (botId: string, token: string, through: RateLimiter): Promise<Outcome> => {
+    const verified = await send(token, through, WHO_AM_I)
+    return !verified.ok || isBotNamed(verified.value, botId) ? verified : ANOTHER_BOT
+  }
+
+  /** Check `token` with Discord as `botId`'s, and the guard its calls then count rejections in. */
+  const admit = async (
+    botId: string,
+    token: string,
+  ): Promise<{ readonly outcome: Outcome; readonly guard?: RateLimiter['guard'] }> => {
+    const mark = await markOf(token)
+    const known = accepted?.mark === mark ? accepted : undefined
+    if (known !== undefined) {
+      const outcome = await whoAmI(botId, token, { ...limiter, guard: known.guard })
+      if (outcome.ok) return { outcome, guard: known.guard }
+      // Discord now refuses the token it last accepted: it was reset.
+      if (rejected(outcome) && accepted === known) accepted = undefined
+      return { outcome }
+    }
+    const own = createRateLimiter(rest)
+    try {
+      const outcome = await whoAmI(botId, token, own)
+      if (!outcome.ok) return { outcome }
+      accepted = { mark, guard: own.guard }
+      return { outcome, guard: own.guard }
+    } finally {
+      own.close()
+    }
+  }
+
+  return {
+    /** Check `token` with Discord: the bot's user, or why it's refused. */
+    verify: async (botId: string, token: string): Promise<RemoteAnswer> =>
+      remoteAnswer((await admit(botId, token)).outcome),
+
+    /** Make `call` as `token`, which must be the bot's, on the bot's buckets. */
+    call: async (botId: string, token: string, call: RemoteCall): Promise<RemoteAnswer> => {
+      const mark = await markOf(token)
+      let guard = accepted?.mark === mark ? accepted.guard : undefined
+      if (guard === undefined) {
+        const admitted = await admit(botId, token)
+        if (admitted.guard === undefined) return remoteAnswer(admitted.outcome)
+        guard = admitted.guard
+      }
+      const outcome = await send(token, { ...limiter, guard }, fromRemoteCall(call))
+      if (rejected(outcome) && accepted?.mark === mark) accepted = undefined
+      return remoteAnswer(outcome)
+    },
+  }
+}

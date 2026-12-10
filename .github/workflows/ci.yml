@@ -561,14 +561,24 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      # The Worker and the packages it imports, plus the root's TypeScript to build them; `check` already tested the head.
+      # Both Workers and the packages they import, plus the root's TypeScript to build them; `check` already tested the
+      # head.
       - name: Install dependencies
         if: steps.head.outputs.sha != ''
-        run: pnpm install --frozen-lockfile --filter discord-mcp --filter @textile/auth-server...
+        run: pnpm install --frozen-lockfile --filter discord-mcp --filter @textile/auth-server... --filter @textile/broker...
 
       - name: Build the auth server's packages
         if: steps.head.outputs.sha != ''
-        run: pnpm exec tsc --build apps/auth
+        run: pnpm exec tsc --build apps/auth apps/broker
+
+      # Central binds the broker's Bot objects, whose agent calls it makes, so the broker goes first.
+      - name: Deploy the broker
+        if: steps.head.outputs.sha != ''
+        working-directory: apps/broker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          HEAD_SHA: ${{ steps.head.outputs.sha }}
+        run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
 
       - name: Deploy staging central
         if: steps.head.outputs.sha != ''

@@ -814,7 +814,8 @@ test("staging's workflow Workers deploy main's head after its checks, once switc
 })
 
 test("staging's central Worker deploys main's head after its checks, once switched on", (t) => {
-  const wrangler = ['Deploy staging central']
+  // The broker first, since central binds its Bot objects.
+  const wrangler = ['Deploy the broker', 'Deploy staging central']
   const central = checkStagingWorkerJob(
     t,
     'staging-central',
@@ -824,9 +825,10 @@ test("staging's central Worker deploys main's head after its checks, once switch
   )
   assert.match(
     step(central, 'Install dependencies'),
-    /pnpm install --frozen-lockfile --filter discord-mcp --filter @textile\/auth-server\.\.\./,
+    /pnpm install --frozen-lockfile --filter discord-mcp --filter @textile\/auth-server\.\.\. --filter @textile\/broker\.\.\./,
   )
-  assert.match(step(central, wrangler[0]), /working-directory: apps\/auth\n/)
+  assert.match(step(central, 'Deploy the broker'), /working-directory: apps\/broker\n/)
+  assert.match(step(central, 'Deploy staging central'), /working-directory: apps\/auth\n/)
 })
 
 test('every third-party action is pinned to a full commit SHA', () => {

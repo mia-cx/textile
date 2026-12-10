@@ -1,7 +1,8 @@
 import { communityConfig, createDiscordLogin, type WaitlistStore } from '@textile/login'
 import { connectStorage, type Storage } from '@textile/storage'
 import { Config, ConfigProvider, Effect } from 'effect'
-import { createCentral, recordAgentCalls } from './central.ts'
+import { createCentral, type LocalTools, recordAgentCalls } from './central.ts'
+import type { AgentBroker } from './tools.ts'
 
 /** wrangler.jsonc's vars and secrets, under the names central reads them by. */
 const SETTINGS = [
@@ -45,6 +46,13 @@ export interface CentralEnv {
   /** The storage Worker, where agent calls are recorded so bot hosts bring bots online. */
   readonly STORAGE?: Fetcher
   readonly STORAGE_SECRET?: string
+  /**
+   * `on` runs the Discord API tools here, their calls through each bot's `Bot` object in `BOT`;
+   * anything else sends every MCP message to the bot host that owns the bot.
+   */
+  readonly TOOLS_ON_WORKER?: string
+  /** The broker's `Bot` objects, one per bot. Required when `TOOLS_ON_WORKER` is `on`. */
+  readonly BOT?: DurableObjectNamespace<AgentBroker>
 }
 
 /**
@@ -141,6 +149,30 @@ const storageFor = (binding: Fetcher, secret: string) => {
   }
 }
 
+/** Where `Bot` objects live: beside storage, and Discord, as the broker places them. */
+const BOT_LOCATION = 'enam'
+
+/**
+ * The tools central runs itself, through `bots`. Loaded on first use, so an auth server that runs
+ * none never evaluates the MCP server, the catalog, or their validators.
+ */
+const localTools = (bots: DurableObjectNamespace<AgentBroker>) => {
+  let loaded: Promise<LocalTools> | undefined
+  return () => {
+    loaded ??= import('./tools.ts').then(({ TOOL_NAMES, runTools }) => ({
+      names: TOOL_NAMES,
+      run: (request: Request, botId: string, token: string) =>
+        runTools(
+          request,
+          bots.get(bots.idFromName(botId), { locationHint: BOT_LOCATION }),
+          botId,
+          token,
+        ),
+    }))
+    return loaded
+  }
+}
+
 /** Central, when `BOT_HOSTS` names any bot host. A missing secret throws, and the logs name it. */
 const centralFor = (env: Env, login: ReturnType<typeof loginFor>) => {
   const hosts = env.BOT_HOSTS ?? {}
@@ -152,6 +184,9 @@ const centralFor = (env: Env, login: ReturnType<typeof loginFor>) => {
     throw new Error('BOT_HOST_ACCESS_CLIENT_ID and BOT_HOST_ACCESS_CLIENT_SECRET go together.')
   if ((env.STORAGE === undefined) !== !env.STORAGE_SECRET)
     throw new Error('STORAGE and STORAGE_SECRET go together.')
+  const toolsHere = env.TOOLS_ON_WORKER === 'on'
+  if (toolsHere && env.BOT === undefined)
+    throw new Error('TOOLS_ON_WORKER is on, so the BOT binding must be set.')
   return createCentral({
     hosts,
     secret: env.BOT_HOST_SECRET,
@@ -167,6 +202,7 @@ const centralFor = (env: Env, login: ReturnType<typeof loginFor>) => {
           log,
         ),
       }),
+    ...(toolsHere && env.BOT !== undefined && { tools: localTools(env.BOT) }),
   })
 }
 
@@ -179,6 +215,7 @@ const KEYED = [
   'BOT_HOST_ACCESS_CLIENT_SECRET',
   'ALLOWED_ORIGINS',
   'STORAGE_SECRET',
+  'TOOLS_ON_WORKER',
 ] as const
 
 /**
@@ -193,6 +230,7 @@ let current:
       readonly settings: string
       readonly db: D1 | undefined
       readonly storage: Fetcher | undefined
+      readonly bots: DurableObjectNamespace<AgentBroker> | undefined
       readonly login: ReturnType<typeof loginFor>
       readonly central: ReturnType<typeof centralFor>
     }
@@ -203,13 +241,15 @@ const servingOf = (env: Env) => {
   if (
     current?.settings !== settings ||
     current.db !== env.WAITLIST ||
-    current.storage !== env.STORAGE
+    current.storage !== env.STORAGE ||
+    current.bots !== env.BOT
   ) {
     const login = loginFor(env)
     current = {
       settings,
       db: env.WAITLIST,
       storage: env.STORAGE,
+      bots: env.BOT,
       login,
       central: centralFor(env, login),
     }

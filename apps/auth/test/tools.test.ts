@@ -1,0 +1,254 @@
+import { Redacted } from 'effect'
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import {
+  community,
+  discordOAuth,
+  login,
+  loginConfig,
+} from '../../../packages/login/test/fake-discord.ts'
+import { bundle, plain } from './workerd.ts'
+
+/**
+ * The Discord API tools on central's Worker, with `TOOLS_ON_WORKER` on: the auth Worker and the
+ * broker as wrangler bundles them for staging, in workerd. Discord's API is a fake that records
+ * each call; sign-in is the Node fake; the bot host answers whatever central forwards to it.
+ */
+const ORIGIN = 'https://staging.textile.test'
+const HUMAN = '234567890123456789'
+const SECRET = 'a-bot-host-secret-of-at-least-32-characters'
+const BOT = { id: '345678901234567890', username: 'Textile Test' }
+const PREFIX = Buffer.from(BOT.id).toString('base64')
+const TOKEN = `${PREFIX}.G1x2y3.private-real`
+const CHANNEL = '123456789012345678'
+
+/**
+ * The network both Workers send to. Discord's API answers the bot's own token and refuses any
+ * other with 401; the community bot and the sign-in go to the fake in Node; the bot host records
+ * what central forwards. `https://calls.test/` lists both.
+ */
+const NETWORK = `
+const discordCalls = []
+const forwarded = []
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url)
+    if (url.hostname === 'calls.test') return Response.json({ discord: discordCalls, forwarded })
+    if (url.hostname === 'bot-host.test') {
+      const body = await request.text()
+      forwarded.push(JSON.parse(body).method)
+      return Response.json({ jsonrpc: '2.0', id: 1, result: { forwarded: true } })
+    }
+    const authorization = request.headers.get('authorization') ?? ''
+    if (url.hostname !== 'discord.com' || !authorization.startsWith('Bot ${PREFIX}'))
+      return env.DISCORD.fetch(request)
+    const route = url.pathname.replace('/api/v10', '')
+    const body = ['GET', 'HEAD'].includes(request.method) ? undefined : await request.text()
+    discordCalls.push({ method: request.method, route, token: authorization.slice(4), body: body ?? null })
+    if (authorization !== 'Bot ${TOKEN}')
+      return Response.json({ message: '401: Unauthorized', code: 0 }, { status: 401 })
+    if (route === '/users/@me') return Response.json({ id: '${BOT.id}', username: '${BOT.username}', bot: true })
+    if (route === '/channels/${CHANNEL}/messages' && request.method === 'POST')
+      return Response.json({ id: '999999999999999999', ...JSON.parse(body) })
+    return Response.json({ message: 'Unknown', code: 10003 }, { status: 404 })
+  },
+}
+`
+
+const oauth = discordOAuth()
+let mf: Miniflare
+let accessToken: string
+
+const central = {
+  fetch: async (request: Request) => {
+    const response = await mf.dispatchFetch(request.url, {
+      ...(await plain(request)),
+      redirect: 'manual',
+    })
+    return new Response(response.body, response)
+  },
+}
+
+/** One MCP message as an agent sends it, signed in, as `token`. */
+const send = (token: string, method: string, params: Record<string, unknown> = {}) =>
+  central.fetch(
+    new Request(`${ORIGIN}/mcp`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        'x-discord-bot-token': token,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-method': method,
+        'mcp-protocol-version': '2026-07-28',
+        ...(typeof params.name === 'string' ? { 'mcp-name': params.name } : {}),
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method,
+        params: {
+          _meta: {
+            'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+            'io.modelcontextprotocol/clientCapabilities': {},
+          },
+          ...params,
+        },
+      }),
+    }),
+  )
+
+const call = (token: string, name: string, args: Record<string, unknown>) =>
+  send(token, 'tools/call', { name, arguments: args })
+
+const calls = async () =>
+  (await (await mf.getWorker('network')).fetch('https://calls.test/')).json() as Promise<{
+    discord: Array<{ method: string; route: string; token: string; body: string | null }>
+    forwarded: Array<string>
+  }>
+
+beforeAll(async () => {
+  const [auth, broker] = await Promise.all([bundle('auth'), bundle('broker')])
+  const unused = async () => new Response('Not used by agent calls', { status: 503 })
+  mf = new Miniflare(
+    convertV4MiniflareOptions({
+      workers: [
+        {
+          name: 'central',
+          ...auth,
+          bindings: {
+            PUBLIC_BASE_URL: ORIGIN,
+            DISCORD_OAUTH_CLIENT_ID: loginConfig.clientId,
+            DISCORD_OAUTH_CLIENT_SECRET: Redacted.value(loginConfig.clientSecret),
+            OAUTH_ENCRYPTION_KEY: Redacted.value(loginConfig.encryptionKey),
+            DISCORD_OAUTH_ALLOWED_USER_IDS: HUMAN,
+            DISCORD_COMMUNITY_GUILD_ID: community.guildId,
+            DISCORD_COMMUNITY_BOT_TOKEN: Redacted.value(community.botToken),
+            DISCORD_COMMUNITY_WAITLIST_ROLE_ID: community.waitlistRoleId,
+            BOT_HOSTS: {
+              'http://textile-bot-host-0.textile-bot-host:3000': 'https://bot-host.test',
+            },
+            BOT_HOST_SECRET: SECRET,
+            TOOLS_ON_WORKER: 'on',
+          },
+          durableObjects: { BOT: { className: 'Bot', scriptName: 'broker' } },
+          outboundService: 'network',
+        },
+        {
+          name: 'broker',
+          ...broker,
+          bindings: {
+            STORAGE_SECRET: 'unused',
+            BOT_TOKEN_KEY: Buffer.alloc(32).toString('base64'),
+            WORKFLOW_SECRET_KEY: Buffer.alloc(32).toString('base64'),
+            PLATFORM_ZONE: 'textile.test',
+          },
+          serviceBindings: { STORAGE: unused },
+          durableObjects: { BOT: 'Bot' },
+          outboundService: 'network',
+        },
+        {
+          compatibilityDate: auth.compatibilityDate,
+          name: 'network',
+          modules: true,
+          script: NETWORK,
+          serviceBindings: {
+            DISCORD: async (request: Request) => oauth.fetch(request.url, await plain(request)),
+          },
+        },
+      ],
+    }),
+  )
+  await mf.ready
+  oauth.state.scope = 'identify guilds.join'
+  accessToken = (await login(central, ORIGIN)).tokens.access_token
+}, 120_000)
+
+afterAll(() => mf?.dispose())
+
+describe('Discord API tools on central', () => {
+  it('runs them on the Worker, calling Discord through the broker with the agent’s token', async () => {
+    const before = await calls()
+    const response = await call(TOKEN, 'discord_api_read', { operationId: 'get_my_user' })
+    expect(response.status).toBe(200)
+    const { result } = await response.json()
+    expect(result.structuredContent.data).toMatchObject({ id: BOT.id, username: BOT.username })
+    const after = await calls()
+    // Checked once, then called, both as the agent's token; the bot host heard nothing.
+    expect(after.discord.slice(before.discord.length)).toEqual([
+      { method: 'GET', route: '/users/@me', token: TOKEN, body: null },
+      { method: 'GET', route: '/users/@me', token: TOKEN, body: null },
+    ])
+    expect(after.forwarded).toEqual(before.forwarded)
+  })
+
+  it('checks request bodies with the validators compiled at build time, before Discord sees them', async () => {
+    const before = (await calls()).discord.length
+    const refused = await call(TOKEN, 'discord_api_write', {
+      operationId: 'create_message',
+      path: { channel_id: CHANNEL },
+      body: { content: 5 },
+    })
+    const { result: refusal } = await refused.json()
+    expect(refusal.isError).toBe(true)
+    expect(JSON.stringify(refusal.content)).toContain('body.content: must be string')
+    expect((await calls()).discord.slice(before).map(({ method }) => method)).toEqual(['GET'])
+
+    const sent = await call(TOKEN, 'discord_api_write', {
+      operationId: 'create_message',
+      path: { channel_id: CHANNEL },
+      body: { content: 'hello' },
+    })
+    const { result } = await sent.json()
+    expect(result.structuredContent.data).toMatchObject({ content: 'hello' })
+    expect((await calls()).discord.at(-1)).toMatchObject({
+      method: 'POST',
+      route: `/channels/${CHANNEL}/messages`,
+      token: TOKEN,
+      body: JSON.stringify({ content: 'hello' }),
+    })
+  })
+
+  it('refuses a forged token as a bot host does, without tripping the bot’s rate guard', async () => {
+    // More rejections than the bot's guard allows, were they counted against it.
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const forged = await call(`${PREFIX}.G1x2y3.forged-${attempt}`, 'discord_api_read', {
+        operationId: 'get_my_user',
+      })
+      expect(forged.status).toBe(403)
+      expect(await forged.json()).toMatchObject({ error: 'invalid_bot_token' })
+    }
+    const real = await call(TOKEN, 'discord_api_read', { operationId: 'get_my_user' })
+    expect((await real.json()).result.structuredContent.data).toMatchObject({ id: BOT.id })
+  })
+
+  it('answers a plain tools/call, as the runbook sends one with curl', async () => {
+    const response = await central.fetch(
+      new Request(`${ORIGIN}/mcp`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          'x-discord-bot-token': TOKEN,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'mcp-protocol-version': '2025-06-18',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'discord_api_read', arguments: { operationId: 'get_my_user' } },
+        }),
+      }),
+    )
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain(BOT.username)
+  })
+
+  it('sends every other message to the bot host that owns the bot', async () => {
+    const before = (await calls()).forwarded.length
+    await send(TOKEN, 'tools/list')
+    await call(TOKEN, 'discord_voice_join', { guildId: CHANNEL, channelId: CHANNEL })
+    expect((await calls()).forwarded.slice(before)).toEqual(['tools/list', 'tools/call'])
+  })
+})

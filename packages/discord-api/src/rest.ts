@@ -142,8 +142,11 @@ export class DiscordRest extends Context.Service<
   DiscordRest,
   {
     readonly request: (req: DiscordRequest) => Effect.Effect<unknown, DiscordRestError>
-    /** Escape hatch for the Gateway, which shares this REST instance so both use one token bucket. */
-    readonly raw: REST
+    /**
+     * Escape hatch for the Gateway, which shares this REST instance so both use one token bucket.
+     * Absent where calls go through the broker on Cloudflare, which has no Gateway.
+     */
+    readonly raw?: REST
   }
 >()('discord-api/DiscordRest') {
   static readonly layer = (config: RestConfig) =>

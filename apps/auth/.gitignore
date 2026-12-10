@@ -1,2 +1,4 @@
 .wrangler/
 .dev.vars
+# Request body validators, written before each bundle (`build` in wrangler.jsonc).
+.generated/

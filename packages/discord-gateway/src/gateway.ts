@@ -221,7 +221,18 @@ export class DiscordGateway extends Context.Service<
             return
           }
 
-          const create = config.createConnection ?? defaultConnection(rest.raw)
+          const create =
+            config.createConnection ??
+            (rest.raw === undefined ? undefined : defaultConnection(rest.raw))
+          if (create === undefined) {
+            yield* Ref.set(connecting, false)
+            return yield* Effect.fail(
+              new DiscordGatewayError({
+                message: 'This Discord client has no Gateway: its calls go through the broker.',
+                suggestion: 'Use the Gateway from a bot host.',
+              }),
+            )
+          }
 
           const ws = yield* Effect.provideService(
             Effect.acquireRelease(

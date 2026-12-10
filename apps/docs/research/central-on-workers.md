@@ -59,14 +59,22 @@ stores the token.
    Schema with Ajv when called, and Workers refuse code generated from strings at run time, so the
    validators are compiled at build time instead (Ajv's standalone code, written by
    `packages/discord-api/scripts/body-validators.ts` and provided as `BodyValidators`), and tests
-   check they judge every body as the runtime ones do. Its Discord calls go to the bot's `Bot` Durable Object
-   through a new RPC method, `agent(token, call)`, that only service bindings reach: the token
-   comes from the agent's request, Discord has just accepted it, and the call shares the bot's one
-   rate limiter with its workflows. Without grants, as on a bot host today: the agent holding the
-   bot's token may do anything the bot may. The outbound Worker's `fetch` path stays grant-checked,
-   so no path from user code reaches the ungranted method. Every other message (`initialize`,
-   `tools/list`, scripts, workflow and voice tools, the guide resource) is still forwarded, so the
-   tool list stays the bot host's until the last stage.
+   check they judge every body as the runtime ones do. The auth Worker's build writes them, and it
+   loads the tools only when `TOOLS_ON_WORKER` is `on`, so an auth server that runs none never
+   evaluates them. Its Discord calls go to the bot's `Bot` Durable Object through two RPC methods
+   that only central's Durable Object binding reaches, never the outbound Worker's `fetch` path,
+   which stays grant-checked: `verifyAgent(botId, token)` checks the agent's token with Discord
+   before the tool runs, answering 403 `invalid_bot_token`, 429, or 502 as a bot host does, and
+   `agent(botId, token, call)` makes each call. Both act with the token from the agent's request,
+   without grants, as on a bot host: the agent holding the bot's token may do anything the bot may.
+   As on a bot host, only the token Discord last accepted for the bot checks in through the bot's
+   buckets, which its workflows share, with rejections counted in a guard of its own; any other
+   token, forged or freshly reset, is checked on a limiter of its own, so whoever can name a bot's
+   public ID can't trip its guard. The call and its tagged error cross RPC as plain data
+   (`@textile/discord-api/remote`), so a tool fails as it would on a bot host. The bot's limiter is
+   the broker's, which waits out a rate limit up to ten seconds; bot hosts fail an agent's call at
+   once. Every other message (`initialize`, `tools/list`, scripts, workflow and voice tools, the
+   guide resource) is still forwarded, so the tool list stays the bot host's until the last stage.
 3. **Scripts and workflow tools on Cloudflare.** `discord_script_run` bundles its source with
    esbuild before it runs, which a Worker can't, so it moves with publishing: both bundle through
    the bundling Worker, and run through the dispatch Worker's `/scripts`. Publishing probes
@@ -166,12 +174,15 @@ Each step is one PR into `main`, and staging keeps working between them.
    Worker switches back while the Deployment runs. A later PR drops the Deployment from the bot
    hosts' NetworkPolicy.
 3. **Workers-safe request validation**, compiled at build time (stage 2 above).
-4. **Discord API tools on the broker** (stage 2 above).
+4. **Discord API tools on the broker** (stage 2 above). Central binds the broker's `Bot` objects,
+   so CI deploys the broker before it, and the broker's secrets must be put before that deploy.
+   The tools run here once `TOOLS_ON_WORKER` is `on`, in a change of its own; until then, every
+   message still reaches the bot host.
 5. **Scripts and workflow tools on Cloudflare** (stage 3 above): the Tunnel carries voice alone.
 
 The hand steps are in `ops/production.md`, under "Central on Cloudflare": the Worker's secrets, the
 per-host Tunnel hostnames with their Access application and service token, the repository
-variable, the route switch, and retiring the Deployment.
+variable, the route switch, retiring the Deployment, and the broker's secrets.
 
 ## Production
 
