@@ -257,7 +257,9 @@ published again. Step 4 lists what to republish, and step 8 keeps a copy of the 
    node scripts/login.mjs https://staging.textile.cx/mcp --replace
    ```
    Sign in to the site at `https://staging.textile.cx/access`, then call any tool with a test bot's
-   token, watch the bot come online, and publish its workflows from step 4 again.
+   token and watch the bot come online. Publish the workflows from step 4 again, then enable the
+   ones step 4 lists as enabled with `discord_workflow_enable`, since a new publish starts
+   disabled. Trigger one and check its run succeeds before step 8.
 8. Retire olympus's staging. Keep a copy of the old store first, which wrangler reads back with
    `--local --persist-to`:
    ```sh
