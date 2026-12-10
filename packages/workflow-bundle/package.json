@@ -1,0 +1,21 @@
+{
+  "name": "@textile/workflow-bundle",
+  "version": "0.1.0",
+  "private": true,
+  "description": "How a published workflow is checked, installed from npm, and bundled, in Node and Cloudflare Workers alike",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "acorn": "8.15.0",
+    "semver": "7.8.5"
+  },
+  "devDependencies": {
+    "@types/semver": "7.7.1",
+    "esbuild": "0.28.1"
+  }
+}

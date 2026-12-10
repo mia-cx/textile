@@ -1,6 +1,5 @@
 import { parse } from 'acorn'
-import { transform } from 'esbuild'
-import { compiling } from './esbuild.ts'
+import type { Esbuild } from './bundle.ts'
 
 const COLLECTOR_ISSUE =
   'source: collectors and awaitMessages wait for later events, but each event runs in a fresh isolate, so they never fire. Handle the later event in its own listener.'
@@ -78,18 +77,18 @@ const syntaxOf = (code: string) => {
  * call at runtime, or a dependency that makes it, still gets past. Source that does not compile,
  * or that the parser can't read, yields nothing here; bundling decides whether it publishes.
  */
-export const unsupportedUses = async (source: string): Promise<ReadonlyArray<string>> => {
+export const unsupportedUses = async (
+  source: string,
+  { transform }: Pick<Esbuild, 'transform'>,
+): Promise<ReadonlyArray<string>> => {
   // CommonJS output turns every imported binding into a property of its module, `a.MessageCollector`.
-  // A dead esbuild service is replaced, not taken for source that doesn't compile.
-  const compiled = await compiling(() =>
-    transform(source, {
-      loader: 'ts',
-      format: 'cjs',
-      // The bundle's target, which lowers syntax acorn can't read yet, such as decorators.
-      target: 'es2023',
-      logLevel: 'silent',
-    }),
-  ).catch(() => undefined)
+  const compiled = await transform(source, {
+    loader: 'ts',
+    format: 'cjs',
+    // The bundle's target, which lowers syntax acorn can't read yet, such as decorators.
+    target: 'es2023',
+    logLevel: 'silent',
+  }).catch(() => undefined)
   const syntax = compiled === undefined ? undefined : syntaxOf(compiled.code)
   if (syntax === undefined) return []
   for (const node of nodes(syntax as unknown as Node)) {

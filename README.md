@@ -216,6 +216,8 @@ Keep the environment file private. Rotating the encryption key invalidates all l
 | `DISCORD_MCP_REST_TIMEOUT_MS` | `15000`, applied to Discord requests. |
 | `STORAGE_URL` | Optional URL of the [storage Worker](./apps/docs/content/operating.md#bot-host-storage-on-cloudflare). Turns on [bot hosting](#bot-hosting) when the allowlist names users. |
 | `STORAGE_SECRET` | Required with `STORAGE_URL`. The secret the storage Worker lets bot hosts in with. |
+| `BUNDLER_URL` | Optional URL of the [bundling Worker](./apps/docs/content/operating.md#the-bundling-worker-on-cloudflare), which bundles published workflows. Without it, bot hosts bundle them. |
+| `BUNDLER_SECRET` | Required with `BUNDLER_URL`. The secret the bundling Worker lets bot hosts in with. |
 | `TOKEN_VAULT_KEY` | Required for bot hosting. Stable random 32-byte base64 key that encrypts stored bot tokens and Gateway sessions. |
 | `TOKEN_VAULT_DERIVED_KEYS` | Optional, `false` by default. `true` seals tokens and sessions under separate keys derived from `TOKEN_VAULT_KEY`, as the broker on Cloudflare needs. Set it only once every bot host runs a version that reads them. |
 | `DISCORD_TOKEN` | Stdio only. Ignored by the HTTP relay. |
@@ -268,8 +270,10 @@ Set `STORAGE_URL` and `STORAGE_SECRET` for the
 Without that list, the server logs a warning and serves the plain relay. The vault key stays on
 bot hosts, so storage holds only ciphertext; back it up apart from storage: without it, stored
 tokens cannot be decrypted.
-Publishing a workflow with dependencies runs `npm` from `PATH` and needs HTTPS access to
-`registry.npmjs.org`.
+Set `BUNDLER_URL` and `BUNDLER_SECRET` for the
+[bundling Worker](./apps/docs/content/operating.md#the-bundling-worker-on-cloudflare), which
+installs and bundles each published workflow's dependencies. Without them, bot hosts bundle
+workflows themselves and need HTTPS access to `registry.npmjs.org`.
 
 #### Voice
 

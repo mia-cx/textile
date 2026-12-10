@@ -1,0 +1,41 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // The bundling Worker: publishing's npm install and esbuild, so bot hosts never bundle. Bot hosts call it over HTTPS
+  // with BUNDLER_SECRET; see apps/docs/content/operating.md. workers.dev and preview URLs are off; only
+  // `env.production` and `env.staging` have routes.
+  "name": "textile-bundler",
+  // Not later than the workerd bundled with the pinned wrangler, as apps/web's.
+  "compatibility_date": "2026-10-01",
+  // node:crypto, for the secret check.
+  "compatibility_flags": ["nodejs_compat"],
+  "main": "src/index.ts",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "dev": { "port": 8790 },
+  // esbuild-wasm compiles every package a workflow imports, which takes more than the default 30 s of CPU for large ones.
+  "limits": { "cpu_ms": 120000 },
+  "vars": { "NPM_REGISTRY": "https://registry.npmjs.org/" },
+  "secrets": { "required": ["BUNDLER_SECRET"] },
+  "env": {
+    "production": {
+      "workers_dev": false,
+      "preview_urls": false,
+      "limits": { "cpu_ms": 120000 },
+      "routes": [{ "pattern": "bundler.textile.cx", "custom_domain": true }],
+      // Environments don't inherit vars or secrets.
+      "vars": { "NPM_REGISTRY": "https://registry.npmjs.org/" },
+      "secrets": { "required": ["BUNDLER_SECRET"] }
+    },
+    // CI deploys it on every push to `main`.
+    "staging": {
+      "workers_dev": false,
+      "preview_urls": false,
+      "limits": { "cpu_ms": 120000 },
+      "routes": [{ "pattern": "staging-bundler.textile.cx", "custom_domain": true }],
+      "vars": { "NPM_REGISTRY": "https://registry.npmjs.org/" },
+      // Put by hand before the first deploy, which creates the Worker (apps/docs/content/operating.md).
+      "secrets": { "required": ["BUNDLER_SECRET"] }
+    }
+  }
+}

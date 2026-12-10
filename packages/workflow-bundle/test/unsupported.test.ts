@@ -1,5 +1,8 @@
+import * as esbuild from 'esbuild'
 import { describe, expect, it } from 'vitest'
-import { unsupportedUses } from '../src/unsupported.ts'
+import { unsupportedUses as find } from '../src/unsupported.ts'
+
+const unsupportedUses = (source: string) => find(source, esbuild)
 
 const COLLECTOR = expect.stringContaining('collectors and awaitMessages')
 

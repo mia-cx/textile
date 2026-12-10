@@ -1,0 +1,23 @@
+{
+  "name": "@textile/bundler",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The bundling Worker: installs a published workflow's npm dependencies and bundles it with esbuild-wasm, on Cloudflare Workers",
+  "type": "module",
+  "exports": {
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
+    }
+  },
+  "scripts": {
+    "dev": "tsc --build ../../packages/workflow-bundle && wrangler dev"
+  },
+  "dependencies": {
+    "@textile/workflow-bundle": "workspace:*",
+    "esbuild-wasm": "0.28.1"
+  },
+  "devDependencies": {
+    "wrangler": "4.147.0"
+  }
+}
