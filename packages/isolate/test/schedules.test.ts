@@ -1,4 +1,5 @@
 import { OperationCatalog } from '@mia-cx/discord-catalog'
+import { createSecretVault } from '@textile/bot-host'
 import { manualClock } from '@textile/bot-host/testing'
 import type { Storage } from '@textile/storage'
 import { inMemoryStorage, storageServer } from '@textile/storage/testing'
@@ -65,6 +66,7 @@ const botHost = (
       client: { raw: undefined as never, request: () => Effect.succeed(BOT) },
       release: () => {},
     }),
+    secrets: createSecretVault(Buffer.alloc(32, 1), storage),
     log: () => {},
   })
   cleanup.push(() => host.close())

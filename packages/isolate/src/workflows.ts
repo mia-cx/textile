@@ -6,6 +6,7 @@ import type {
   EnabledRevision,
   RecordedWorkflowRun,
   ScheduledWorkflow,
+  SecretSummary,
   Storage,
   WorkflowGrants,
   WorkflowRevision,
@@ -37,6 +38,7 @@ import {
 } from './routes.ts'
 import { RUNS_KEPT } from './runs.ts'
 import { makeScheduler, type SchedulerClock } from './schedules.ts'
+import { SECRET_NAME, SECRET_VALUE_LIMIT_BYTES, type SecretVault, withSecrets } from './secrets.ts'
 import { unsupportedUses } from './unsupported.ts'
 
 export { KV_KEY_LIMIT_BYTES, KV_LIMIT_BYTES } from './broker.ts'
@@ -341,7 +343,9 @@ export interface WorkflowHostOptions {
    * host lends the bot's own rate limiter, so workflows and agent calls share its limits.
    */
   readonly rest: (botId: string, token: Redacted.Redacted<string>) => BorrowedRest
-  /** Operator-facing failures. Never receives a token. */
+  /** Bots' workflow secrets, which runs read their declared ones from. */
+  readonly secrets: SecretVault
+  /** Operator-facing failures. Never receives a token or a secret. */
   readonly log: (message: string) => void
 }
 
@@ -372,6 +376,7 @@ export interface WorkflowListing {
       readonly schedules: ReadonlyArray<string>
       readonly grants: WorkflowGrants
       readonly packages: ReadonlyArray<string>
+      readonly secrets: ReadonlyArray<string>
     } | null
   }>
   readonly changes: Awaited<ReturnType<Storage['workflowChanges']>>
@@ -392,9 +397,16 @@ export interface WorkflowHost {
       readonly dependencies?: Readonly<Record<string, string>>
       /** A package-lock.json pinning every version `dependencies` installs. */
       readonly lockfile?: string
+      /** The names of the bot's secrets its runs may read. */
+      readonly secrets?: ReadonlyArray<string>
     },
   ) => Promise<WorkflowRevision>
   readonly list: (botId: string) => Promise<WorkflowListing>
+  /** Seal and store a bot's secret under `name`, replacing any value it had. */
+  readonly setSecret: (caller: WorkflowCaller, name: string, value: string) => Promise<void>
+  readonly deleteSecret: (caller: WorkflowCaller, name: string) => Promise<void>
+  /** A bot's secrets by name and when each was set, never their values. */
+  readonly listSecrets: (botId: string) => Promise<ReadonlyArray<SecretSummary>>
   /**
    * Run a revision, the latest by default, on the bot's events. `applicationFlags` are the bot
    * application's, which decide whether Discord allows its privileged intents.
@@ -454,13 +466,22 @@ const failure = (outcome: Exclude<ScriptOutcome, { outcome: 'completed' }>) => {
 }
 
 /**
- * Replaces each secret in `text`. A workflow can log the interaction it handles, token included,
- * and Discord's errors can quote a request's path.
+ * Replaces each of `hidden` in `text`, as it stands when called, so values a run unseals later
+ * are redacted too. A workflow can log the interaction it handles, token included, and Discord's
+ * errors can quote a request's path. Errors and KV failures carry a value verbatim, and the
+ * isolate redacts its console output before formatting it, so a literal search suffices: one
+ * linear replaceAll per value, a run's tokens and at most `MAX_SECRETS` secrets. Each value is
+ * searched as written and JSON-escaped, since a thrown error or a KV failure can carry it inside
+ * JSON diagnostic context, as the isolate's own console redaction does.
  */
 const redactor =
-  (secrets: ReadonlyArray<string>) =>
+  (hidden: ReadonlyArray<string>) =>
   (text: string): string =>
-    secrets.reduce((redacted, secret) => redacted.replaceAll(secret, REDACTED), text)
+    // Longest first, so a value inside another never leaves the rest of the longer one showing.
+    [...hidden]
+      .flatMap((value) => [value, JSON.stringify(value).slice(1, -1)])
+      .sort((a, b) => b.length - a.length)
+      .reduce((redacted, value) => redacted.replaceAll(value, REDACTED), text)
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
 
@@ -660,8 +681,14 @@ const visibleMessage = (
 const SCHEDULES_HINT =
   "source: list five-field cron expressions, in UTC, in the Client's schedules option, as in new Client({ intents: [], schedules: ['0 9 * * *'] })."
 
+const SECRET_NAME_HINT =
+  'Name a secret with 1 to 64 uppercase letters, digits, and underscores, not starting with a digit, as in WEBHOOK_SECRET.'
+
 /** Each schedule is searched for its next firing every minute, so a workflow declares few. */
 export const MAX_SCHEDULES = 10
+
+/** Each line a run logs is searched for each secret it read, so a workflow declares few. */
+export const MAX_SECRETS = 20
 
 /**
  * The cron schedules a revision's clients declare, if there are few, each parses, and together
@@ -698,6 +725,7 @@ export const makeWorkflowHost = ({
   operations,
   registry,
   rest,
+  secrets,
   log,
 }: WorkflowHostOptions): WorkflowHost => {
   const now = clock.date
@@ -841,19 +869,21 @@ export const makeWorkflowHost = ({
   }
 
   /**
-   * The broker for one run: the revision's grants over the bot's REST client, presence, and the
-   * workflow's KV store. `trigger` names what started the run, in its Discord calls' request
-   * context; `redact` keeps the run's secrets out of KV failures.
+   * The broker for one run: the revision's grants over the bot's REST client, presence, the
+   * workflow's KV store, and its declared secrets. `trigger` names what started the run, in its
+   * Discord calls' request context. `hidden` holds the run's tokens, and gains each secret it
+   * unseals; KV failures are redacted of them.
    */
   const brokerFor = (
     revision: EnabledRevision,
     client: DiscordRest['Service'],
     trigger: string,
-    redact: (text: string) => string,
+    hidden: string[],
     interaction?: ForwardedInteraction,
   ) => {
     const label = labelOf(revision)
-    return makeBroker({
+    const redact = redactor(hidden)
+    const broker = makeBroker({
       operations,
       grants: revision.grants,
       discord: (call, signal) =>
@@ -874,6 +904,13 @@ export const makeWorkflowHost = ({
       // The URL can hold an interaction token, so only the reason is logged.
       onDenied: ({ method, reason }) => log(`${label}: refused ${method}: ${reason}`),
     })
+    return withSecrets(
+      broker,
+      revision.secrets,
+      () => secrets.load(revision.botId, revision.secrets),
+      hidden,
+      (error) => log(`${label}: its secrets did not load: ${redact(String(error))}`),
+    )
   }
 
   /**
@@ -927,10 +964,11 @@ export const makeWorkflowHost = ({
     /** What it ran for, as its logs and run record name it. */
     const cause = dispatch?.t ?? `schedule ${'tick' in trigger ? trigger.tick.cron : ''}`
     const isInteraction = dispatch?.t === 'INTERACTION_CREATE'
-    const redact = redactor([
+    const hidden = [
       token,
       ...(isInteraction && typeof d.token === 'string' && d.token !== '' ? [d.token] : []),
-    ])
+    ]
+    const redact = redactor(hidden)
     const record = recorder(workflow.revision, cause, new Date(receivedAt), redact)
     return isolates
       .run({
@@ -952,7 +990,7 @@ export const makeWorkflowHost = ({
           workflow.revision,
           client,
           cause,
-          redact,
+          hidden,
           isInteraction
             ? { id: String(d.id), applicationId: String(d.application_id), token: String(d.token) }
             : undefined,
@@ -1002,7 +1040,7 @@ export const makeWorkflowHost = ({
   /**
    * Run `workflow`'s fetch handler for one request, record the run, and answer with its response
    * or a bare failure status. Rejects when the run never reached an outcome: stopped, abandoned
-   * at `signal`, or not admitted.
+   * at `signal`, or not admitted. `hidden` is what the run is redacted of, as for `brokerFor`.
    */
   const runRoute = async (
     workflow: Enabled,
@@ -1010,10 +1048,11 @@ export const makeWorkflowHost = ({
     request: RouteRequest,
     signal: AbortSignal,
     record: ReturnType<typeof recorder>,
-    redact: (text: string) => string,
+    hidden: string[],
   ) => {
     const { botId, name } = workflow.revision
     const label = labelOf(workflow.revision)
+    const redact = redactor(hidden)
     const event = `HTTP ${request.method}`
     // Disabling the revision ends its requests' waits too, so they stop counting against the
     // bot's route admissions. A shared user lookup still runs on for other requests.
@@ -1035,7 +1074,7 @@ export const makeWorkflowHost = ({
         input: { request },
         signal: stopped,
         admitWithinMs: ROUTE_ADMISSION_MS,
-        broker: brokerFor(workflow.revision, client, event, redact),
+        broker: brokerFor(workflow.revision, client, event, hidden),
       })
       .finally(release)
     if (outcome.outcome !== 'completed') {
@@ -1160,12 +1199,20 @@ export const makeWorkflowHost = ({
   }
 
   return {
-    publish: async (caller, { name, source, grants, dependencies = {}, lockfile }) => {
+    publish: async (caller, { name, source, grants, dependencies = {}, lockfile, ...input }) => {
       if (!WORKFLOW_NAME.test(name)) {
         throw invalid(
           'The name is not valid.',
           'name: use 1 to 63 lowercase letters, digits, and dashes, starting with a letter or digit.',
         )
+      }
+      const declaredSecrets = [...new Set(input.secrets)].sort()
+      if (declaredSecrets.length > MAX_SECRETS) {
+        throw invalid(`The workflow declares more than ${MAX_SECRETS} secrets.`)
+      }
+      const misnamed = declaredSecrets.filter((secret) => !SECRET_NAME.test(secret))
+      if (misnamed.length > 0) {
+        throw invalid(`Secret names ${misnamed.join(', ')} are not valid.`, SECRET_NAME_HINT)
       }
       if (Buffer.byteLength(source) > SOURCE_LIMIT_BYTES) {
         throw invalid(`The source exceeds ${SOURCE_LIMIT_BYTES} bytes.`)
@@ -1212,9 +1259,27 @@ export const makeWorkflowHost = ({
         intents: declared.intents,
         route: declared.route,
         schedules,
+        secrets: declaredSecrets,
         actorId: caller.actorId,
       })
     },
+
+    setSecret: async (caller, name, value) => {
+      if (!SECRET_NAME.test(name))
+        throw invalid(`Secret name ${name} is not valid.`, SECRET_NAME_HINT)
+      if (value === '' || Buffer.byteLength(value) > SECRET_VALUE_LIMIT_BYTES) {
+        throw invalid(`A secret's value takes 1 to ${SECRET_VALUE_LIMIT_BYTES} bytes.`)
+      }
+      await secrets.set(caller.botId, name, value)
+    },
+
+    deleteSecret: async (caller, name) => {
+      if (!(await secrets.delete(caller.botId, name))) {
+        throw invalid(`No secret is named ${name}.`, 'name: list secrets with discord_secret_list.')
+      }
+    },
+
+    listSecrets: (botId) => secrets.list(botId),
 
     list: async (botId) => {
       const [workflows, running, changes] = await Promise.all([
@@ -1239,6 +1304,7 @@ export const makeWorkflowHost = ({
                     schedules: revision.schedules,
                     grants: revision.grants,
                     packages: revision.packages,
+                    secrets: revision.secrets,
                   },
           }
         }),
@@ -1265,6 +1331,16 @@ export const makeWorkflowHost = ({
           `Discord would refuse this bot's ${refused.join(' and ')} intent.`,
           `Turn on ${refused.join(' and ')} under Bot → Privileged Gateway Intents in the Discord Developer Portal, then enable the workflow again.`,
         )
+      }
+      if (revision.secrets.length > 0) {
+        const set = new Set((await secrets.list(caller.botId)).map((secret) => secret.name))
+        const unset = revision.secrets.filter((secret) => !set.has(secret))
+        if (unset.length > 0) {
+          throw invalid(
+            `The workflow reads secrets that are not set: ${unset.join(', ')}.`,
+            'Set each with discord_secret_set, then enable the workflow again.',
+          )
+        }
       }
       const enabled = await storage.setEnabledRevision(
         caller.botId,
@@ -1324,12 +1400,13 @@ export const makeWorkflowHost = ({
       let workflow: Enabled | undefined
       let record: ReturnType<typeof recorder> | undefined
       const event = `HTTP ${request.method}`
-      const redact = redactor([token])
+      const hidden = [token]
+      const redact = redactor(hidden)
       try {
         workflow = await enabledRoute(botId, name, signal)
         if (workflow === undefined) return refuse(404, 'not_found')
         record = recorder(workflow.revision, event, new Date(now()), redact)
-        return await runRoute(workflow, token, request, signal, record, redact)
+        return await runRoute(workflow, token, request, signal, record, hidden)
       } catch (error) {
         // Replaced, disabled, or deleted while waiting or running: a retry reaches the revision
         // that runs now, or a 404 once none does.

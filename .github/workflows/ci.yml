@@ -445,10 +445,11 @@ jobs:
   # Staging's central, bot hosts, and tunnel run on GKE from deploy/staging. Deploys take turns, and
   # each one, when its turn comes, applies main's head with that commit's server image. A stale run
   # that displaced the head's own job deploys the head in its place, so staging never moves back or
-  # stalls; a head whose image isn't published yet is left to its own run.
+  # stalls; a head whose image isn't published yet is left to its own run. Bot hosts call the
+  # storage Worker, so a head rolls out only once its own storage deploy succeeded.
   staging-gke:
     name: Deploy staging to GKE
-    needs: manifest
+    needs: [manifest, staging-storage]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -458,6 +459,7 @@ jobs:
     permissions:
       contents: read
       packages: read
+      checks: read
       # Workload Identity Federation signs in to Google Cloud with GitHub's OIDC token, so no key.
       id-token: write
     steps:
@@ -485,6 +487,14 @@ jobs:
             fi
             echo "::notice::main is at $head, whose server image isn't published yet, so its own CI run deploys staging."
             exit 0
+          fi
+          # This run's own storage deploy succeeded before this job started.
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            stored="$(gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=Deploy%20staging%20storage" --jq 'any(.check_runs[]; .conclusion == "success")')"
+            if [ "$stored" != true ]; then
+              echo "::notice::main is at $head, whose storage Worker isn't deployed yet, so its own CI run deploys staging."
+              exit 0
+            fi
           fi
           echo "sha=$head" >> "$GITHUB_OUTPUT"
           echo "server=${image}@$(jq -r .digest <<< "$manifest")" >> "$GITHUB_OUTPUT"

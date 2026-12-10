@@ -570,7 +570,8 @@ test("each main commit builds on its own, and GKE staging always moves to main's
   assert.match(tags, /type=sha,format=long/)
   assert.doesNotMatch(tags, /type=ref|type=raw|type=edge/)
   const staging = job(ci, 'staging-gke')
-  assert.match(staging, /\n {4}needs: manifest\n/)
+  // Bot hosts roll out only after their commit's storage Worker deployed.
+  assert.match(staging, /\n {4}needs: \[manifest, staging-storage\]\n/)
   assert.match(
     staging,
     /\n {4}if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'\n/,
@@ -578,7 +579,7 @@ test("each main commit builds on its own, and GKE staging always moves to main's
   assert.match(staging, /concurrency:\n\s+group: staging-gke\n\s+cancel-in-progress: false/)
   assert.match(
     staging,
-    /permissions:\n\s+contents: read\n\s+packages: read\n(\s+#.*\n)?\s+id-token: write\n/,
+    /permissions:\n\s+contents: read\n\s+packages: read\n\s+checks: read\n(\s+#.*\n)?\s+id-token: write\n/,
   )
   // Staging no longer pins images in mia-cx/yggdrasil-spec.
   assert.doesNotMatch(ci, /yggdrasil|YGG_/)
@@ -607,23 +608,41 @@ esac
     `ghcr.io/mia-cx/textile/server@sha256:${createHash('sha256').update(image(sha)).digest('hex')}`
   const head = 'b'.repeat(40)
   const old = 'a'.repeat(40)
+  const ghLog = join(directory, 'gh-log')
+  // $HEAD_CHECKED answers whether the head's storage deploy succeeded.
   const resolve = (sha, published, env = {}) =>
     runStep(step(staging, "Resolve main's server image"), directory, {
-      GH_LOG: join(directory, 'gh-log'),
+      GH_LOG: ghLog,
       MAIN_HEAD: head,
       GITHUB_SHA: sha,
       PUBLISHED: published.join(' '),
+      HEAD_CHECKED: 'true',
       ...env,
     })
   const headDeploy = `sha=${head}\nserver=${pin(head)}\n`
 
-  const current = resolve(head, [image(head)])
+  // The head's own run deploys it; its `needs: staging-storage` already deployed its storage.
+  const current = resolve(head, [image(head)], { HEAD_CHECKED: 'false' })
   assert.equal(current.status, 0, current.stderr)
   assert.equal(current.output, headDeploy)
   // A re-run of an old push, or one that displaced the head's staging job, deploys the head.
+  writeFileSync(ghLog, '')
   const stale = resolve(old, [image(head), image(old)])
   assert.equal(stale.status, 0)
   assert.equal(stale.output, headDeploy)
+  assert.match(
+    readFileSync(ghLog, 'utf8'),
+    new RegExp(`commits/${head}/check-runs\\?check_name=Deploy%20staging%20storage`),
+  )
+  assert.match(job(ci, 'staging-storage'), /^ {4}name: Deploy staging storage\n/)
+  // Until the head's storage Worker deploys, its own CI run deploys it.
+  const unstored = resolve(old, [image(head), image(old)], { HEAD_CHECKED: 'false' })
+  assert.equal(unstored.status, 0, unstored.stderr)
+  assert.equal(unstored.output, '')
+  assert.match(
+    unstored.stdout,
+    new RegExp(`::notice::main is at ${head}, whose storage Worker isn't deployed yet`),
+  )
   // Until the head's image exists, its own CI run deploys it.
   const early = resolve(old, [image(old)])
   assert.equal(early.status, 0)

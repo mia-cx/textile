@@ -101,6 +101,31 @@ const envelopes = (current: string, keys: Readonly<Record<string, Buffer>>) => {
   return { seal, open }
 }
 
+/**
+ * Stores bots' workflow secrets sealed like their tokens, so storage only ever holds ciphertext.
+ * The bot ID and secret name are authenticated data, so an envelope opens only as the secret it
+ * was sealed for.
+ */
+export const createSecretVault = (key: Buffer, storage: Storage) => {
+  const { seal, open } = envelopes(key)
+  // Bot IDs are digits only, so no secret context can equal a token's or a session's.
+  const context = (botId: string, name: string) => `secret:${botId}:${name}`
+  return {
+    set: (botId: string, name: string, value: string) =>
+      storage.storeSealedSecret(botId, name, seal(context(botId, name), value)),
+    delete: (botId: string, name: string) => storage.deleteSecret(botId, name),
+    list: (botId: string) => storage.listSecrets(botId),
+    /** The values of the secrets among `names` that the bot has set, opened. */
+    load: async (botId: string, names: ReadonlyArray<string>) =>
+      new Map(
+        (await storage.loadSealedSecrets(botId, names)).map(({ name, sealedValue }) => [
+          name,
+          open(context(botId, name), sealedValue),
+        ]),
+      ),
+  }
+}
+
 /** Seals an agent call's token for bot hosts, as central passes it to them through storage. */
 export interface Handoff {
   readonly seal: (botId: string, token: string) => string
