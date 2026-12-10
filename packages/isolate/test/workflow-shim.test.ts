@@ -586,6 +586,29 @@ for (const name of ${JSON.stringify([...WORKFLOW_EVENTS])}) {
     expect(outcome).toEqual({ outcome: 'completed', result: null, logs: [name] })
   })
 
+  it("delivers userUpdate when the bot's profile was read after the update", async () => {
+    const renamed = { ...BOT, username: 'renamed' }
+    const outcome = await makeIsolateHost().run({
+      botId: BOT.id,
+      queue: BOT.id,
+      botUser: renamed,
+      modules: await prepareScript(`
+import { Client } from 'discord.js'
+const client = new Client({ intents: [] })
+client.on('userUpdate', (before, after) => console.log(before.id, after.username, client.user.username))
+`),
+      timeoutMs: 10_000,
+      input: { event: { t: 'USER_UPDATE', d: renamed } },
+      broker: async () => new Response(null, { status: 404 }),
+    })
+
+    expect(outcome).toEqual({
+      outcome: 'completed',
+      result: null,
+      logs: [`${BOT.id} renamed renamed`],
+    })
+  })
+
   it("hands a new guild's voice states, threads as threads, and what was deleted", async () => {
     const modules = await prepareScript(`
 import { Client } from 'discord.js'

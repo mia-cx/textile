@@ -546,13 +546,20 @@ const answer = (result: unknown) => {
 /** Who a workflow's Discord calls run as, for the REST client's request context. */
 const WORKFLOW_PRINCIPAL: Principal = { id: 'workflow', kind: 'discord-bot', scopes: new Set() }
 
+type Payload = Record<string, unknown>
+/** A payload's list of objects, empty when Discord left it out. */
+const listOf = (field: unknown) => (field ?? []) as ReadonlyArray<Payload>
+
 /**
  * What a revision may see of an event, as Discord applies its intents: nothing outside them; in a
- * guild, no message content without MessageContent; and a new guild's voice states and presences
- * only with GuildVoiceStates and GuildPresences.
+ * guild, no message content without MessageContent; a new guild's voice states only with
+ * GuildVoiceStates, and its presences and other members only with GuildPresences; other users
+ * joining or leaving a thread only with GuildMembers, and their presences only with
+ * GuildPresences.
  */
 const visibleTo = (revision: EnabledRevision, kind: GatewayDispatch, event: WorkflowEvent) => {
   const { t, d } = event.dispatch
+  const { botId } = event
   const inGuild = guildOf(event.dispatch) !== undefined
   const needed = inGuild ? kind.guild : kind.direct
   if ((revision.intents & needed) !== needed) return undefined
@@ -562,20 +569,36 @@ const visibleTo = (revision: EnabledRevision, kind: GatewayDispatch, event: Work
     case 'MESSAGE_UPDATE':
       return !inGuild || has(INTENT.MessageContent)
         ? event.dispatch
-        : { t, d: visibleMessage(d, event.botId) }
+        : { t, d: visibleMessage(d, botId) }
     case 'AUTO_MODERATION_ACTION_EXECUTION':
       return has(INTENT.MessageContent)
         ? event.dispatch
         : { t, d: { ...d, content: '', matched_content: '' } }
-    case 'GUILD_CREATE':
+    case 'GUILD_CREATE': {
+      // Without GuildPresences, Discord lists only the bot and the members in voice channels.
+      const shown = new Set([botId, ...listOf(d.voice_states).map((state) => state.user_id)])
+      const members = listOf(d.members).filter((member) =>
+        shown.has((member.user as Payload | undefined)?.id),
+      )
       return {
         t,
         d: {
           ...d,
           ...(has(INTENT.GuildVoiceStates) ? {} : { voice_states: [] }),
-          ...(has(INTENT.GuildPresences) ? {} : { presences: [] }),
+          ...(has(INTENT.GuildPresences) ? {} : { presences: [], members }),
         },
       }
+    }
+    case 'THREAD_MEMBERS_UPDATE': {
+      // Without GuildMembers, Discord sends only the bot's own joins and leaves.
+      const shown = (id: unknown) => has(INTENT.GuildMembers) || id === botId
+      const added = listOf(d.added_members)
+        .filter((member) => shown(member.user_id))
+        .map((member) => (has(INTENT.GuildPresences) ? member : { ...member, presence: null }))
+      const removed = ((d.removed_member_ids ?? []) as ReadonlyArray<unknown>).filter(shown)
+      if (added.length === 0 && removed.length === 0) return undefined
+      return { t, d: { ...d, added_members: added, removed_member_ids: removed } }
+    }
     default:
       return event.dispatch
   }
@@ -740,6 +763,17 @@ export const makeWorkflowHost = ({
       if (users.get(botId) === entry) users.delete(botId)
     })
     return user
+  }
+
+  /**
+   * Keep the profile a USER_UPDATE brings, so later runs sign in as the bot is now. Resolves to
+   * the profile observed before it, or the bot's ID alone when none was.
+   */
+  const updateUser = async (botId: string, token: string, user: unknown) => {
+    const known = users.get(botId)
+    users.set(botId, { token, user: Promise.resolve(user) })
+    const before = known?.token === token ? await known.user.catch(() => undefined) : undefined
+    return before ?? { id: botId }
   }
 
   /** A revision's compiled modules, or undefined once it has logged why they did not compile. */
@@ -1015,6 +1049,8 @@ export const makeWorkflowHost = ({
     const { t, d } = event.dispatch
     const kind = DISPATCHES.get(t)
     if (kind === undefined || ACTOR_OF.get(t)?.(d) === event.botId) return
+    // Kept whether or not a workflow listens, so no later run signs in with a stale profile.
+    const userBefore = t === 'USER_UPDATE' ? updateUser(event.botId, event.token, d) : undefined
     const matching = (await enabledFor(event.botId)).flatMap((workflow) => {
       if (!kind.events.some((name) => workflow.revision.events.includes(name))) return []
       const dispatch = visibleTo(workflow.revision, kind, event)
@@ -1022,7 +1058,7 @@ export const makeWorkflowHost = ({
     })
     if (matching.length === 0) return
     const [botUser, modules] = await Promise.all([
-      userFor(event.botId, event.token),
+      userBefore ?? userFor(event.botId, event.token),
       Promise.all(matching.map(({ workflow }) => modulesOf(workflow))),
     ])
     // Enqueued together, in order, so every workflow sees a guild's events in the order they came.

@@ -106,8 +106,10 @@ workflow receives only the events its own intents cover, as Discord applies them
 | none | `interactionCreate`, `applicationCommandPermissionsUpdate`, `entitlementCreate`, `entitlementUpdate`, `entitlementDelete`, `subscriptionCreate`, `subscriptionUpdate`, `subscriptionDelete`, `userUpdate` |
 
 `GuildMembers` and `GuildPresences` are privileged. In a guild, `MessageContent` also decides
-whether a workflow sees message content, AutoMod's matched content, and a new guild's voice
-states and presences need `GuildVoiceStates` and `GuildPresences`.
+whether a workflow sees message content and AutoMod's matched content. A new guild's voice
+states need `GuildVoiceStates`; its presences, and members other than the bot and those in
+voice, need `GuildPresences`. Without `GuildMembers`, `threadMembersUpdate` reports only the
+bot joining or leaving a thread.
 
 Each event runs each listening workflow in its own fresh workerd process for at most 30 seconds,
 so nothing in memory lasts between events, and listeners may receive partial objects. A guild's

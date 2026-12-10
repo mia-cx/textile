@@ -7,7 +7,7 @@
 import { format } from 'node:util'
 import discord from 'discord.js'
 
-const { ChannelType, Client, ClientApplication, ClientUser, textile } = discord
+const { ChannelType, Client, ClientApplication, ClientUser, User, textile } = discord
 
 const LOG_LIMIT_CHARS = 64 * 1024
 const LEVELS = ['debug', 'info', 'log', 'warn', 'error']
@@ -153,10 +153,17 @@ const signIn = (client, user) => {
   client.application = new ClientApplication(client, { id: user.id })
 }
 
+/**
+ * Who the bot was before `event`. discord.js emits userUpdate only for a profile that changed, so
+ * a profile read after the change stands in with only the bot's ID.
+ */
+const userBefore = (client, { t, d }, user) =>
+  t === 'USER_UPDATE' && new User(client, user).equals(new User(client, d)) ? { id: user.id } : user
+
 /** Hand one Gateway event to each client the workflow created, as its own shard would. */
 const deliver = async (event, user) => {
   for (const client of workflowClients()) {
-    signIn(client, user)
+    signIn(client, userBefore(client, event, user))
     seed(client, event)
     client.ws.handlePacket(event, { id: 0, status: client.ws.status })
   }

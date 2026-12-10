@@ -11,8 +11,11 @@ import { makeWorkflowHost, type WorkflowEvent } from '../src/workflows.ts'
 const BOT = { id: '345678901234567890', username: 'textile', discriminator: '0', bot: true }
 const HUMAN = '234567890123456789'
 const GUILD = '223456789012345678'
+/** A member who is neither the bot nor in voice. */
+const STRANGER = '456789012345678901'
 const caller = { botId: BOT.id, botUser: BOT, actorId: HUMAN }
 const GUILDS = 1
+const GUILD_MEMBERS = 1 << 1
 const GUILD_MODERATION = 1 << 2
 const GUILD_VOICE_STATES = 1 << 7
 const GUILD_PRESENCES = 1 << 8
@@ -227,7 +230,7 @@ describe('the workflow dispatcher', () => {
     ])
   })
 
-  it("shows a new guild's voice states and presences, and AutoMod's matched content, only under their intents", async () => {
+  it("shows a new guild's voice states, presences, and members, and AutoMod's matched content, only under their intents", async () => {
     const { runs, host: isolates } = recordingIsolates()
     const { host, enable } = await setup(isolates)
     const events = ['guildCreate', 'autoModerationActionExecution']
@@ -235,11 +238,13 @@ describe('the workflow dispatcher', () => {
     await enable('full', both | GUILD_VOICE_STATES | GUILD_PRESENCES | MESSAGE_CONTENT, events)
     await enable('bare', both, events)
 
+    const member = (id: string) => ({ user: { id } })
     host.dispatch(
       event('GUILD_CREATE', {
         id: GUILD,
         voice_states: [{ user_id: HUMAN }],
         presences: [{ user: { id: HUMAN } }],
+        members: [member(BOT.id), member(HUMAN), member(STRANGER)],
       }),
     )
     host.dispatch(
@@ -256,15 +261,84 @@ describe('the workflow dispatcher', () => {
       ({ execution }) => (execution.input as { event: { d: Record<string, unknown> } }).event.d,
     )
     // Workflows run in name order: bare, then full.
+    // Without GuildPresences, the bot and who was in voice, even with voice states hidden.
     expect(handedData).toEqual([
-      expect.objectContaining({ voice_states: [], presences: [] }),
+      expect.objectContaining({
+        voice_states: [],
+        presences: [],
+        members: [member(BOT.id), member(HUMAN)],
+      }),
       expect.objectContaining({
         voice_states: [{ user_id: HUMAN }],
         presences: [expect.anything()],
+        members: [member(BOT.id), member(HUMAN), member(STRANGER)],
       }),
       expect.objectContaining({ content: '', matched_content: '' }),
       expect.objectContaining({ content: 'blocked', matched_content: 'blocked' }),
     ])
+  })
+
+  it('shows other members joining and leaving a thread only under GuildMembers, and their presences only under GuildPresences', async () => {
+    const { runs, host: isolates } = recordingIsolates()
+    const { host, enable } = await setup(isolates)
+    await enable('bare', GUILDS, ['threadMembersUpdate'])
+    await enable('members', GUILDS | GUILD_MEMBERS, ['threadMembersUpdate'])
+
+    const joined = (userId: string) => ({
+      id: '1',
+      user_id: userId,
+      presence: { status: 'online' },
+    })
+    const update = (added: ReadonlyArray<string>, removed: ReadonlyArray<string> = []) =>
+      event('THREAD_MEMBERS_UPDATE', {
+        id: '1',
+        guild_id: GUILD,
+        member_count: 2,
+        added_members: added.map(joined),
+        removed_member_ids: removed,
+      })
+    host.dispatch(update([HUMAN]))
+    host.dispatch(update([BOT.id, HUMAN], [STRANGER]))
+
+    await vi.waitFor(() => expect(runs).toHaveLength(3))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(
+      runs.map(({ execution }) => {
+        const d = (execution.input as { event: { d: Record<string, unknown> } }).event.d
+        const added = d.added_members as ReadonlyArray<{ user_id: string; presence: unknown }>
+        return [
+          execution.queue.split(':')[1],
+          added.map(({ user_id, presence }) => [user_id, presence]),
+          d.removed_member_ids,
+        ]
+      }),
+    ).toEqual([
+      ['members', [[HUMAN, null]], []],
+      ['bare', [[BOT.id, null]], []],
+      [
+        'members',
+        [
+          [BOT.id, null],
+          [HUMAN, null],
+        ],
+        [STRANGER],
+      ],
+    ])
+  })
+
+  it('signs a userUpdate in as the bot was before it, even when its first lookup already reads the update', async () => {
+    const { runs, host: isolates } = recordingIsolates()
+    const { host, enable } = await setup(isolates)
+    await enable('profile', 0, ['userUpdate'])
+    const renamed = { ...BOT, username: 'renamed' }
+
+    // The cold host's lookup of the bot's profile would return BOT, the update itself.
+    host.dispatch(event('USER_UPDATE', BOT))
+    host.dispatch(event('USER_UPDATE', renamed))
+    host.dispatch(event('USER_UPDATE', BOT))
+
+    await vi.waitFor(() => expect(runs).toHaveLength(3))
+    expect(runs.map(({ execution }) => execution.botUser)).toEqual([{ id: BOT.id }, BOT, renamed])
   })
 
   it("runs each workflow's guild events in order, never waiting on another workflow or for interactions", async () => {
