@@ -1,18 +1,10 @@
 import { type IncomingMessage, STATUS_CODES } from 'node:http'
 import type { Duplex } from 'node:stream'
-import {
-  type BotRuntimes,
-  type BotVoice,
-  MAX_VOICE_MESSAGE_BYTES,
-  PCM_SAMPLE_RATES,
-  parseAudioFormat,
-} from '@textile/bot-host'
-import { DiscordGatewayError, defineTool, Snowflake } from '@textile/core'
-import { Effect, Schema } from 'effect'
+import { type BotRuntimes, MAX_VOICE_MESSAGE_BYTES, parseAudioFormat } from '@textile/bot-host'
+import { VOICE_PATH } from '@textile/bot-host/voice-tools'
 import { WebSocketServer } from 'ws'
 
-/** Where agents open the voice WebSocket, on the same origin as `/mcp`. */
-export const VOICE_PATH = '/voice'
+export { VOICE_PATH, voiceTools } from '@textile/bot-host/voice-tools'
 
 const SNOWFLAKE = /^\d{17,20}$/
 const KEEPALIVE_MS = 30_000
@@ -23,80 +15,6 @@ const KEEPALIVE_MS = 30_000
  */
 export const keepAlive = (request: IncomingMessage) =>
   request.socket.setKeepAlive(true, KEEPALIVE_MS)
-
-const offline = () =>
-  new DiscordGatewayError({
-    message: 'The bot is offline: Discord refused its Gateway session.',
-    suggestion: 'Voice needs the bot online. Reset its token if Discord rejected it.',
-  })
-
-const GuildId = Snowflake.annotate({ description: 'The server (guild) of the voice channel.' })
-
-/** The request bot's voice tools. `voice` finds the bot's voice at call time. */
-export const voiceTools = (voice: () => BotVoice | undefined) => [
-  defineTool({
-    name: 'discord_voice_join',
-    title: 'Join a voice channel',
-    description: [
-      'Join this bot to a voice channel so it can play audio there, and with receive: true, hear it. The bot needs View Channel, Connect, and Speak.',
-      'Joining another channel in the same server moves the bot and closes its open voice socket. Joining the same channel again switches receiving on or off.',
-      '',
-      `Then open a WebSocket to the returned socket path, on the same host as /mcp (wss: for https:), with the same Authorization and X-Discord-Bot-Token headers, adding codec=opus, or codec=pcm16&sample_rate=<${PCM_SAMPLE_RATES.join('|')}>&channels=<1|2>.`,
-      'Send audio as binary messages: one 20 ms, 48 kHz stereo Opus packet per message, or little-endian 16-bit PCM, interleaved when stereo.',
-      'The bot speaks while audio arrives and stops when it pauses.',
-      '',
-      "With receive: true, the bot first posts a notice in the voice channel's chat whose buttons let anyone opt out of being relayed; it needs Send Messages there. The result's receiving says whether it worked, and reason why not.",
-      'While receiving, each binary message the socket sends is one speaker: their user ID as 8 bytes, big-endian, then one packet in your codec. Text messages are JSON events: {"type":"join"|"leave","user_id"} and {"type":"speaking","user_id","speaking":true|false}.',
-      'People who opted out never appear. Receiving is unsupported by Discord and best-effort: packets may be lost or arrive out of order, and a speaker is heard only once Discord names them.',
-    ].join('\n'),
-    toolset: 'api',
-    risk: 'write',
-    scopes: [],
-    annotations: { idempotentHint: true, openWorldHint: true },
-    input: Schema.Struct({
-      guildId: GuildId,
-      channelId: Snowflake.annotate({ description: 'The voice channel to join.' }),
-      receive: Schema.optional(Schema.Boolean).annotate({
-        description: 'Relay what people say to the voice socket, after posting a notice.',
-      }),
-    }),
-    handler: ({
-      guildId,
-      channelId,
-      receive = false,
-    }: {
-      guildId: string
-      channelId: string
-      receive?: boolean | undefined
-    }) =>
-      Effect.gen(function* () {
-        const bot = voice()
-        if (bot === undefined) return yield* Effect.fail(offline())
-        const joined = yield* Effect.tryPromise({
-          try: () => bot.join(guildId, channelId, receive),
-          catch: (cause) =>
-            new DiscordGatewayError({
-              message: cause instanceof Error ? cause.message : String(cause),
-              suggestion: 'Call discord_permissions_explain for the channel, then try again.',
-            }),
-        })
-        return { socket: `${VOICE_PATH}?guild_id=${guildId}`, ...joined }
-      }),
-  }),
-  defineTool({
-    name: 'discord_voice_leave',
-    title: 'Leave a voice channel',
-    description:
-      "Disconnect this bot from the server's voice channel and close its voice socket. Returns left: false when the bot was not in one.",
-    toolset: 'api',
-    risk: 'write',
-    scopes: [],
-    annotations: { idempotentHint: true, openWorldHint: true },
-    input: Schema.Struct({ guildId: GuildId }),
-    handler: ({ guildId }: { guildId: string }) =>
-      Effect.sync(() => ({ left: voice()?.leave(guildId) ?? false })),
-  }),
-]
 
 /** The upgrade request as a fetch `Request`, for the relay's credential checks. */
 export const upgradeRequest = (request: IncomingMessage): Request =>

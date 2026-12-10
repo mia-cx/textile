@@ -18,6 +18,8 @@
     "command": "node ../../packages/discord-api/scripts/body-validators.ts .generated/body-validators.js"
   },
   "alias": { "textile:body-validators": "./.generated/body-validators.js" },
+  // The building-bots guide, which central serves as an MCP resource, from the docs.
+  "rules": [{ "type": "Text", "globs": ["**/*.md"], "fallthrough": true }],
   "workers_dev": false,
   "preview_urls": false,
   // Logs keep no query strings: Discord's callback and /authorize carry codes, states, and PKCE challenges.
@@ -69,7 +71,9 @@
       "vars": {
         "PUBLIC_BASE_URL": "https://staging.textile.cx",
         "DISCORD_OAUTH_CLIENT_ID": "1162037890742759424",
-        // `on` runs the Discord API tools here, through the broker; `off` sends every MCP message to the bot's owner.
+        // Which MCP messages run here: `api`, the Discord API tools, through the broker; `all`, every one but a voice
+        // tool's call, which also needs `BUNDLER` and `DISPATCH` service bindings and their secrets, so the dispatch
+        // Worker must exist; `off`, none, so each goes to the bot's owner (ops/production.md, Tools on the Worker).
         "TOOLS_ON_WORKER": "off",
         // Each bot host's name, exactly as deploy/staging/bot-host.yaml's BOT_HOSTS lists it, so this Worker and the bot
         // hosts agree on each bot's owner, mapped to its own Tunnel hostname. Change both together.

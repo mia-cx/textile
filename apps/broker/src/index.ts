@@ -5,7 +5,7 @@
  * apps/docs/research/workers-for-platforms.md has the design.
  */
 
-import { DurableObject } from 'cloudflare:workers'
+import { DurableObject, RpcTarget } from 'cloudflare:workers'
 import { OperationCatalog } from '@mia-cx/discord-catalog'
 import { DiscordApiError, McpRequestContext, type Principal } from '@textile/core'
 import type { RemoteAnswer, RemoteCall } from '@textile/discord-api/remote'
@@ -32,6 +32,19 @@ import { importKey, openEnvelope, sealEnvelope } from './envelope.ts'
 import { previewTokens } from './previews.ts'
 import { servedValues } from './served.ts'
 import { routeSlots } from './slots.ts'
+import { botTurns } from './turns.ts'
+
+/** A caller's turn in one of a bot's queues. Disposing it, or its caller going away, ends it. */
+class Turn extends RpcTarget {
+  readonly #end: () => void
+  constructor(end: () => void) {
+    super()
+    this.#end = end
+  }
+  [Symbol.dispose]() {
+    this.#end()
+  }
+}
 
 /** What a run may do, which the dispatch Worker reads from storage and passes as `env.run`. */
 export interface Run {
@@ -183,6 +196,7 @@ export class Bot extends DurableObject<Env> {
   readonly #limiter = createRateLimiter(REST)
   /** Agents' calls through central, on the same buckets as the bot's workflows. */
   readonly #agent = agentCalls(this.#limiter, REST)
+  readonly #turns = botTurns()
   /** The bot's Activity sign-in: its OAuth2 budget, and whom tokens belong to, kept briefly. */
   #activitySignIn: ReturnType<typeof activitySignIn> | undefined
 
@@ -191,11 +205,28 @@ export class Bot extends DurableObject<Env> {
     this.#botId = botId
   }
 
-  /** Make one Discord call as the bot. A 401 drops the token, so the next call reads it again. */
-  #discord(label: string): BrokerOptions['discord'] {
+  /**
+   * Make Discord calls as the bot's stored token, or as `agent` asks: the agent's token this
+   * object accepted, or else the stored one only if its mark is the agent's. A 401 drops the
+   * stored token, so the next call reads it again.
+   */
+  #discord(
+    label: string,
+    agent?: { readonly mark: string; readonly token: string | undefined },
+  ): BrokerOptions['discord'] {
+    const tokenFor = async () => {
+      if (agent?.token !== undefined) return agent.token
+      const token = await this.#token.get()
+      // Storage doesn't hold the agent's token yet, as just after a reset: never act as another.
+      // A token stored before marks existed has none; bot hosts mark it as they load it.
+      if (agent !== undefined && this.#tokenMark != null && this.#tokenMark !== agent.mark) {
+        throw new Error("the stored token isn't the one the agent's call was checked with")
+      }
+      return token
+    }
     return (call, signal) =>
       Effect.tryPromise({
-        try: () => this.#token.get(),
+        try: tokenFor,
         // The run sees a 503 it can retry; the operator sees why.
         catch: (cause) => {
           log(`${label}: its token could not be read: ${String(cause)}`)
@@ -245,8 +276,15 @@ export class Bot extends DurableObject<Env> {
         { status: 403 },
       )
     }
-    // A script's agent call was verified with this token, now stored; a cached other one is stale.
-    if (run.tokenMark !== undefined && this.#tokenMark !== run.tokenMark) {
+    // A script runs as the token its agent call was verified with: the one central's check left
+    // here, or else the one stored by then, read again if a cached other one is stale.
+    const agentToken =
+      run.tokenMark === undefined ? undefined : this.#agent.tokenWith(run.tokenMark)
+    if (
+      agentToken === undefined &&
+      run.tokenMark !== undefined &&
+      this.#tokenMark !== run.tokenMark
+    ) {
       this.#token.forget()
       this.#tokenMark = undefined
     }
@@ -270,7 +308,10 @@ export class Bot extends DurableObject<Env> {
       run.deadline === undefined
         ? undefined
         : AbortSignal.timeout(Math.max(0, run.deadline - Date.now()))
-    const discord = this.#discord(label)
+    const discord = this.#discord(
+      label,
+      run.tokenMark === undefined ? undefined : { mark: run.tokenMark, token: agentToken },
+    )
     const broker = makeBroker({
       operations,
       grants: run.grants,
@@ -306,6 +347,15 @@ export class Bot extends DurableObject<Env> {
       this.#served.of(run.runId, SERVED_TTL_MS),
       (error) => log(`${label}: its secrets did not load: ${String(error)}`),
     )(request)
+  }
+
+  /**
+   * Wait for this bot's turn in `queue`, then hold it until the returned turn is disposed, its
+   * caller goes away, or `holdMs` passes. Central takes one around each script and publish probe,
+   * so they run one at a time per bot, as a bot host runs them.
+   */
+  async turn(queue: string, holdMs: number): Promise<Turn> {
+    return new Turn(await this.#turns.take(queue, holdMs))
   }
 
   /**

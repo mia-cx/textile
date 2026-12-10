@@ -22,10 +22,10 @@ import {
 } from '@textile/discord-api/relay'
 import {
   type BorrowedRest,
-  BUILDING_BOTS_GUIDE,
   type IsolateHost,
   makeIsolateHost,
   ROUTE_PREFIX,
+  relayInstructions,
   ScriptDispatch,
   ScriptRunner,
   scriptRun,
@@ -94,17 +94,9 @@ export const buildRelayServer = (
     kind: 'discord-bot',
     scopes: new Set(['mcp:read', 'mcp:write', 'mcp:destructive', 'bot:admin']),
   }
-  const instructions = [
-    'Discord API relay. Search with discord_api_search, inspect with discord_api_describe, then use the dispatcher matching the operation risk. Every call acts as the bot whose token accompanies this request. Discord permissions determine access.',
-    ...(features.workflows
-      ? [
-          `Before writing a workflow bot, read ${BUILDING_BOTS_GUIDE.uri} (also ${BUILDING_BOTS_GUIDE.url}): bots serve many servers, and people configure each feature inside Discord with its own slash command, using defineSettings from 'textile'. Never write server IDs into a workflow.`,
-        ]
-      : []),
-  ]
   const server = new McpServer(
     { name: 'textile', version: '0.1.0' },
-    { instructions: instructions.join('\n\n') },
+    { instructions: relayInstructions(features.workflows) },
   )
   registerTools({
     server,

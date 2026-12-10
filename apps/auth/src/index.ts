@@ -47,12 +47,22 @@ export interface CentralEnv {
   readonly STORAGE?: Fetcher
   readonly STORAGE_SECRET?: string
   /**
-   * `on` runs the Discord API tools here, their calls through each bot's `Bot` object in `BOT`;
-   * anything else sends every MCP message to the bot host that owns the bot.
+   * Which MCP messages run here rather than on the bot host that owns the bot: `api`, the Discord
+   * API tools' calls, through each bot's `Bot` object in `BOT`; `all`, every message but a voice
+   * tool's call, with scripts and workflows through `BUNDLER` and `DISPATCH` too; `off`, or
+   * unset, none.
    */
   readonly TOOLS_ON_WORKER?: string
-  /** The broker's `Bot` objects, one per bot. Required when `TOOLS_ON_WORKER` is `on`. */
+  /** The broker's `Bot` objects, one per bot. Required unless `TOOLS_ON_WORKER` is `off`. */
   readonly BOT?: DurableObjectNamespace<AgentBroker>
+  /** The bundling Worker, and its secret. Required when `TOOLS_ON_WORKER` is `all`. */
+  readonly BUNDLER?: Fetcher
+  readonly BUNDLER_SECRET?: string
+  /** The dispatch Worker, and its secret. Required when `TOOLS_ON_WORKER` is `all`. */
+  readonly DISPATCH?: Fetcher
+  readonly DISPATCH_SECRET?: string
+  /** The dispatch Worker's hostname for Discord Activities, where it serves them. */
+  readonly ACTIVITY_HOST?: string
 }
 
 /**
@@ -149,26 +159,59 @@ const storageFor = (binding: Fetcher, secret: string) => {
   }
 }
 
-/** Where `Bot` objects live: beside storage, and Discord, as the broker places them. */
-const BOT_LOCATION = 'enam'
+/** The bundling and dispatch Workers reached through bindings: their URLs only name the paths. */
+const BUNDLER_URL = 'https://bundler.internal/'
+const DISPATCH_URL = 'https://dispatch.internal/'
 
 /**
- * The tools central runs itself, through `bots`. Loaded on first use, so an auth server that runs
- * none never evaluates the MCP server, the catalog, or their validators.
+ * The tools central runs itself, as `TOOLS_ON_WORKER` says. Loaded on first use, so an auth
+ * server that runs none never evaluates the MCP server, the catalog, or their validators.
  */
-const localTools = (bots: DurableObjectNamespace<AgentBroker>) => {
+const localToolsFor = (env: Env, storage: (() => Promise<Storage>) | undefined) => {
+  const mode = env.TOOLS_ON_WORKER ?? 'off'
+  if (mode === 'off') return undefined
+  if (mode !== 'api' && mode !== 'all')
+    throw new Error('TOOLS_ON_WORKER must be "off", "api", or "all".')
+  const bots = env.BOT
+  if (bots === undefined) throw new Error(`TOOLS_ON_WORKER is ${mode}, so BOT must be bound.`)
+  const { BUNDLER, BUNDLER_SECRET, DISPATCH, DISPATCH_SECRET } = env
+  if (
+    mode === 'all' &&
+    (BUNDLER === undefined ||
+      !BUNDLER_SECRET ||
+      DISPATCH === undefined ||
+      !DISPATCH_SECRET ||
+      storage === undefined)
+  )
+    throw new Error(
+      'TOOLS_ON_WORKER is all, so BUNDLER, BUNDLER_SECRET, DISPATCH, DISPATCH_SECRET, and STORAGE must be set.',
+    )
+  const code =
+    mode === 'all' &&
+    BUNDLER !== undefined &&
+    BUNDLER_SECRET &&
+    DISPATCH !== undefined &&
+    DISPATCH_SECRET &&
+    storage !== undefined
+      ? {
+          storage,
+          bundler: {
+            url: BUNDLER_URL,
+            secret: BUNDLER_SECRET,
+            fetch: (request: Request) => BUNDLER.fetch(request),
+          },
+          dispatch: {
+            url: DISPATCH_URL,
+            secret: DISPATCH_SECRET,
+            fetch: (request: Request) => DISPATCH.fetch(request),
+          },
+          activityHost: env.ACTIVITY_HOST || undefined,
+          log,
+        }
+      : undefined
   let loaded: Promise<LocalTools> | undefined
   return () => {
-    loaded ??= import('./tools.ts').then(({ TOOL_NAMES, runTools }) => ({
-      names: TOOL_NAMES,
-      run: (request: Request, botId: string, token: string) =>
-        runTools(
-          request,
-          bots.get(bots.idFromName(botId), { locationHint: BOT_LOCATION }),
-          botId,
-          token,
-        ),
-    }))
+    loaded ??= import('./tools.ts').then(({ localTools }) => localTools(bots, code))
     return loaded
   }
 }
@@ -184,9 +227,11 @@ const centralFor = (env: Env, login: ReturnType<typeof loginFor>) => {
     throw new Error('BOT_HOST_ACCESS_CLIENT_ID and BOT_HOST_ACCESS_CLIENT_SECRET go together.')
   if ((env.STORAGE === undefined) !== !env.STORAGE_SECRET)
     throw new Error('STORAGE and STORAGE_SECRET go together.')
-  const toolsHere = env.TOOLS_ON_WORKER === 'on'
-  if (toolsHere && env.BOT === undefined)
-    throw new Error('TOOLS_ON_WORKER is on, so the BOT binding must be set.')
+  const storage =
+    env.STORAGE !== undefined && env.STORAGE_SECRET
+      ? storageFor(env.STORAGE, env.STORAGE_SECRET)
+      : undefined
+  const tools = localToolsFor(env, storage)
   return createCentral({
     hosts,
     secret: env.BOT_HOST_SECRET,
@@ -194,15 +239,10 @@ const centralFor = (env: Env, login: ReturnType<typeof loginFor>) => {
     allowedOrigins: [...csv(env.ALLOWED_ORIGINS ?? ''), new URL(env.PUBLIC_BASE_URL).origin],
     publicBaseUrl: env.PUBLIC_BASE_URL,
     authorize: login.authorize,
-    ...(env.STORAGE !== undefined &&
-      env.STORAGE_SECRET && {
-        record: recordAgentCalls(
-          storageFor(env.STORAGE, env.STORAGE_SECRET),
-          env.BOT_HOST_SECRET,
-          log,
-        ),
-      }),
-    ...(toolsHere && env.BOT !== undefined && { tools: localTools(env.BOT) }),
+    ...(storage !== undefined && {
+      record: recordAgentCalls(storage, env.BOT_HOST_SECRET, log),
+    }),
+    ...(tools !== undefined && { tools }),
   })
 }
 
@@ -216,6 +256,9 @@ const KEYED = [
   'ALLOWED_ORIGINS',
   'STORAGE_SECRET',
   'TOOLS_ON_WORKER',
+  'BUNDLER_SECRET',
+  'DISPATCH_SECRET',
+  'ACTIVITY_HOST',
 ] as const
 
 /**
@@ -228,31 +271,24 @@ const KEYED = [
 let current:
   | {
       readonly settings: string
-      readonly db: D1 | undefined
-      readonly storage: Fetcher | undefined
-      readonly bots: DurableObjectNamespace<AgentBroker> | undefined
+      readonly bindings: ReadonlyArray<unknown>
       readonly login: ReturnType<typeof loginFor>
       readonly central: ReturnType<typeof centralFor>
     }
   | undefined
 
+/** The bindings the login and central are built from, compared by identity. */
+const bindingsOf = (env: Env) => [env.WAITLIST, env.STORAGE, env.BOT, env.BUNDLER, env.DISPATCH]
+
 const servingOf = (env: Env) => {
   const settings = JSON.stringify(KEYED.map((setting) => env[setting]))
+  const bindings = bindingsOf(env)
   if (
     current?.settings !== settings ||
-    current.db !== env.WAITLIST ||
-    current.storage !== env.STORAGE ||
-    current.bots !== env.BOT
+    current.bindings.some((binding, at) => binding !== bindings[at])
   ) {
     const login = loginFor(env)
-    current = {
-      settings,
-      db: env.WAITLIST,
-      storage: env.STORAGE,
-      bots: env.BOT,
-      login,
-      central: centralFor(env, login),
-    }
+    current = { settings, bindings, login, central: centralFor(env, login) }
   }
   return current
 }

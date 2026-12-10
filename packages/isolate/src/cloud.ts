@@ -32,6 +32,7 @@ export {
   type DatabaseStatement,
   DENIALS_REPORTED,
   DEPLOY_PATH,
+  type DispatchConnection,
   type DispatchedRevision,
   type DispatchedRun,
   type DispatchedScript,
@@ -95,4 +96,10 @@ export {
 } from './schedules.ts'
 export { defineScriptRun, type ScriptRequest } from './script-tool.ts'
 export { withSecrets } from './secrets.ts'
-export { BUILDING_BOTS_GUIDE, Workflows, workflowTools } from './workflow-tools.ts'
+export {
+  BUILDING_BOTS_GUIDE,
+  buildingBotsGuideResource,
+  relayInstructions,
+  Workflows,
+  workflowTools,
+} from './workflow-tools.ts'

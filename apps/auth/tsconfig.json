@@ -23,6 +23,12 @@
     },
     {
       "path": "../../packages/isolate"
+    },
+    {
+      "path": "../../packages/bot-host"
+    },
+    {
+      "path": "../../packages/workflow-bundle"
     }
   ]
 }

@@ -11,10 +11,16 @@
     "./testing": {
       "types": "./dist/testing.d.ts",
       "default": "./dist/testing.js"
+    },
+    "./voice-tools": {
+      "types": "./dist/voice-tools.d.ts",
+      "default": "./dist/voice-tools.js"
     }
   },
   "dependencies": {
+    "@textile/core": "workspace:*",
     "@textile/storage": "workspace:*",
+    "effect": "4.0.0-beta.101",
     "@discordjs/opus": "0.10.0",
     "@discordjs/voice": "0.19.2",
     "@snazzah/davey": "0.1.12",

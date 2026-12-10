@@ -1,4 +1,4 @@
-import { defineTool, ValidationError } from '@textile/core'
+import { defineResource, defineTool, ValidationError } from '@textile/core'
 import { DiscordRest } from '@textile/discord-api/relay'
 import type { WorkflowRevision } from '@textile/storage'
 import { Context, Effect, Schema } from 'effect'
@@ -93,6 +93,32 @@ export const BUILDING_BOTS_GUIDE = {
 } as const
 
 const guide = `${BUILDING_BOTS_GUIDE.uri} (also ${BUILDING_BOTS_GUIDE.url})`
+
+/**
+ * The building-bots guide as an MCP resource, its page read by `read`: from the docs on a bot host,
+ * or bundled into central's Worker.
+ */
+export const buildingBotsGuideResource = (read: () => Effect.Effect<string>) =>
+  defineResource({
+    name: 'building-bots',
+    title: 'Building bots',
+    description:
+      'How to design a workflow bot: per-server settings with defineSettings, one configuration command per feature, serving many servers, where state goes, and limits. Read it before writing a workflow.',
+    uri: BUILDING_BOTS_GUIDE.uri,
+    mimeType: 'text/markdown',
+    read,
+  })
+
+/** What the relay tells an agent as it connects, with workflows or without. */
+export const relayInstructions = (workflows: boolean) =>
+  [
+    'Discord API relay. Search with discord_api_search, inspect with discord_api_describe, then use the dispatcher matching the operation risk. Every call acts as the bot whose token accompanies this request. Discord permissions determine access.',
+    ...(workflows
+      ? [
+          `Before writing a workflow bot, read ${guide}: bots serve many servers, and people configure each feature inside Discord with its own slash command, using defineSettings from 'textile'. Never write server IDs into a workflow.`,
+        ]
+      : []),
+  ].join('\n\n')
 
 /** IDs a warning names before it says how many more it found. */
 const IDS_SHOWN = 5

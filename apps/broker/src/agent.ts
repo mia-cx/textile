@@ -64,7 +64,9 @@ const ANOTHER_BOT: Outcome = {
 /** One bot's agent calls, through `limiter`, the bot's shared buckets. */
 export const agentCalls = (limiter: RateLimiter, rest: Omit<RestConfig, 'token'>) => {
   /** The token Discord last accepted, by its mark, and the guard its rejections count in. */
-  let accepted: { readonly mark: string; readonly guard: RateLimiter['guard'] } | undefined
+  let accepted:
+    | { readonly mark: string; readonly token: string; readonly guard: RateLimiter['guard'] }
+    | undefined
 
   const send = (token: string, through: RateLimiter, call: DiscordRequest) =>
     Effect.runPromise(
@@ -97,7 +99,7 @@ export const agentCalls = (limiter: RateLimiter, rest: Omit<RestConfig, 'token'>
     try {
       const outcome = await whoAmI(botId, token, own)
       if (!outcome.ok) return { outcome }
-      accepted = { mark, guard: own.guard }
+      accepted = { mark, token, guard: own.guard }
       return { outcome, guard: own.guard }
     } finally {
       own.close()
@@ -105,6 +107,12 @@ export const agentCalls = (limiter: RateLimiter, rest: Omit<RestConfig, 'token'>
   }
 
   return {
+    /**
+     * The token Discord last accepted for an agent, if its mark is `mark`: what a script central
+     * started for that agent runs as, kept in memory only, as the stored token is.
+     */
+    tokenWith: (mark: string) => (accepted?.mark === mark ? accepted.token : undefined),
+
     /** Check `token` with Discord: the bot's user, or why it's refused. */
     verify: async (botId: string, token: string): Promise<RemoteAnswer> =>
       remoteAnswer((await admit(botId, token)).outcome),
