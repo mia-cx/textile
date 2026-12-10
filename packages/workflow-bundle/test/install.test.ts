@@ -1,44 +1,75 @@
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import * as esbuild from 'esbuild'
 import { afterAll, expect, it } from 'vitest'
 import { makeBundler } from '../src/bundle.ts'
 
-// One tarball is missing and the other never finishes downloading.
+/** A package tarball whose package.json is not JSON. */
+const dir = await mkdtemp(join(tmpdir(), 'textile-install-'))
+await mkdir(join(dir, 'package'))
+await writeFile(join(dir, 'package', 'package.json'), '{ not json')
+execFileSync('tar', ['-czf', 'malformed.tgz', 'package'], { cwd: dir })
+const malformed = await readFile(join(dir, 'malformed.tgz'))
+
+// One tarball is missing, one is malformed, and the last never finishes downloading.
 const registry = createServer((request, response) => {
   if (request.url === '/missing/-/missing-1.0.0.tgz') response.writeHead(404).end()
+  if (request.url === '/malformed/-/malformed-1.0.0.tgz') response.end(malformed)
 })
 await new Promise<void>((listening) => registry.listen(0, '127.0.0.1', listening))
 const url = `http://127.0.0.1:${(registry.address() as { port: number }).port}/`
-afterAll(() => {
+afterAll(async () => {
   registry.closeAllConnections()
   registry.close()
+  await rm(dir, { recursive: true, force: true })
 })
 
-it('names the package that failed to download, without waiting on the others', async () => {
-  const entry = (name: string) => ({
-    version: '1.0.0',
-    resolved: `${url}${name}/-/${name}-1.0.0.tgz`,
-    integrity: 'sha512-AAAA',
-  })
-  const lockfile = JSON.stringify({
-    lockfileVersion: 3,
-    packages: {
-      '': { dependencies: { missing: '1.0.0', stalled: '1.0.0' } },
-      'node_modules/missing': entry('missing'),
-      'node_modules/stalled': entry('stalled'),
-    },
-  })
+const entry = (name: string, integrity = 'sha512-AAAA') => ({
+  version: '1.0.0',
+  resolved: `${url}${name}/-/${name}-1.0.0.tgz`,
+  integrity,
+})
 
-  const bundle = makeBundler(esbuild, url)
+it.each([
+  [
+    'a missing tarball',
+    'missing',
+    entry('missing'),
+    /^node_modules\/missing: the registry answered 404\.$/,
+  ],
+  [
+    'a malformed package.json',
+    'malformed',
+    entry('malformed', `sha512-${createHash('sha512').update(malformed).digest('base64')}`),
+    /^node_modules\/malformed: its package\.json is not valid JSON\.$/,
+  ],
+])(
+  'names %s at once, without waiting on a stalled download',
+  async (_, name, failing, issue) => {
+    const bundle = makeBundler(esbuild, url)
+    const lockfile = JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        '': { dependencies: { [name]: '1.0.0', stalled: '1.0.0' } },
+        [`node_modules/${name}`]: failing,
+        'node_modules/stalled': entry('stalled'),
+      },
+    })
 
-  const failure = bundle({
-    source: "import 'missing'",
-    dependencies: { missing: '1.0.0', stalled: '1.0.0' },
-    lockfile,
-  })
+    const failure = bundle({
+      source: `import '${name}'`,
+      dependencies: { [name]: '1.0.0', stalled: '1.0.0' },
+      lockfile,
+    })
 
-  await expect(failure).rejects.toMatchObject({
-    message: 'The dependencies could not be installed.',
-    issues: ['node_modules/missing: the registry answered 404.'],
-  })
-}, 10_000)
+    await expect(failure).rejects.toMatchObject({
+      message: 'The dependencies could not be installed.',
+      issues: [expect.stringMatching(issue)],
+    })
+  },
+  10_000,
+)

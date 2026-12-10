@@ -433,25 +433,30 @@ export const install = async (
     let failure: { readonly error: unknown } | undefined
     const cancel = new AbortController()
     const downloading = AbortSignal.any([signal, cancel.signal])
+    const addPackage = async (placement: Placement) => {
+      const { path } = placement
+      for (const [file, contents] of await unpack(placement, budget, downloading)) {
+        files.set(`/${path}/${file}`, contents)
+      }
+      const manifest = files.get(`/${path}/package.json`)
+      if (manifest === undefined) return
+      let parsed: { name?: unknown; version?: unknown }
+      try {
+        parsed = JSON.parse(decoder.decode(manifest))
+      } catch {
+        throw failed(`${path}: its package.json is not valid JSON.`)
+      }
+      packages.add(`${String(parsed.name)}@${String(parsed.version)}`)
+    }
     const download = async () => {
       for (let placement = queue.shift(); placement; placement = queue.shift()) {
-        const unpacked = await unpack(placement, budget, downloading).catch((error: unknown) => {
+        try {
+          await addPackage(placement)
+        } catch (error) {
           failure ??= { error }
           queue.length = 0
           cancel.abort()
-          return undefined
-        })
-        if (unpacked === undefined) return
-        for (const [file, contents] of unpacked) {
-          files.set(`/${placement.path}/${file}`, contents)
         }
-        const manifest = files.get(`/${placement.path}/package.json`)
-        if (manifest === undefined) continue
-        const { name, version } = JSON.parse(decoder.decode(manifest)) as {
-          name?: unknown
-          version?: unknown
-        }
-        packages.add(`${String(name)}@${String(version)}`)
       }
     }
     // Cancelled downloads settle before the install answers, so none outlives it.
