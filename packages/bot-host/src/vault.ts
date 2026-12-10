@@ -5,7 +5,20 @@ import type { ShardSession } from './shard.ts'
 const ALGORITHM = 'aes-256-gcm'
 const IV_BYTES = 12
 const TAG_BYTES = 16
-const VERSION = 'v1'
+const KEY_BYTES = 32
+/** Envelopes sealed under the vault key itself. */
+const ROOT = 'v1'
+/** Envelopes sealed under a key derived from the vault key for one kind of secret. */
+const DERIVED = 'v2'
+
+/**
+ * The keys bot tokens and Gateway sessions are sealed under, derived from the vault key. The
+ * broker on Cloudflare holds only `token`, so it can open tokens but never resume a session.
+ */
+export const deriveVaultKeys = (vaultKey: Buffer) => {
+  const derive = (info: string) => Buffer.from(hkdfSync('sha256', vaultKey, '', info, KEY_BYTES))
+  return { token: derive('textile bot token'), session: derive('textile gateway session') }
+}
 
 /** Marks a token's sessions, so none outlives it: a replaced token's late saves never resume. */
 export const tokenMark = (token: string) => createHash('sha256').update(token).digest('base64url')
@@ -57,20 +70,24 @@ export interface TokenVault {
 }
 
 /**
- * AES-256-GCM under a 32-byte key. `context` is authenticated data: an envelope opens only under
- * the context it was sealed with.
+ * AES-256-GCM under 32-byte keys. An envelope starts with its key's version: `seal` uses
+ * `current`, and `open` any key in `keys`. `context` is authenticated data: an envelope opens only
+ * under the context it was sealed with.
  */
-const envelopes = (key: Buffer) => {
+const envelopes = (current: string, keys: Readonly<Record<string, Buffer>>) => {
+  const sealing = keys[current]
+  if (sealing === undefined) throw new Error(`No vault key has version ${current}.`)
   const seal = (context: string, plaintext: string) => {
     const iv = randomBytes(IV_BYTES)
-    const cipher = createCipheriv(ALGORITHM, key, iv).setAAD(Buffer.from(context))
+    const cipher = createCipheriv(ALGORITHM, sealing, iv).setAAD(Buffer.from(context))
     const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()])
     const parts = [iv, cipher.getAuthTag(), ciphertext].map((part) => part.toString('base64url'))
-    return [VERSION, ...parts].join('.')
+    return [current, ...parts].join('.')
   }
   const open = (context: string, sealed: string) => {
-    const [version, iv, tag, ciphertext] = sealed.split('.')
-    if (version !== VERSION || iv === undefined || tag === undefined || ciphertext === undefined) {
+    const [version = '', iv, tag, ciphertext] = sealed.split('.')
+    const key = keys[version]
+    if (key === undefined || iv === undefined || tag === undefined || ciphertext === undefined) {
       throw new Error(`Unrecognised vault envelope for ${context}.`)
     }
     const decipher = createDecipheriv(ALGORITHM, key, Buffer.from(iv, 'base64url'), {
@@ -90,7 +107,7 @@ const envelopes = (key: Buffer) => {
  * was sealed for.
  */
 export const createSecretVault = (key: Buffer, storage: Storage) => {
-  const { seal, open } = envelopes(key)
+  const { seal, open } = envelopes(ROOT, { [ROOT]: key })
   // Bot IDs are digits only, so no secret context can equal a token's or a session's.
   const context = (botId: string, name: string) => `secret:${botId}:${name}`
   return {
@@ -116,37 +133,75 @@ export interface Handoff {
   readonly open: (botId: string, sealed: string) => string
 }
 
-const HANDOFF_KEY_BYTES = 32
-
 /**
  * Handoffs under a key derived from `secret`, which central and bot hosts share, with the bot ID
  * as authenticated data.
  */
 export const createHandoff = (secret: string): Handoff =>
-  envelopes(Buffer.from(hkdfSync('sha256', secret, '', 'textile bot handoff', HANDOFF_KEY_BYTES)))
+  envelopes(ROOT, {
+    [ROOT]: Buffer.from(hkdfSync('sha256', secret, '', 'textile bot handoff', KEY_BYTES)),
+  })
+
+export interface TokenVaultOptions {
+  /**
+   * Seal under the derived keys, and seal again each token found under `key` itself, so the broker
+   * can open it. Off, the vault still opens both kinds but seals as bot hosts before it did, so a
+   * rolling upgrade's older hosts read everything the newer ones write. Turn it on once every bot
+   * host runs this version.
+   */
+  readonly derivedKeys?: boolean
+  /** Operator-facing failures to seal a token again. Never receives a token. */
+  readonly log?: (message: string) => void
+}
 
 /**
  * Seals tokens and sessions with `envelopes`. The bot ID, and for sessions the shard ID, are
  * authenticated data, so an envelope copied to another bot's row, or between columns, fails to
- * open.
+ * open. Envelopes under `key` itself and under the keys from `deriveVaultKeys` both open.
  */
-export const createTokenVault = (key: Buffer, storage: Storage): TokenVault => {
-  const { seal, open } = envelopes(key)
+export const createTokenVault = (
+  key: Buffer,
+  storage: Storage,
+  { derivedKeys = false, log = () => {} }: TokenVaultOptions = {},
+): TokenVault => {
+  const derived = deriveVaultKeys(key)
+  const sealing = derivedKeys ? DERIVED : ROOT
+  const tokens = envelopes(sealing, { [ROOT]: key, [DERIVED]: derived.token })
+  const sessions = envelopes(sealing, { [ROOT]: key, [DERIVED]: derived.session })
   // Bot IDs are digits only, so no session context can equal a token's.
   const sessionContext = (botId: string, shardId: number) => `session:${botId}:${shardId}`
+  /** Envelopes this process has tried to seal again, so each is tried once. */
+  const resealing = new Set<string>()
+  /**
+   * The token in `sealed`. One sealed under `key` itself is sealed again under the token key in
+   * the background, best-effort: a storage Worker older than `resealToken` must not stop a read.
+   */
+  const opened = (botId: string, sealed: string) => {
+    const token = tokens.open(botId, sealed)
+    if (derivedKeys && !sealed.startsWith(`${DERIVED}.`) && !resealing.has(sealed)) {
+      resealing.add(sealed)
+      storage
+        .resealToken(botId, sealed, tokens.seal(botId, token))
+        .catch((error: unknown) =>
+          log(`Bot ${botId}'s token was not sealed again under the token key: ${String(error)}`),
+        )
+    }
+    return token
+  }
   /** The envelope of `token` as stored, if it still is. Each store seals afresh. */
   const sealedAs = async (botId: string, token: string) => {
     const stored = await storage.loadBot(botId)
-    if (stored === undefined || open(botId, stored.sealedToken) !== token) return undefined
+    if (stored === undefined || tokens.open(botId, stored.sealedToken) !== token) return undefined
     return stored.sealedToken
   }
   return {
-    store: (botId, token) => storage.storeSealedToken(botId, seal(botId, token), tokenMark(token)),
+    store: (botId, token) =>
+      storage.storeSealedToken(botId, tokens.seal(botId, token), tokenMark(token)),
     load: async (botId) => {
       const stored = await storage.loadBot(botId)
       if (stored === undefined) return undefined
       const { sealedToken, ...bot } = stored
-      return { ...bot, token: open(botId, sealedToken) }
+      return { ...bot, token: opened(botId, sealedToken) }
     },
     mark: async (botId, token) => {
       const sealedToken = await sealedAs(botId, token)
@@ -164,19 +219,19 @@ export const createTokenVault = (key: Buffer, storage: Storage): TokenVault => {
       storage.storeSealedSession(
         botId,
         shardId,
-        seal(sessionContext(botId, shardId), JSON.stringify(session)),
+        sessions.seal(sessionContext(botId, shardId), JSON.stringify(session)),
         fence,
       ),
     clearSession: (botId, shardId, fence) => storage.deleteSession(botId, shardId, fence),
     loadOnline: async () =>
-      (await storage.loadOnlineBots()).map(({ sealedToken, sessions, ...bot }) => {
-        const token = open(bot.botId, sealedToken)
+      (await storage.loadOnlineBots()).map(({ sealedToken, sessions: shards, ...bot }) => {
+        const token = opened(bot.botId, sealedToken)
         const madeWith = tokenMark(token)
         return {
           ...bot,
           token,
           sessions: new Map(
-            sessions.flatMap(({ shardId, sealedSession }) => {
+            shards.flatMap(({ shardId, sealedSession }) => {
               // Sessions sealed before they carried intents read without them, and so resume nothing.
               const {
                 sessionId,
@@ -185,7 +240,9 @@ export const createTokenVault = (key: Buffer, storage: Storage): TokenVault => {
                 intents,
                 stale,
                 ...made
-              }: ShardSession = JSON.parse(open(sessionContext(bot.botId, shardId), sealedSession))
+              }: ShardSession = JSON.parse(
+                sessions.open(sessionContext(bot.botId, shardId), sealedSession),
+              )
               if (made.madeWith !== madeWith) return []
               const session = { sessionId, resumeGatewayUrl, sequence, intents, madeWith }
               return [[shardId, stale === true ? { ...session, stale } : session]]

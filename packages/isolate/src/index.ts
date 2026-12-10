@@ -1,6 +1,6 @@
 /** One-off discord.js scripts in workerd isolates, brokered through the relay's own client. */
 export { type Broker, type Denial, makeBroker, type Presence } from './broker.ts'
-export { prepareScript, ScriptBuildError, type ScriptModule } from './bundle.ts'
+export { loadRuntime, prepareScript, ScriptBuildError, type ScriptModule } from './bundle.ts'
 export { EgressBlockedError, fetchPublic, isPublicAddress } from './egress.ts'
 export { checkHost, checkOperation, matchOperation, type ScriptGrants } from './grants.ts'
 export {
@@ -12,6 +12,7 @@ export {
   type ScriptExecution,
   type ScriptOutcome,
 } from './isolate-host.ts'
+export { handleRoute, NOT_FORWARDED, routeOf, type ServeRoute } from './routes.ts'
 export type { SchedulerClock } from './schedules.ts'
 export { ScriptRunner, scriptRun } from './tool.ts'
 export { Workflows, workflowTools } from './workflow-tools.ts'

@@ -1,0 +1,54 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // The dispatch Worker: it runs workflow revisions as user Workers in the dispatch namespace, and serves their inbound
+  // routes. See apps/docs/research/workers-for-platforms.md. It deploys with no route: the owner points
+  // `<host>/workflows/*` at it to switch a deployment over (ops/production.md).
+  "name": "textile-dispatch",
+  // Not later than the workerd bundled with the pinned wrangler, as apps/web's.
+  "compatibility_date": "2026-10-01",
+  // Buffer and node:crypto, which route handling and the storage client use.
+  "compatibility_flags": ["nodejs_compat"],
+  "main": "src/index.ts",
+  "workers_dev": false,
+  "preview_urls": false,
+  // Logs keep no query strings: a route's caller may put a secret in one.
+  "observability": { "enabled": true, "redact_query_string": true },
+  // The runtime every user Worker carries, which a Worker can't build itself. Wrangler imports `.txt` files as text.
+  "build": { "command": "node scripts/runtime.ts" },
+  "durable_objects": {
+    "bindings": [{ "name": "BOT", "class_name": "Bot", "script_name": "textile-broker" }]
+  },
+  "services": [{ "binding": "STORAGE", "service": "textile-storage" }],
+  "vars": {
+    "CLOUDFLARE_ACCOUNT_ID": "492214885e7a580ccc1d141dfdb4dc5f",
+    "DISPATCH_NAMESPACE": "textile-staging"
+  },
+  "secrets": { "required": ["STORAGE_SECRET", "CLOUDFLARE_NAMESPACE_TOKEN"] },
+  "env": {
+    // CI deploys it on every push to `main`, once the repository variable WORKFLOW_DISPATCH is `on`.
+    "staging": {
+      "workers_dev": false,
+      "preview_urls": false,
+      "observability": { "enabled": true, "redact_query_string": true },
+      // Environments don't inherit bindings.
+      "dispatch_namespaces": [
+        {
+          "binding": "DISPATCHER",
+          "namespace": "textile-staging",
+          "outbound": { "service": "textile-broker-staging", "parameters": ["run"] }
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          { "name": "BOT", "class_name": "Bot", "script_name": "textile-broker-staging" }
+        ]
+      },
+      "services": [{ "binding": "STORAGE", "service": "textile-storage-staging" }],
+      "vars": {
+        "CLOUDFLARE_ACCOUNT_ID": "492214885e7a580ccc1d141dfdb4dc5f",
+        "DISPATCH_NAMESPACE": "textile-staging"
+      },
+      "secrets": { "required": ["STORAGE_SECRET", "CLOUDFLARE_NAMESPACE_TOKEN"] }
+    }
+  }
+}

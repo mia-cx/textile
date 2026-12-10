@@ -5,3 +5,6 @@ dist/
 *.sqlite*
 packages/discord-catalog/LICENSE
 *.tgz
+# The user Worker runtime apps/dispatch builds before each bundle.
+.runtime/
+.wrangler/

@@ -1,0 +1,36 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // The broker: the outbound Worker of the workflows' dispatch namespace, and the Bot Durable Object, one per bot. It
+  // has no routes: only the dispatch namespace (every fetch a user Worker makes) and the dispatch Worker (through its
+  // Bot binding) reach it. See apps/docs/research/workers-for-platforms.md.
+  "name": "textile-broker",
+  // Not later than the workerd bundled with the pinned wrangler, as apps/web's.
+  "compatibility_date": "2026-10-01",
+  // Buffer and node:crypto, which the broker and the storage client use.
+  "compatibility_flags": ["nodejs_compat"],
+  "main": "src/index.ts",
+  "workers_dev": false,
+  "preview_urls": false,
+  // Off: interaction replies carry the interaction's token in their URL, and every one passes through here.
+  "observability": { "enabled": false },
+  "durable_objects": { "bindings": [{ "name": "BOT", "class_name": "Bot" }] },
+  // A Bot object keeps nothing in its storage: its token lives in memory only.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Bot"] }],
+  "services": [{ "binding": "STORAGE", "service": "textile-storage" }],
+  "vars": { "PLATFORM_ZONE": "textile.cx" },
+  // On Cloudflare, with `wrangler secret put` (ops/production.md).
+  "secrets": { "required": ["STORAGE_SECRET", "BOT_TOKEN_KEY"] },
+  "env": {
+    "staging": {
+      "workers_dev": false,
+      "preview_urls": false,
+      "observability": { "enabled": false },
+      // Environments don't inherit bindings.
+      "durable_objects": { "bindings": [{ "name": "BOT", "class_name": "Bot" }] },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Bot"] }],
+      "services": [{ "binding": "STORAGE", "service": "textile-storage-staging" }],
+      "vars": { "PLATFORM_ZONE": "textile.cx" },
+      "secrets": { "required": ["STORAGE_SECRET", "BOT_TOKEN_KEY"] }
+    }
+  }
+}

@@ -154,6 +154,10 @@ const startBotHosting = (
         }),
       )
     }
+    // On once every bot host runs a version that opens envelopes under the derived keys.
+    const vaultDerivedKeys = yield* Config.boolean('TOKEN_VAULT_DERIVED_KEYS').pipe(
+      Config.withDefault(false),
+    )
     const storage = yield* connectStorageWorker(url)
     const context = yield* Effect.context<never>()
     const log = (message: string) => Effect.runForkWith(context)(Effect.log(message))
@@ -173,7 +177,7 @@ const startBotHosting = (
     const { bots, workflows } = yield* Effect.acquireRelease(
       Effect.sync(() => {
         const bots: BotRuntimes = createBotRuntimes({
-          vault: createTokenVault(vaultKey, storage),
+          vault: createTokenVault(vaultKey, storage, { derivedKeys: vaultDerivedKeys, log }),
           storage,
           clock: systemClock,
           log,

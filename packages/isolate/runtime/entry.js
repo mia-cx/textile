@@ -94,20 +94,21 @@ const formatted = (args) => {
   return scrub(format(...args.map(redactor(found))), found)
 }
 
-const captureConsole = () => {
-  const lines = []
-  let chars = 0
-  for (const level of LEVELS) {
-    console[level] = (...args) => {
-      // Past the limit, nothing more is kept, so nothing more is formatted.
-      if (chars > LOG_LIMIT_CHARS) return
-      const line = level === 'log' ? formatted(args) : `${level}: ${formatted(args)}`
-      chars += line.length
-      if (chars <= LOG_LIMIT_CHARS) lines.push(line)
-      else if (lines.at(-1) !== '[logs truncated]') lines.push('[logs truncated]')
-    }
+/**
+ * The console keeps each line in the run that printed it, so overlapping runs in one isolate never
+ * see each other's output. A line printed outside any run, as by a timer a finished run left
+ * behind, belongs to no run and is dropped.
+ */
+for (const level of LEVELS) {
+  console[level] = (...args) => {
+    const run = textile.current
+    // Past the limit, nothing more is kept, so nothing more is formatted.
+    if (run === undefined || run.chars > LOG_LIMIT_CHARS) return
+    const line = level === 'log' ? formatted(args) : `${level}: ${formatted(args)}`
+    run.chars += line.length
+    if (run.chars <= LOG_LIMIT_CHARS) run.lines.push(line)
+    else if (run.lines.at(-1) !== '[logs truncated]') run.lines.push('[logs truncated]')
   }
-  return lines
 }
 
 const describe = (error) =>
@@ -343,33 +344,39 @@ const probe = (script) => {
   }
 }
 
+/** Run what `input` asks for and report it, with `logs`, the run's own console lines. */
+const execute = async ({ user, event, tick, probe: probing, request: inbound }, logs) => {
+  try {
+    // Loaded here, not at the top, so a failing import is the agent's error, not workerd's.
+    const script = (await import('./script.js')).default.default
+    let result
+    if (event !== undefined) result = await deliver(event, user)
+    else if (tick !== undefined) result = await fire(tick, user)
+    else if (inbound !== undefined) result = await respond(script, inbound, user)
+    else if (probing) result = probe(script)
+    else {
+      if (typeof script !== 'function') {
+        throw new TypeError(
+          'The script must default-export a function: export default async ({ client }) => { ... }',
+        )
+      }
+      const client = new Client({ intents: [] })
+      signIn(client, user)
+      result = await script({ client })
+      await settle()
+    }
+    // Stringified here so an unserializable result is the agent's error, not a crash.
+    return new Response(JSON.stringify({ outcome: 'completed', result: result ?? null, logs }))
+  } catch (error) {
+    return Response.json({ outcome: 'threw', error: describe(error), logs })
+  }
+}
+
 export default {
   async fetch(request) {
-    const { user, event, tick, probe: probing, request: inbound } = await request.json()
-    const logs = captureConsole()
-    try {
-      // Loaded here, not at the top, so a failing import is the agent's error, not workerd's.
-      const script = (await import('./script.js')).default.default
-      let result
-      if (event !== undefined) result = await deliver(event, user)
-      else if (tick !== undefined) result = await fire(tick, user)
-      else if (inbound !== undefined) result = await respond(script, inbound, user)
-      else if (probing) result = probe(script)
-      else {
-        if (typeof script !== 'function') {
-          throw new TypeError(
-            'The script must default-export a function: export default async ({ client }) => { ... }',
-          )
-        }
-        const client = new Client({ intents: [] })
-        signIn(client, user)
-        result = await script({ client })
-        await settle()
-      }
-      // Stringified here so an unserializable result is the agent's error, not a crash.
-      return new Response(JSON.stringify({ outcome: 'completed', result: result ?? null, logs }))
-    } catch (error) {
-      return Response.json({ outcome: 'threw', error: describe(error), logs })
-    }
+    const input = await request.json()
+    // Each request is its own run, even while another runs in this isolate.
+    const run = { pending: [], lines: [], chars: 0 }
+    return textile.run(run, () => execute(input, run.lines))
   },
 }

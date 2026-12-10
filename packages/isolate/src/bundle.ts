@@ -78,7 +78,7 @@ const buildError =
  * what a workflow has beyond discord.js, such as its KV store.
  */
 let runtime: Promise<ReadonlyArray<ScriptModule>> | undefined
-const loadRuntime = () => {
+export const loadRuntime = (): Promise<ReadonlyArray<ScriptModule>> => {
   runtime ??= Promise.all([
     readFile(runtimeFile('entry.js'), 'utf8'),
     readFile(runtimeFile('textile.js'), 'utf8'),
