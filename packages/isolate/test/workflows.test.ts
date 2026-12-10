@@ -13,10 +13,13 @@ const HUMAN = '234567890123456789'
 const GUILD = '223456789012345678'
 const caller = { botId: BOT.id, botUser: BOT, actorId: HUMAN }
 const GUILDS = 1
+const GUILD_MODERATION = 1 << 2
 const GUILD_VOICE_STATES = 1 << 7
+const GUILD_PRESENCES = 1 << 8
 const GUILD_MESSAGES = 1 << 9
 const GUILD_MESSAGE_TYPING = 1 << 11
 const MESSAGE_CONTENT = 1 << 15
+const AUTO_MODERATION_EXECUTION = 1 << 21
 /** Every application flag that allows a privileged intent. */
 const ALL_FLAGS = 0xff000
 const grants = { operations: [], families: ['message'], hosts: [] }
@@ -190,6 +193,77 @@ describe('the workflow dispatcher', () => {
     ).toEqual([
       ['TYPING_START', HUMAN],
       ['VOICE_STATE_UPDATE', HUMAN],
+    ])
+  })
+
+  it("hands each dispatch to workflows that hear any of its events under their intents, but not the bot's own actions", async () => {
+    const { runs, host: isolates } = recordingIsolates()
+    const { host, enable } = await setup(isolates)
+    await enable('roles', GUILDS, ['roleDelete'])
+    await enable('outages', GUILDS, ['guildUnavailable'])
+    await enable('audit', GUILD_MODERATION, ['guildAuditLogEntryCreate'])
+    await enable('undeclared', 0, ['roleDelete', 'guildUnavailable', 'guildAuditLogEntryCreate'])
+
+    const entry = (userId: string) =>
+      event('GUILD_AUDIT_LOG_ENTRY_CREATE', { guild_id: GUILD, id: '1', user_id: userId })
+    host.dispatch(event('GUILD_ROLE_DELETE', { guild_id: GUILD, role_id: '523456789012345678' }))
+    host.dispatch(event('GUILD_DELETE', { id: GUILD, unavailable: true }))
+    // Answering its own audit log entries, as by undoing a change, would loop.
+    host.dispatch(entry(BOT.id))
+    host.dispatch(entry(HUMAN))
+
+    await vi.waitFor(() => expect(runs).toHaveLength(3))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    // A guild's own dispatches queue with the rest of its events.
+    expect(
+      runs.map(({ execution }) => [
+        execution.queue,
+        (execution.input as { event: { t: string } }).event.t,
+      ]),
+    ).toEqual([
+      [`${BOT.id}:roles:${GUILD}`, 'GUILD_ROLE_DELETE'],
+      [`${BOT.id}:outages:${GUILD}`, 'GUILD_DELETE'],
+      [`${BOT.id}:audit:${GUILD}`, 'GUILD_AUDIT_LOG_ENTRY_CREATE'],
+    ])
+  })
+
+  it("shows a new guild's voice states and presences, and AutoMod's matched content, only under their intents", async () => {
+    const { runs, host: isolates } = recordingIsolates()
+    const { host, enable } = await setup(isolates)
+    const events = ['guildCreate', 'autoModerationActionExecution']
+    const both = GUILDS | AUTO_MODERATION_EXECUTION
+    await enable('full', both | GUILD_VOICE_STATES | GUILD_PRESENCES | MESSAGE_CONTENT, events)
+    await enable('bare', both, events)
+
+    host.dispatch(
+      event('GUILD_CREATE', {
+        id: GUILD,
+        voice_states: [{ user_id: HUMAN }],
+        presences: [{ user: { id: HUMAN } }],
+      }),
+    )
+    host.dispatch(
+      event('AUTO_MODERATION_ACTION_EXECUTION', {
+        guild_id: GUILD,
+        user_id: HUMAN,
+        content: 'blocked',
+        matched_content: 'blocked',
+      }),
+    )
+
+    await vi.waitFor(() => expect(runs).toHaveLength(4))
+    const handedData = runs.map(
+      ({ execution }) => (execution.input as { event: { d: Record<string, unknown> } }).event.d,
+    )
+    // Workflows run in name order: bare, then full.
+    expect(handedData).toEqual([
+      expect.objectContaining({ voice_states: [], presences: [] }),
+      expect.objectContaining({
+        voice_states: [{ user_id: HUMAN }],
+        presences: [expect.anything()],
+      }),
+      expect.objectContaining({ content: '', matched_content: '' }),
+      expect.objectContaining({ content: 'blocked', matched_content: 'blocked' }),
     ])
   })
 

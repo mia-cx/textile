@@ -27,82 +27,31 @@ import type {
 import { makeScheduler, type SchedulerClock } from './schedules.ts'
 import { unsupportedUses } from './unsupported.ts'
 
-const GUILD_MEMBERS = 1 << 1
-const GUILD_VOICE_STATES = 1 << 7
-const GUILD_MESSAGES = 1 << 9
-const GUILD_MESSAGE_REACTIONS = 1 << 10
-const GUILD_MESSAGE_TYPING = 1 << 11
-const DIRECT_MESSAGES = 1 << 12
-const DIRECT_MESSAGE_REACTIONS = 1 << 13
-const DIRECT_MESSAGE_TYPING = 1 << 14
-const MESSAGE_CONTENT = 1 << 15
-
-interface WorkflowEventKind {
-  /** The Gateway dispatch that fires it. */
-  readonly t: string
-  /** The intent a workflow must declare to receive it in a guild, and in a direct message. */
-  readonly guild: number
-  readonly direct: number
-}
-
-/** The discord.js events a workflow may listen for. */
-export const WORKFLOW_EVENTS: Readonly<Record<string, WorkflowEventKind>> = {
-  messageCreate: { t: 'MESSAGE_CREATE', guild: GUILD_MESSAGES, direct: DIRECT_MESSAGES },
-  messageUpdate: { t: 'MESSAGE_UPDATE', guild: GUILD_MESSAGES, direct: DIRECT_MESSAGES },
-  messageDelete: { t: 'MESSAGE_DELETE', guild: GUILD_MESSAGES, direct: DIRECT_MESSAGES },
-  messageReactionAdd: {
-    t: 'MESSAGE_REACTION_ADD',
-    guild: GUILD_MESSAGE_REACTIONS,
-    direct: DIRECT_MESSAGE_REACTIONS,
-  },
-  messageReactionRemove: {
-    t: 'MESSAGE_REACTION_REMOVE',
-    guild: GUILD_MESSAGE_REACTIONS,
-    direct: DIRECT_MESSAGE_REACTIONS,
-  },
-  guildMemberAdd: { t: 'GUILD_MEMBER_ADD', guild: GUILD_MEMBERS, direct: GUILD_MEMBERS },
-  guildMemberRemove: { t: 'GUILD_MEMBER_REMOVE', guild: GUILD_MEMBERS, direct: GUILD_MEMBERS },
-  // Discord sends voice states for guilds only.
-  voiceStateUpdate: {
-    t: 'VOICE_STATE_UPDATE',
-    guild: GUILD_VOICE_STATES,
-    direct: GUILD_VOICE_STATES,
-  },
-  typingStart: { t: 'TYPING_START', guild: GUILD_MESSAGE_TYPING, direct: DIRECT_MESSAGE_TYPING },
-  interactionCreate: { t: 'INTERACTION_CREATE', guild: 0, direct: 0 },
-}
-const EVENT_FOR_DISPATCH = new Map(
-  Object.entries(WORKFLOW_EVENTS).map(([name, kind]) => [kind.t, { name, ...kind }]),
-)
-/** Bots listen for these by habit. A workflow never logs in or connects, so they never fire. */
-const SILENT_EVENTS = new Set(['ready', 'clientReady', 'error', 'warn', 'debug'])
-/** The event a workflow's clients hear each tick of the cron schedules in their options. */
-export const SCHEDULE_EVENT = 'schedule'
-
 /** Discord's Gateway intent bits, by discord.js's names. */
-const INTENTS: ReadonlyArray<readonly [string, number]> = [
-  ['Guilds', 1 << 0],
-  ['GuildMembers', 1 << 1],
-  ['GuildModeration', 1 << 2],
-  ['GuildExpressions', 1 << 3],
-  ['GuildIntegrations', 1 << 4],
-  ['GuildWebhooks', 1 << 5],
-  ['GuildInvites', 1 << 6],
-  ['GuildVoiceStates', 1 << 7],
-  ['GuildPresences', 1 << 8],
-  ['GuildMessages', 1 << 9],
-  ['GuildMessageReactions', 1 << 10],
-  ['GuildMessageTyping', 1 << 11],
-  ['DirectMessages', 1 << 12],
-  ['DirectMessageReactions', 1 << 13],
-  ['DirectMessageTyping', 1 << 14],
-  ['MessageContent', 1 << 15],
-  ['GuildScheduledEvents', 1 << 16],
-  ['AutoModerationConfiguration', 1 << 20],
-  ['AutoModerationExecution', 1 << 21],
-  ['GuildMessagePolls', 1 << 24],
-  ['DirectMessagePolls', 1 << 25],
-]
+const INTENT = {
+  Guilds: 1 << 0,
+  GuildMembers: 1 << 1,
+  GuildModeration: 1 << 2,
+  GuildExpressions: 1 << 3,
+  GuildIntegrations: 1 << 4,
+  GuildWebhooks: 1 << 5,
+  GuildInvites: 1 << 6,
+  GuildVoiceStates: 1 << 7,
+  GuildPresences: 1 << 8,
+  GuildMessages: 1 << 9,
+  GuildMessageReactions: 1 << 10,
+  GuildMessageTyping: 1 << 11,
+  DirectMessages: 1 << 12,
+  DirectMessageReactions: 1 << 13,
+  DirectMessageTyping: 1 << 14,
+  MessageContent: 1 << 15,
+  GuildScheduledEvents: 1 << 16,
+  AutoModerationConfiguration: 1 << 20,
+  AutoModerationExecution: 1 << 21,
+  GuildMessagePolls: 1 << 24,
+  DirectMessagePolls: 1 << 25,
+}
+const INTENTS = Object.entries(INTENT)
 const KNOWN_INTENTS = INTENTS.reduce((all, [, bit]) => all | bit, 0)
 export const intentNames = (intents: number) =>
   INTENTS.filter(([, bit]) => (intents & bit) !== 0).map(([name]) => name)
@@ -112,10 +61,172 @@ export const intentNames = (intents: number) =>
  * application flags allow them. Either flag of each pair does.
  */
 const PRIVILEGED: ReadonlyArray<readonly [string, number, number]> = [
-  ['GuildPresences', 1 << 8, (1 << 12) | (1 << 13)],
-  ['GuildMembers', 1 << 1, (1 << 14) | (1 << 15)],
-  ['MessageContent', 1 << 15, (1 << 18) | (1 << 19)],
+  ['GuildPresences', INTENT.GuildPresences, (1 << 12) | (1 << 13)],
+  ['GuildMembers', INTENT.GuildMembers, (1 << 14) | (1 << 15)],
+  ['MessageContent', INTENT.MessageContent, (1 << 18) | (1 << 19)],
 ]
+
+interface GatewayDispatch {
+  /** The discord.js events it fires. */
+  readonly events: ReadonlyArray<string>
+  /** The intent a workflow must declare to receive it in a guild, and in a direct message. */
+  readonly guild: number
+  readonly direct: number
+}
+
+/** A dispatch Discord sends for guilds only, under `intent`. */
+const guildOnly = (intent: number, ...events: ReadonlyArray<string>): GatewayDispatch => ({
+  events,
+  guild: intent,
+  direct: intent,
+})
+/** A dispatch for guilds and direct messages, each under its own intent. */
+const anywhere = (
+  guild: number,
+  direct: number,
+  ...events: ReadonlyArray<string>
+): GatewayDispatch => ({ events, guild, direct })
+/** A dispatch Discord sends whatever the intents. */
+const always = (...events: ReadonlyArray<string>) => guildOnly(0, ...events)
+const reactions = (event: string) =>
+  anywhere(INTENT.GuildMessageReactions, INTENT.DirectMessageReactions, event)
+
+/**
+ * Every Gateway dispatch discord.js turns into client events a workflow can hear, by its `t`.
+ * Docs list the events left out, and why (apps/docs/content/workflows.md).
+ */
+const DISPATCHES: ReadonlyMap<string, GatewayDispatch> = new Map(
+  Object.entries({
+    GUILD_CREATE: guildOnly(INTENT.Guilds, 'guildCreate'),
+    GUILD_UPDATE: guildOnly(INTENT.Guilds, 'guildUpdate'),
+    GUILD_DELETE: guildOnly(INTENT.Guilds, 'guildDelete', 'guildUnavailable'),
+    GUILD_ROLE_CREATE: guildOnly(INTENT.Guilds, 'roleCreate'),
+    GUILD_ROLE_UPDATE: guildOnly(INTENT.Guilds, 'roleUpdate'),
+    GUILD_ROLE_DELETE: guildOnly(INTENT.Guilds, 'roleDelete'),
+    CHANNEL_CREATE: guildOnly(INTENT.Guilds, 'channelCreate'),
+    CHANNEL_UPDATE: guildOnly(INTENT.Guilds, 'channelUpdate'),
+    CHANNEL_DELETE: guildOnly(INTENT.Guilds, 'channelDelete'),
+    CHANNEL_PINS_UPDATE: anywhere(INTENT.Guilds, INTENT.DirectMessages, 'channelPinsUpdate'),
+    THREAD_CREATE: guildOnly(INTENT.Guilds, 'threadCreate'),
+    THREAD_UPDATE: guildOnly(INTENT.Guilds, 'threadUpdate'),
+    THREAD_DELETE: guildOnly(INTENT.Guilds, 'threadDelete'),
+    THREAD_LIST_SYNC: guildOnly(INTENT.Guilds, 'threadListSync'),
+    THREAD_MEMBER_UPDATE: guildOnly(INTENT.Guilds, 'threadMemberUpdate'),
+    THREAD_MEMBERS_UPDATE: guildOnly(INTENT.Guilds, 'threadMembersUpdate'),
+    STAGE_INSTANCE_CREATE: guildOnly(INTENT.Guilds, 'stageInstanceCreate'),
+    STAGE_INSTANCE_UPDATE: guildOnly(INTENT.Guilds, 'stageInstanceUpdate'),
+    STAGE_INSTANCE_DELETE: guildOnly(INTENT.Guilds, 'stageInstanceDelete'),
+    GUILD_MEMBER_ADD: guildOnly(INTENT.GuildMembers, 'guildMemberAdd'),
+    GUILD_MEMBER_UPDATE: guildOnly(INTENT.GuildMembers, 'guildMemberUpdate'),
+    GUILD_MEMBER_REMOVE: guildOnly(INTENT.GuildMembers, 'guildMemberRemove'),
+    GUILD_AUDIT_LOG_ENTRY_CREATE: guildOnly(INTENT.GuildModeration, 'guildAuditLogEntryCreate'),
+    GUILD_BAN_ADD: guildOnly(INTENT.GuildModeration, 'guildBanAdd'),
+    GUILD_BAN_REMOVE: guildOnly(INTENT.GuildModeration, 'guildBanRemove'),
+    GUILD_SOUNDBOARD_SOUND_CREATE: guildOnly(INTENT.GuildExpressions, 'guildSoundboardSoundCreate'),
+    GUILD_SOUNDBOARD_SOUND_UPDATE: guildOnly(INTENT.GuildExpressions, 'guildSoundboardSoundUpdate'),
+    GUILD_SOUNDBOARD_SOUND_DELETE: guildOnly(INTENT.GuildExpressions, 'guildSoundboardSoundDelete'),
+    GUILD_SOUNDBOARD_SOUNDS_UPDATE: guildOnly(
+      INTENT.GuildExpressions,
+      'guildSoundboardSoundsUpdate',
+    ),
+    GUILD_INTEGRATIONS_UPDATE: guildOnly(INTENT.GuildIntegrations, 'guildIntegrationsUpdate'),
+    WEBHOOKS_UPDATE: guildOnly(INTENT.GuildWebhooks, 'webhooksUpdate'),
+    INVITE_CREATE: guildOnly(INTENT.GuildInvites, 'inviteCreate'),
+    INVITE_DELETE: guildOnly(INTENT.GuildInvites, 'inviteDelete'),
+    VOICE_STATE_UPDATE: guildOnly(INTENT.GuildVoiceStates, 'voiceStateUpdate'),
+    VOICE_CHANNEL_EFFECT_SEND: guildOnly(INTENT.GuildVoiceStates, 'voiceChannelEffectSend'),
+    PRESENCE_UPDATE: guildOnly(INTENT.GuildPresences, 'presenceUpdate'),
+    MESSAGE_CREATE: anywhere(INTENT.GuildMessages, INTENT.DirectMessages, 'messageCreate'),
+    MESSAGE_UPDATE: anywhere(INTENT.GuildMessages, INTENT.DirectMessages, 'messageUpdate'),
+    MESSAGE_DELETE: anywhere(INTENT.GuildMessages, INTENT.DirectMessages, 'messageDelete'),
+    MESSAGE_DELETE_BULK: guildOnly(INTENT.GuildMessages, 'messageDeleteBulk'),
+    MESSAGE_REACTION_ADD: reactions('messageReactionAdd'),
+    MESSAGE_REACTION_REMOVE: reactions('messageReactionRemove'),
+    MESSAGE_REACTION_REMOVE_ALL: reactions('messageReactionRemoveAll'),
+    MESSAGE_REACTION_REMOVE_EMOJI: reactions('messageReactionRemoveEmoji'),
+    TYPING_START: anywhere(INTENT.GuildMessageTyping, INTENT.DirectMessageTyping, 'typingStart'),
+    MESSAGE_POLL_VOTE_ADD: anywhere(
+      INTENT.GuildMessagePolls,
+      INTENT.DirectMessagePolls,
+      'messagePollVoteAdd',
+    ),
+    MESSAGE_POLL_VOTE_REMOVE: anywhere(
+      INTENT.GuildMessagePolls,
+      INTENT.DirectMessagePolls,
+      'messagePollVoteRemove',
+    ),
+    GUILD_SCHEDULED_EVENT_CREATE: guildOnly(
+      INTENT.GuildScheduledEvents,
+      'guildScheduledEventCreate',
+    ),
+    GUILD_SCHEDULED_EVENT_UPDATE: guildOnly(
+      INTENT.GuildScheduledEvents,
+      'guildScheduledEventUpdate',
+    ),
+    GUILD_SCHEDULED_EVENT_DELETE: guildOnly(
+      INTENT.GuildScheduledEvents,
+      'guildScheduledEventDelete',
+    ),
+    GUILD_SCHEDULED_EVENT_USER_ADD: guildOnly(
+      INTENT.GuildScheduledEvents,
+      'guildScheduledEventUserAdd',
+    ),
+    GUILD_SCHEDULED_EVENT_USER_REMOVE: guildOnly(
+      INTENT.GuildScheduledEvents,
+      'guildScheduledEventUserRemove',
+    ),
+    AUTO_MODERATION_RULE_CREATE: guildOnly(
+      INTENT.AutoModerationConfiguration,
+      'autoModerationRuleCreate',
+    ),
+    AUTO_MODERATION_RULE_UPDATE: guildOnly(
+      INTENT.AutoModerationConfiguration,
+      'autoModerationRuleUpdate',
+    ),
+    AUTO_MODERATION_RULE_DELETE: guildOnly(
+      INTENT.AutoModerationConfiguration,
+      'autoModerationRuleDelete',
+    ),
+    AUTO_MODERATION_ACTION_EXECUTION: guildOnly(
+      INTENT.AutoModerationExecution,
+      'autoModerationActionExecution',
+    ),
+    INTERACTION_CREATE: always('interactionCreate'),
+    APPLICATION_COMMAND_PERMISSIONS_UPDATE: always('applicationCommandPermissionsUpdate'),
+    ENTITLEMENT_CREATE: always('entitlementCreate'),
+    ENTITLEMENT_UPDATE: always('entitlementUpdate'),
+    ENTITLEMENT_DELETE: always('entitlementDelete'),
+    SUBSCRIPTION_CREATE: always('subscriptionCreate'),
+    SUBSCRIPTION_UPDATE: always('subscriptionUpdate'),
+    SUBSCRIPTION_DELETE: always('subscriptionDelete'),
+    USER_UPDATE: always('userUpdate'),
+  }),
+)
+
+/** The discord.js events a workflow may listen for. */
+export const WORKFLOW_EVENTS: ReadonlySet<string> = new Set(
+  [...DISPATCHES.values()].flatMap(({ events }) => events),
+)
+/** Bots listen for these by habit. A workflow never logs in or connects, so they never fire. */
+const SILENT_EVENTS = new Set(['ready', 'clientReady', 'error', 'warn', 'debug'])
+/** The event a workflow's clients hear each tick of the cron schedules in their options. */
+export const SCHEDULE_EVENT = 'schedule'
+
+/** Dispatches about a guild itself, which name it by `id` rather than `guild_id`. */
+const GUILD_ITSELF = new Set(['GUILD_CREATE', 'GUILD_UPDATE', 'GUILD_DELETE'])
+const guildOf = ({ t, d }: GatewayEvent) => (GUILD_ITSELF.has(t) ? d.id : d.guild_id) ?? undefined
+
+/**
+ * Who acted, for the dispatches where a workflow answering the bot's own action could loop: its
+ * messages, typing, presence, audit log entries, and messages AutoMod blocked.
+ */
+const ACTOR_OF = new Map<string, (d: Record<string, unknown>) => unknown>([
+  ['MESSAGE_CREATE', (d) => (d.author as { id?: unknown } | undefined)?.id],
+  ['TYPING_START', (d) => d.user_id],
+  ['PRESENCE_UPDATE', (d) => (d.user as { id?: unknown } | undefined)?.id],
+  ['GUILD_AUDIT_LOG_ENTRY_CREATE', (d) => d.user_id],
+  ['AUTO_MODERATION_ACTION_EXECUTION', (d) => d.user_id],
+])
 
 /** A workflow's name, unique per bot. */
 export const WORKFLOW_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/
@@ -436,17 +547,38 @@ const answer = (result: unknown) => {
 const WORKFLOW_PRINCIPAL: Principal = { id: 'workflow', kind: 'discord-bot', scopes: new Set() }
 
 /**
- * What a revision may see of an event: nothing outside its own intents, and in a guild, no
- * message content without MessageContent, as Discord applies it.
+ * What a revision may see of an event, as Discord applies its intents: nothing outside them; in a
+ * guild, no message content without MessageContent; and a new guild's voice states and presences
+ * only with GuildVoiceStates and GuildPresences.
  */
-const visibleTo = (revision: EnabledRevision, kind: WorkflowEventKind, event: WorkflowEvent) => {
-  const { d } = event.dispatch
-  const inGuild = d.guild_id !== undefined
+const visibleTo = (revision: EnabledRevision, kind: GatewayDispatch, event: WorkflowEvent) => {
+  const { t, d } = event.dispatch
+  const inGuild = guildOf(event.dispatch) !== undefined
   const needed = inGuild ? kind.guild : kind.direct
   if ((revision.intents & needed) !== needed) return undefined
-  const isMessage = kind.t === 'MESSAGE_CREATE' || kind.t === 'MESSAGE_UPDATE'
-  if (!isMessage || !inGuild || (revision.intents & MESSAGE_CONTENT) !== 0) return event.dispatch
-  return { t: kind.t, d: visibleMessage(d, event.botId) }
+  const has = (intent: number) => (revision.intents & intent) !== 0
+  switch (t) {
+    case 'MESSAGE_CREATE':
+    case 'MESSAGE_UPDATE':
+      return !inGuild || has(INTENT.MessageContent)
+        ? event.dispatch
+        : { t, d: visibleMessage(d, event.botId) }
+    case 'AUTO_MODERATION_ACTION_EXECUTION':
+      return has(INTENT.MessageContent)
+        ? event.dispatch
+        : { t, d: { ...d, content: '', matched_content: '' } }
+    case 'GUILD_CREATE':
+      return {
+        t,
+        d: {
+          ...d,
+          ...(has(INTENT.GuildVoiceStates) ? {} : { voice_states: [] }),
+          ...(has(INTENT.GuildPresences) ? {} : { presences: [] }),
+        },
+      }
+    default:
+      return event.dispatch
+  }
 }
 
 type Message = Record<string, unknown>
@@ -757,7 +889,10 @@ export const makeWorkflowHost = ({
             ? SCHEDULE_EVENT
             : isInteraction
               ? `interaction:${String(d.id)}`
-              : String(d.guild_id ?? `direct:${String(d.channel_id)}`)
+              : String(
+                  guildOf(dispatch) ??
+                    (d.channel_id == null ? 'application' : `direct:${String(d.channel_id)}`),
+                )
         }`,
         botUser,
         modules,
@@ -877,14 +1012,11 @@ export const makeWorkflowHost = ({
   }
 
   const route = async (event: WorkflowEvent) => {
-    const kind = EVENT_FOR_DISPATCH.get(event.dispatch.t)
-    if (kind === undefined) return
-    // Answering its own messages, or its own typing, would loop.
-    const author = event.dispatch.d.author as { id?: unknown } | undefined
-    if (kind.t === 'MESSAGE_CREATE' && author?.id === event.botId) return
-    if (kind.t === 'TYPING_START' && event.dispatch.d.user_id === event.botId) return
+    const { t, d } = event.dispatch
+    const kind = DISPATCHES.get(t)
+    if (kind === undefined || ACTOR_OF.get(t)?.(d) === event.botId) return
     const matching = (await enabledFor(event.botId)).flatMap((workflow) => {
-      if (!workflow.revision.events.includes(kind.name)) return []
+      if (!kind.events.some((name) => workflow.revision.events.includes(name))) return []
       const dispatch = visibleTo(workflow.revision, kind, event)
       return dispatch === undefined ? [] : [{ workflow, dispatch }]
     })
@@ -974,16 +1106,14 @@ export const makeWorkflowHost = ({
         ...(registry === undefined ? {} : { registry }),
       })
       const declared = await probe(caller, await withRuntime(bundle))
-      // Own keys only: `in` would also take `constructor` and the rest of Object's prototype.
-      const supported = (event: string) =>
-        Object.hasOwn(WORKFLOW_EVENTS, event) || event === SCHEDULE_EVENT
+      const supported = (event: string) => WORKFLOW_EVENTS.has(event) || event === SCHEDULE_EVENT
       const unsupported = declared.events.filter(
         (event) => !supported(event) && !SILENT_EVENTS.has(event),
       )
       if (unsupported.length > 0) {
         throw invalid(
-          `Workflows can't listen for ${unsupported.join(', ')} yet.`,
-          `source: listen for ${Object.keys(WORKFLOW_EVENTS).join(', ')}.`,
+          `Workflows can't listen for ${unsupported.join(', ')}.`,
+          `source: listen for ${[...WORKFLOW_EVENTS].join(', ')}.`,
         )
       }
       const unknownIntents = declared.intents & ~KNOWN_INTENTS
@@ -998,7 +1128,7 @@ export const makeWorkflowHost = ({
       if (events.length === 0 && !declared.route) {
         throw invalid(
           'The workflow listens for no Gateway events or schedules, and has no fetch handler.',
-          `source: add a listener with client.on(), for one of ${Object.keys(WORKFLOW_EVENTS).join(', ')}, or ${SCHEDULE_EVENT}; or answer HTTP requests with export default { fetch(request) { ... } }.`,
+          `source: add a listener with client.on(), for one of ${[...WORKFLOW_EVENTS].join(', ')}, or ${SCHEDULE_EVENT}; or answer HTTP requests with export default { fetch(request) { ... } }.`,
         )
       }
       return storage.publishWorkflow({

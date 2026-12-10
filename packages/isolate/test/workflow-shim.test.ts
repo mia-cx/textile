@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { prepareScript } from '../src/bundle.ts'
 import { type GatewayEvent, makeIsolateHost, type ScheduleTick } from '../src/isolate-host.ts'
+import { WORKFLOW_EVENTS } from '../src/workflows.ts'
 
 const BOT = { id: '345678901234567890', username: 'textile', discriminator: '0', bot: true }
 const USER = { id: '456789012345678901', username: 'mia', discriminator: '0' }
 const GUILD = '223456789012345678'
 const CHANNEL = '123456789012345678'
+const THREAD = '123456789012345679'
+const ROLE = '523456789012345678'
+/** Any other object an event names: a rule, a sound, a stage, a scheduled event. */
+const OTHER = '623456789012345678'
 const APPLICATION = '345678901234567890'
 
 /** A plain discord.js bot, as an agent writes it. */
@@ -240,7 +245,7 @@ describe('the discord.js shim', () => {
   const LOGGER = `
 import { Client } from 'discord.js'
 const client = new Client({ intents: [] })
-for (const name of ['messageCreate', 'messageUpdate', 'messageDelete', 'messageReactionAdd', 'messageReactionRemove', 'guildMemberAdd', 'guildMemberRemove', 'voiceStateUpdate', 'typingStart']) {
+for (const name of ${JSON.stringify([...WORKFLOW_EVENTS])}) {
   client.on(name, () => console.log(name))
 }
 `
@@ -268,7 +273,107 @@ for (const name of ['messageCreate', 'messageUpdate', 'messageDelete', 'messageR
     request_to_speak_timestamp: null,
   })
   const typing = { channel_id: CHANNEL, user_id: USER.id, timestamp: 1_796_800_000 }
-  it.each([
+  const at = '2026-10-31T00:00:00.000Z'
+  const role = {
+    id: ROLE,
+    name: 'role',
+    color: 0,
+    hoist: false,
+    position: 1,
+    permissions: '0',
+    managed: false,
+    mentionable: false,
+    flags: 0,
+  }
+  const channel = { id: CHANNEL, guild_id: GUILD, type: 0, name: 'channel', position: 0 }
+  const thread = {
+    id: THREAD,
+    guild_id: GUILD,
+    parent_id: CHANNEL,
+    type: 11,
+    name: 'thread',
+    owner_id: USER.id,
+    thread_metadata: {
+      archived: false,
+      auto_archive_duration: 60,
+      archive_timestamp: at,
+      locked: false,
+    },
+  }
+  const threadMember = { id: THREAD, user_id: USER.id, join_timestamp: at, flags: 0 }
+  const stage = {
+    id: OTHER,
+    guild_id: GUILD,
+    channel_id: CHANNEL,
+    topic: 'topic',
+    privacy_level: 2,
+    guild_scheduled_event_id: null,
+  }
+  const sound = {
+    sound_id: OTHER,
+    guild_id: GUILD,
+    name: 'sound',
+    volume: 1,
+    emoji_id: null,
+    emoji_name: null,
+    available: true,
+  }
+  const invite = { guild_id: GUILD, channel_id: CHANNEL, code: 'code' }
+  /** The message a reaction or vote is on. */
+  const target = { guild_id: GUILD, channel_id: CHANNEL, message_id: '900000000000000001' }
+  const vote = { ...target, user_id: USER.id, answer_id: 1 }
+  const scheduledEvent = {
+    id: OTHER,
+    guild_id: GUILD,
+    channel_id: null,
+    creator_id: USER.id,
+    name: 'event',
+    scheduled_start_time: at,
+    scheduled_end_time: at,
+    privacy_level: 2,
+    status: 1,
+    entity_type: 3,
+    entity_id: null,
+    entity_metadata: { location: 'here' },
+  }
+  const subscriber = { guild_id: GUILD, guild_scheduled_event_id: OTHER, user_id: USER.id }
+  const rule = {
+    id: OTHER,
+    guild_id: GUILD,
+    name: 'rule',
+    creator_id: USER.id,
+    event_type: 1,
+    trigger_type: 1,
+    trigger_metadata: { keyword_filter: ['word'] },
+    actions: [],
+    enabled: true,
+    exempt_roles: [],
+    exempt_channels: [],
+  }
+  const entitlement = {
+    id: OTHER,
+    sku_id: OTHER,
+    application_id: APPLICATION,
+    user_id: USER.id,
+    guild_id: null,
+    type: 8,
+    deleted: false,
+    starts_at: null,
+    ends_at: null,
+    consumed: false,
+  }
+  const subscription = {
+    id: OTHER,
+    user_id: USER.id,
+    sku_ids: [OTHER],
+    entitlement_ids: [OTHER],
+    current_period_start: at,
+    current_period_end: at,
+    status: 0,
+    canceled_at: null,
+  }
+  /** Each event, with a Gateway dispatch that fires it. Several also fire in a direct message. */
+  const EVENTS = [
     ['messageCreate', message('hi')],
     ['messageCreate', { t: 'MESSAGE_CREATE', d: { ...message('hi').d, guild_id: undefined } }],
     [
@@ -289,8 +394,24 @@ for (const name of ['messageCreate', 'messageUpdate', 'messageDelete', 'messageR
       'messageDelete',
       { t: 'MESSAGE_DELETE', d: { id: '900000000000000001', channel_id: CHANNEL } },
     ],
+    [
+      'messageDeleteBulk',
+      {
+        t: 'MESSAGE_DELETE_BULK',
+        d: {
+          ids: ['900000000000000001', '900000000000000002'],
+          channel_id: CHANNEL,
+          guild_id: GUILD,
+        },
+      },
+    ],
     ['messageReactionAdd', { t: 'MESSAGE_REACTION_ADD', d: reaction }],
     ['messageReactionRemove', { t: 'MESSAGE_REACTION_REMOVE', d: reaction }],
+    ['messageReactionRemoveAll', { t: 'MESSAGE_REACTION_REMOVE_ALL', d: target }],
+    ['messageReactionRemoveEmoji', { t: 'MESSAGE_REACTION_REMOVE_EMOJI', d: reaction }],
+    ['messagePollVoteAdd', { t: 'MESSAGE_POLL_VOTE_ADD', d: vote }],
+    ['messagePollVoteRemove', { t: 'MESSAGE_POLL_VOTE_REMOVE', d: vote }],
+    ['messagePollVoteAdd', { t: 'MESSAGE_POLL_VOTE_ADD', d: { ...vote, guild_id: undefined } }],
     [
       'guildMemberAdd',
       {
@@ -298,12 +419,160 @@ for (const name of ['messageCreate', 'messageUpdate', 'messageDelete', 'messageR
         d: { guild_id: GUILD, user: USER, roles: [], joined_at: '2026-10-31T00:00:00.000Z' },
       },
     ],
+    [
+      'guildMemberUpdate',
+      { t: 'GUILD_MEMBER_UPDATE', d: { ...member, guild_id: GUILD, nick: 'nick' } },
+    ],
     ['guildMemberRemove', { t: 'GUILD_MEMBER_REMOVE', d: { guild_id: GUILD, user: USER } }],
     ['voiceStateUpdate', { t: 'VOICE_STATE_UPDATE', d: voiceState(CHANNEL) }],
     ['voiceStateUpdate', { t: 'VOICE_STATE_UPDATE', d: voiceState(null) }],
+    [
+      'voiceChannelEffectSend',
+      {
+        t: 'VOICE_CHANNEL_EFFECT_SEND',
+        d: { guild_id: GUILD, channel_id: CHANNEL, user_id: USER.id, emoji: reaction.emoji },
+      },
+    ],
     ['typingStart', { t: 'TYPING_START', d: { ...typing, guild_id: GUILD, member } }],
     ['typingStart', { t: 'TYPING_START', d: typing }],
-  ] as const)('delivers %s with no cache and default options (%#)', async (name, event) => {
+    [
+      'guildCreate',
+      {
+        t: 'GUILD_CREATE',
+        d: { id: GUILD, name: 'guild', voice_states: [voiceState(CHANNEL)], members: [member] },
+      },
+    ],
+    ['guildUpdate', { t: 'GUILD_UPDATE', d: { id: GUILD, name: 'renamed' } }],
+    ['guildDelete', { t: 'GUILD_DELETE', d: { id: GUILD } }],
+    ['guildUnavailable', { t: 'GUILD_DELETE', d: { id: GUILD, unavailable: true } }],
+    ['roleCreate', { t: 'GUILD_ROLE_CREATE', d: { guild_id: GUILD, role } }],
+    ['roleUpdate', { t: 'GUILD_ROLE_UPDATE', d: { guild_id: GUILD, role } }],
+    ['roleDelete', { t: 'GUILD_ROLE_DELETE', d: { guild_id: GUILD, role_id: ROLE } }],
+    ['channelCreate', { t: 'CHANNEL_CREATE', d: channel }],
+    ['channelUpdate', { t: 'CHANNEL_UPDATE', d: { ...channel, name: 'renamed' } }],
+    ['channelDelete', { t: 'CHANNEL_DELETE', d: channel }],
+    [
+      'channelPinsUpdate',
+      {
+        t: 'CHANNEL_PINS_UPDATE',
+        d: { guild_id: GUILD, channel_id: CHANNEL, last_pin_timestamp: at },
+      },
+    ],
+    ['channelPinsUpdate', { t: 'CHANNEL_PINS_UPDATE', d: { channel_id: CHANNEL } }],
+    ['threadCreate', { t: 'THREAD_CREATE', d: { ...thread, newly_created: true } }],
+    ['threadUpdate', { t: 'THREAD_UPDATE', d: { ...thread, name: 'renamed' } }],
+    [
+      'threadDelete',
+      { t: 'THREAD_DELETE', d: { id: THREAD, guild_id: GUILD, parent_id: CHANNEL, type: 11 } },
+    ],
+    [
+      'threadListSync',
+      { t: 'THREAD_LIST_SYNC', d: { guild_id: GUILD, threads: [thread], members: [threadMember] } },
+    ],
+    [
+      'threadMemberUpdate',
+      { t: 'THREAD_MEMBER_UPDATE', d: { ...threadMember, user_id: BOT.id, guild_id: GUILD } },
+    ],
+    [
+      'threadMembersUpdate',
+      {
+        t: 'THREAD_MEMBERS_UPDATE',
+        d: { id: THREAD, guild_id: GUILD, member_count: 1, added_members: [threadMember] },
+      },
+    ],
+    [
+      'threadMembersUpdate',
+      {
+        t: 'THREAD_MEMBERS_UPDATE',
+        d: { id: THREAD, guild_id: GUILD, member_count: 0, removed_member_ids: [USER.id] },
+      },
+    ],
+    ['stageInstanceCreate', { t: 'STAGE_INSTANCE_CREATE', d: stage }],
+    ['stageInstanceUpdate', { t: 'STAGE_INSTANCE_UPDATE', d: stage }],
+    ['stageInstanceDelete', { t: 'STAGE_INSTANCE_DELETE', d: stage }],
+    [
+      'guildAuditLogEntryCreate',
+      {
+        t: 'GUILD_AUDIT_LOG_ENTRY_CREATE',
+        d: { guild_id: GUILD, id: OTHER, user_id: USER.id, target_id: ROLE, action_type: 30 },
+      },
+    ],
+    ['guildBanAdd', { t: 'GUILD_BAN_ADD', d: { guild_id: GUILD, user: USER } }],
+    ['guildBanRemove', { t: 'GUILD_BAN_REMOVE', d: { guild_id: GUILD, user: USER } }],
+    ['guildSoundboardSoundCreate', { t: 'GUILD_SOUNDBOARD_SOUND_CREATE', d: sound }],
+    ['guildSoundboardSoundUpdate', { t: 'GUILD_SOUNDBOARD_SOUND_UPDATE', d: sound }],
+    [
+      'guildSoundboardSoundDelete',
+      { t: 'GUILD_SOUNDBOARD_SOUND_DELETE', d: { sound_id: OTHER, guild_id: GUILD } },
+    ],
+    [
+      'guildSoundboardSoundsUpdate',
+      { t: 'GUILD_SOUNDBOARD_SOUNDS_UPDATE', d: { guild_id: GUILD, soundboard_sounds: [sound] } },
+    ],
+    ['guildIntegrationsUpdate', { t: 'GUILD_INTEGRATIONS_UPDATE', d: { guild_id: GUILD } }],
+    ['webhooksUpdate', { t: 'WEBHOOKS_UPDATE', d: { guild_id: GUILD, channel_id: CHANNEL } }],
+    [
+      'inviteCreate',
+      {
+        t: 'INVITE_CREATE',
+        d: { ...invite, created_at: at, max_age: 0, max_uses: 0, temporary: false, uses: 0 },
+      },
+    ],
+    ['inviteDelete', { t: 'INVITE_DELETE', d: invite }],
+    [
+      'presenceUpdate',
+      {
+        t: 'PRESENCE_UPDATE',
+        d: { guild_id: GUILD, user: { id: USER.id }, status: 'online', activities: [] },
+      },
+    ],
+    ['guildScheduledEventCreate', { t: 'GUILD_SCHEDULED_EVENT_CREATE', d: scheduledEvent }],
+    ['guildScheduledEventUpdate', { t: 'GUILD_SCHEDULED_EVENT_UPDATE', d: scheduledEvent }],
+    ['guildScheduledEventDelete', { t: 'GUILD_SCHEDULED_EVENT_DELETE', d: scheduledEvent }],
+    ['guildScheduledEventUserAdd', { t: 'GUILD_SCHEDULED_EVENT_USER_ADD', d: subscriber }],
+    ['guildScheduledEventUserRemove', { t: 'GUILD_SCHEDULED_EVENT_USER_REMOVE', d: subscriber }],
+    ['autoModerationRuleCreate', { t: 'AUTO_MODERATION_RULE_CREATE', d: rule }],
+    ['autoModerationRuleUpdate', { t: 'AUTO_MODERATION_RULE_UPDATE', d: rule }],
+    ['autoModerationRuleDelete', { t: 'AUTO_MODERATION_RULE_DELETE', d: rule }],
+    [
+      'autoModerationActionExecution',
+      {
+        t: 'AUTO_MODERATION_ACTION_EXECUTION',
+        d: {
+          guild_id: GUILD,
+          action: { type: 1, metadata: {} },
+          rule_id: OTHER,
+          rule_trigger_type: 1,
+          user_id: USER.id,
+          channel_id: CHANNEL,
+          content: '',
+          matched_keyword: 'word',
+          matched_content: '',
+        },
+      },
+    ],
+    [
+      'applicationCommandPermissionsUpdate',
+      {
+        t: 'APPLICATION_COMMAND_PERMISSIONS_UPDATE',
+        d: { id: OTHER, application_id: APPLICATION, guild_id: GUILD, permissions: [] },
+      },
+    ],
+    ['entitlementCreate', { t: 'ENTITLEMENT_CREATE', d: entitlement }],
+    ['entitlementUpdate', { t: 'ENTITLEMENT_UPDATE', d: entitlement }],
+    ['entitlementDelete', { t: 'ENTITLEMENT_DELETE', d: entitlement }],
+    ['subscriptionCreate', { t: 'SUBSCRIPTION_CREATE', d: subscription }],
+    ['subscriptionUpdate', { t: 'SUBSCRIPTION_UPDATE', d: subscription }],
+    ['subscriptionDelete', { t: 'SUBSCRIPTION_DELETE', d: subscription }],
+    ['userUpdate', { t: 'USER_UPDATE', d: { ...BOT, username: 'renamed' } }],
+    ['interactionCreate', slashCommand],
+  ] as const
+
+  it('has a dispatch for every event a workflow may listen for', () => {
+    expect(new Set(EVENTS.map(([name]) => name))).toEqual(WORKFLOW_EVENTS)
+  })
+
+  it.each(EVENTS)('delivers %s with no cache and default options (%#)', async (name, event) => {
     const outcome = await makeIsolateHost().run({
       botId: BOT.id,
       queue: BOT.id,
@@ -315,6 +584,52 @@ for (const name of ['messageCreate', 'messageUpdate', 'messageDelete', 'messageR
     })
 
     expect(outcome).toEqual({ outcome: 'completed', result: null, logs: [name] })
+  })
+
+  it("hands a new guild's voice states, threads as threads, and what was deleted", async () => {
+    const modules = await prepareScript(`
+import { Client } from 'discord.js'
+const client = new Client({ intents: [] })
+client.on('guildCreate', (guild) =>
+  console.log(guild.id, guild.voiceStates.cache.map((state) => state.member.id + ' in ' + state.channelId).join()))
+client.on('threadUpdate', (before, after) => console.log(before.isThread(), after.isThread(), after.name))
+client.on('threadMembersUpdate', (added, removed, thread) => console.log(thread.isThread(), [...added.keys(), ...removed.keys()].join()))
+client.on('roleDelete', (role) => console.log(role.id, role.guild.id))
+client.on('channelDelete', (channel) => console.log(channel.id, channel.name))
+`)
+    const logsOf = async (event: GatewayEvent) =>
+      (
+        await makeIsolateHost().run({
+          botId: BOT.id,
+          queue: BOT.id,
+          botUser: BOT,
+          modules,
+          timeoutMs: 10_000,
+          input: { event },
+          broker: async () => new Response(null, { status: 404 }),
+        })
+      ).logs
+
+    // After a new session, each guild's voice states settle sessions whose leave was missed.
+    expect(
+      await logsOf({
+        t: 'GUILD_CREATE',
+        d: { id: GUILD, name: 'guild', voice_states: [voiceState(CHANNEL)], members: [member] },
+      }),
+    ).toEqual([`${GUILD} ${USER.id} in ${CHANNEL}`])
+    expect(await logsOf({ t: 'THREAD_UPDATE', d: { ...thread, name: 'renamed' } })).toEqual([
+      'true true renamed',
+    ])
+    expect(
+      await logsOf({
+        t: 'THREAD_MEMBERS_UPDATE',
+        d: { id: THREAD, guild_id: GUILD, member_count: 0, removed_member_ids: [USER.id] },
+      }),
+    ).toEqual([`true ${USER.id}`])
+    expect(await logsOf({ t: 'GUILD_ROLE_DELETE', d: { guild_id: GUILD, role_id: ROLE } })).toEqual(
+      [`${ROLE} ${GUILD}`],
+    )
+    expect(await logsOf({ t: 'CHANNEL_DELETE', d: channel })).toEqual([`${CHANNEL} channel`])
   })
 
   it("hands voice states the channel's ID to fetch, and typing its user, channel and time", async () => {

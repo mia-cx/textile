@@ -82,16 +82,40 @@ events Discord replays.
 
 ### Events and slash commands
 
-Workflows listen for `messageCreate`, `messageUpdate`, `messageDelete`,
-`messageReactionAdd`, `messageReactionRemove`, `guildMemberAdd`, `guildMemberRemove`,
-`voiceStateUpdate`, `typingStart`, and `interactionCreate`. Each event runs each listening
-workflow in its own fresh workerd process for at most 30 seconds, so nothing in memory lasts
-between events, and listeners may receive partial objects. Each workflow receives only the
-events its own intents cover: `GuildVoiceStates` for voice states, and `GuildMessageTyping` or
-`DirectMessageTyping` for typing. A guild's events run in order; interactions run at once. The
-bot's own messages and typing are not delivered. Grants work as for scripts. A workflow may also
-set the bot's presence, and answer the interaction it is handling (`reply`, `deferReply`,
-`editReply`, `followUp`) with the `interaction` and `webhook` families:
+Workflows listen for the discord.js events that Discord's Gateway dispatches produce. Each
+workflow receives only the events its own intents cover, as Discord applies them:
+
+| Intent | Events |
+| --- | --- |
+| `Guilds` | `guildCreate`, `guildUpdate`, `guildDelete`, `guildUnavailable`, `roleCreate`, `roleUpdate`, `roleDelete`, `channelCreate`, `channelUpdate`, `channelDelete`, `channelPinsUpdate`, `threadCreate`, `threadUpdate`, `threadDelete`, `threadListSync`, `threadMemberUpdate`, `threadMembersUpdate`, `stageInstanceCreate`, `stageInstanceUpdate`, `stageInstanceDelete` |
+| `GuildMembers` | `guildMemberAdd`, `guildMemberUpdate`, `guildMemberRemove` |
+| `GuildModeration` | `guildAuditLogEntryCreate`, `guildBanAdd`, `guildBanRemove` |
+| `GuildExpressions` | `guildSoundboardSoundCreate`, `guildSoundboardSoundUpdate`, `guildSoundboardSoundDelete`, `guildSoundboardSoundsUpdate` |
+| `GuildIntegrations` | `guildIntegrationsUpdate` |
+| `GuildWebhooks` | `webhooksUpdate` |
+| `GuildInvites` | `inviteCreate`, `inviteDelete` |
+| `GuildVoiceStates` | `voiceStateUpdate`, `voiceChannelEffectSend` |
+| `GuildPresences` | `presenceUpdate` |
+| `GuildMessages`, or `DirectMessages` in DMs | `messageCreate`, `messageUpdate`, `messageDelete`, `messageDeleteBulk`; `channelPinsUpdate` in DMs |
+| `GuildMessageReactions`, or `DirectMessageReactions` in DMs | `messageReactionAdd`, `messageReactionRemove`, `messageReactionRemoveAll`, `messageReactionRemoveEmoji` |
+| `GuildMessageTyping`, or `DirectMessageTyping` in DMs | `typingStart` |
+| `GuildMessagePolls`, or `DirectMessagePolls` in DMs | `messagePollVoteAdd`, `messagePollVoteRemove` |
+| `GuildScheduledEvents` | `guildScheduledEventCreate`, `guildScheduledEventUpdate`, `guildScheduledEventDelete`, `guildScheduledEventUserAdd`, `guildScheduledEventUserRemove` |
+| `AutoModerationConfiguration` | `autoModerationRuleCreate`, `autoModerationRuleUpdate`, `autoModerationRuleDelete` |
+| `AutoModerationExecution` | `autoModerationActionExecution` |
+| none | `interactionCreate`, `applicationCommandPermissionsUpdate`, `entitlementCreate`, `entitlementUpdate`, `entitlementDelete`, `subscriptionCreate`, `subscriptionUpdate`, `subscriptionDelete`, `userUpdate` |
+
+`GuildMembers` and `GuildPresences` are privileged. In a guild, `MessageContent` also decides
+whether a workflow sees message content, AutoMod's matched content, and a new guild's voice
+states and presences need `GuildVoiceStates` and `GuildPresences`.
+
+Each event runs each listening workflow in its own fresh workerd process for at most 30 seconds,
+so nothing in memory lasts between events, and listeners may receive partial objects. A guild's
+events run in order; interactions run at once. The bot's own messages, typing, presence, audit
+log entries, and messages AutoMod blocked are not delivered, since answering them could loop.
+Grants work as for scripts. A workflow may also set the bot's presence, and answer the
+interaction it is handling (`reply`, `deferReply`, `editReply`, `followUp`) with the
+`interaction` and `webhook` families:
 
 ```ts
 client.on(Events.InteractionCreate, async (interaction) => {
@@ -115,8 +139,48 @@ client.on(Events.VoiceStateUpdate, async (_, after) => {
 })
 ```
 
+Other events read the same way. An update's state before is a stand-in that knows only its
+IDs, and a channel's type: the run never saw it, so keep what you compare against in KV. A
+delete hands over what Discord sends: a deleted channel in full, a deleted role by its ID. Pins,
+invites, and webhook updates name their channel without its type, so it stands in as a text
+channel; use its `id`.
+
+`guildCreate` fires when the bot joins a guild and for each of its guilds whenever its Gateway
+session starts afresh: on startup, after a disconnect it can't resume, and when its workflows'
+intents change. A resumed session replays the events it missed instead. With
+`GuildVoiceStates`, the guild's `voiceStates` lists who is in voice at that moment, so a
+workflow that keeps voice sessions in KV settles the ones whose leave it missed:
+
+```ts
+client.on(Events.GuildCreate, async (guild) => {
+  for (const state of guild.voiceStates.cache.values()) {
+    // state.id is in state.channelId right now
+  }
+})
+```
+
 Typing fires every few seconds while someone types, and each event runs a workflow, so listen
 for it only when you need it.
+
+Workflows can't listen for these discord.js events:
+
+- `ready`, `clientReady`, `shardReady`, `shardResume`, `shardDisconnect`, `shardReconnecting`,
+  `shardError`, and `invalidated`: the bot host owns the Gateway connection, and a workflow never
+  connects. Listening for `ready` or `clientReady` is allowed and does nothing.
+- `guildAvailable`: a run never has the guild cached, so every `GUILD_CREATE` is a
+  `guildCreate`.
+- `guildMemberAvailable`: discord.js emits it for a member it hasn't cached, which in a run is
+  every member on every presence update. Listen for `presenceUpdate`.
+- `emojiCreate`, `emojiUpdate`, `emojiDelete`, `stickerCreate`, `stickerUpdate`, and
+  `stickerDelete`: Discord sends a guild's whole emoji or sticker list, and discord.js finds the
+  change by comparing it with its cache, which a run doesn't have. Listen for
+  `guildAuditLogEntryCreate`, whose entry names the emoji or sticker that changed.
+- `guildMembersChunk` and `soundboardSounds`: they answer Gateway requests, and a workflow fetches
+  members and sounds over REST.
+- `voiceServerUpdate`: it carries the token for the bot host's own voice connection.
+- `webhookUpdate`: a deprecated name for `webhooksUpdate`.
+- `raw` and `cacheSweep`: a run gets each dispatch as its discord.js events, and its sweepers are
+  off.
 
 ### Schedules
 
