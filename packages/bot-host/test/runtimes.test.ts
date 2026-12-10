@@ -85,6 +85,26 @@ const startHost = (
     ...options,
   })
 
+/**
+ * `storage`, and `renewed(at)`, which resolves once a pass has renewed its leases at `at`. A test
+ * moving the clock past a host's reliable window while its renewal is still on the wire makes
+ * that host give up leases it holds, so it waits for the renewal first.
+ */
+const watchRenewals = (storage: Storage) => {
+  const renewedAt = new Set<number>()
+  return {
+    storage: {
+      ...storage,
+      renewLeases: async (...args) => {
+        const renewed = await storage.renewLeases(...args)
+        renewedAt.add(args[1])
+        return renewed
+      },
+    } satisfies Storage,
+    renewed: (at: number) => vi.waitFor(() => expect(renewedAt).toContain(at)),
+  }
+}
+
 /** Resolve once `count` bot hosts hold a live membership lease. */
 const hostsLive = (storage: Storage, clock: Clock, count: number) =>
   vi.waitFor(async () =>
@@ -487,6 +507,7 @@ it('stops the shards of a host that cannot renew its leases before another host 
       reachable ? storage.renewLeases(...args) : Promise.reject(new Error('Connection refused')),
   }
   const log = vi.fn()
+  const b = watchRenewals(storage)
   const hosts = [
     createBotRuntimes({
       vault: createTokenVault(KEY, unreliable),
@@ -497,8 +518,8 @@ it('stops the shards of a host that cannot renew its leases before another host 
       discordFetch,
     }),
     createBotRuntimes({
-      vault: createTokenVault(KEY, storage),
-      storage,
+      vault: createTokenVault(KEY, b.storage),
+      storage: b.storage,
       clock,
       log: () => {},
       self: 'host-b',
@@ -520,10 +541,13 @@ it('stops the shards of a host that cannot renew its leases before another host 
 
   expect(stranded.length).toBeGreaterThan(0)
 
+  // Host b keeps its own leases through every step.
+  await b.renewed(clock.date())
+
   // Host a loses storage. It stops relying on its leases five seconds before they expire.
   reachable = false
   clock.advance(RECONCILE_MS)
-  await new Promise((resolve) => setTimeout(resolve, 100))
+  await b.renewed(clock.date())
   clock.advance(RECONCILE_MS)
   await vi.waitFor(() =>
     expect(stranded.map((id) => shardConnection(gateway, id)?.closeCode)).toEqual(
@@ -531,6 +555,7 @@ it('stops the shards of a host that cannot renew its leases before another host 
     ),
   )
   expect(log).toHaveBeenCalledWith(expect.stringContaining('could not renew its lease in time'))
+  await b.renewed(clock.date())
   expect(gateway.connections).toHaveLength(4)
 
   // Only once they expire does host b take the shards, resuming each.
