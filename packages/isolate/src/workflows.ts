@@ -28,10 +28,13 @@ import { makeScheduler, type SchedulerClock } from './schedules.ts'
 import { unsupportedUses } from './unsupported.ts'
 
 const GUILD_MEMBERS = 1 << 1
+const GUILD_VOICE_STATES = 1 << 7
 const GUILD_MESSAGES = 1 << 9
 const GUILD_MESSAGE_REACTIONS = 1 << 10
+const GUILD_MESSAGE_TYPING = 1 << 11
 const DIRECT_MESSAGES = 1 << 12
 const DIRECT_MESSAGE_REACTIONS = 1 << 13
+const DIRECT_MESSAGE_TYPING = 1 << 14
 const MESSAGE_CONTENT = 1 << 15
 
 interface WorkflowEventKind {
@@ -59,6 +62,13 @@ export const WORKFLOW_EVENTS: Readonly<Record<string, WorkflowEventKind>> = {
   },
   guildMemberAdd: { t: 'GUILD_MEMBER_ADD', guild: GUILD_MEMBERS, direct: GUILD_MEMBERS },
   guildMemberRemove: { t: 'GUILD_MEMBER_REMOVE', guild: GUILD_MEMBERS, direct: GUILD_MEMBERS },
+  // Discord sends voice states for guilds only.
+  voiceStateUpdate: {
+    t: 'VOICE_STATE_UPDATE',
+    guild: GUILD_VOICE_STATES,
+    direct: GUILD_VOICE_STATES,
+  },
+  typingStart: { t: 'TYPING_START', guild: GUILD_MESSAGE_TYPING, direct: DIRECT_MESSAGE_TYPING },
   interactionCreate: { t: 'INTERACTION_CREATE', guild: 0, direct: 0 },
 }
 const EVENT_FOR_DISPATCH = new Map(
@@ -869,9 +879,10 @@ export const makeWorkflowHost = ({
   const route = async (event: WorkflowEvent) => {
     const kind = EVENT_FOR_DISPATCH.get(event.dispatch.t)
     if (kind === undefined) return
-    // Answering its own messages would loop.
+    // Answering its own messages, or its own typing, would loop.
     const author = event.dispatch.d.author as { id?: unknown } | undefined
     if (kind.t === 'MESSAGE_CREATE' && author?.id === event.botId) return
+    if (kind.t === 'TYPING_START' && event.dispatch.d.user_id === event.botId) return
     const matching = (await enabledFor(event.botId)).flatMap((workflow) => {
       if (!workflow.revision.events.includes(kind.name)) return []
       const dispatch = visibleTo(workflow.revision, kind, event)

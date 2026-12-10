@@ -45,13 +45,18 @@ const settle = async () => {
 /**
  * discord.js drops an event for a guild or channel it has not cached, and an isolate caches
  * nothing between events. So each event brings a stand-in for its own guild and channel.
+ *
+ * A voice state gets no channel: discord.js delivers it for a cached guild alone, and its channel
+ * may be a voice channel or a stage. A stand-in of either kind would stay cached with the wrong
+ * type even after a fetch, so `client.channels.fetch(state.channelId)` reads the real one.
  */
-const seed = (client, data) => {
+const seed = (client, { t, d: data }) => {
   if (data.guild_id === undefined) {
-    if (data.channel_id !== undefined) seedDirectMessage(client, data)
+    if (data.channel_id != null) seedDirectMessage(client, data)
     return
   }
   const guild = client.guilds._add({ id: data.guild_id, unavailable: true })
+  if (t === 'VOICE_STATE_UPDATE') return
   const channel =
     data.channel ??
     (data.channel_id === undefined
@@ -99,7 +104,7 @@ const signIn = (client, user) => {
 const deliver = async (event, user) => {
   for (const client of workflowClients()) {
     signIn(client, user)
-    seed(client, event.d)
+    seed(client, event)
     client.ws.handlePacket(event, { id: 0, status: client.ws.status })
   }
   await settle()

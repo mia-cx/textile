@@ -13,7 +13,9 @@ const HUMAN = '234567890123456789'
 const GUILD = '223456789012345678'
 const caller = { botId: BOT.id, botUser: BOT, actorId: HUMAN }
 const GUILDS = 1
+const GUILD_VOICE_STATES = 1 << 7
 const GUILD_MESSAGES = 1 << 9
+const GUILD_MESSAGE_TYPING = 1 << 11
 const MESSAGE_CONTENT = 1 << 15
 /** Every application flag that allows a privileged intent. */
 const ALL_FLAGS = 0xff000
@@ -157,6 +159,38 @@ describe('the workflow dispatcher', () => {
           .event.d.referenced_message?.content,
     )
     expect(quoted.slice(2, 4)).toEqual(['quoted', ''])
+  })
+
+  it('hands voice states and typing to workflows that declare their intents, but never its own typing', async () => {
+    const { runs, host: isolates } = recordingIsolates()
+    const { host, enable } = await setup(isolates)
+    await enable('typing', GUILDS | GUILD_MESSAGE_TYPING, ['typingStart'])
+    await enable('voice', GUILDS | GUILD_VOICE_STATES, ['voiceStateUpdate'])
+    await enable('undeclared', GUILDS, ['voiceStateUpdate', 'typingStart'])
+
+    const typing = (userId: string) =>
+      event('TYPING_START', { channel_id: '123456789012345678', guild_id: GUILD, user_id: userId })
+    host.dispatch(typing(BOT.id))
+    host.dispatch(typing(HUMAN))
+    host.dispatch(
+      event('VOICE_STATE_UPDATE', {
+        channel_id: '123456789012345679',
+        guild_id: GUILD,
+        user_id: HUMAN,
+      }),
+    )
+
+    await vi.waitFor(() => expect(runs).toHaveLength(2))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(
+      runs.map(({ execution }) => {
+        const { t, d } = (execution.input as { event: { t: string; d: { user_id: string } } }).event
+        return [t, d.user_id]
+      }),
+    ).toEqual([
+      ['TYPING_START', HUMAN],
+      ['VOICE_STATE_UPDATE', HUMAN],
+    ])
   })
 
   it("runs each workflow's guild events in order, never waiting on another workflow or for interactions", async () => {

@@ -83,14 +83,15 @@ events Discord replays.
 ### Events and slash commands
 
 Workflows listen for `messageCreate`, `messageUpdate`, `messageDelete`,
-`messageReactionAdd`, `messageReactionRemove`, `guildMemberAdd`, `guildMemberRemove`, and
-`interactionCreate`. Each event runs each listening workflow in its own fresh workerd
-process for at most 30 seconds, so nothing in memory lasts between events, and listeners
-may receive partial objects. Each workflow receives only the events its own intents cover.
-A guild's events run in order; interactions run at once. The bot's own messages are not
-delivered. Grants work as for scripts. A workflow may also set the bot's presence, and answer the
-interaction it is handling (`reply`, `deferReply`, `editReply`, `followUp`) with the
-`interaction` and `webhook` families:
+`messageReactionAdd`, `messageReactionRemove`, `guildMemberAdd`, `guildMemberRemove`,
+`voiceStateUpdate`, `typingStart`, and `interactionCreate`. Each event runs each listening
+workflow in its own fresh workerd process for at most 30 seconds, so nothing in memory lasts
+between events, and listeners may receive partial objects. Each workflow receives only the
+events its own intents cover: `GuildVoiceStates` for voice states, and `GuildMessageTyping` or
+`DirectMessageTyping` for typing. A guild's events run in order; interactions run at once. The
+bot's own messages and typing are not delivered. Grants work as for scripts. A workflow may also
+set the bot's presence, and answer the interaction it is handling (`reply`, `deferReply`,
+`editReply`, `followUp`) with the `interaction` and `webhook` families:
 
 ```ts
 client.on(Events.InteractionCreate, async (interaction) => {
@@ -99,6 +100,23 @@ client.on(Events.InteractionCreate, async (interaction) => {
   await interaction.editReply(`hello ${interaction.options.getString('who')}`)
 })
 ```
+
+`voiceStateUpdate` passes the state before and the state after. The state before is always
+empty: no event knows the one before it, so a workflow that times voice sessions keeps each
+member's join in KV and settles it on the next update. In the state after, `channel` is null,
+since the event doesn't say whether the channel is a voice channel or a stage. Read its
+`channelId` instead, which is null when the member left voice, and fetch the channel with
+`client.channels.fetch(channelId)` when you need it:
+
+```ts
+client.on(Events.VoiceStateUpdate, async (_, after) => {
+  if (after.channelId === null) return // left voice: settle the session kept in KV
+  const channel = await client.channels.fetch(after.channelId)
+})
+```
+
+Typing fires every few seconds while someone types, and each event runs a workflow, so listen
+for it only when you need it.
 
 ### Schedules
 

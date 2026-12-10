@@ -240,7 +240,7 @@ describe('the discord.js shim', () => {
   const LOGGER = `
 import { Client } from 'discord.js'
 const client = new Client({ intents: [] })
-for (const name of ['messageCreate', 'messageUpdate', 'messageDelete', 'messageReactionAdd', 'messageReactionRemove', 'guildMemberAdd', 'guildMemberRemove']) {
+for (const name of ['messageCreate', 'messageUpdate', 'messageDelete', 'messageReactionAdd', 'messageReactionRemove', 'guildMemberAdd', 'guildMemberRemove', 'voiceStateUpdate', 'typingStart']) {
   client.on(name, () => console.log(name))
 }
 `
@@ -251,6 +251,23 @@ for (const name of ['messageCreate', 'messageUpdate', 'messageDelete', 'messageR
     guild_id: GUILD,
     emoji: { id: null, name: '👍' },
   }
+  const member = { user: USER, roles: [], joined_at: '2026-10-31T00:00:00.000Z' }
+  /** A member's voice state in `channel`, or after leaving voice when null. */
+  const voiceState = (channel: string | null) => ({
+    guild_id: GUILD,
+    channel_id: channel,
+    user_id: USER.id,
+    member,
+    session_id: 'voice-session',
+    deaf: false,
+    mute: false,
+    self_deaf: false,
+    self_mute: true,
+    self_video: false,
+    suppress: false,
+    request_to_speak_timestamp: null,
+  })
+  const typing = { channel_id: CHANNEL, user_id: USER.id, timestamp: 1_796_800_000 }
   it.each([
     ['messageCreate', message('hi')],
     ['messageCreate', { t: 'MESSAGE_CREATE', d: { ...message('hi').d, guild_id: undefined } }],
@@ -282,6 +299,10 @@ for (const name of ['messageCreate', 'messageUpdate', 'messageDelete', 'messageR
       },
     ],
     ['guildMemberRemove', { t: 'GUILD_MEMBER_REMOVE', d: { guild_id: GUILD, user: USER } }],
+    ['voiceStateUpdate', { t: 'VOICE_STATE_UPDATE', d: voiceState(CHANNEL) }],
+    ['voiceStateUpdate', { t: 'VOICE_STATE_UPDATE', d: voiceState(null) }],
+    ['typingStart', { t: 'TYPING_START', d: { ...typing, guild_id: GUILD, member } }],
+    ['typingStart', { t: 'TYPING_START', d: typing }],
   ] as const)('delivers %s with no cache and default options (%#)', async (name, event) => {
     const outcome = await makeIsolateHost().run({
       botId: BOT.id,
@@ -294,6 +315,44 @@ for (const name of ['messageCreate', 'messageUpdate', 'messageDelete', 'messageR
     })
 
     expect(outcome).toEqual({ outcome: 'completed', result: null, logs: [name] })
+  })
+
+  it("hands voice states the channel's ID to fetch, and typing its user, channel and time", async () => {
+    const host = makeIsolateHost()
+    const modules = await prepareScript(`
+import { Client } from 'discord.js'
+const client = new Client({ intents: [] })
+client.on('voiceStateUpdate', async (before, after) => {
+  const channel = after.channelId === null ? null : await client.channels.fetch(after.channelId)
+  console.log(before.channelId, after.channel, channel?.type ?? null, channel?.topic ?? null, after.selfMute, after.member.user.username)
+})
+client.on('typingStart', (typing) =>
+  console.log(typing.user.id, typing.channel.id, typing.startedTimestamp, typing.inGuild()))
+`)
+    const run = (event: GatewayEvent) =>
+      host.run({
+        botId: BOT.id,
+        queue: BOT.id,
+        botUser: BOT,
+        modules,
+        timeoutMs: 10_000,
+        input: { event },
+        // The channel the member joined is a stage.
+        broker: async () =>
+          Response.json({ id: CHANNEL, guild_id: GUILD, type: 13, name: 'stage', topic: 'Q&A' }),
+      })
+
+    // An isolate keeps no cache, so the state before is always empty: track sessions in KV. The
+    // channel is fetched, so a stage comes back as one (type 13), never a voice stand-in.
+    expect((await run({ t: 'VOICE_STATE_UPDATE', d: voiceState(CHANNEL) })).logs).toEqual([
+      'null null 13 Q&A true mia',
+    ])
+    expect((await run({ t: 'VOICE_STATE_UPDATE', d: voiceState(null) })).logs).toEqual([
+      'null null null null true mia',
+    ])
+    expect(
+      (await run({ t: 'TYPING_START', d: { ...typing, guild_id: GUILD, member } })).logs,
+    ).toEqual([`${USER.id} ${CHANNEL} 1796800000000 true`])
   })
 
   it("reads a reaction's custom emoji", async () => {
