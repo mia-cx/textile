@@ -718,6 +718,7 @@ export default {
     const secret = await secrets.get('WEBHOOK_SECRET')
     const undeclared = await secrets.get('DEPLOY_KEY').catch((error) => error.message)
     console.log('verifying with', secret)
+    console.log('config', { secret })
     const key = await crypto.subtle.importKey(
       'raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify'],
     )
@@ -734,7 +735,14 @@ describe('workflow secrets', () => {
   it('verify a webhook with a secret set over MCP, which no tool, log, or error shows', async () => {
     const { agent, log, relay } = await platform()
     const asA = await agent(HUMAN_A)
-    const SECRET = 'whsec-7f3a9c2e1b8d4f60a5c7e9b1d3f5a7c9'
+    // Multiline and quoted, as a PEM key can be: a console formats it escaped, split at each break.
+    const SECRET_LINES = [
+      '-----BEGIN TEST KEY-----',
+      'whsec-7f3a9c2e1b8d4f60a5c7e9b1d3f5a7c9',
+      "it's-0e1d2c3b4a5f6e7d8c9b0a1f2e3d4c5b",
+      '-----END TEST KEY-----',
+    ]
+    const SECRET = SECRET_LINES.join('\n')
     const DEPLOY_KEY = 'deploy-key-0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a'
     const outputs: unknown[] = []
     const call = async (name: string, args: Record<string, unknown> = {}) => {
@@ -789,13 +797,14 @@ describe('workflow secrets', () => {
     await vi.waitFor(async () => {
       const { runs } = (await call('discord_workflow_logs', { name: 'signed' })).structuredContent
         .data as { runs: ReadonlyArray<unknown> }
+      const logs = ['verifying with [redacted]', "config {\n  secret: '[redacted]'\n}"]
       expect(runs).toEqual([
         expect.objectContaining({
           outcome: 'threw',
           error: 'Error: bad signature, expected one under [redacted]',
-          logs: ['verifying with [redacted]'],
+          logs,
         }),
-        expect.objectContaining({ outcome: 'completed', logs: ['verifying with [redacted]'] }),
+        expect.objectContaining({ outcome: 'completed', logs }),
       ])
     })
 
@@ -806,7 +815,7 @@ describe('workflow secrets', () => {
     })
 
     const everything = JSON.stringify([outputs, log.mock.calls])
-    expect(everything).not.toContain(SECRET)
+    for (const line of SECRET_LINES.slice(1, -1)) expect(everything).not.toContain(line)
     expect(everything).not.toContain(DEPLOY_KEY)
   }, 30_000)
 })
