@@ -59,13 +59,24 @@ const signIn = async (env: Env, botId: string, request: Request) => {
 const ASSETS_ORIGIN = 'https://activity.internal'
 
 /**
- * A redirect to public path `to`, written relative to `from`, the path the browser asked for, when
- * it shares its directory. Discord's proxy serves the Activity at its own root, so only a relative
- * `Location` resolves right both there and opened directly on the Activity host.
+ * Public path `to` written relative to `from`, the path the browser asked for: `./help/` from
+ * `/b/n/help`, `../guide` from `/b/n/guide/`. Discord's proxy serves the Activity at its own root,
+ * so only a relative `Location` resolves right both there and opened directly on the Activity host.
+ * Both paths lie inside the Activity, so the climb never leaves it.
  */
 const relativeLocation = (from: string, to: string) => {
-  const directory = from.slice(0, from.lastIndexOf('/') + 1)
-  return to.startsWith(directory) ? `./${to.slice(directory.length)}` : to
+  const directories = from.split('/').slice(0, -1)
+  const segments = to.split('/')
+  let shared = 0
+  while (
+    shared < directories.length &&
+    shared < segments.length - 1 &&
+    directories[shared] === segments[shared]
+  ) {
+    shared += 1
+  }
+  const up = directories.length - shared
+  return `${up === 0 ? './' : '../'.repeat(up)}${segments.slice(shared).join('/')}`
 }
 
 /**

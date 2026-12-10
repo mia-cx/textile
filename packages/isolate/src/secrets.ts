@@ -1,4 +1,5 @@
 import type { SecretSummary } from '@textile/storage'
+import { ACTIVITY_CLIENT_SECRET } from './activities.ts'
 import type { Broker } from './broker.ts'
 
 /**
@@ -31,7 +32,7 @@ const failure = (status: number, message: string) => Response.json({ code: 0, me
 
 /**
  * `broker`, with the `textile` module's secret reads answered for one run. The run reads only the
- * secrets in `declared`, all unsealed by `load` on its first read; every value unsealed joins
+ * secrets in `declared`, never `ACTIVITY_CLIENT_SECRET`, all unsealed by `load` on its first read; every value unsealed joins
  * `hidden`, which its logs, errors, and KV failures are redacted of. `onFailure` hears why a load
  * failed.
  */
@@ -61,6 +62,14 @@ export const withSecrets = (
     if (url.hostname !== SECRETS_HOST) return broker(request)
     if (request.method !== 'GET') return failure(405, 'Secrets are read with GET.')
     const name = url.searchParams.get('name') ?? ''
+    // Only Textile's Activity sign-in reads it, whatever a revision published before the name was
+    // reserved declared.
+    if (name === ACTIVITY_CLIENT_SECRET) {
+      return failure(
+        403,
+        `${ACTIVITY_CLIENT_SECRET} is reserved for Textile's Activity sign-in; no workflow can read it.`,
+      )
+    }
     if (!declared.includes(name)) {
       return failure(
         403,

@@ -1281,11 +1281,14 @@ const MAIN_JS = 'console.log("board")'
 /** A page in a directory of its own, whose script is beside it. */
 const HELP_HTML = '<!doctype html><title>Help</title><script type="module" src="main.js"></script>'
 const HELP_JS = 'console.log("help")'
+/** A page of its own, served at `/guide`. */
+const GUIDE_HTML = '<!doctype html><title>Guide</title>'
 const BOARD_FILES: ReadonlyArray<ActivityFile> = [
   { path: '/index.html', contentType: 'text/html; charset=utf-8', base64: btoa(INDEX_HTML) },
   { path: '/main.js', contentType: 'text/javascript; charset=utf-8', base64: btoa(MAIN_JS) },
   { path: '/help/index.html', contentType: 'text/html; charset=utf-8', base64: btoa(HELP_HTML) },
   { path: '/help/main.js', contentType: 'text/javascript; charset=utf-8', base64: btoa(HELP_JS) },
+  { path: '/guide.html', contentType: 'text/html; charset=utf-8', base64: btoa(GUIDE_HTML) },
 ]
 const CLIENT_SECRET = 'oauth-client-secret-value'
 const PLAYER = '567890123456789012'
@@ -1479,6 +1482,40 @@ describe('Discord Activities', () => {
     expect(landed.href).toBe(`${ACTIVITIES}/${BOT.id}/board/help/?tab=faq`)
     expect(await page.text()).toBe(HELP_HTML)
     expect(await script.text()).toBe(HELP_JS)
+  })
+
+  it("sends a page's slashed path to the page, relative, so it lands right through Discord's proxy too", async () => {
+    const dispatch = await worker('dispatch')
+    const asked = `${ACTIVITIES}/${BOT.id}/board/guide/?step=2`
+    // The same request through Discord's proxy, which serves the Activity at its own root.
+    const proxied = `https://${BOT.id}.discordsays.com/guide/?step=2`
+
+    const redirected = await dispatch.fetch(asked, { redirect: 'manual' })
+    const location = redirected.headers.get('location') ?? ''
+    const landed = new URL(location, asked)
+
+    expect(location).toBe('../guide?step=2')
+    expect(landed.href).toBe(`${ACTIVITIES}/${BOT.id}/board/guide?step=2`)
+    expect(new URL(location, proxied).href).toBe(`https://${BOT.id}.discordsays.com/guide?step=2`)
+    expect(await (await dispatch.fetch(landed.href)).text()).toBe(GUIDE_HTML)
+  })
+
+  it("gives no workflow the Activity's client secret, even one published declaring it", async () => {
+    const reader = `
+      import { secrets } from 'textile'
+      export default {
+        async fetch() {
+          return new Response(await secrets.get('DISCORD_CLIENT_SECRET').catch((error) => error.message))
+        },
+      }
+    `
+    // Stored as publishing did before the name was reserved.
+    await enable('old-reader', reader, NO_GRANTS, ['DISCORD_CLIENT_SECRET'])
+
+    const read = await (await request(`/workflows/${BOT.id}/old-reader`)).text()
+
+    expect(read).not.toContain(CLIENT_SECRET)
+    expect(read).toContain('reserved')
   })
 
   /** The token checks fake Discord received with tokens starting `prefix`. */

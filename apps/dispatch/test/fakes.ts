@@ -161,15 +161,24 @@ export class Outbound extends WorkerEntrypoint {
 
 /**
  * A user Worker's ASSETS binding: its manifest's file at the request's path, a directory's
- * index.html, or else index.html, as single-page-application handling serves. A directory asked
- * for without its slash redirects to it, as auto-trailing-slash handling does.
+ * index.html, or else index.html, as single-page-application handling serves. As auto-trailing-slash
+ * handling does, a directory asked for without its slash redirects to it, and a page of its own
+ * asked for with one redirects to it without.
  */
 export class Assets extends WorkerEntrypoint {
   fetch(request) {
     const { manifest } = scripts.get(this.ctx.props.script)
-    const { pathname, search } = new URL(request.url)
+    let { pathname, search } = new URL(request.url)
     if (!pathname.endsWith('/') && manifest[pathname + '/index.html'] !== undefined) {
       return new Response(null, { status: 307, headers: { location: pathname + '/' + search } })
+    }
+    // A page of its own, \`guide.html\`, is served at \`/guide\`, and \`/guide/\` redirects there.
+    const page = pathname.replace(/\\/$/, '')
+    if (pathname !== '/' && manifest[page + '.html'] !== undefined) {
+      if (pathname.endsWith('/')) {
+        return new Response(null, { status: 307, headers: { location: page + search } })
+      }
+      pathname = page + '.html'
     }
     const entry = manifest[pathname.endsWith('/') ? pathname + 'index.html' : pathname] ?? manifest['/index.html']
     const { base64, type } = files.get(entry.hash)

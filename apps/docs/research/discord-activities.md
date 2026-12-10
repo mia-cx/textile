@@ -95,8 +95,9 @@ together: a publish carries them in one request, and Activities are small.
 `help/`, so relative URLs on its `index.html` resolve inside it. The dispatch Worker asks the
 user Worker with `redirect: 'manual'` and hands the redirect to the browser: followed internally,
 the page would arrive at `help`, and its `main.js` would resolve to the Activity's root, which the
-single-page fallback answers with HTML. The `Location` it hands over is relative to the path the
-browser asked for, with the query kept. Discord's proxy serves the Activity at its own root, so a
+single-page fallback answers with HTML. The `Location` it hands over is always a path relative to
+the one the browser asked for, with the query kept: `./help/` from `help`, and `../guide` from
+`guide/` when `guide.html` is a page of its own. Discord's proxy serves the Activity at its own root, so a
 relative `Location` resolves right there and on the Activity host alike, where an absolute
 `/<bot ID>/<name>/help/` would point Discord's proxy below the mapping a second time. The bare root,
 `/<bot ID>/<name>`, redirects to `/<bot ID>/<name>/` before anything else, for the same reason.
@@ -107,7 +108,9 @@ matching Discord's starter code. The client secret is the bot's secret `DISCORD_
 with the access token, its type, lifetime, and scope. The refresh token stays out: refreshing needs
 the client secret, so the client can't use it. A missing secret answers 500, naming the secret to
 set. The client ID is the bot's ID, which Textile treats as its application's ID throughout. The
-name is reserved: publishing refuses a workflow that declares it, so no run can read it.
+name is reserved: publishing refuses a workflow that declares it, and the secret reads that bot
+hosts and the broker share (`withSecrets`) refuse it whatever a revision declared, so a revision
+published before the reservation reads nothing either.
 
 **Every other `api/` request is signed in or runs nothing.** The dispatch Worker reads `Authorization:
 Bearer <token>` and asks the `Bot` object who it belongs to. The object calls `GET /oauth2/@me`
