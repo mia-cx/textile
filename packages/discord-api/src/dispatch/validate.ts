@@ -2,7 +2,7 @@ import type { OperationEntry } from '@mia-cx/discord-catalog'
 import { type AuthMode, ValidationError } from '@textile/core'
 import { Ajv2020 } from 'ajv/dist/2020.js'
 import * as ajvFormats from 'ajv-formats'
-import { Effect } from 'effect'
+import { Context, Effect } from 'effect'
 
 /**
  * Local validation, all of it, before any network call.
@@ -34,8 +34,30 @@ export interface DispatchArgs {
 const addFormats = (ajvFormats as unknown as { readonly default: (instance: Ajv2020) => void })
   .default
 
-const ajv = new Ajv2020({ allErrors: true, strict: false, validateFormats: true })
+/** Ajv's options, which `scripts/body-validators.ts` compiles ahead of time with too. */
+export const AJV_OPTIONS = { allErrors: true, strict: false, validateFormats: true } as const
+
+const ajv = new Ajv2020(AJV_OPTIONS)
 addFormats(ajv)
+
+/** A body schema's validator, as Ajv compiles it. */
+export interface BodyValidator {
+  (body: unknown): boolean
+  readonly errors?: ReadonlyArray<{
+    readonly instancePath: string
+    readonly message?: string
+  }> | null
+}
+
+/**
+ * Each request body's validator by schema name, compiled ahead of time by
+ * `scripts/body-validators.ts`, for runtimes that refuse code generated at run time, such as
+ * Workers. Without it, Ajv compiles each body's schema when it's first validated.
+ */
+export class BodyValidators extends Context.Service<
+  BodyValidators,
+  Readonly<Record<string, BodyValidator>>
+>()('discord-api/BodyValidators') {}
 
 /**
  * The five operations Discord's own spec marks OAuth2-only.
@@ -166,21 +188,29 @@ export const validateBody = (
       : Effect.void
   }
   if (schema === undefined) return Effect.void
+  const { schemaName = '' } = op.requestBody
 
-  return Effect.try({
-    try: () => {
-      const validate = ajv.compile(schema)
-      if (validate(body)) return
-      throw (validate.errors ?? []).map(
-        (e: { instancePath: string; message?: string }) =>
-          `body${e.instancePath.replaceAll('/', '.')}: ${e.message ?? 'invalid'}`,
-      )
-    },
-    catch: (cause) =>
-      new ValidationError({
-        message: `Request body does not match the schema for ${op.operationId}.`,
-        issues: Array.isArray(cause) ? (cause as string[]) : [String(cause)],
-      }),
+  return Effect.flatMap(Effect.serviceOption(BodyValidators), (compiled) => {
+    const precompiled = compiled._tag === 'Some' ? compiled.value[schemaName] : undefined
+    // A compiled set that lacks a schema the catalog uses was built from another catalog: a
+    // deployment fault, not the agent's.
+    if (compiled._tag === 'Some' && precompiled === undefined) {
+      return Effect.die(new Error(`No body validator was compiled for ${schemaName}.`))
+    }
+    return Effect.try({
+      try: () => {
+        const validate: BodyValidator = precompiled ?? ajv.compile(schema)
+        if (validate(body)) return
+        throw (validate.errors ?? []).map(
+          (e) => `body${e.instancePath.replaceAll('/', '.')}: ${e.message ?? 'invalid'}`,
+        )
+      },
+      catch: (cause) =>
+        new ValidationError({
+          message: `Request body does not match the schema for ${op.operationId}.`,
+          issues: Array.isArray(cause) ? (cause as string[]) : [String(cause)],
+        }),
+    })
   })
 }
 
