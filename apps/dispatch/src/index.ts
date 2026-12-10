@@ -36,6 +36,7 @@ interface BotBroker {
   user(botId: string): unknown
   redact(
     botId: string,
+    runId: string,
     names: ReadonlyArray<string>,
     texts: ReadonlyArray<string>,
   ): ReadonlyArray<string>
@@ -43,6 +44,7 @@ interface BotBroker {
 
 /** What a run may do, which the broker reads as its outbound parameter `run`. */
 interface Run {
+  readonly runId: string
   readonly botId: string
   readonly workflowId: string
   readonly grants: ScriptGrants
@@ -108,12 +110,14 @@ const until = <A>(promise: Promise<A>, signal: AbortSignal) =>
 
 /**
  * Run `revision`'s user Worker once on `input`, as `entry.js` reads it, deploying it first when
- * the namespace lacks it. Rejects only when `signal`, the caller's, aborts.
+ * the namespace lacks it. `runId` names the run to the broker. Rejects only when `signal`, the
+ * caller's, aborts.
  */
 const run = async (
   env: Env,
   storage: Storage,
   revision: EnabledRevision,
+  runId: string,
   input: Record<string, unknown>,
   timeoutMs: number,
   signal: AbortSignal,
@@ -122,6 +126,7 @@ const run = async (
   const stopped = AbortSignal.any([signal, deadline])
   const outbound: { run: Run } = {
     run: {
+      runId,
       botId: revision.botId,
       workflowId: revision.workflowId,
       grants: revision.grants,
@@ -166,7 +171,8 @@ const run = async (
   } catch {
     return {
       outcome: 'crashed',
-      message: `The script ended without a result: ${text.slice(0, 200)}`,
+      // Whole: the record redacts it before cutting it to size.
+      message: `The script ended without a result: ${text}`,
     }
   }
 }
@@ -175,18 +181,20 @@ const run = async (
 const WITHHELD = "[withheld: the workflow's secrets could not be read to redact this run]"
 
 /**
- * A run's error and logs without the values of the secrets its revision declared, which only the
- * bot's `Bot` object can open. Withheld when they can't be read.
+ * Run `runId`'s whole error and logs without the secret values it read or its revision's declared
+ * secrets now hold, which only the bot's `Bot` object can open. Withheld when they can't be read.
+ * Nothing is cut before this, so no part of a value can slip past it.
  */
 const redacted = async (
   bot: DurableObjectStub<BotBroker>,
   revision: EnabledRevision,
+  runId: string,
   error: string | null,
   logs: ReadonlyArray<string>,
 ) => {
   if (revision.secrets.length === 0) return { error, logs }
   try {
-    const [clean = '', ...lines] = await bot.redact(revision.botId, revision.secrets, [
+    const [clean = '', ...lines] = await bot.redact(revision.botId, runId, revision.secrets, [
       error ?? '',
       ...logs,
     ])
@@ -197,8 +205,9 @@ const redacted = async (
 }
 
 /**
- * Records one run of `revision`, in the background, so a caller who hangs up doesn't lose it, and
- * tells the operator why one failed. `event` names its trigger and `receivedAt` its arrival.
+ * Records run `runId` of `revision`, in the background, so a caller who hangs up doesn't lose it,
+ * and tells the operator why one failed. `event` names its trigger and `receivedAt` its arrival.
+ * Its error and logs are redacted whole, then cut to what a record keeps.
  */
 const recorder =
   (
@@ -207,28 +216,30 @@ const recorder =
     bot: DurableObjectStub<BotBroker>,
     revision: EnabledRevision,
     {
+      runId,
       event,
       label,
       receivedAt,
-    }: { readonly event: string; readonly label: string; readonly receivedAt: Date },
+    }: {
+      readonly runId: string
+      readonly event: string
+      readonly label: string
+      readonly receivedAt: Date
+    },
   ) =>
   (outcome: WorkflowRunOutcome, error: string | null, logs: ReadonlyArray<string>) =>
     ctx.waitUntil(
       (async () => {
-        const clean = await redacted(
-          bot,
-          revision,
-          error === null ? null : clippedError(error),
-          logs,
-        )
-        if (clean.error !== null) log(`${label} failed on ${event}: ${clean.error}`)
+        const clean = await redacted(bot, revision, runId, error, logs)
+        const clipped = clean.error === null ? null : clippedError(clean.error)
+        if (clipped !== null) log(`${label} failed on ${event}: ${clipped}`)
         await storage.recordWorkflowRun(
           {
             workflowId: revision.workflowId,
             revision: revision.revision,
             event,
             outcome,
-            error: clean.error === null ? null : storable(clean.error),
+            error: clipped === null ? null : storable(clipped),
             logs: storedLogs(clean.logs.map(storable)),
             receivedAt,
             finishedAt: new Date(),
@@ -258,13 +269,22 @@ const serveRoute =
     try {
       const event = `HTTP ${request.method}`
       const label = `Workflow ${name} (revision ${revision.revision}) of bot ${botId}`
-      const record = recorder(ctx, storage, bot, revision, { event, label, receivedAt })
+      const runId = crypto.randomUUID()
+      const record = recorder(ctx, storage, bot, revision, { runId, event, label, receivedAt })
       const user = await bot.user(botId).catch((cause: unknown) => {
         log(`${label}: the bot's user could not be read: ${String(cause)}`)
         return undefined
       })
       if (user === undefined) return refuseRoute(503, 'unavailable', { 'retry-after': '1' })
-      const outcome = await run(env, storage, revision, { user, request }, ROUTE_TIMEOUT_MS, signal)
+      const outcome = await run(
+        env,
+        storage,
+        revision,
+        runId,
+        { user, request },
+        ROUTE_TIMEOUT_MS,
+        signal,
+      )
       if (outcome.outcome !== 'completed') {
         record(outcome.outcome, failure(outcome), 'logs' in outcome ? outcome.logs : [])
         return outcome.outcome === 'timed_out'

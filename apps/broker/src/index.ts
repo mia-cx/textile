@@ -22,10 +22,13 @@ import {
 import { connectStorage } from '@textile/storage'
 import { Effect, Redacted } from 'effect'
 import { importKey, openEnvelope } from './envelope.ts'
+import { servedValues } from './served.ts'
 import { routeSlots } from './slots.ts'
 
 /** What a run may do, which the dispatch Worker reads from storage and passes as `env.run`. */
 export interface Run {
+  /** One run's own ID, which its secret reads and its record's redaction share. */
+  readonly runId: string
   readonly botId: string
   readonly workflowId: string
   readonly grants: ScriptGrants
@@ -54,6 +57,11 @@ export interface Env {
 const LOCATION = 'enam'
 /** The `@discordjs/rest` settings agent calls use (`restConfig` in packages/discord-api). */
 const REST = { timeoutMs: 15_000, retries: 2, maxRateLimitWaitMs: 10_000 }
+/**
+ * How long the secret values a run read are kept for its record, well past the longest run, an
+ * event's 30 seconds, so a record written late still finds them.
+ */
+const SERVED_TTL_MS = 10 * 60 * 1000
 const UNAUTHORIZED = 401
 const UNAVAILABLE = 503
 
@@ -138,6 +146,7 @@ export class Bot extends DurableObject<Env> {
     ),
   )
   readonly #routes = routeSlots()
+  readonly #served = servedValues()
   readonly #limiter = createRateLimiter(REST)
 
   /** Each object serves the bot it is named for, which every call names too. */
@@ -209,13 +218,13 @@ export class Bot extends DurableObject<Env> {
       egress: egress(this.env.PLATFORM_ZONE),
       onDenied: ({ method, reason }) => log(`${label}: refused ${method}: ${reason}`),
     })
-    // Each read loads afresh, so a secret set since the last one is read as it now is. The values
-    // a run reads are redacted from its record by `redact`, not kept here.
+    // Each read loads afresh, so a secret set since the last one is read as it now is. What the
+    // run read is kept, by run, for `redact` to take when the run's record is written.
     return withSecrets(
       broker,
       run.secrets,
       () => this.#secretsOf(run.botId, run.secrets),
-      [],
+      this.#served.of(run.runId, SERVED_TTL_MS),
       (error) => log(`${label}: its secrets did not load: ${String(error)}`),
     )(request)
   }
@@ -245,16 +254,20 @@ export class Bot extends DurableObject<Env> {
   }
 
   /**
-   * `texts` without the values of the bot's secrets among `names`, as a bot host redacts a run's
-   * error and logs before recording them. The values never leave this object.
+   * `texts` without the secret values run `runId` read, nor the current values of the bot's
+   * secrets among `names`, as a bot host redacts a run's error and logs before recording them. The
+   * values never leave this object, and the run's are forgotten here.
    */
   async redact(
     botId: string,
+    runId: string,
     names: ReadonlyArray<string>,
     texts: ReadonlyArray<string>,
   ): Promise<ReadonlyArray<string>> {
     this.#serving(botId)
-    const redact = redactor([...(await this.#secretsOf(botId, names)).values()])
+    const read = this.#served.take(runId)
+    const current = (await this.#secretsOf(botId, names)).values()
+    const redact = redactor([...new Set([...read, ...current])])
     return texts.map(redact)
   }
 

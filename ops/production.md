@@ -320,9 +320,25 @@ Worker (step 6), route requests still reach bot hosts through the Tunnel. Do the
    of envelope but keep sealing the old kind until told otherwise, so a rolling upgrade's older
    hosts can read everything. Once every bot host runs this commit, set `TOKEN_VAULT_DERIVED_KEYS`
    to `true` in `deploy/staging/bot-host.yaml` and merge it. Bot hosts then seal under the derived
-   keys, and as each one starts it seals every stored token and secret again in the background. Its
-   log says `Sealed <n> stored tokens and secrets again under their derived keys.` Wait for that
-   line before step 6.
+   keys, and as each one starts it seals every stored token and secret again in the background.
+   Before step 6, check both of these, in order:
+   1. Every bot host runs with the setting, so none still seals the old way. The rollout must be
+      done, and every pod must print `true`:
+      ```sh
+      kubectl -n textile-staging rollout status statefulset/textile-bot-host
+      kubectl -n textile-staging get pods -l app=textile-bot-host -o \
+        jsonpath='{range .items[*]}{.metadata.name} {.spec.containers[0].env[?(@.name=="TOKEN_VAULT_DERIVED_KEYS")].value}{"\n"}{end}'
+      ```
+   2. Storage holds no envelope the broker can't open. From `packages/storage`, both counts must
+      be 0:
+      ```sh
+      pnpm exec wrangler d1 execute textile-storage-staging --remote --env staging --command \
+        "SELECT (SELECT count(*) FROM bots WHERE substr(sealed_token, 1, 3) = 'v1.') AS tokens,
+                (SELECT count(*) FROM workflow_secrets WHERE substr(sealed_value, 1, 3) = 'v1.') AS secrets"
+      ```
+      A host that started while an older one still sealed the old way can leave some behind. Then
+      restart the bot hosts, so each seals again as it starts, wait for the rollout, and count
+      again: `kubectl -n textile-staging rollout restart statefulset/textile-bot-host`.
 6. Switch: in the `textile.cx` zone's Workers Routes, point `staging.textile.cx/workflows/*` at
    `textile-dispatch-staging` instead of no Worker. Access keeps bypassing the path. Call an
    enabled workflow's route, then check its run with `discord_workflow_logs`. The first request

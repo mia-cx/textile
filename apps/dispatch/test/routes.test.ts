@@ -117,11 +117,24 @@ export default {
   async fetch(request) {
     const value = await secrets.get('API_KEY')
     console.log('read', value)
-    if (new URL(request.url).searchParams.has('leak')) throw new Error('leaked ' + value)
+    const asked = new URL(request.url).searchParams
+    if (asked.has('wait')) await new Promise((resolve) => setTimeout(resolve, Number(asked.get('wait'))))
+    if (asked.has('pad')) throw new Error('p'.repeat(Number(asked.get('pad'))) + value)
+    if (asked.has('leak')) throw new Error('leaked ' + value)
     return new Response(value)
   },
 }
 `
+/** How long into a waiting run the test sets its secret anew. */
+const ROTATE_AFTER_MS = 500
+/** What a record keeps of a run's error, `RUN_LOG_LIMIT_CHARS` in packages/isolate/src/runs.ts. */
+const ERROR_LIMIT_CHARS = 16 * 1024
+
+/** The records of workflow `name`'s runs, newest first, as their error and logs. */
+const recorded = async (name: string) =>
+  (await storage.workflowRuns(BOT.id, { name, since: new Date(0), limit: 10 })).map(
+    ({ outcome, error, logs }) => ({ outcome, error, logs }),
+  )
 
 let server: Awaited<ReturnType<typeof storageServer>>
 let storage: Storage
@@ -387,5 +400,42 @@ describe('inbound routes on the dispatch Worker', () => {
         { outcome: 'threw', error: 'Error: leaked [redacted]', logs: ['read [redacted]'] },
         { outcome: 'completed', error: null, logs: ['read [redacted]'] },
       ])
+  })
+
+  it('redacts the value a run read even when the secret is set anew before its record', async () => {
+    const vault = createSecretVault(VAULT_KEY, storage, { derivedKeys: true })
+    await vault.set(BOT.id, 'API_KEY', SECRET)
+    await enable('rotation', SECRET_READER, NO_GRANTS, ['API_KEY'])
+    // Uploads the user Worker first, so the run below reads within its first moments.
+    expect(await (await request(`/workflows/${BOT.id}/rotation`)).text()).toBe(SECRET)
+
+    const leaking = request(`/workflows/${BOT.id}/rotation?wait=${ROTATE_AFTER_MS * 3}&leak`)
+    await new Promise((resolve) => setTimeout(resolve, ROTATE_AFTER_MS))
+    await vault.set(BOT.id, 'API_KEY', 'whsec_rotated-value')
+
+    expect((await leaking).status).toBe(502)
+    await expect
+      .poll(async () => (await recorded('rotation'))[0])
+      .toEqual({ outcome: 'threw', error: 'Error: leaked [redacted]', logs: ['read [redacted]'] })
+  })
+
+  it('redacts a secret before cutting a long error to size, so no part of it is kept', async () => {
+    const fragment = SECRET.slice(0, 5)
+    await createSecretVault(VAULT_KEY, storage, { derivedKeys: true }).set(
+      BOT.id,
+      'API_KEY',
+      SECRET,
+    )
+    await enable('straddle', SECRET_READER, NO_GRANTS, ['API_KEY'])
+    // `Error: ` and the padding end five characters before the limit, inside the secret.
+    const pad = ERROR_LIMIT_CHARS - 'Error: '.length - fragment.length
+
+    expect((await request(`/workflows/${BOT.id}/straddle?pad=${pad}`)).status).toBe(502)
+
+    await expect.poll(async () => (await recorded('straddle'))[0]?.error).toBeTruthy()
+    const [run] = await recorded('straddle')
+    // Redacted whole, then cut: the cut falls inside `[redacted]`, never inside the secret.
+    expect(run?.error).toMatch(/p\[reda \[truncated\]$/)
+    expect(run?.error).not.toContain(fragment)
   })
 })
