@@ -1,10 +1,13 @@
 /**
  * The dispatch Worker: it runs workflow revisions as user Workers in the dispatch namespace and
  * records their runs. It serves inbound workflow routes, `/workflows/<bot ID>/<name>`; takes the
- * Gateway events bot hosts post to `/runs`, and their scripts and publish probes at `/scripts`;
- * and fires schedule ticks from its cron trigger. See apps/docs/research/workers-for-platforms.md.
+ * Gateway events bot hosts post to `/runs`, their scripts and publish probes at `/scripts`, and
+ * agents' SQL against bots' databases at `/database`; and fires schedule ticks from its cron
+ * trigger. See apps/docs/research/workers-for-platforms.md.
  */
 import {
+  DATABASE_PATH,
+  type DatabaseQuery,
   DEPLOY_PATH,
   type DispatchedRevision,
   type DispatchedRun,
@@ -13,9 +16,10 @@ import {
   RUNS_PATH,
   SCRIPTS_PATH,
 } from '@textile/isolate/cloud'
+import { answerQuery, query } from './database.ts'
 import { deployed, dispatched, fireSchedules, fromBotHost } from './events.ts'
 import { serveRoute } from './routes.ts'
-import type { Env } from './run.ts'
+import { botOf, type Env, storageOf } from './run.ts'
 import { scripted, sweepScripts } from './scripts.ts'
 
 export type { Env } from './run.ts'
@@ -28,6 +32,9 @@ const FROM_BOT_HOSTS: Record<
   [RUNS_PATH]: (env, ctx, run: DispatchedRun) => dispatched(env, ctx, run),
   [DEPLOY_PATH]: (env, _ctx, revision: DispatchedRevision) => deployed(env, revision),
   [SCRIPTS_PATH]: (env, ctx, script: DispatchedScript) => scripted(env, ctx, script),
+  // Agents' SQL, against the posting bot's own database only.
+  [DATABASE_PATH]: async (env, _ctx, posted: DatabaseQuery) =>
+    answerQuery(query(env, await storageOf(env), botOf(env, posted.botId), posted)),
 }
 
 export default {

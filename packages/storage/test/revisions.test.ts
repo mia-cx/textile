@@ -7,7 +7,7 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
 })
 
-it('reads revisions from a storage Worker older than secrets as declaring none', async () => {
+it('reads revisions from a storage Worker older than secrets and databases as declaring neither', async () => {
   // A revision as the Worker answered before revisions declared secrets.
   const revision = {
     workflowId: 'workflow-1',
@@ -39,12 +39,17 @@ it('reads revisions from a storage Worker older than secrets as declaring none',
   if (address === null || typeof address === 'string') throw new Error('server has no port')
   const storage = await connectStorage({ url: `http://127.0.0.1:${address.port}`, secret: 's' })
 
-  expect((await storage.loadWorkflowRevision(revision.botId, revision.name))?.secrets).toEqual([])
-  expect((await storage.enabledRevisions()).map(({ secrets }) => secrets)).toEqual([[]])
+  expect(await storage.loadWorkflowRevision(revision.botId, revision.name)).toMatchObject({
+    secrets: [],
+    database: false,
+  })
+  expect(
+    (await storage.enabledRevisions()).map(({ secrets, database }) => ({ secrets, database })),
+  ).toEqual([{ secrets: [], database: false }])
   const published = await storage.publishWorkflow({
     ...revision,
     bundle: revision.source,
     actorId: revision.publishedBy,
   })
-  expect(published.secrets).toEqual([])
+  expect(published).toMatchObject({ secrets: [], database: false })
 })

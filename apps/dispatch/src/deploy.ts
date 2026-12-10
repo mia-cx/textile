@@ -8,7 +8,7 @@ import type { ScriptModule } from '@textile/isolate/cloud'
 import type { EnabledRevision } from '@textile/storage'
 import runtimeJson from '../.runtime/modules.txt'
 
-const API = 'https://api.cloudflare.com/client/v4'
+export const API = 'https://api.cloudflare.com/client/v4'
 /**
  * The date user Workers run at. The runtime is tested in the workerd that the pinned wrangler
  * bundles, so it is not later than that.
@@ -54,10 +54,18 @@ export const scriptName = ({
 }: Pick<EnabledRevision, 'workflowId' | 'revision'>) =>
   `wf-${workflowId.replaceAll('-', '')}-${revision}-${RUNTIME_VERSION}`
 
+/** A user Worker's binding of its bot's D1 database, the one binding it may have. */
+export interface DatabaseBinding {
+  readonly type: 'd1'
+  readonly name: 'DB'
+  readonly id: string
+}
+
 /** The multipart body Cloudflare's script upload takes: metadata, then each module by name. */
 export const uploadForm = (
   modules: ReadonlyArray<ScriptModule>,
   tags: ReadonlyArray<string>,
+  bindings: ReadonlyArray<DatabaseBinding> = [],
 ): FormData => {
   const form = new FormData()
   form.set(
@@ -67,8 +75,9 @@ export const uploadForm = (
       compatibility_date: USER_WORKER_COMPATIBILITY_DATE,
       compatibility_flags: USER_WORKER_COMPATIBILITY_FLAGS,
       tags,
-      // Bindings bypass the outbound Worker, so a user Worker gets none of Textile's.
-      bindings: [],
+      // Bindings bypass the outbound Worker, so a user Worker gets none of Textile's: only its
+      // own bot's database, when its revision declares it.
+      bindings,
     }),
   )
   for (const { name, type, source } of modules) {
@@ -77,8 +86,16 @@ export const uploadForm = (
   return form
 }
 
-/** Upload `revision` with its bundle as its user Worker. Rejects with Cloudflare's errors. */
-export const deploy = async (env: DeployEnv, revision: EnabledRevision, bundle: string) => {
+/**
+ * Upload `revision` with its bundle as its user Worker, bound to `database`, its bot's, when
+ * given. Rejects with Cloudflare's errors.
+ */
+export const deploy = async (
+  env: DeployEnv,
+  revision: EnabledRevision,
+  bundle: string,
+  database?: string,
+) => {
   const name = scriptName(revision)
   const modules = [
     ...runtime,
@@ -89,7 +106,11 @@ export const deploy = async (env: DeployEnv, revision: EnabledRevision, bundle: 
     {
       method: 'PUT',
       headers: { authorization: `Bearer ${env.CLOUDFLARE_NAMESPACE_TOKEN}` },
-      body: uploadForm(modules, [`bot-${revision.botId}`, `workflow-${revision.workflowId}`]),
+      body: uploadForm(
+        modules,
+        [`bot-${revision.botId}`, `workflow-${revision.workflowId}`],
+        database === undefined ? [] : [{ type: 'd1', name: 'DB', id: database }],
+      ),
     },
   )
   const result = (await response.json().catch(() => ({}))) as {

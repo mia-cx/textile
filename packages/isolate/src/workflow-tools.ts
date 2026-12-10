@@ -4,6 +4,7 @@ import type { WorkflowRevision } from '@textile/storage'
 import { Context, Effect, Schema } from 'effect'
 import { hardCodedIdsIn } from './bundle.ts'
 import { MIN_SCHEDULE_INTERVAL_MINUTES } from './cron.ts'
+import { DATABASE_ROWS_SHOWN } from './dispatch.ts'
 import { SECRET_VALUE_LIMIT_BYTES } from './secrets.ts'
 import { GrantsInput, resolveGrants } from './tool.ts'
 import {
@@ -60,6 +61,7 @@ const describeRevision = ({
   grants,
   packages,
   secrets,
+  database,
 }: WorkflowRevision) => ({
   name,
   revision,
@@ -70,6 +72,7 @@ const describeRevision = ({
   grants,
   packages,
   secrets,
+  database,
 })
 
 /** How to design a bot that serves many servers and is configured inside Discord. */
@@ -109,6 +112,10 @@ const PublishInput = Schema.Struct({
   secrets: Schema.optionalKey(Schema.Array(Schema.String)).annotate({
     description: `The names of the bot's secrets the source reads, up to ${MAX_SECRETS}, set with discord_secret_set. It reads no others.`,
   }),
+  database: Schema.optionalKey(Schema.Boolean).annotate({
+    description:
+      "Whether the source uses the bot's D1 database, as `db` from 'textile'. Defaults to false.",
+  }),
 })
 
 export const workflowPublish = defineTool({
@@ -123,6 +130,7 @@ export const workflowPublish = defineTool({
     `To answer webhooks, default-export a fetch handler: \`export default { async fetch(request) { return new Response('ok') } }\`. Once enabled, every request to \`/workflows/<bot ID>/<name>\` on this relay, or any path below it, runs the handler, which may call Discord through a Client created at the top level. The route is public: anyone may call it, so verify the sender yourself, for example by checking a signature over \`await request.arrayBuffer()\`. Requests carry at most ${ROUTE_BODY_LIMIT_BYTES / 1024 / 1024} MiB. The response keeps only its status, body, and Content-Type, and a body over about 700 KiB fails.`,
     `Each event, tick, or request runs in a fresh isolate, an event or tick for at most ${EVENT_TIMEOUT_MS / 1000} seconds and a request for ${ROUTE_TIMEOUT_MS / 1000}, so nothing in memory lasts between runs: publishing refuses collectors and awaitMessages, which would never fire. Caches start empty, so listeners may receive partial objects (check \`.partial\` and fetch). Without MessageContent, guild messages arrive without content unless they mention the bot. Events of one guild run in order. The bot's own messages are not delivered.`,
     `To remember things between runs, \`import { kv } from 'textile'\`: \`await kv.get(key)\` returns the stored value or undefined, \`await kv.set(key, value)\` stores any JSON value, and \`await kv.delete(key)\` removes it. State belongs to the workflow: it lasts across runs, revisions, and restarts, and goes when the workflow is deleted. Keys and values together take at most ${KV_LIMIT_BYTES / 1024} KiB, and a key at most ${KV_KEY_LIMIT_BYTES} bytes; a set past either throws and stores nothing. Only one guild's non-interaction events run in order: interactions, route requests, direct messages from different channels, and other guilds' events run at the same time, so their writes to one key can interleave and the last one wins. Read console output and failures with discord_workflow_logs.`,
+    "For real data, such as balances, ledgers, or anything queried by more than its key, publish with `database: true` and `import { db } from 'textile'`: the bot's D1 database, which every workflow of the bot that declares it shares, through D1's own API (`db.prepare(sql).bind(...).first()`, `.all()`, `.run()`, `.raw()`, `db.batch([...])`, `db.exec(sql)`). `db.batch` runs its statements as one transaction, committed whole or not at all, so check and debit a balance in the same batch: insert the ledger row with its NOT NULL cost from `(SELECT ?3 FROM balances WHERE member = ?1 AND coins >= ?3)`, which fails the batch when the member can't pay, then debit. Two concurrent purchases one balance covers then never both succeed. Use the database only in listeners and fetch handlers, never while the module loads. Create and migrate its tables with discord_database_query. It needs workflows to run on Workers for Platforms.",
     "To use a credential, such as a webhook's shared secret or an API key, never write it in `source`: set it with discord_secret_set, list its name in `secrets`, and read it with `import { secrets } from 'textile'`, then `await secrets.get('NAME')` in a listener or fetch handler. A secret the workflow doesn't declare can't be read, and enabling fails while a declared one is unset.",
     'Every request the workflow makes is checked against `grants`, as for discord_script_run, attachments included. Answering an interaction (reply, deferReply, editReply, followUp) needs the `interaction` and `webhook` families or those operations, and works only for the interaction being handled. setPresence needs no grant.',
     '`name` is unique per bot: lowercase letters, digits, and dashes. Publishing an existing name adds a revision and leaves the running one in place.',
@@ -144,6 +152,7 @@ export const workflowPublish = defineTool({
           ...(args.dependencies === undefined ? {} : { dependencies: args.dependencies }),
           ...(args.lockfile === undefined ? {} : { lockfile: args.lockfile }),
           ...(args.secrets === undefined ? {} : { secrets: args.secrets }),
+          ...(args.database === undefined ? {} : { database: args.database }),
         }),
       )
       const ids = yield* Effect.promise(() => hardCodedIdsIn(args.source))
@@ -349,6 +358,47 @@ export const secretList = defineTool({
     }),
 })
 
+const DatabaseQueryInput = Schema.Struct({
+  sql: Schema.String.annotate({
+    description:
+      'SQLite SQL, as D1 runs it. A read is one SELECT, EXPLAIN, or VALUES statement. Anything else, every PRAGMA included, is a write, which may hold several statements separated by `;` when it takes no `params`, as a migration does.',
+  }),
+  params: Schema.optionalKey(Schema.Array(Schema.String)).annotate({
+    description:
+      'Values for the statement\'s `?` placeholders, in order, as strings: D1\'s query API takes no other type. A numeric column stores "100" as the number 100, but an expression such as `SUM(coins) > ?` compares it as text: write `CAST(? AS INTEGER)` there. Write NULL in the SQL itself.',
+  }),
+  previewToken: Schema.optionalKey(Schema.String).annotate({
+    description:
+      'The token a call with this same `sql` and `params` returned, to run that write. It works once, within 60 seconds.',
+  }),
+})
+
+export const databaseQuery = defineTool({
+  name: 'discord_database_query',
+  title: "Query the bot's database",
+  description: [
+    `Run SQL against this bot's D1 database, the one every workflow published with \`database: true\` reads and writes as \`db\`. Use it to inspect data, and to create and migrate tables before enabling a workflow that needs them.`,
+    `A read runs at once and returns each statement's rows, at most ${DATABASE_ROWS_SHOWN}, with rows read and written, duration in milliseconds, and the database's size in bytes. A write runs nothing at first: it returns a previewToken for exactly that \`sql\` and \`params\`. Show the human you act for the statement and get their agreement, then call again with the same arguments and \`previewToken\` within 60 seconds. The first write creates the bot's database if no workflow has yet.`,
+    'D1 limits each database to 10 GB, each statement to 100 KB of SQL and 100 bound parameters, and each query to 30 seconds. The database belongs to the bot, not a workflow: deleting workflows keeps it. It needs workflows to run on Workers for Platforms.',
+  ].join('\n\n'),
+  toolset: 'api',
+  risk: 'destructive',
+  scopes: [],
+  annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+  input: DatabaseQueryInput,
+  handler: (args: typeof DatabaseQueryInput.Type) =>
+    Effect.gen(function* () {
+      const { host, caller } = yield* access
+      const answer = yield* attempt(() => host.queryDatabase(caller, args))
+      return answer.ran
+        ? answer
+        : {
+            ...answer,
+            note: 'Nothing ran. Show the human you act for this statement, then call discord_database_query again with the same sql and params and this previewToken within 60 seconds.',
+          }
+    }),
+})
+
 export const workflowTools = [
   workflowPublish,
   workflowList,
@@ -359,4 +409,5 @@ export const workflowTools = [
   secretSet,
   secretDelete,
   secretList,
+  databaseQuery,
 ] as const

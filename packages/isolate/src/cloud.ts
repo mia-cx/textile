@@ -14,12 +14,21 @@ export {
 } from './broker.ts'
 export type { ScriptModule } from './bundle.ts'
 export {
+  DATABASE_PATH,
+  DATABASE_PREVIEW_TTL_MS,
+  DATABASE_REFUSED,
+  DATABASE_ROWS_SHOWN,
+  type DatabaseAnswer,
+  type DatabaseQuery,
+  type DatabaseStatement,
   DENIALS_REPORTED,
   DEPLOY_PATH,
   type DispatchedRevision,
   type DispatchedRun,
   type DispatchedScript,
+  paramsRefusal,
   RUNS_PATH,
+  readsOnly,
   SCRIPT_TIMEOUT_LIMIT_MS,
   SCRIPTS_PATH,
   type ScriptResult,

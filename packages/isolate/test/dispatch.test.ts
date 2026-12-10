@@ -47,6 +47,7 @@ const recordingDispatch = () => {
     deploy: async (revision) => {
       deployed.push(revision)
     },
+    query: () => Promise.reject(new Error('No database here.')),
     // Every probe there finds a listener for messages.
     script: async (script) => {
       scripts.push(script)

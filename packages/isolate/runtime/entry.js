@@ -9,7 +9,7 @@ import discord from 'discord.js'
 import textileModule from 'textile'
 
 const { ChannelType, Client, ClientApplication, ClientUser, User, textile } = discord
-const { loadedSecrets } = textileModule
+const { loadedSecrets, useDatabase } = textileModule
 
 const LOG_LIMIT_CHARS = 64 * 1024
 const LEVELS = ['debug', 'info', 'log', 'warn', 'error']
@@ -415,7 +415,9 @@ const execute = async ({ user, event, slice, tick, probe: probing, request: inbo
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
+    // A user Worker's bindings are the same for every request, so overlapping runs share them.
+    useDatabase(env.DB)
     const input = await request.json()
     // Each request is its own run, even while another runs in this isolate.
     const run = { pending: [], lines: [], chars: 0 }

@@ -94,6 +94,7 @@ Both paths require OAuth and bot credentials on every HTTP request.
 | `discord_secret_set` | Store a secret the bot's workflows can read, encrypted at rest. |
 | `discord_secret_delete` | Delete one of the bot's workflow secrets. |
 | `discord_secret_list` | List the bot's workflow secrets by name and when each was set. |
+| `discord_database_query` | Run SQL against the bot's D1 database: reads at once, writes only after a preview. Needs workflows on Workers for Platforms. |
 | `discord_voice_join` | Join a voice channel to play audio there, and optionally hear it. [Bot hosting](#bot-hosting) only. |
 | `discord_voice_leave` | Leave a server's voice channel. Bot hosting only. |
 

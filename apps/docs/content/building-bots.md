@@ -107,9 +107,11 @@ Never register with `commands.set`, which replaces all of them.
   values take at most 1 MiB together, shared by every server.
 - **Credentials:** `secrets`. They belong to the bot, never to a server. Never put them in source
   or KV.
-- **Records that grow with servers and members,** such as XP per member: the bot's database, once
-  it ships ([#142](https://github.com/mia-cx/textile/issues/142)). Until then, keep them in KV
-  only while they stay small, and cap them.
+- **Records that grow with servers and members,** such as XP per member, and anything several
+  workflows share or must change together, such as a balance and its ledger: the bot's
+  [database](workflows.md#database), with `database: true` and `db` from `textile`. Key every
+  table by guild ID. Write what must change together in one `db.batch`, which is one transaction.
+  Create its tables with `discord_database_query` before enabling the workflow.
 
 ## Interactions
 
@@ -134,6 +136,7 @@ Send files the way discord.js does: a `Buffer` or `AttachmentBuilder`, or a URL 
 | An event or schedule tick | 30 seconds |
 | A route request | 10 seconds, 1 MiB body |
 | KV | 1 MiB per workflow, 512-byte keys |
+| Database | 10 GB per bot, 30 seconds per query, 1,000 queries per run |
 | Schedules | 10 per workflow, at least 5 minutes apart |
 | Secrets | 8 KiB per value |
 | Uploads | 10 MiB per request |

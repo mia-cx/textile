@@ -481,6 +481,84 @@ its clicks and modal submits with each other. Slash commands, route requests, di
 from different channels, other guilds' events, and a guild's clicks beside its events run at
 the same time, so their writes to one key can interleave, and the last one wins.
 
+### Database
+
+Each bot can have a D1 database, SQLite on Cloudflare, that every workflow of the bot which
+declares it shares. Use KV for a workflow's own small state, like a counter or a setting, read
+by its key. Use the database for real data: anything several workflows share, anything you
+query by more than its key, like a leaderboard, and anything that has to change together, like
+a balance and its ledger.
+
+Publish the workflow with `database: true`, then use D1's own API in a listener or fetch
+handler. The database is there only while a run handles something, not while the module loads:
+
+```ts
+import { db } from 'textile'
+
+client.on(Events.InteractionCreate, async (interaction) => {
+  if (!interaction.isChatInputCommand() || interaction.commandName !== 'top') return
+  const { results } = await db
+    .prepare('SELECT member, coins FROM balances WHERE guild = ? ORDER BY coins DESC LIMIT 10')
+    .bind(interaction.guildId)
+    .all()
+  await interaction.reply(results.map(({ member, coins }) => `<@${member}>: ${coins}`).join('\n'))
+})
+```
+
+`db.prepare(sql)` returns a statement, with `bind(...)` for its `?` placeholders and `first()`,
+`all()`, `run()`, and `raw()` to run it. `db.exec(sql)` runs plain SQL, and `db.batch([...])`
+runs statements as one transaction: they commit together or not at all, and no other write lands
+between them.
+
+So a purchase checks the balance and debits it in one batch. Its ledger row takes the cost from a
+subquery that finds the member only when they can pay; otherwise the subquery is NULL, the
+`NOT NULL` cost fails the insert, and the whole batch fails with it, debit included:
+
+```ts
+// CREATE TABLE balances (guild TEXT NOT NULL, member TEXT NOT NULL,
+//   coins INTEGER NOT NULL CHECK (coins >= 0), PRIMARY KEY (guild, member))
+// CREATE TABLE ledger (guild TEXT NOT NULL, member TEXT NOT NULL, item TEXT NOT NULL,
+//   cost INTEGER NOT NULL)
+await db.batch([
+  db
+    .prepare(
+      `INSERT INTO ledger (guild, member, item, cost)
+       VALUES (?1, ?2, ?3,
+         (SELECT ?4 FROM balances WHERE guild = ?1 AND member = ?2 AND coins >= ?4))`,
+    )
+    .bind(guild, member, item, cost),
+  db
+    .prepare('UPDATE balances SET coins = coins - ?3 WHERE guild = ?1 AND member = ?2')
+    .bind(guild, member, cost),
+])
+```
+
+A purchase the balance can't cover, or by a member with no balance, throws and records nothing.
+When two purchases race for one balance that covers only one, the second fails whole. A balance
+read in one call and written in another can't do that: another run can write between them.
+
+Create and change tables with `discord_database_query`, before enabling the workflows that need
+them. A read, one `SELECT`, `EXPLAIN`, or `VALUES` statement, runs at once and shows each
+statement's rows, up to 100, with the rows it read and wrote, how long it took, and the
+database's size. Anything else is a write, every `PRAGMA` included, since some change the
+database. A write runs nothing at first: it returns a preview token for exactly that SQL and
+those parameters, which runs it once, within 60 seconds. Without parameters, one write may hold
+several statements, as a migration does. Parameters are strings, as D1's query API takes them: a
+numeric column stores `"100"` as the number 100, and NULL goes in the SQL itself. An expression
+like `SUM(coins) > ?` compares the parameter as text, so write `CAST(? AS INTEGER)` there.
+
+Textile creates the database the first time a workflow that declares it is enabled, or the first
+time `discord_database_query` writes to it. It belongs to the bot, not a workflow: deleting every
+workflow keeps it. A workflow that didn't declare it gets an error from `db` saying so. The
+database needs workflows to run as user Workers on Workers for Platforms; on a relay that runs
+them in its own workerd, `db` throws and `discord_database_query` refuses.
+
+D1's [limits](https://developers.cloudflare.com/d1/platform/limits/) apply to each bot's database:
+10 GB of data, 30 seconds per query, 100 KB of SQL and 100 bound parameters per statement, 2 MB
+per row, and 1,000 queries per run. A run's own deadline, 30 seconds for an event or tick and
+10 for a route request, covers its queries too. Rows read and written are billed to the relay's
+Cloudflare account, so `discord_database_query` shows them for each statement.
+
 ### Secrets
 
 A credential, such as a webhook's shared secret or an outside service's API key, never goes in

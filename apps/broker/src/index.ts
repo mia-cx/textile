@@ -24,6 +24,7 @@ import {
 import { connectStorage } from '@textile/storage'
 import { Effect, Redacted } from 'effect'
 import { importKey, openEnvelope } from './envelope.ts'
+import { previewTokens } from './previews.ts'
 import { servedValues } from './served.ts'
 import { routeSlots } from './slots.ts'
 
@@ -173,6 +174,7 @@ export class Bot extends DurableObject<Env> {
   readonly #routes = routeSlots()
   readonly #served = servedValues()
   readonly #denied = servedValues<Denial>()
+  readonly #previews = previewTokens()
   readonly #limiter = createRateLimiter(REST)
 
   /** Each object serves the bot it is named for, which every call names too. */
@@ -360,6 +362,19 @@ export class Bot extends DurableObject<Env> {
 
   release(lease: string): void {
     this.#routes.release(lease)
+  }
+
+  /**
+   * A one-use token for the database write `binding` names, valid for `ttlMs`. The object is the
+   * bot's singleton, so a token issued for one bot never spends against another's database.
+   */
+  async preview(binding: string, ttlMs: number) {
+    return this.#previews.issue(binding, ttlMs)
+  }
+
+  /** Spend a preview token: undefined when it stands for `binding`, or why it doesn't. */
+  async redeem(token: string, binding: string) {
+    return this.#previews.redeem(token, binding)
   }
 }
 
