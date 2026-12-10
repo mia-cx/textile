@@ -1,7 +1,13 @@
+import { createHmac } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, request as httpRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { type BotRuntimes, createBotRuntimes, createTokenVault } from '@textile/bot-host'
+import {
+  type BotRuntimes,
+  createBotRuntimes,
+  createSecretVault,
+  createTokenVault,
+} from '@textile/bot-host'
 import { fakeGateway, manualClock } from '@textile/bot-host/testing'
 import { DiscordRest, OperationCatalog } from '@textile/discord-api'
 import {
@@ -208,6 +214,7 @@ const platform = async (shards = 1) => {
     operations: catalog.all,
     bundler: localBundler(registry.url),
     rest: (_botId, token) => ({ client: client(token), release: () => {} }),
+    secrets: createSecretVault(Buffer.alloc(32, 1), storage),
     log,
   })
   await workflows.restore()
@@ -705,6 +712,163 @@ describe('workflow state and logs', () => {
     expect(everything).not.toContain(INTERACTION_TOKEN)
     expect(everything).not.toContain(TOKEN)
   }, 60_000)
+})
+
+/** Answers a webhook signed with HMAC-SHA256 over its body, under a secret it declares. */
+const SIGNED_WEBHOOK = `
+import { secrets } from 'textile'
+
+export default {
+  async fetch(request) {
+    const secret = await secrets.get('WEBHOOK_SECRET')
+    const undeclared = await secrets.get('DEPLOY_KEY').catch((error) => error.message)
+    console.log('verifying with', secret)
+    console.log('config', { secret })
+    const key = await crypto.subtle.importKey(
+      'raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify'],
+    )
+    const signature = request.headers.get('x-signature') ?? ''
+    const valid = /^[0-9a-f]{64}$/.test(signature) &&
+      await crypto.subtle.verify('HMAC', key, Uint8Array.fromHex(signature), await request.arrayBuffer())
+    // JSON diagnostic context escapes the secret's line breaks and quotes.
+    if (!valid) throw new Error('bad signature, expected one under ' + JSON.stringify({ secret }))
+    return Response.json({ verified: true, undeclared })
+  },
+}
+`
+
+describe('workflow secrets', () => {
+  it('verify a webhook with a secret set over MCP, which no tool, log, or error shows', async () => {
+    const { agent, log, relay } = await platform()
+    const asA = await agent(HUMAN_A)
+    // Quotes, backslashes, and line breaks, which the console escapes when it formats an object.
+    const SECRET_LINES = [
+      '-----BEGIN TEST KEY-----',
+      'whsec-7f3a9c2e1b8d4f60a5c7e9b1d3f5a7c9',
+      "it's-0e1d2c3b4a5f6e7d8c9b0a1f2e3d4c5b\\[test].*",
+      '-----END TEST KEY-----',
+    ]
+    const SECRET = SECRET_LINES.join('\n')
+    const DEPLOY_KEY = 'deploy-key-0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a'
+    const outputs: unknown[] = []
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const result = await asA(name, args)
+      outputs.push(result)
+      return result
+    }
+    const post = (body: string, signature: string) =>
+      relay.fetch(
+        new Request(`https://relay.test/workflows/${BOT.id}/signed`, {
+          method: 'POST',
+          headers: { 'x-signature': signature },
+          body,
+        }),
+      )
+    const sign = (body: string) => createHmac('sha256', SECRET).update(body).digest('hex')
+
+    const published = await call('discord_workflow_publish', {
+      name: 'signed',
+      source: SIGNED_WEBHOOK,
+      grants: {},
+      secrets: ['WEBHOOK_SECRET'],
+    })
+    expect(published.structuredContent.data).toMatchObject({ secrets: ['WEBHOOK_SECRET'] })
+
+    const unset = await call('discord_workflow_enable', { name: 'signed' })
+    expect(unset.isError).toBe(true)
+    expect(unset.content[0].text).toContain('not set: WEBHOOK_SECRET')
+
+    await call('discord_secret_set', { name: 'WEBHOOK_SECRET', value: SECRET })
+    // Set, but not declared by the workflow.
+    await call('discord_secret_set', { name: 'DEPLOY_KEY', value: DEPLOY_KEY })
+    const listed = await call('discord_secret_list')
+    expect(listed.structuredContent.data).toEqual({
+      secrets: [
+        { name: 'DEPLOY_KEY', setAt: expect.any(String) },
+        { name: 'WEBHOOK_SECRET', setAt: expect.any(String) },
+      ],
+    })
+    await call('discord_workflow_enable', { name: 'signed' })
+
+    const body = JSON.stringify({ text: 'deployed' })
+    const verified = await post(body, sign(body))
+    expect(verified.status).toBe(200)
+    expect(await verified.json()).toEqual({
+      verified: true,
+      undeclared:
+        'The workflow did not declare secret DEPLOY_KEY. Publish it with DEPLOY_KEY in `secrets`.',
+    })
+    expect((await post(body, sign('forged'))).status).toBe(502)
+
+    await vi.waitFor(async () => {
+      const { runs } = (await call('discord_workflow_logs', { name: 'signed' })).structuredContent
+        .data as { runs: ReadonlyArray<unknown> }
+      // Redacted before it is formatted, so the object fits on one line.
+      const logs = ['verifying with [redacted]', "config { secret: '[redacted]' }"]
+      expect(runs).toEqual([
+        expect.objectContaining({
+          outcome: 'threw',
+          error: 'Error: bad signature, expected one under {"secret":"[redacted]"}',
+          logs,
+        }),
+        expect.objectContaining({ outcome: 'completed', logs }),
+      ])
+    })
+
+    await call('discord_secret_delete', { name: 'DEPLOY_KEY' })
+    expect((await call('discord_secret_delete', { name: 'DEPLOY_KEY' })).isError).toBe(true)
+    expect((await call('discord_secret_list')).structuredContent.data).toEqual({
+      secrets: [{ name: 'WEBHOOK_SECRET', setAt: expect.any(String) }],
+    })
+
+    const everything = JSON.stringify([outputs, log.mock.calls])
+    for (const line of SECRET_LINES.slice(1, -1)) expect(everything).not.toContain(line)
+    expect(everything).not.toContain(DEPLOY_KEY)
+  }, 30_000)
+
+  it('redact a long line of backslashes around a secret of backslashes in one pass', async () => {
+    const { agent, relay } = await platform()
+    const asA = await agent(HUMAN_A)
+    // A matcher that lets each backslash read as one or two backtracks through 2^40 ways to fail
+    // at each position of this line. Literal search reads it once, so this completes or times out.
+    const SECRET = `${'\\'.repeat(40)}x`
+    await asA('discord_workflow_publish', {
+      name: 'hostile',
+      source: `
+import { secrets } from 'textile'
+export default {
+  async fetch() {
+    const line = '\\\\'.repeat(4000) + (await secrets.get('BACKSLASHES'))
+    console.log(line)
+    console.log({ line })
+    return new Response('logged')
+  },
+}`,
+      grants: {},
+      secrets: ['BACKSLASHES'],
+    })
+    await asA('discord_secret_set', { name: 'BACKSLASHES', value: SECRET })
+    await asA('discord_workflow_enable', { name: 'hostile' })
+
+    const response = await relay.fetch(
+      new Request(`https://relay.test/workflows/${BOT.id}/hostile`, { method: 'POST' }),
+    )
+    expect(response.status).toBe(200)
+    await vi.waitFor(async () => {
+      const { runs } = (await asA('discord_workflow_logs', { name: 'hostile' })).structuredContent
+        .data as { runs: ReadonlyArray<unknown> }
+      // The secret's JSON-escaped form, 80 backslashes and an x, is searched for first, and takes
+      // the 40 backslashes before the secret with it.
+      expect(runs).toEqual([
+        expect.objectContaining({
+          logs: [
+            `${'\\'.repeat(3960)}[redacted]`,
+            `{\n  line: '${'\\'.repeat(7920)}[redacted]'\n}`,
+          ],
+        }),
+      ])
+    })
+  }, 30_000)
 })
 
 describe("a bot's shared limiter", () => {

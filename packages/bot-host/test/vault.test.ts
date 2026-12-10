@@ -1,6 +1,6 @@
 import { inMemoryStorage } from '@textile/storage/testing'
 import { expect, it } from 'vitest'
-import { createTokenVault, tokenMark } from '../src/vault.ts'
+import { createSecretVault, createTokenVault, tokenMark } from '../src/vault.ts'
 
 const BOT_ID = '111111111111111111'
 const ONLINE = { shardCount: 1, gatewayUrl: 'wss://gateway.discord.test', until: 1_000 }
@@ -15,6 +15,27 @@ it('stores bot tokens that only the vault key can read', async () => {
   expect((await storage.loadBot(BOT_ID))?.sealedToken).not.toContain('private-bot-token')
   expect((await vault.load(BOT_ID))?.token).toBe('private-bot-token')
   await expect(createTokenVault(Buffer.alloc(32, 2), storage).load(BOT_ID)).rejects.toThrow()
+  await storage.close()
+})
+
+it('stores workflow secrets that only the vault key can read, each only as itself', async () => {
+  const storage = await inMemoryStorage()
+  const vault = createSecretVault(Buffer.alloc(32, 1), storage)
+
+  await vault.set(BOT_ID, 'API_KEY', 'private-api-key')
+  await vault.set(BOT_ID, 'OTHER', 'other-value')
+
+  const [sealed] = await storage.loadSealedSecrets(BOT_ID, ['API_KEY'])
+  expect(sealed?.sealedValue).not.toContain('private-api-key')
+  expect(await vault.load(BOT_ID, ['API_KEY', 'MISSING'])).toEqual(
+    new Map([['API_KEY', 'private-api-key']]),
+  )
+  await expect(
+    createSecretVault(Buffer.alloc(32, 2), storage).load(BOT_ID, ['API_KEY']),
+  ).rejects.toThrow()
+  // An envelope copied to another secret's row doesn't open there.
+  await storage.storeSealedSecret(BOT_ID, 'OTHER', sealed?.sealedValue ?? '')
+  await expect(vault.load(BOT_ID, ['OTHER'])).rejects.toThrow()
   await storage.close()
 })
 

@@ -8,6 +8,7 @@ import {
   type BotRuntimes,
   createBotRuntimes,
   createHandoff,
+  createSecretVault,
   createTokenVault,
   type Handoff,
   systemClock,
@@ -213,6 +214,7 @@ const startBotHosting = (
           operations: catalog.all,
           ...(bundler && { bundler }),
           rest: limiters.lend,
+          secrets: createSecretVault(vaultKey, storage),
           log,
         })
         route = placement.route({ bots, workflows })

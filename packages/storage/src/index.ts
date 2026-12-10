@@ -29,9 +29,23 @@ export interface WorkflowRevision {
   readonly route: boolean
   /** The cron expressions its clients declare, in UTC. */
   readonly schedules: ReadonlyArray<string>
+  /** The names of the bot's secrets its runs may read. */
+  readonly secrets: ReadonlyArray<string>
   /** The Discord user ID of the human who published it. */
   readonly publishedBy: string
   readonly publishedAt: Date
+}
+
+/** A bot's workflow secret as listed: its name and when it was set, never its value. */
+export interface SecretSummary {
+  readonly name: string
+  readonly setAt: Date
+}
+
+/** A workflow secret's token vault envelope. */
+export interface SealedSecret {
+  readonly name: string
+  readonly sealedValue: string
 }
 
 /** An enabled revision as `enabledRevisions` lists it: everything but its source and bundle. */
@@ -144,6 +158,8 @@ export interface PublishWorkflow {
   readonly intents: number
   readonly route: boolean
   readonly schedules: ReadonlyArray<string>
+  /** None when omitted. */
+  readonly secrets?: ReadonlyArray<string>
   readonly actorId: string
 }
 
@@ -324,6 +340,17 @@ export interface Storage {
   ) => Promise<ReadonlyArray<RecordedWorkflowRun>>
   /** Delete runs that finished before `before`. Resolves to how many were deleted. */
   readonly pruneWorkflowRuns: (before: Date) => Promise<number>
+  /** Insert or replace a bot's workflow secret, as a token vault envelope. */
+  readonly storeSealedSecret: (botId: string, name: string, sealedValue: string) => Promise<void>
+  /** False when the bot has no secret by that name. */
+  readonly deleteSecret: (botId: string, name: string) => Promise<boolean>
+  /** A bot's workflow secrets, by name. */
+  readonly listSecrets: (botId: string) => Promise<ReadonlyArray<SecretSummary>>
+  /** The envelopes of the secrets among `names` that the bot has set. */
+  readonly loadSealedSecrets: (
+    botId: string,
+    names: ReadonlyArray<string>,
+  ) => Promise<ReadonlyArray<SealedSecret>>
   /** Opt a person out of voice relay, or back in, in `scope`. Repeating either changes nothing. */
   readonly setVoiceOptOut: (
     scope: VoiceOptOutScope,
@@ -448,9 +475,18 @@ const REMOTE = {
   recordWorkflowRun: true,
   workflowRuns: true,
   pruneWorkflowRuns: true,
+  storeSealedSecret: true,
+  deleteSecret: true,
+  listSecrets: true,
+  loadSealedSecrets: true,
   setVoiceOptOut: true,
   voiceOptedOut: true,
 } satisfies Record<keyof Remote, true>
+
+const declaring = <R extends EnabledRevision>(revision: R): R => ({
+  ...revision,
+  secrets: revision.secrets ?? [],
+})
 
 const rootMessage = (error: unknown): string =>
   error instanceof Error && error.cause !== undefined ? rootMessage(error.cause) : String(error)
@@ -522,6 +558,14 @@ export const connectStorage = async ({
 
   return {
     ...remote,
+    // A storage Worker from before secret declarations leaves them out, so a bot host that rolls
+    // out first reads its revisions as declaring none.
+    publishWorkflow: async (input) => declaring(await remote.publishWorkflow(input)),
+    loadWorkflowRevision: async (...args) => {
+      const revision = await remote.loadWorkflowRevision(...args)
+      return revision && declaring(revision)
+    },
+    enabledRevisions: async (botId) => (await remote.enabledRevisions(botId)).map(declaring),
     lockSchedules: async (botId) => {
       const lease = await remote.claimLease(
         scheduleLease(botId),
