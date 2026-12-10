@@ -623,7 +623,9 @@ export const createBotRuntimes = ({
 
   /**
    * The bots online in storage, after taking offline those a shard here was closed for good and
-   * those idle for 24 hours without workflows to hold them.
+   * those idle for 24 hours without workflows to hold them. Holding a bot counts as using it, so
+   * its idle timer never lapses while held: storage releases the hold the moment its last
+   * workflow is disabled, and a pass may run before the workflow host starts the timer over.
    */
   const onlineBots = async () => {
     for (const run of running.values()) {
@@ -639,6 +641,10 @@ export const createBotRuntimes = ({
     const now = clock.date()
     const online = new Map<string, OnlineVaultBot>()
     for (const bot of await vault.loadOnline()) {
+      // Once half the timer has run, so a held bot costs a write twice a day, not every pass.
+      if (bot.held && bot.until < now + IDLE_TIMEOUT_MS / 2) {
+        await storage.keepBotOnline(bot.botId, now + IDLE_TIMEOUT_MS)
+      }
       if (bot.until > now || bot.held) {
         online.set(bot.botId, bot)
       } else if (await storage.setBotOffline(bot.botId, { idleAt: now })) {

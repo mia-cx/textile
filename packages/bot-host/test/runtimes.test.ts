@@ -823,6 +823,31 @@ it('lets a bot go idle once its last workflow is disabled, even if no host relea
   await storage.close()
 })
 
+it('keeps a bot online through a pass between disabling its last workflow and releasing it', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(1000 * HOUR)
+  const clock = manualClock()
+  await createTokenVault(KEY, storage).store(BOT_ID, 'private-token-a')
+  const bots = startHost(storage, clock, gateway.discordFetch(), { leaseTtlMs: 1000 * HOUR })
+  await enableWorkflow(storage, 'replies', 0)
+  await bots.hold(BOT_ID, 0)
+  await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/1']))
+  // Held for two days without an agent call.
+  clock.advance(2 * IDLE_TIMEOUT_MS)
+  await new Promise((resolve) => setTimeout(resolve, 50))
+
+  // Storage announces the change, and this host's pass runs before the workflow host releases.
+  await storage.setEnabledRevision(BOT_ID, 'replies', null, ACTOR_ID, new Date())
+  clock.advance(RECONCILE_MS)
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  await bots.hold(BOT_ID, undefined)
+  expect(gateway.connections[0]?.closeCode).toBeUndefined()
+
+  await bots.close()
+  await gateway.close()
+  await storage.close()
+})
+
 it('keeps renewing its leases while Discord takes its time over a new token', async () => {
   const storage = await inMemoryStorage()
   const gateway = await fakeGateway(1000 * HOUR)
