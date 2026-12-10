@@ -60,6 +60,29 @@ export const buildError =
   }
 
 /**
+ * Compile a one-off script's source into the CommonJS module an isolate runs as `script.js`. It is
+ * only transformed, never bundled, so its imports never reach a filesystem: inside the isolate,
+ * `require` and `import()` resolve only the runtime's modules and Node built-ins.
+ */
+export const compileScript = async (
+  source: string,
+  esbuild: Pick<Esbuild, 'transform'>,
+): Promise<string> => {
+  const script = await esbuild
+    .transform(source, {
+      loader: 'ts',
+      format: 'cjs',
+      target: 'es2023',
+      sourcefile: 'script.ts',
+      // Compiles `import()` to `require()` too, or a CommonJS module's namespace hides its names.
+      supported: { 'dynamic-import': false },
+      logLevel: 'silent',
+    })
+    .catch(buildError())
+  return script.code
+}
+
+/**
  * Bundle a workflow's source with its installed dependencies into the CommonJS module its
  * isolates run as `script.js`. Every module comes from `files`, never a filesystem. discord.js,
  * `textile`, and Node built-ins stay imports, resolved inside workerd to the runtime's own

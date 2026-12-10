@@ -1,5 +1,13 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { makeBundler, ScriptBuildError, type WorkflowSource } from '@textile/workflow-bundle'
+import {
+  compileScript,
+  hardCodedIds,
+  makeBundler,
+  SCAN_PATH,
+  SCRIPT_PATH,
+  ScriptBuildError,
+  type WorkflowSource,
+} from '@textile/workflow-bundle'
 import wasmModule from 'esbuild-wasm/esbuild.wasm'
 import * as esbuild from 'esbuild-wasm/esm/browser.js'
 
@@ -74,36 +82,67 @@ const workflowOf = (body: unknown): WorkflowSource | undefined => {
   return { source, dependencies, ...(lockfile !== undefined && { lockfile }) }
 }
 
+const sourceOf = (body: unknown) =>
+  typeof body === 'object' && body !== null && 'source' in body && typeof body.source === 'string'
+    ? body.source
+    : undefined
+
+/** esbuild's WebAssembly service, started on first use. A failed start is tried again next time. */
+const ready = () => {
+  if (started === undefined) {
+    const starting = esbuild.initialize({ wasmModule, worker: false })
+    starting.catch(() => {
+      if (started === starting) started = undefined
+    })
+    started = starting
+  }
+  return started
+}
+
+/** What `work` answered, or 422 with the issues an agent can fix. */
+const answered = async (work: () => Promise<unknown>) => {
+  try {
+    return Response.json(await work())
+  } catch (error) {
+    if (!(error instanceof ScriptBuildError)) throw error
+    return Response.json({ message: error.message, issues: error.issues }, { status: 422 })
+  }
+}
+
 /**
- * The bundling Worker. Bot hosts never bundle: they `POST /` a workflow's source, dependencies,
- * and lockfile with `Authorization: Bearer <BUNDLER_SECRET>`, and it answers the bundle and
- * installed packages, or 422 with the issues an agent can fix. `GET /` answers 204 once a caller
- * is let in.
+ * The bundling Worker. Bot hosts and central never bundle; with `Authorization: Bearer
+ * <BUNDLER_SECRET>`, they `POST`:
+ *
+ * - `/`: a workflow's source, dependencies, and lockfile. It answers the bundle and installed
+ *   packages, taking turns with other builds.
+ * - `/script`: a one-off script's source, which it answers compiled, as `{ code }`.
+ * - `/ids`: a source, whose hard-coded Discord IDs it answers as `{ ids }`.
+ *
+ * Each answers 422 with the issues an agent can fix. `GET /` answers 204 once a caller is let in.
  */
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (!authorized(request, env)) return new Response('Unauthorized', { status: 401 })
-    if (new URL(request.url).pathname !== '/') return new Response(null, { status: 404 })
+    const { pathname } = new URL(request.url)
+    if (pathname !== '/' && pathname !== SCRIPT_PATH && pathname !== SCAN_PATH) {
+      return new Response(null, { status: 404 })
+    }
     if (request.method !== 'POST') return new Response(null, { status: 204 })
-    const workflow = workflowOf(await request.json().catch(() => undefined))
-    if (workflow === undefined) return new Response('Bad Request', { status: 400 })
-    if (started === undefined) {
-      const starting = esbuild.initialize({ wasmModule, worker: false })
-      // A failed start is forgotten, so the next request starts it again.
-      starting.catch(() => {
-        if (started === starting) started = undefined
-      })
-      started = starting
-    }
-    await started
-    const turnMs = env.BUILD_TURN_MS === undefined ? TURN_MS : Number(env.BUILD_TURN_MS)
-    try {
-      return Response.json(
-        await inTurn(turnMs, () => makeBundler(esbuild, env.NPM_REGISTRY)(workflow)),
+    const body: unknown = await request.json().catch(() => undefined)
+    if (pathname !== '/') {
+      const source = sourceOf(body)
+      if (source === undefined) return new Response('Bad Request', { status: 400 })
+      await ready()
+      return answered(async () =>
+        pathname === SCRIPT_PATH
+          ? { code: await compileScript(source, esbuild) }
+          : { ids: await hardCodedIds(source, esbuild) },
       )
-    } catch (error) {
-      if (!(error instanceof ScriptBuildError)) throw error
-      return Response.json({ message: error.message, issues: error.issues }, { status: 422 })
     }
+    const workflow = workflowOf(body)
+    if (workflow === undefined) return new Response('Bad Request', { status: 400 })
+    await ready()
+    const turnMs = env.BUILD_TURN_MS === undefined ? TURN_MS : Number(env.BUILD_TURN_MS)
+    return answered(() => inTurn(turnMs, () => makeBundler(esbuild, env.NPM_REGISTRY)(workflow)))
   },
 }

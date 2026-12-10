@@ -3,8 +3,8 @@ import { builtinModules, createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import {
   type Bundler,
-  buildError,
   bundleWorkflow as bundleWith,
+  compileScript,
   type Esbuild,
   hardCodedIds,
   makeBundler,
@@ -87,26 +87,9 @@ export const withRuntime = async (script: string): Promise<ReadonlyArray<ScriptM
   { name: 'script.js', type: 'commonJsModule', source: script },
 ]
 
-/**
- * Compile agent source into the modules an isolate runs: the entry, discord.js, and the script.
- *
- * The script is only transformed, never bundled, so its imports never reach a filesystem: inside
- * workerd, `require` and `import()` resolve only these modules and Node built-ins.
- */
-export const prepareScript = async (source: string): Promise<ReadonlyArray<ScriptModule>> => {
-  const script = await esbuild
-    .transform(source, {
-      loader: 'ts',
-      format: 'cjs',
-      target: 'es2023',
-      sourcefile: 'script.ts',
-      // Compiles `import()` to `require()` too, or a CommonJS module's namespace hides its names.
-      supported: { 'dynamic-import': false },
-      logLevel: 'silent',
-    })
-    .catch(buildError())
-  return withRuntime(script.code)
-}
+/** Compile agent source into the modules an isolate runs: the entry, discord.js, and the script. */
+export const prepareScript = async (source: string): Promise<ReadonlyArray<ScriptModule>> =>
+  withRuntime(await compileScript(source, esbuild))
 
 /** Bundle a workflow without dependencies, as revisions stored before bundles were. */
 export const bundleWorkflow = (source: string): Promise<string> =>

@@ -175,6 +175,11 @@ export interface DispatchConnection {
   readonly secret: string
   /** The Cloudflare Access service token in front of it, when one guards it. */
   readonly access?: { readonly clientId: string; readonly clientSecret: string }
+  /**
+   * How requests reach it: the global `fetch` by default, or a Worker's service binding to it,
+   * which stays inside Cloudflare, so `url` then only names the paths.
+   */
+  readonly fetch?: (request: Request) => Promise<Response>
 }
 
 /** Past a run's own deadline, the time its answer may take to come back. */
@@ -185,21 +190,28 @@ const DEPLOY_TIMEOUT_MS = 2 * 60 * 1000
 const QUERY_TIMEOUT_MS = 60_000
 
 /** The dispatch Worker at `url`, as a bot host reaches it. */
-export const remoteDispatch = ({ url, secret, access }: DispatchConnection): Dispatch => {
+export const remoteDispatch = ({
+  url,
+  secret,
+  access,
+  fetch: send = (request) => fetch(request),
+}: DispatchConnection): Dispatch => {
   const post = async (path: string, body: unknown, signal: AbortSignal) => {
-    const response = await fetch(new URL(path, url), {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${secret}`,
-        'content-type': 'application/json',
-        ...(access && {
-          'CF-Access-Client-Id': access.clientId,
-          'CF-Access-Client-Secret': access.clientSecret,
-        }),
-      },
-      body: JSON.stringify(body),
-      signal,
-    })
+    const response = await send(
+      new Request(new URL(path, url), {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${secret}`,
+          'content-type': 'application/json',
+          ...(access && {
+            'CF-Access-Client-Id': access.clientId,
+            'CF-Access-Client-Secret': access.clientSecret,
+          }),
+        },
+        body: JSON.stringify(body),
+        signal,
+      }),
+    )
     const answer = await response.text()
     if (response.status === DATABASE_REFUSED) {
       throw new DatabaseRefusal((JSON.parse(answer) as { error: string }).error)

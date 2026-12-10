@@ -178,7 +178,19 @@ Each step is one PR into `main`, and staging keeps working between them.
    so CI deploys the broker before it, and the broker's secrets must be put before that deploy.
    The tools run here once `TOOLS_ON_WORKER` is `on`, in a change of its own; until then, every
    message still reaches the bot host.
-5. **Scripts and workflow tools on Cloudflare** (stage 3 above): the Tunnel carries voice alone.
+5. **Scripts and workflow tools on Cloudflare** (stage 3 above), in three steps:
+   1. **Workers-safe.** Workflow management, the script and workflow tools' definitions, and the
+      intent and event catalogue move out of the modules that start processes, into
+      `@textile/isolate/cloud`, whose test checks it needs no Node module a Worker lacks. The
+      bundling Worker also compiles scripts (`/script`) and finds hard-coded IDs (`/ids`), the
+      two things publishing and scripts used esbuild for outside a bundle. Bot hosts are
+      unchanged.
+   2. **Bot hosts follow storage.** A bot host reloads a bot's enabled revisions when storage
+      announces the bot changed, rather than only after its own changes, and the broker seals
+      workflow secrets, which only it and bot hosts hold the key for.
+   3. **The tools on central.** Central runs scripts and workflow tools through the bundling and
+      dispatch Workers, behind a flag that needs `WORKFLOW_DISPATCH` on, and answers `initialize`
+      and `tools/list` itself. Then the Tunnel carries voice alone.
 
 The hand steps are in `ops/production.md`, under "Central on Cloudflare": the Worker's secrets, the
 per-host Tunnel hostnames with their Access application and service token, the repository
