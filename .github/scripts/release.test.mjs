@@ -815,6 +815,22 @@ test("staging's workflow Workers deploy main's head after its checks, once switc
   assert.match(step(workflows, 'Deploy the dispatch Worker'), /working-directory: apps\/dispatch\n/)
 })
 
+test("staging's central Worker deploys main's head after its checks, once switched on", (t) => {
+  const wrangler = ['Deploy staging central']
+  const central = checkStagingWorkerJob(
+    t,
+    'staging-central',
+    [...SETUP, "Build the auth server's packages", ...wrangler],
+    wrangler,
+    " && vars.CENTRAL_WORKER == 'on'",
+  )
+  assert.match(
+    step(central, 'Install dependencies'),
+    /pnpm install --frozen-lockfile --filter discord-mcp --filter @textile\/auth-server\.\.\./,
+  )
+  assert.match(step(central, wrangler[0]), /working-directory: apps\/auth\n/)
+})
+
 test('every third-party action is pinned to a full commit SHA', () => {
   const directory = fileURLToPath(new URL('../workflows/', import.meta.url))
   // Pullfrog's installer owns its workflow file.

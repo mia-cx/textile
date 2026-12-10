@@ -1,0 +1,146 @@
+---
+title: Central on Workers
+description: How central's MCP, OAuth, workflow routes, and voice sockets move from the Node server on GKE to Cloudflare Workers, with only voice reaching a bot host through the Tunnel.
+---
+
+Central is the `central` tier of the Node server (`apps/server`, `DISCORD_MCP_TIER=central`),
+one Deployment on GKE behind the Cloudflare Tunnel. It holds no tokens. DIRECTION puts it on
+Cloudflare, with only voice reaching a bot host (#152, epic #159). This note decides how, for
+staging first; production repeats it.
+
+Docs cited here:
+
+- [MCP Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)
+- [Cloudflare: MCP transport](https://developers.cloudflare.com/agents/model-context-protocol/transport/)
+- [Workers WebSockets](https://developers.cloudflare.com/workers/runtime-apis/websockets/)
+- [Workers VPC](https://developers.cloudflare.com/workers-vpc/) and [VPC Networks](https://developers.cloudflare.com/workers-vpc/configuration/vpc-networks/)
+- [Workers for Platforms](./workers-for-platforms.md), this repository's design for the dispatch Worker and broker
+
+## What central does today, and where each part goes
+
+| Today (`apps/server`) | On Cloudflare |
+| --- | --- |
+| OAuth: `/register`, `/authorize`, `/token`, `/auth/discord/callback`, both `/.well-known` metadata documents (`packages/login`) | The auth Worker (`apps/auth`), which already serves the same `packages/login` on `textile.cx` |
+| The `/mcp` front: relay token, allowlist, `Origin`, bot token's shape (`createRelay`) | The auth Worker |
+| Recording each agent call in storage, so bot hosts bring the bot online (`recordAgentCalls`) | The auth Worker, through a service binding to storage |
+| Running MCP requests: forwarded to the bot host that owns the bot (`forwardToBotHosts`) | Discord API tools and scripts on the auth Worker through the broker; workflow tools on the auth Worker against storage and the dispatch Worker; voice tools on the owning bot host |
+| `/voice` WebSockets: forwarded to the owning bot host (`forwardVoiceToBotHosts`) | The auth Worker, through the Tunnel to the owning bot host |
+| `/workflows/*` routes (`forwardRoutesToBotHosts`) | The dispatch Worker, already (#173) |
+| `/health/*` | The auth Worker |
+
+So central and the auth server become one Worker. They already share their sign-in code, their
+settings, and their issuer: the relay tokens the auth server issues are the ones central checks.
+Merging them leaves one Worker per environment holding `OAUTH_ENCRYPTION_KEY`, not two. The
+Worker keeps its name, `apps/auth`; central's paths are off unless `BOT_HOSTS` is set, so
+production's auth server, which has no bot hosts yet, is unchanged.
+
+## MCP on a Worker
+
+**Transport.** Textile's MCP is stateless Streamable HTTP. Each `POST /mcp` carries one JSON-RPC
+message and gets one answer ("The body of the POST request MUST be a single JSON-RPC request,
+notification, or response"), and the server assigns no `Mcp-Session-Id`, which the spec allows: a
+server "MAY assign a session ID". The relay already builds a fresh server per request
+(`createMcpHandler(..., { legacy: 'stateless' })`) and answers the optional `GET` stream with
+405. A stateless handler "has no MCP session"
+([Cloudflare: MCP transport](https://developers.cloudflare.com/agents/model-context-protocol/transport/)),
+so central on Workers needs no Durable Object for MCP. State that must outlive a request is
+keyed by bot or by person, and already lives in storage or in the bot's broker.
+
+**Authentication.** Unchanged: `login.authorize` checks the relay token and the enclosed Discord
+grant, and the allowlist, on every request; `X-Discord-Bot-Token` names the bot. The Worker never
+stores the token.
+
+**Execution, in stages.** One request is one JSON-RPC message, so the Worker can route by message:
+
+1. **Forwarded.** The Worker forwards every MCP request to the bot host that owns the bot, as
+   central does today, through the Tunnel. This lets the central Deployment go first.
+2. **Discord API tools and scripts on Cloudflare.** A `tools/call` for a Discord API tool or
+   `discord_script_run` runs on the Worker. Its Discord calls go to the bot's `Bot` Durable Object
+   through a new RPC method, `agent(token, call)`, that only service bindings reach: the token
+   comes from the agent's request, Discord has just accepted it, and the call shares the bot's one
+   rate limiter with its workflows. Without grants, as on a bot host today: the agent holding the
+   bot's token may do anything the bot may. The outbound Worker's `fetch` path stays grant-checked,
+   so no path from user code reaches the ungranted method. Scripts go to the dispatch Worker's
+   `/scripts` through its service binding. Every other message (`initialize`, `tools/list`, workflow
+   and voice tools, the guide resource) is still forwarded, so the tool list stays the bot host's
+   until the last stage.
+3. **Workflow tools on Cloudflare.** Publishing bundles through the bundling Worker and probes
+   through the dispatch Worker; enabling, disabling, and deleting write storage, which already
+   announces the bot's change to bot hosts (`announceBot`); secrets seal with the workflow secret
+   key, as the broker opens them. Bot hosts drop their cached enabled revisions when storage
+   announces a change, so the host that orders a bot's events reads the new list. Then only the
+   voice tools are forwarded, and `initialize` and `tools/list` answer on the Worker.
+
+**Recording agent calls.** As central does: `useBot` in storage with the token's mark and the token
+sealed for bot hosts under `BOT_HOST_SECRET`'s handoff key. The Worker seals with WebCrypto
+(HKDF-SHA-256, AES-256-GCM) into the same envelope `createHandoff` opens, since the bot host
+package (native Opus, `ws`) can't bundle into a Worker. Storage is reached through a service
+binding, as the broker and dispatch Worker reach it.
+
+## Voice through the Tunnel
+
+Discord voice runs over UDP, so it stays on the bot host that holds the bot's voice connection:
+the bot's REST owner, `ownerOf(BOT_HOSTS, botId)` by rendezvous hashing.
+
+**Route.** The Worker admits the upgrade with the same checks as `/mcp`, picks the owner, and
+fetches its `/voice` with `Upgrade: websocket`, `Authorization: Bearer <BOT_HOST_SECRET>`, and the
+bot token. When "the WebSocket handshake completed successfully, … the response has a
+`webSocket` property"
+([Workers WebSockets](https://developers.cloudflare.com/workers/examples/websockets/)), and the
+Worker returns that 101 response as is, without `accept()`, so the client's socket is joined to
+the host's and the Worker relays no frames in JavaScript. Any other answer is passed on with its
+status, `Content-Type`, and `Retry-After`, except the host's 401, which means it refused the
+Worker's secret, not the caller's login, and becomes 502 `bot_host_rejected_central` as today.
+Close codes pass both ways, so a bot going offline still closes the agent's socket with 1001.
+
+**Addressing.** Each bot host gets a public hostname on the Tunnel, such as
+`staging-bot-host-0.textile.cx`, pointing at its own pod
+(`http://textile-bot-host-0.textile-bot-host.textile-staging.svc.cluster.local:3000`). The
+Tunnel carries WebSockets. Cloudflare Access guards those hostnames with a service token only the
+Worker holds, and the bot host still demands `BOT_HOST_SECRET`. The Worker's `BOT_HOSTS` maps each
+host's name, exactly as the bot hosts' own `BOT_HOSTS` lists it, to the URL the Worker reaches it
+at, so both sides hash the same names and agree on the owner. A host that isn't the owner, as
+during a change to the list, answers 503 `bot_moved` and the agent retries.
+
+**Rejected:**
+
+- *Workers VPC.* A VPC Network binding reaches "any hostname or IP address reachable through the
+  bound Cloudflare Tunnel", with no public hostnames or Access. But Workers VPC is "currently in
+  beta", and its docs say nothing of WebSockets or of resolving cluster DNS names. Worth
+  revisiting at GA: it would replace the per-host hostnames and their Access application.
+- *One Tunnel hostname with a router pod.* A pod would route each socket to its owner: a central
+  pod again, in the data path of every voice frame.
+- *Any bot host relays to the owner.* Every host would need OAuth's key to authenticate agents,
+  and half of all voice traffic would cross two pods.
+- *A Durable Object holding each voice socket.* It would relay every frame through Cloudflare for
+  no gain: the audio still has to reach the host holding Discord's UDP connection.
+
+## What stays on GKE
+
+Bot hosts (Gateway, voice, leases) and `cloudflared`. The Tunnel carries only the Worker's
+requests to bot hosts: MCP until stage 3, then voice and voice tools alone. Nothing on GKE serves
+a public hostname of its own.
+
+## Staging cutover
+
+Each step is one PR into `main`, and staging keeps working between them.
+
+1. **The Worker, unrouted.** `apps/auth` serves central's paths when `BOT_HOSTS` is set, and gains
+   `env.staging`, deployed by CI while the repository variable `CENTRAL_WORKER` is `on`, with no
+   routes. Bot hosts admit `cloudflared`, so their Tunnel hostnames work once they exist. Nothing
+   reaches the Worker yet.
+2. **Discord API tools and scripts on the broker** (stage 2 above).
+3. **Cutover.** The Worker's staging routes take central's paths on `staging.textile.cx`, except
+   `/workflows/*`, which the dispatch Worker owns. The central Deployment, its Service,
+   NetworkPolicy, and secret mounts go from `deploy/staging/`. Rolling back is reverting this PR:
+   the routes go, and the Deployment comes back.
+4. **Workflow tools on Cloudflare** (stage 3 above): the Tunnel carries voice alone.
+
+Hand steps before step 3, all in `ops/production.md`: the Worker's secrets, the per-host Tunnel
+hostnames and their Access application and service token, the repository variable, and removing
+the Worker-less routes for central's paths, which the Worker's routes replace.
+
+## Production
+
+The same Worker, `env.production`, on `textile.cx`, once production has bot hosts: its routes
+grow from OAuth's paths to central's, and its `BOT_HOSTS` names production's hosts.

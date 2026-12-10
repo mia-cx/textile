@@ -4,10 +4,13 @@
     "rootDir": "src",
     "outDir": "dist"
   },
-  "include": ["src/**/*", "../../types/globals.d.ts"],
+  "include": ["src/**/*", "../../types/globals.d.ts", "../../types/workers.d.ts"],
   "references": [
     {
       "path": "../../packages/login"
+    },
+    {
+      "path": "../../packages/storage"
     }
   ]
 }

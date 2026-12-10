@@ -24,6 +24,7 @@ const issuer = async (bindings: Env) => {
   const metadata = await worker.fetch(
     new Request(`${bindings.PUBLIC_BASE_URL}/.well-known/oauth-authorization-server`),
     bindings,
+    { waitUntil: () => {} },
   )
   return ((await metadata.json()) as { issuer: string }).issuer
 }

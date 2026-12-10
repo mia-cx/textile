@@ -41,6 +41,41 @@
     ]
   },
   "env": {
+    // Staging's central: the auth server plus `/mcp`, `/voice`, and `/health/*`, which BOT_HOSTS turns on. CI deploys it on
+    // every push to `main` while the repository variable CENTRAL_WORKER is `on`. It has no routes yet: staging.textile.cx
+    // still reaches central on GKE through the Tunnel until the cutover (apps/docs/research/central-on-workers.md).
+    "staging": {
+      "workers_dev": false,
+      "preview_urls": false,
+      "observability": { "enabled": true, "redact_query_string": true },
+      // Environments don't inherit bindings. Staging saves no emails, so it has no waitlist database.
+      "services": [{ "binding": "STORAGE", "service": "textile-storage-staging" }],
+      "vars": {
+        "PUBLIC_BASE_URL": "https://staging.textile.cx",
+        "DISCORD_OAUTH_CLIENT_ID": "1162037890742759424",
+        // Each bot host's name, exactly as deploy/staging/bot-host.yaml's BOT_HOSTS lists it, so this Worker and the bot
+        // hosts agree on each bot's owner, mapped to its own Tunnel hostname. Change both together.
+        "BOT_HOSTS": {
+          "http://textile-bot-host-0.textile-bot-host.textile-staging.svc.cluster.local:3000": "https://staging-bot-host-0.textile.cx",
+          "http://textile-bot-host-1.textile-bot-host.textile-staging.svc.cluster.local:3000": "https://staging-bot-host-1.textile.cx"
+        }
+      },
+      // The community server's IDs are secrets here, as staging's Secret Manager holds them.
+      "secrets": {
+        "required": [
+          "OAUTH_ENCRYPTION_KEY",
+          "DISCORD_OAUTH_CLIENT_SECRET",
+          "DISCORD_OAUTH_ALLOWED_USER_IDS",
+          "DISCORD_COMMUNITY_BOT_TOKEN",
+          "DISCORD_COMMUNITY_GUILD_ID",
+          "DISCORD_COMMUNITY_WAITLIST_ROLE_ID",
+          "BOT_HOST_SECRET",
+          "BOT_HOST_ACCESS_CLIENT_ID",
+          "BOT_HOST_ACCESS_CLIENT_SECRET",
+          "STORAGE_SECRET"
+        ]
+      }
+    },
     "production": {
       "workers_dev": false,
       "preview_urls": false,
