@@ -9,6 +9,8 @@ import type {
   PublishWorkflow,
   RecordedWorkflowRun,
   ScheduledWorkflow,
+  SealedSecret,
+  SecretSummary,
   StoredBot,
   VoiceOptOutChange,
   VoiceOptOutScope,
@@ -85,7 +87,7 @@ const online = (row: BotRow): BotOnline | undefined =>
 
 /** A revision's columns but its source, which `enabledRevisions` leaves out with the bundle. */
 const ENABLED_COLUMNS = `w.id AS workflow_id, w.bot_id, w.name, r.revision, r.packages, r.grants,
-  r.events, r.intents, r.route, r.schedules, r.published_by, r.published_at`
+  r.events, r.intents, r.route, r.schedules, r.secrets, r.published_by, r.published_at`
 const REVISION_COLUMNS = `${ENABLED_COLUMNS}, r.source`
 
 interface EnabledRow {
@@ -99,6 +101,7 @@ interface EnabledRow {
   intents: number
   route: number
   schedules: string
+  secrets: string
   published_by: string
   published_at: number
 }
@@ -118,6 +121,7 @@ const revision = (row: EnabledRow): EnabledRevision => ({
   intents: row.intents,
   route: row.route === 1,
   schedules: JSON.parse(row.schedules),
+  secrets: JSON.parse(row.secrets),
   publishedBy: row.published_by,
   publishedAt: new Date(row.published_at),
 })
@@ -409,6 +413,7 @@ export const methods = (env: Env) => {
       actorId,
       botId,
       name,
+      secrets = [],
       ...published
     }: PublishWorkflow): Promise<WorkflowRevision> => {
       const publishedAt = Date.now()
@@ -425,8 +430,8 @@ export const methods = (env: Env) => {
         db
           .prepare(
             `INSERT INTO workflow_revisions (workflow_id, revision, source, packages, grants,
-             events, intents, route, schedules, published_by, published_at)
-             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
+             events, intents, route, schedules, secrets, published_by, published_at)
+             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
           )
           .bind(
             published.source,
@@ -436,6 +441,7 @@ export const methods = (env: Env) => {
             published.intents,
             published.route === true ? 1 : 0,
             JSON.stringify(published.schedules ?? []),
+            JSON.stringify(secrets),
             actorId,
             publishedAt,
             botId,
@@ -466,6 +472,7 @@ export const methods = (env: Env) => {
         revision: stored.latest_revision,
         publishedBy: actorId,
         publishedAt: new Date(publishedAt),
+        secrets,
         ...published,
       }
     },
@@ -719,6 +726,44 @@ export const methods = (env: Env) => {
           .bind(before.getTime())
           .run()
       ).meta.changes,
+
+    storeSealedSecret: async (botId: string, name: string, sealedValue: string) => {
+      await db
+        .prepare(
+          `INSERT INTO workflow_secrets (bot_id, name, sealed_value, set_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT (bot_id, name) DO UPDATE
+           SET sealed_value = excluded.sealed_value, set_at = excluded.set_at`,
+        )
+        .bind(botId, name, sealedValue, Date.now())
+        .run()
+    },
+    deleteSecret: (botId: string, name: string) =>
+      changed(
+        db
+          .prepare('DELETE FROM workflow_secrets WHERE bot_id = ? AND name = ?')
+          .bind(botId, name)
+          .run(),
+      ),
+    listSecrets: async (botId: string): Promise<ReadonlyArray<SecretSummary>> => {
+      const { results } = await db
+        .prepare('SELECT name, set_at FROM workflow_secrets WHERE bot_id = ? ORDER BY name')
+        .bind(botId)
+        .all<{ name: string; set_at: number }>()
+      return results.map((row) => ({ name: row.name, setAt: new Date(row.set_at) }))
+    },
+    loadSealedSecrets: async (
+      botId: string,
+      names: ReadonlyArray<string>,
+    ): Promise<ReadonlyArray<SealedSecret>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT name, sealed_value FROM workflow_secrets
+           WHERE bot_id = ? AND name IN (SELECT value FROM json_each(?))`,
+        )
+        .bind(botId, JSON.stringify(names))
+        .all<{ name: string; sealed_value: string }>()
+      return results.map((row) => ({ name: row.name, sealedValue: row.sealed_value }))
+    },
 
     setVoiceOptOut: async (scope: VoiceOptOutScope, userId: string, optedOut: boolean) => {
       const global = 'everywhere' in scope

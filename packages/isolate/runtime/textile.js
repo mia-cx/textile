@@ -30,3 +30,28 @@ exports.kv = {
     await kvCall('DELETE', key)
   },
 }
+
+const SECRETS_URL = 'https://secrets.textile.internal/'
+
+/**
+ * Every secret value this run has read, which the entry module redacts from console output. A run
+ * gets its own workerd process, so this holds one run's values, of the secrets it declared.
+ */
+const loaded = new Set()
+Object.defineProperty(exports, 'loadedSecrets', { value: loaded })
+
+/** The bot's secrets that the workflow declared when it was published. */
+exports.secrets = {
+  /** The value of secret `name`. Throws when the workflow didn't declare it or it isn't set. */
+  async get(name) {
+    if (typeof name !== 'string' || name === '') {
+      throw new TypeError('A secret name is a non-empty string.')
+    }
+    const response = await fetch(`${SECRETS_URL}?name=${encodeURIComponent(name)}`)
+    if (!response.ok) throw new Error((await response.json()).message)
+    // A JSON string, since text() would strip a leading byte-order mark from the value.
+    const value = await response.json()
+    loaded.add(value)
+    return value
+  },
+}
