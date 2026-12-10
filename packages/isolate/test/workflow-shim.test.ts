@@ -794,7 +794,8 @@ const shop = () =>
     )
 
 client.on(Events.InteractionCreate, async (interaction) => {
-  console.log(interaction.type, interaction.guildId, interaction.channel.id, interaction.channel.type, interaction.user.id)
+  const { channel, guildId, type, user } = interaction
+  console.log(type, guildId, channel.id, channel.type, channel.recipient?.id ?? null, user.id)
   if (interaction.isAutocomplete()) {
     await interaction.respond([{ name: 'Sword', value: interaction.options.getFocused() + 'ord' }])
   } else if (interaction.isChatInputCommand() && interaction.commandName === 'shop') {
@@ -815,6 +816,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
     await interaction.update({ flags: MessageFlags.IsComponentsV2, components: [shop()] })
   } else if (interaction.isUserSelectMenu()) {
     await interaction.reply({ content: interaction.users.map((user) => user.id).join(), flags: MessageFlags.Ephemeral })
+  } else if (interaction.isMentionableSelectMenu()) {
+    await interaction.reply([...interaction.users.keys(), ...interaction.roles.keys()].join())
   } else if (interaction.isRoleSelectMenu()) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral })
     await interaction.editReply(interaction.roles.map((role) => role.id).join())
@@ -845,6 +848,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
     dm: {
       channel_id: DM,
       channel: { id: DM, type: 1, recipients: [USER] },
+      user: USER,
+      context: 1,
+      authorizing_integration_owners: { '1': USER.id },
+    },
+    'DM whose channel comes without recipients': {
+      channel_id: DM,
+      channel: { id: DM, type: 1 },
       user: USER,
       context: 1,
       authorizing_integration_owners: { '1': USER.id },
@@ -903,6 +913,15 @@ client.on(Events.InteractionCreate, async (interaction) => {
         component_type: 5,
         values: [USER.id],
         resolved: { users: { [USER.id]: USER } },
+      }),
+    ],
+    [
+      'a mentionable select',
+      component({
+        custom_id: 'mention',
+        component_type: 7,
+        values: [USER.id, ROLE],
+        resolved: { users: { [USER.id]: USER }, roles: { [ROLE]: role } },
       }),
     ],
     [
@@ -990,6 +1009,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
         { type: 4, data: expect.objectContaining({ content: USER.id, flags: 64 }) },
       ],
     ],
+    'a mentionable select': [
+      [
+        'POST',
+        callback,
+        { type: 4, data: expect.objectContaining({ content: `${USER.id},${ROLE}` }) },
+      ],
+    ],
     'a role select': [
       ['POST', callback, { type: 5, data: expect.objectContaining({ flags: 64 }) }],
       ['PATCH', `${webhook}/messages/%40original`, expect.objectContaining({ content: ROLE })],
@@ -1059,7 +1085,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
       outcome: 'completed',
       result: null,
       logs: [
-        `${interaction.type} ${'guild_id' in context ? context.guild_id : null} ${context.channel_id} ${context.channel.type} ${USER.id}`,
+        // A DM's recipient is the user, even when Discord leaves the channel's recipients out.
+        `${interaction.type} ${'guild_id' in context ? context.guild_id : null} ${context.channel_id} ${context.channel.type} ${context.channel.type === 1 ? USER.id : null} ${USER.id}`,
       ],
     })
     expect(calls).toEqual(ANSWERS[what])

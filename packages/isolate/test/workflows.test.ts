@@ -122,12 +122,24 @@ const message = (content: string, extra: Record<string, unknown> = {}) =>
     ...extra,
   })
 
-/** What each run was handed, by workflow name. */
-const handed = (runs: ReturnType<typeof recordingIsolates>['runs']) =>
+type Runs = ReturnType<typeof recordingIsolates>['runs']
+
+/** The content each run was handed. */
+const handed = (runs: Runs) =>
   runs.map(({ execution }) => {
     const input = execution.input as { event: { d: { content?: string } } }
     return input.event.d.content
   })
+
+/** Workflow `name`'s runs, in the order it got them. Workflows don't wait for each other. */
+const runsOf = (runs: Runs, name: string) =>
+  runs.filter(({ execution }) => execution.queue.startsWith(`${BOT.id}:${name}:`))
+
+/** What each of the workflow's runs was handed. */
+const dataOf = (runs: Runs, name: string) =>
+  runsOf(runs, name).map(
+    ({ execution }) => (execution.input as { event: { d: Record<string, unknown> } }).event.d,
+  )
 
 describe('the workflow dispatcher', () => {
   it('hands each workflow only the events and message content its own intents cover', async () => {
@@ -158,14 +170,11 @@ describe('the workflow dispatcher', () => {
     })
 
     await vi.waitFor(() => expect(runs).toHaveLength(6))
-    // Workflows run in name order: content, then no-content.
-    expect(handed(runs)).toEqual(['secret', '', 'hey bot', 'hey bot', 'my edit', 'my edit'])
-    const quoted = runs.map(
-      (run) =>
-        (run.execution.input as { event: { d: { referenced_message?: { content: string } } } })
-          .event.d.referenced_message?.content,
-    )
-    expect(quoted.slice(2, 4)).toEqual(['quoted', ''])
+    expect(handed(runsOf(runs, 'content'))).toEqual(['secret', 'hey bot', 'my edit'])
+    expect(handed(runsOf(runs, 'no-content'))).toEqual(['', 'hey bot', 'my edit'])
+    const quoted = (name: string) =>
+      (dataOf(runs, name)[1]?.referenced_message as { content: string } | undefined)?.content
+    expect([quoted('content'), quoted('no-content')]).toEqual(['quoted', ''])
   })
 
   it('hands voice states and typing to workflows that declare their intents, but never its own typing', async () => {
@@ -258,23 +267,21 @@ describe('the workflow dispatcher', () => {
     )
 
     await vi.waitFor(() => expect(runs).toHaveLength(4))
-    const handedData = runs.map(
-      ({ execution }) => (execution.input as { event: { d: Record<string, unknown> } }).event.d,
-    )
-    // Workflows run in name order: bare, then full.
     // Without GuildPresences, the bot and who was in voice, even with voice states hidden.
-    expect(handedData).toEqual([
+    expect(dataOf(runs, 'bare')).toEqual([
       expect.objectContaining({
         voice_states: [],
         presences: [],
         members: [member(BOT.id), member(HUMAN)],
       }),
+      expect.objectContaining({ content: '', matched_content: '' }),
+    ])
+    expect(dataOf(runs, 'full')).toEqual([
       expect.objectContaining({
         voice_states: [{ user_id: HUMAN }],
         presences: [expect.anything()],
         members: [member(BOT.id), member(HUMAN), member(STRANGER)],
       }),
-      expect.objectContaining({ content: '', matched_content: '' }),
       expect.objectContaining({ content: 'blocked', matched_content: 'blocked' }),
     ])
   })
@@ -303,21 +310,17 @@ describe('the workflow dispatcher', () => {
 
     await vi.waitFor(() => expect(runs).toHaveLength(3))
     await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(
-      runs.map(({ execution }) => {
-        const d = (execution.input as { event: { d: Record<string, unknown> } }).event.d
-        const added = d.added_members as ReadonlyArray<{ user_id: string; presence: unknown }>
-        return [
-          execution.queue.split(':')[1],
-          added.map(({ user_id, presence }) => [user_id, presence]),
-          d.removed_member_ids,
-        ]
-      }),
-    ).toEqual([
-      ['members', [[HUMAN, null]], []],
-      ['bare', [[BOT.id, null]], []],
+    const shown = (name: string) =>
+      dataOf(runs, name).map((d) => [
+        (d.added_members as ReadonlyArray<{ user_id: string; presence: unknown }>).map(
+          ({ user_id, presence }) => [user_id, presence],
+        ),
+        d.removed_member_ids,
+      ])
+    expect(shown('bare')).toEqual([[[[BOT.id, null]], []]])
+    expect(shown('members')).toEqual([
+      [[[HUMAN, null]], []],
       [
-        'members',
         [
           [BOT.id, null],
           [HUMAN, null],
@@ -352,9 +355,13 @@ describe('the workflow dispatcher', () => {
     host.dispatch(message('second'))
 
     await vi.waitFor(() => expect(runs).toHaveLength(4))
-    expect(handed(runs)).toEqual(['first', 'first', 'second', 'second'])
-    // Both workflows are on the first message.
-    await vi.waitFor(() => expect(runs.map((r) => r.started)).toEqual([true, true, false, false]))
+    for (const name of ['a', 'b']) {
+      expect(handed(runsOf(runs, name))).toEqual(['first', 'second'])
+      // Each workflow is on the first message.
+      await vi.waitFor(() =>
+        expect(runsOf(runs, name).map((r) => r.started)).toEqual([true, false]),
+      )
+    }
   })
 
   /** An interaction of `type`: 2 a command, 3 a component, 5 a modal submit. */
@@ -417,7 +424,7 @@ describe('the workflow dispatcher', () => {
     expect(started()).toMatchObject({ message: true })
   })
 
-  it("routes an interaction without waiting for an ordinary event's workflow to compile, and counts its admission from receipt", async () => {
+  it("runs an interaction without waiting for another workflow to compile, counting its admission from the shard's receipt", async () => {
     const { runs, host: isolates } = recordingIsolates()
     const { storage, clock, host, enable } = await setup(isolates)
     const load = storage.loadWorkflowRevision
@@ -431,17 +438,20 @@ describe('the workflow dispatcher', () => {
       if (revision !== undefined && name === 'shop') await shopCompiled
       return load(botId, name, revision)
     })
-    await enable('slow', GUILDS | GUILD_MESSAGES)
+    // Both hear the click; only the shop is ready.
+    await enable('slow', GUILDS | GUILD_MESSAGES, ['messageCreate', 'interactionCreate'])
     await enable('shop', GUILDS, ['interactionCreate'])
 
     host.dispatch(message('compiling'))
-    host.dispatch(interaction('1', 3, inGuild))
+    // Another host's shard received it 300 ms before it arrived here.
+    host.dispatch({ ...interaction('1', 3, inGuild), receivedAt: clock.date() - 300 })
     clock.advance(1_500)
     compiled()
 
     await vi.waitFor(() => expect(runs.map(idOf)).toEqual(['1']))
-    // Of Discord's three seconds, the wait to compile has used 1.5 of the two it may wait.
-    expect(runs[0]?.execution.admitWithinMs).toBe(500)
+    expect(runs[0]?.execution.queue).toBe(`${BOT.id}:shop:interactions:${GUILD}`)
+    // Of the two seconds it may wait to start, forwarding and compiling have used 1.8.
+    expect(runs[0]?.execution.admitWithinMs).toBe(200)
   })
 
   it('stops the queued and running events of a workflow once it is disabled', async () => {

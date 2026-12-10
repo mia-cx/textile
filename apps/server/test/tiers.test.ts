@@ -485,15 +485,25 @@ describe('workflow events across bot hosts', () => {
       { bots: { own: async () => true }, workflows: { dispatch: vi.fn() } },
       log,
     )
-    for (const n of [1, 2, 3]) route({ botId, token, dispatch: { t: 'MESSAGE_CREATE', d: { n } } })
+    const shardReceipt = Date.now() - 1_000
+    for (const n of [1, 2, 3]) {
+      route({
+        botId,
+        token,
+        dispatch: { t: 'MESSAGE_CREATE', d: { n } },
+        ...(n === 1 ? { receivedAt: shardReceipt } : {}),
+      })
+    }
 
     await vi.waitFor(() => expect(ran).toHaveLength(3))
+    // Each carries when it was received, so the owner counts an interaction's wait from there.
     expect(ran).toEqual(
       [1, 2, 3].map((n) => ({
         self: owner,
         botId,
         token,
         dispatch: { t: 'MESSAGE_CREATE', d: { n } },
+        receivedAt: n === 1 ? shardReceipt : expect.any(Number),
       })),
     )
     expect(log).not.toHaveBeenCalled()
@@ -552,6 +562,42 @@ describe('workflow events across bot hosts', () => {
     await vi.waitFor(() => expect(ran).toEqual(['INTERACTION_CREATE']))
     letGo()
     await vi.waitFor(() => expect(ran).toEqual(['INTERACTION_CREATE', 'MESSAGE_CREATE']))
+  })
+
+  it("sends a guild's clicks in order, even when the first is held up, and commands at once", async () => {
+    const self = 'http://127.0.0.1:1'
+    const botId = '345678901234567890'
+    const ran: unknown[] = []
+    let letGo = () => {}
+    // The first click's owner check hangs.
+    const own = vi
+      .fn(async () => true)
+      .mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          letGo = () => resolve(true)
+        }),
+      )
+    const route = routeDispatches(
+      { hosts: [self], secret: SECRET, self },
+      { bots: { own }, workflows: { dispatch: (event) => ran.push(event.dispatch.d.id) } },
+      vi.fn(),
+    )
+    const interaction = (id: string, type: number, guildId: string) =>
+      route({
+        botId,
+        token: botToken(botId),
+        dispatch: { t: 'INTERACTION_CREATE', d: { id, type, guild_id: guildId } },
+      })
+
+    interaction('click 1', 3, '1')
+    await vi.waitFor(() => expect(own).toHaveBeenCalledOnce())
+    interaction('click 2', 3, '1')
+    interaction('other guild', 3, '2')
+    interaction('command', 2, '1')
+    await vi.waitFor(() => expect(ran).toEqual(expect.arrayContaining(['other guild', 'command'])))
+    expect(ran).not.toContain('click 2')
+    letGo()
+    await vi.waitFor(() => expect(ran.slice(2)).toEqual(['click 1', 'click 2']))
   })
 
   it('drops the events a down owner missed once they are too old, rather than queueing them', async () => {

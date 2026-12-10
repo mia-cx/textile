@@ -220,22 +220,30 @@ const guildOf = ({ t, d }: GatewayEvent) => (GUILD_ITSELF.has(t) ? d.id : d.guil
 const ORDERED_INTERACTIONS = new Set([3, 5])
 
 /**
- * The queue a workflow runs a dispatch in. A guild's events, and a direct message channel's, run
- * in order. Clicks and modal submits run in order apart from them, per guild, or per user outside
- * guilds, so they never wait on ordinary events. Commands and autocomplete run at once.
+ * The line a click or modal submit keeps its order in, from the shard to the workflow: its
+ * guild's, or outside guilds its user's. Undefined for every other dispatch, commands and
+ * autocomplete included.
  */
-const queueOf = (dispatch: GatewayEvent) => {
-  const { t, d } = dispatch
-  if (t !== 'INTERACTION_CREATE') {
-    return String(
-      guildOf(dispatch) ??
-        (d.channel_id == null ? 'application' : `direct:${String(d.channel_id)}`),
-    )
-  }
-  if (!ORDERED_INTERACTIONS.has(d.type as number)) return `interaction:${String(d.id)}`
+export const interactionLine = ({ t, d }: GatewayEvent) => {
+  if (t !== 'INTERACTION_CREATE' || !ORDERED_INTERACTIONS.has(d.type as number)) return undefined
   if (d.guild_id != null) return `interactions:${String(d.guild_id)}`
   // Outside guilds, Discord names the user who acted in `user`.
   return `interactions:user:${String((d.user as { id?: unknown } | undefined)?.id)}`
+}
+
+/**
+ * The queue a workflow runs a dispatch in. A guild's events, and a direct message channel's, run
+ * in order. Clicks and modal submits run in order apart from them, so they never wait on ordinary
+ * events. Commands and autocomplete run at once.
+ */
+const queueOf = (dispatch: GatewayEvent) => {
+  const { t, d } = dispatch
+  if (t === 'INTERACTION_CREATE') {
+    return interactionLine(dispatch) ?? `interaction:${String(d.id)}`
+  }
+  return String(
+    guildOf(dispatch) ?? (d.channel_id == null ? 'application' : `direct:${String(d.channel_id)}`),
+  )
 }
 
 /**
@@ -296,6 +304,11 @@ export interface WorkflowEvent {
   readonly botId: string
   readonly token: string
   readonly dispatch: GatewayEvent
+  /**
+   * When a shard received it, in epoch milliseconds, so an interaction's wait to start counts
+   * from there, not from its arrival on the bot's REST owner. Now by default.
+   */
+  readonly receivedAt?: number
 }
 
 /**
@@ -710,11 +723,10 @@ export const makeWorkflowHost = ({
   const now = clock.date
   /** Each bot's enabled revisions, compiled once and dropped whenever they change. */
   const enabled = new Map<string, Promise<ReadonlyArray<Enabled>>>()
-  /**
-   * Routing for one bot runs in event order, so its queues fill in event order. Interactions route
-   * apart, so none waits for an ordinary event's workflows to compile.
-   */
+  /** Routing for one bot runs in event order, so its workflows' lines fill in event order. */
   const routing = new Map<string, Promise<void>>()
+  /** Each workflow's events waiting for its modules, in order. */
+  const enqueuing = new WeakMap<Enabled, Promise<void>>()
   /** Refreshes for one bot run in order, so the last change decides what the bot host holds. */
   const refreshing = new Map<string, Promise<void>>()
   /**
@@ -1066,6 +1078,11 @@ export const makeWorkflowHost = ({
     return refuse(502, 'workflow_failed')
   }
 
+  /**
+   * Hand the event to each workflow that listens. Each waits only for its own modules, in a line
+   * of its own, so it sees events in the order they came, and one workflow's compile never holds
+   * up another's runs.
+   */
   const route = async (event: WorkflowEvent, receivedAt: number) => {
     const { t, d } = event.dispatch
     const kind = DISPATCHES.get(t)
@@ -1078,24 +1095,29 @@ export const makeWorkflowHost = ({
       return dispatch === undefined ? [] : [{ workflow, dispatch }]
     })
     if (matching.length === 0) return
-    const [botUser, modules] = await Promise.all([
-      userBefore ?? userFor(event.botId, event.token),
-      Promise.all(matching.map(({ workflow }) => modulesOf(workflow))),
-    ])
-    // Enqueued together, in order, so every workflow sees a guild's events in the order they came.
-    matching.forEach(({ workflow, dispatch }, index) => {
-      const compiled = modules[index]
-      if (compiled === undefined) return
-      void run(
-        event.botId,
-        event.token,
-        { event: dispatch },
+    const botUser = userBefore ?? userFor(event.botId, event.token)
+    for (const { workflow, dispatch } of matching) {
+      const enqueued = (enqueuing.get(workflow) ?? Promise.resolve())
+        .then(() => Promise.all([botUser, modulesOf(workflow)]))
+        .then(([user, modules]) => {
+          if (modules === undefined) return
+          void run(
+            event.botId,
+            event.token,
+            { event: dispatch },
+            workflow,
+            user,
+            modules,
+            receivedAt,
+          )
+        })
+      enqueuing.set(
         workflow,
-        botUser,
-        compiled,
-        receivedAt,
+        enqueued.catch((error: unknown) =>
+          log(`${labelOf(workflow.revision)} missed a ${t}: ${String(error)}`),
+        ),
       )
-    })
+    }
   }
 
   /** Run one tick of a scheduled revision, if it still runs and its bot is online. */
@@ -1298,14 +1320,14 @@ export const makeWorkflowHost = ({
       storage.workflowRuns(botId, { ...query, since: new Date(now() - RUN_RETENTION_MS) }),
 
     dispatch: (event) => {
-      const receivedAt = now()
-      const line = `${event.botId}:${event.dispatch.t === 'INTERACTION_CREATE' ? 'interactions' : 'events'}`
-      const next = (routing.get(line) ?? Promise.resolve())
+      // A receipt in this host's future, from another host's skewed clock, never adds time.
+      const receivedAt = Math.min(event.receivedAt ?? now(), now())
+      const next = (routing.get(event.botId) ?? Promise.resolve())
         .then(() => route(event, receivedAt))
         .catch((error: unknown) =>
           log(`Bot ${event.botId}'s ${event.dispatch.t} reached no workflow: ${String(error)}`),
         )
-      routing.set(line, next)
+      routing.set(event.botId, next)
     },
 
     serve: async (botId, name, request, signal) => {

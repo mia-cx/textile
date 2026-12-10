@@ -106,8 +106,7 @@ const SUBJECTS = {
 const seed = (client, { t, d: data }) => {
   const guildId = GUILD_ITSELF.has(t) ? data.id : data.guild_id
   if (guildId == null) {
-    // An interaction brings its whole channel, which may be a group DM, and discord.js caches it.
-    if (data.channel_id != null && data.channel === undefined) seedDirectMessage(client, data)
+    if (data.channel_id != null) seedDirectMessage(client, data)
     return
   }
   const guild = client.guilds._add({ id: guildId, unavailable: true })
@@ -122,6 +121,7 @@ const seed = (client, { t, d: data }) => {
 /**
  * A direct message's channel is the DM with the other user. The event names them when they acted;
  * when the bot acted, or nobody is named, as in a delete, the channel is fetched by ID instead.
+ * An interaction also brings its channel, which may be a group DM, with or without recipients.
  */
 const seedDirectMessage = (client, data) => {
   const actor = data.author ?? data.user ?? (data.user_id && { id: data.user_id })
@@ -130,6 +130,7 @@ const seedDirectMessage = (client, data) => {
     id: data.channel_id,
     type: ChannelType.DM,
     ...(peer ? { recipients: [peer] } : {}),
+    ...data.channel,
   })
   // discord.js fetches a DM through its recipient, which this channel does not know.
   if (peer === undefined)
