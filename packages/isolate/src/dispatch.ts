@@ -87,8 +87,6 @@ export type DatabaseAnswer =
       readonly expiresAt: string
     }
 
-/** A comment at the start of SQL, after any whitespace. */
-const LEADING_COMMENT = /^\s*(?:--[^\n]*|\/\*[\s\S]*?\*\/)/
 /** The statements SQLite runs without changing the database. */
 const READ = /^(?:select|explain|values)\b/i
 
@@ -99,17 +97,26 @@ const READ = /^(?:select|explain|values)\b/i
  * a string, so doubt always falls on the side of a preview. Linear in `sql`'s length.
  */
 export const readsOnly = (sql: string) => {
-  let statement = sql
-  for (
-    let comment = LEADING_COMMENT.exec(statement);
-    comment !== null;
-    comment = LEADING_COMMENT.exec(statement)
-  ) {
-    statement = statement.slice(comment[0].length)
+  // Past leading whitespace and comments. An unfinished comment hides what runs, so it's a write.
+  let start = 0
+  for (;;) {
+    while (/\s/.test(sql.charAt(start))) start++
+    if (sql.startsWith('--', start)) {
+      const newline = sql.indexOf('\n', start + 2)
+      if (newline === -1) return false
+      start = newline + 1
+    } else if (sql.startsWith('/*', start)) {
+      const close = sql.indexOf('*/', start + 2)
+      if (close === -1) return false
+      start = close + 2
+    } else {
+      break
+    }
   }
-  let end = statement.length
-  while (end > 0 && (statement[end - 1] === ';' || /\s/.test(statement[end - 1] ?? ''))) end -= 1
-  statement = statement.slice(0, end).trimStart()
+
+  let end = sql.length
+  while (end > start && /[\s;]/.test(sql.charAt(end - 1))) end--
+  const statement = sql.slice(start, end)
   return !statement.includes(';') && READ.test(statement)
 }
 

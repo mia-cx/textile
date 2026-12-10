@@ -27,6 +27,7 @@ it('runs only plain reads without a preview', () => {
   const reads = [
     'SELECT * FROM ledger',
     '  -- the balance\n/* of one member */ select coins from balances where member = ?;',
+    '\t/* first comment */\n-- second comment\n/* third comment */ VALUES (1); ;\t',
     'EXPLAIN QUERY PLAN SELECT 1',
     'VALUES (1)',
   ]
@@ -41,7 +42,8 @@ it('runs only plain reads without a preview', () => {
     'PRAGMA foreign_keys = OFF',
     'CREATE TABLE t (v)',
     '/* SELECT */ UPDATE balances SET coins = 0',
-    '/* unterminated SELECT',
+    '/* unfinished comment SELECT 1',
+    '-- SELECT 1',
   ]
 
   expect(reads.filter(readsOnly)).toEqual(reads)
