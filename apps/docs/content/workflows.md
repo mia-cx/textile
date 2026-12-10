@@ -473,16 +473,21 @@ subquery that finds the member only when they can pay; otherwise the subquery is
 `NOT NULL` cost fails the insert, and the whole batch fails with it, debit included:
 
 ```ts
-// CREATE TABLE balances (member TEXT PRIMARY KEY, coins INTEGER NOT NULL CHECK (coins >= 0))
-// CREATE TABLE ledger (member TEXT NOT NULL, item TEXT NOT NULL, cost INTEGER NOT NULL)
+// CREATE TABLE balances (guild TEXT NOT NULL, member TEXT NOT NULL,
+//   coins INTEGER NOT NULL CHECK (coins >= 0), PRIMARY KEY (guild, member))
+// CREATE TABLE ledger (guild TEXT NOT NULL, member TEXT NOT NULL, item TEXT NOT NULL,
+//   cost INTEGER NOT NULL)
 await db.batch([
   db
     .prepare(
-      `INSERT INTO ledger (member, item, cost)
-       VALUES (?1, ?2, (SELECT ?3 FROM balances WHERE member = ?1 AND coins >= ?3))`,
+      `INSERT INTO ledger (guild, member, item, cost)
+       VALUES (?1, ?2, ?3,
+         (SELECT ?4 FROM balances WHERE guild = ?1 AND member = ?2 AND coins >= ?4))`,
     )
-    .bind(member, item, cost),
-  db.prepare('UPDATE balances SET coins = coins - ?2 WHERE member = ?1').bind(member, cost),
+    .bind(guild, member, item, cost),
+  db
+    .prepare('UPDATE balances SET coins = coins - ?3 WHERE guild = ?1 AND member = ?2')
+    .bind(guild, member, cost),
 ])
 ```
 
@@ -497,7 +502,8 @@ database's size. Anything else is a write, every `PRAGMA` included, since some c
 database. A write runs nothing at first: it returns a preview token for exactly that SQL and
 those parameters, which runs it once, within 60 seconds. Without parameters, one write may hold
 several statements, as a migration does. Parameters are strings, as D1's query API takes them: a
-numeric column stores `"100"` as the number 100, and NULL goes in the SQL itself.
+numeric column stores `"100"` as the number 100, and NULL goes in the SQL itself. An expression
+like `SUM(coins) > ?` compares the parameter as text, so write `CAST(? AS INTEGER)` there.
 
 Textile creates the database the first time a workflow that declares it is enabled, or the first
 time `discord_database_query` writes to it. It belongs to the bot, not a workflow: deleting every

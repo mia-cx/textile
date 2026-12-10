@@ -365,7 +365,7 @@ const DatabaseQueryInput = Schema.Struct({
   }),
   params: Schema.optionalKey(Schema.Array(Schema.String)).annotate({
     description:
-      'Values for the statement\'s `?` placeholders, in order, as strings: D1\'s query API takes no other type. A numeric column stores "100" as the number 100. Write NULL in the SQL itself.',
+      'Values for the statement\'s `?` placeholders, in order, as strings: D1\'s query API takes no other type. A numeric column stores "100" as the number 100, but an expression such as `SUM(coins) > ?` compares it as text: write `CAST(? AS INTEGER)` there. Write NULL in the SQL itself.',
   }),
   previewToken: Schema.optionalKey(Schema.String).annotate({
     description:
