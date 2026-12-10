@@ -296,18 +296,11 @@ Access service token. Only bot hosts hold the vault key.
 Set it up once:
 
 1. Create the Secret Manager secrets, and grant the Google service account `roles/secretmanager.secretAccessor` on them.
-2. Create a remotely managed tunnel, and give it the public hostname `<your domain>` with the
-   service `http://<central's Service>.<namespace>.svc.cluster.local:3000`. That also creates the
-   DNS record.
-3. Deploy the site's Worker on `<your domain>/*` as a route, with `AUTH_URL` set to
-   `https://<your domain>` and no `AUTH` binding, as [above](#the-auth-server-and-the-site-on-cloudflare).
-4. Add Worker routes with no Worker for central's paths, so they go to the tunnel instead of the
-   site: `/mcp`, `/voice`, `/register`, `/authorize`, `/token`, `/auth/discord/*`, `/.well-known/*`,
-   `/workflows/*`, and `/health/*`, each on `<your domain>`.
-5. Put an Access application on `<your domain>` that admits you by login and your MCP clients by
-   service token, and bypasses `/workflows/*`, which bots' external services call. Give the site the
-   same service token, as [above](#the-auth-server-and-the-site-on-cloudflare).
-6. Apply the kustomization with the server image pinned by digest:
+2. Put an Access application on `<your domain>` that admits you by login and your MCP clients by
+   service token, and bypasses `/workflows/*`, which bots' external services call. It goes first,
+   so the hostname is never public without it.
+3. Create a remotely managed tunnel, and apply the kustomization with its token in Secret Manager
+   and the server image pinned by digest:
 
    ```sh
    cd deploy/staging
@@ -315,6 +308,16 @@ Set it up once:
    kubectl apply -k .
    ```
 
-Check it: `https://<your domain>/health/ready` answers 200 with the service token's headers, and
-`node scripts/login.mjs https://<your domain>/mcp` signs in with `TEXTILE_ACCESS_CLIENT_ID` and
-`TEXTILE_ACCESS_CLIENT_SECRET` set.
+4. Deploy the site's Worker on `<your domain>/*` as a route, with `AUTH_URL` set to
+   `https://<your domain>`, no `AUTH` binding, and the Access service token, as
+   [above](#the-auth-server-and-the-site-on-cloudflare).
+5. Add Worker routes with no Worker for central's paths, so they go to the tunnel instead of the
+   site: `/mcp`, `/voice*`, `/register`, `/authorize*`, `/token`, `/auth/discord/*`,
+   `/.well-known/*`, `/workflows/*`, and `/health/*`, each on `<your domain>`. Route patterns match
+   the query string too, so the paths that carry one end in `*`.
+6. Give the tunnel the public hostname `<your domain>` with the service
+   `http://<central's Service>.<namespace>.svc.cluster.local:3000`. That creates the DNS record.
+
+Check it: `https://<your domain>/health/ready` answers central's `{"ok":true}` with the service
+token's headers and Access's sign-in without them, and `node scripts/login.mjs https://<your domain>/mcp`
+signs in with `TEXTILE_ACCESS_CLIENT_ID` and `TEXTILE_ACCESS_CLIENT_SECRET` set.

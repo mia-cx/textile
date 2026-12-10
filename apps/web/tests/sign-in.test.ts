@@ -16,6 +16,8 @@ function fakeAuthServer({ binding = false } = {}) {
   const calls: Array<string> = []
   /** The Cloudflare Access service token each call carried, as `id:secret`, or null. */
   const access: Array<string | null> = []
+  /** How each call asked for redirects to be handled. */
+  const redirects: Array<RequestRedirect | undefined> = []
   let challenge: string | undefined
   const answer = async (input: Request | URL | string, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input)
@@ -23,6 +25,7 @@ function fakeAuthServer({ binding = false } = {}) {
     const headers = new Headers(init?.headers)
     const id = headers.get('cf-access-client-id')
     access.push(id === null ? null : `${id}:${headers.get('cf-access-client-secret')}`)
+    redirects.push(init?.redirect)
     if (url.origin !== AUTH_ORIGIN) throw new Error(`Unexpected request to ${url}`)
     if (url.pathname === '/register') {
       expect(JSON.parse(String(init?.body))).toMatchObject({
@@ -61,6 +64,7 @@ function fakeAuthServer({ binding = false } = {}) {
   return {
     calls,
     access,
+    redirects,
     /** What the auth server's `/authorize` would remember from the browser's visit. */
     authorized: (location: URL) => {
       challenge = location.searchParams.get('code_challenge') ?? undefined
@@ -155,6 +159,8 @@ describe('Sign in through the auth server', () => {
     })
     expect(response.headers.get('location')).toBe('/access')
     expect(auth.access).toEqual(['access-id:access-secret', 'access-id:access-secret'])
+    // A redirect fails the request rather than carrying the token to another origin.
+    expect(auth.redirects).toEqual(['manual', 'manual'])
   })
 
   // The auth server answers access_denied for its allowlist and for a cancelled sign-in alike, so neither may stick.

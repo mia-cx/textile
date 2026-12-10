@@ -153,9 +153,10 @@ newest commit: `staging-storage` applies the storage migrations and deploys that
 commit's server image digest and waits for the rollouts. The deployer can only be assumed from
 `ci.yml` on `main`, and edits only `textile-staging`.
 
-Central's paths, `/mcp`, `/voice`, `/register`, `/authorize`, `/token`, `/auth/discord/*`,
+Central's paths, `/mcp`, `/voice*`, `/register`, `/authorize*`, `/token`, `/auth/discord/*`,
 `/.well-known/*`, `/workflows/*` and `/health/*`, have Worker routes with no Worker, so they go to
-the tunnel. Everything else goes to the site, which signs people in through central's OAuth on the
+the tunnel. Route patterns match the query string too, so `/voice` and `/authorize`, which carry
+one, end in `*`. Everything else goes to the site, which signs people in through central's OAuth on the
 same hostname: its calls to `/register` and `/token` go out to `staging.textile.cx` with the Access
 service token. Access admits the owner by login and MCP clients by service token, and bypasses
 `/workflows/*`.
@@ -183,7 +184,11 @@ A secret's new version reaches a pod when it restarts:
 ### Moving staging from olympus
 
 Do these once, in order. GKE runs central and the bot hosts from the first push to `main`, but
-nothing reaches them until step 5.
+nothing reaches them until step 6.
+
+Only voice opt-outs move. Staging's stored bots, workflows, their KV, and run history start empty
+on `textile-storage-staging`: bots come back on their agents' next call, and workflows must be
+published again. Step 4 lists what to republish, and step 8 keeps a copy of the old store.
 
 1. Put the storage Worker's secret, from `packages/storage`, before CI's first storage deploy,
    which fails without it. Use the value in `textile-staging-storage-secret`:
@@ -201,7 +206,13 @@ nothing reaches them until step 5.
 3. Stop staging's bot hosts on olympus, so no voice opt-out lands after the export: set
    `textile-bot-host`'s `replicas` to 0 in `argocd/textile/bot-host.yaml` in mia-cx/yggdrasil-spec
    and merge, since ArgoCD undoes a `kubectl scale`.
-4. Copy the voice opt-outs from olympus's storage Worker, `textile-storage` in namespace
+4. List the workflows on olympus, to publish again after step 7:
+   ```sh
+   kubectl -n textile exec deploy/textile-storage -- node_modules/.bin/wrangler d1 execute \
+     textile-storage --local --persist-to /data \
+     --command 'SELECT bot_id, name, enabled_revision IS NOT NULL AS enabled FROM workflows'
+   ```
+5. Copy the voice opt-outs from olympus's storage Worker, `textile-storage` in namespace
    `textile`, to `textile-storage-staging`. Bots come back online on their agents' next call, but
    a lost opt-out lets the bot hear that user again. The old store's D1 is a SQLite file under
    `/data/v3/d1/` in that pod, which wrangler reads with `--local --persist-to /data`. From
@@ -231,22 +242,30 @@ nothing reaches them until step 5.
    pnpm exec wrangler d1 execute textile-storage-staging --remote --env staging --command "$count"
    ```
 
-5. In Cloudflare, give tunnel `textile-staging` the public hostname `staging.textile.cx` with the
-   service above, add the Worker routes with no Worker for central's paths, and put the Access
-   application on `staging.textile.cx`. Remove olympus's `staging.textile.cx` DNS record from
-   NetBird first, so mesh devices resolve the public one.
-6. Re-run the newest `main` CI run's failed staging jobs, if any, and check staging:
+6. In Cloudflare, in this order, so the hostname is never public without Access: put the Access
+   application on `staging.textile.cx`, add the Worker routes with no Worker for central's paths,
+   then give tunnel `textile-staging` the public hostname `staging.textile.cx` with the service
+   above. Remove olympus's `staging.textile.cx` DNS record from NetBird first, so mesh devices
+   resolve the public one.
+7. Re-run the newest `main` CI run's failed staging jobs, if any, and check staging. Without the
+   service token Access answers with its sign-in; with it, central answers `{"ok":true}`:
    ```sh
-   curl -sf -H "CF-Access-Client-Id: $TEXTILE_ACCESS_CLIENT_ID" \
+   curl -s -o /dev/null -w '%{http_code}\n' https://staging.textile.cx/health/ready   # 302 or 403
+   curl -s -H "CF-Access-Client-Id: $TEXTILE_ACCESS_CLIENT_ID" \
      -H "CF-Access-Client-Secret: $TEXTILE_ACCESS_CLIENT_SECRET" \
-     https://staging.textile.cx/health/ready
+     https://staging.textile.cx/health/ready   # {"ok":true}
    node scripts/login.mjs https://staging.textile.cx/mcp --replace
    ```
    Sign in to the site at `https://staging.textile.cx/access`, then call any tool with a test bot's
-   token and watch the bot come online and run a workflow.
-7. Retire olympus's staging: remove `argocd/textile` and its ArgoCD Application from
-   mia-cx/yggdrasil-spec, close any open `textile-staging` pull request there, and delete this
-   repository's `YGG_STAGING_TOKEN` Actions secret.
+   token, watch the bot come online, and publish its workflows from step 4 again.
+8. Retire olympus's staging. Keep a copy of the old store first, which wrangler reads back with
+   `--local --persist-to`:
+   ```sh
+   kubectl -n textile exec deploy/textile-storage -- tar -C /data -cz . > textile-storage-olympus.tgz
+   ```
+   Then remove `argocd/textile` and its ArgoCD Application from mia-cx/yggdrasil-spec, close any
+   open `textile-staging` pull request there, and delete this repository's `YGG_STAGING_TOKEN`
+   Actions secret.
 
 ## The old relay on olympus
 

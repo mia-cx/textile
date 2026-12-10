@@ -97,7 +97,8 @@ spec:
             periodSeconds: 15
           resources:
             requests:
-              cpu: 250m
+              # Autopilot's least for a pod with anti-affinity.
+              cpu: 500m
               memory: 512Mi
               # Covers /tmp, which Autopilot counts as ephemeral storage.
               ephemeral-storage: 2Gi

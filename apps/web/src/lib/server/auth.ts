@@ -39,7 +39,8 @@ const toAuth = (env: Env, url: string, init: RequestInit) => {
     headers.set('CF-Access-Client-Id', env.ACCESS_CLIENT_ID)
     headers.set('CF-Access-Client-Secret', env.ACCESS_CLIENT_SECRET)
   }
-  const request = { ...init, headers }
+  // A redirect would carry the service token elsewhere; as a non-2xx answer, it fails the request instead.
+  const request: RequestInit = { ...init, headers, redirect: 'manual' }
   return (env.AUTH ? env.AUTH.fetch(url, request) : fetch(url, request)).catch(() =>
     error(502, UNAVAILABLE),
   )
