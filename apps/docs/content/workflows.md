@@ -41,6 +41,48 @@ The HTTP relay offers the tool only when `DISCORD_OAUTH_ALLOWED_USER_IDS` is set
 Local stdio always offers it. workerd ships as an npm dependency for glibc Linux,
 macOS, and Windows.
 
+## Grants
+
+Scripts and workflows take the same grants. An operation's family comes from its URL:
+`role` holds a server's roles and a member's roles, and `channel` holds everything else under
+`/channels/{channel_id}`, including permission overwrites, creating webhooks, and playing
+soundboard sounds. `discord_api_search` shows each operation's family and risk class.
+
+These grants let a bot manage roles, permission overwrites, and webhooks, and create its own
+emojis:
+
+```json
+{
+  "families": ["role", "channel", "emoji"],
+  "operations": [
+    "delete_guild_role",
+    "delete_guild_member_role",
+    "delete_channel_permission_overwrite",
+    "create_application_emoji",
+    "delete_application_emoji"
+  ]
+}
+```
+
+The `emoji` family lists application emojis. Creating, editing, or deleting one changes the
+application, so each must be named, as must `create_application_command`, which registers
+commands, `PRIMARY_ENTRY_POINT` commands included. Polls, entitlements, and a server's
+soundboard sounds have families of their own: `poll`, `entitlement`, and `soundboard`.
+
+The catalog holds every operation in Discord's published OpenAPI document. Scripts and
+workflows can't call these, whatever they grant:
+
+- Operations that reject a bot token because they act for a signed-in user:
+  `get_my_guild_member`, `get_current_user_application_entitlements`, and
+  `get_`, `update_`, and `delete_application_user_role_connection`.
+- Credential routes under `/oauth2/applications/@me` and `/partner-sdk/`, which belong to
+  OAuth apps and the Social SDK, not bots: `get_my_oauth2_application`, `partner_sdk_token`,
+  `bot_partner_sdk_token`, `partner_sdk_unmerge_provisional_account`,
+  `bot_partner_sdk_unmerge_provisional_account`, and
+  `update_user_message_external_moderation_metadata`.
+- Operations with a webhook or interaction token in their path, except answering the
+  interaction the run received. A run holds no other token.
+
 ## Workflows
 
 A workflow is discord.js code that runs as the bot on Gateway events, cron schedules, and

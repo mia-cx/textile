@@ -94,7 +94,7 @@ Both paths require OAuth and bot credentials on every HTTP request.
 | `discord_voice_join` | Join a voice channel to play audio there, and optionally hear it. [Bot hosting](#bot-hosting) only. |
 | `discord_voice_leave` | Leave a server's voice channel. Bot hosting only. |
 
-The catalog covers the vendored specification's 242 operations. The relay exposes
+The catalog covers the vendored specification's 250 operations. The relay exposes
 bot-authenticated, non-credential operations. OAuth-only endpoints and operations
 requiring separate credentials are unavailable. Use search and describe to find
 the supported operation and its input schema.

@@ -133,7 +133,7 @@ const rewriteRefs = (node: unknown): unknown => {
 /**
  * Merge a path item's parameters with its operation's.
  *
- * 130 of 150 paths carry their path parameters on the path item, and operation-level parameters
+ * 136 of 157 paths carry their path parameters on the path item, and operation-level parameters
  * are query-only. Reading `op.parameters` alone yields zero path parameters for those.
  */
 const mergeParameters = (

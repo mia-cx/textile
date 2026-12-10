@@ -115,8 +115,8 @@ export type OperationPermissions =
 /** The documentation revision this table was last checked against. */
 export const permissionSources = {
   docs: 'https://github.com/discord/discord-api-docs',
-  docsCommit: 'fd75e22e8c327f60c3ceaa366878c8b223043142',
-  checkedOn: '2026-10-22',
+  docsCommit: '6f72f0333fc723a1c2951a1c21df3d64532897de',
+  checkedOn: '2026-12-10',
   spec: `https://github.com/discord/discord-api-spec/blob/${source.commit}/specs/openapi.json`,
 } as const
 
@@ -193,8 +193,10 @@ const WEBHOOK_CHANNEL = "the webhook's channel_id (GET /webhooks/{webhook_id})"
 const INVITE_CHANNEL = "the invite's channel (GET /invites/{code})"
 const INVITE_GUILD = "the invite's guild (GET /invites/{code})"
 const EVENT_CHANNEL = "the event's channel_id (GET the scheduled event)"
+const INVITER = holding('The caller created the invite.')
 const MESSAGE_AUTHOR = 'The caller authored the message.'
 const VOICE_CHANNEL = when('channel_id is a voice channel', inChannel('Connect'))
+const VOICE_OR_STAGE_CHANNEL = when('channel_id is a voice or stage channel', inChannel('Connect'))
 const NOT_THREAD_SEND = when('channel_id is not a thread', inChannel('SendMessages'))
 const THREAD_SEND = when('channel_id is a thread', inChannel('SendMessagesInThreads'))
 const TARGET_MEMBER: HierarchyRequirement = { rule: 'member-below', target: 'user_id' }
@@ -402,13 +404,14 @@ export const operationPermissions: Readonly<Record<string, OperationPermissions>
         'channel_id is a thread',
         inChannel('ManageThreads'),
         holding(
-          'The caller created the thread and the request changes only name, archived, or auto_archive_duration.',
+          'The caller created the thread, the thread is unlocked, and the request changes only name, archived, or auto_archive_duration.',
           inChannel(),
         ),
-        holding(
-          'The thread is unlocked and the request only sets archived to false.',
-          inChannel('SendMessages'),
-        ),
+        holding('The thread is unlocked and the request only sets archived to false.', inChannel()),
+      ),
+      when(
+        'channel_id is a thread and the request changes name, archived, or auto_archive_duration',
+        inChannel('SendMessagesInThreads'),
       ),
       when('the body sets permission_overwrites', inChannel('ManageRoles')),
     ],
@@ -441,6 +444,16 @@ export const operationPermissions: Readonly<Record<string, OperationPermissions>
   delete_channel_permission_overwrite: requires(
     [inChannel('ManageRoles')],
     [docs('resources/channel#delete-channel-permission')],
+  ),
+  get_channel_member_permissions: requires(
+    [inChannel()],
+    [docs('resources/channel#get-channel-member-permissions')],
+    { conditional: [VOICE_OR_STAGE_CHANNEL] },
+  ),
+  get_channel_role_permissions: requires(
+    [inChannel()],
+    [docs('resources/channel#get-channel-role-permissions')],
+    { conditional: [VOICE_OR_STAGE_CHANNEL] },
   ),
   list_channel_invites: requires(
     [inChannel('ManageChannels')],
@@ -795,6 +808,10 @@ export const operationPermissions: Readonly<Record<string, OperationPermissions>
 
   // ------------------------------------------------------------------ members & bans
   get_guild_member: requires([inGuild()], [docs('resources/guild#get-guild-member')]),
+  get_guild_member_permissions: requires(
+    [inGuild()],
+    [docs('resources/guild#get-guild-member-permissions')],
+  ),
   list_guild_members: requires([inGuild()], [docs('resources/guild#list-guild-members')], {
     note: 'Requires the GUILD_MEMBERS privileged intent.',
   }),
@@ -903,6 +920,10 @@ export const operationPermissions: Readonly<Record<string, OperationPermissions>
   // ------------------------------------------------------------------ roles
   list_guild_roles: requires([inGuild()], [docs('resources/guild#get-guild-roles')]),
   get_guild_role: requires([inGuild()], [docs('resources/guild#get-guild-role')]),
+  get_guild_role_permissions: requires(
+    [inGuild()],
+    [docs('resources/guild#get-guild-role-permissions')],
+  ),
   guild_role_member_counts: requires(
     [inGuild()],
     [docs('resources/guild#get-guild-role-member-counts')],
@@ -1116,24 +1137,32 @@ export const operationPermissions: Readonly<Record<string, OperationPermissions>
     [docs('resources/invite#delete-invite')],
   ),
   get_invite_target_users: requires(
-    [
-      holding('The caller created the invite.'),
-      inGuildAt(INVITE_GUILD, 'ManageGuild'),
-      inGuildAt(INVITE_GUILD, 'ViewAuditLog'),
-    ],
+    [INVITER, inGuildAt(INVITE_GUILD, 'ManageGuild'), inGuildAt(INVITE_GUILD, 'ViewAuditLog')],
     [docs('resources/invite#get-target-users')],
   ),
   get_invite_target_users_job_status: requires(
-    [
-      holding('The caller created the invite.'),
-      inGuildAt(INVITE_GUILD, 'ManageGuild'),
-      inGuildAt(INVITE_GUILD, 'ViewAuditLog'),
-    ],
+    [INVITER, inGuildAt(INVITE_GUILD, 'ManageGuild'), inGuildAt(INVITE_GUILD, 'ViewAuditLog')],
     [docs('resources/invite#get-target-users-job-status')],
   ),
   update_invite_target_users: requires(
-    [holding('The caller created the invite.'), inGuildAt(INVITE_GUILD, 'ManageGuild')],
+    [INVITER, inGuildAt(INVITE_GUILD, 'ManageGuild')],
     [docs('resources/invite#update-target-users')],
+  ),
+  add_invite_target_user: requires(
+    [INVITER, inGuildAt(INVITE_GUILD, 'ManageGuild')],
+    [docs('resources/invite#add-target-user')],
+  ),
+  remove_invite_target_user: requires(
+    [INVITER, inGuildAt(INVITE_GUILD, 'ManageGuild')],
+    [docs('resources/invite#remove-target-user')],
+  ),
+  bulk_add_invite_target_users: requires(
+    [INVITER, inGuildAt(INVITE_GUILD, 'ManageGuild')],
+    [docs('resources/invite#bulk-add-target-users')],
+  ),
+  bulk_remove_invite_target_users: requires(
+    [INVITER, inGuildAt(INVITE_GUILD, 'ManageGuild')],
+    [docs('resources/invite#bulk-delete-target-users')],
   ),
   get_guild_template: none(
     'Any template by code.',

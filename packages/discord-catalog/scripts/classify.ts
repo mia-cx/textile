@@ -134,8 +134,8 @@ export const sensitiveParams = (names: ReadonlyArray<string>): ReadonlyArray<str
 export const isSensitiveParam = (name: string): boolean => SENSITIVE_PARAM_NAMES.has(name)
 
 /**
- * Search vocabulary, because the vendored spec supplies almost none: 0 of 242 operations carry a
- * summary and only 17 carry a description.
+ * Search vocabulary, because the vendored spec supplies almost none: 0 of 250 operations carry a
+ * summary and only 25 carry a description.
  *
  * Keys are matched against the operation ID as substrings. `spec:generate` warns about any
  * operation with neither a gloss entry nor a curated tool, so search-quality drift shows up at
