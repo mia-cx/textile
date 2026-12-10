@@ -150,6 +150,53 @@ it.each([
   },
 )
 
+it('sends a rotated access.env token from the next request on', async () => {
+  const received: Array<string | string[] | undefined> = []
+  const server = createServer((request, response) => {
+    received.push(request.headers['cf-access-client-id'])
+    request.resume()
+    request.on('end', () => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [] } }))
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (address === null || typeof address === 'string') throw new Error('Missing port')
+  const directory = await mkdtemp(join(tmpdir(), 'textile-client-'))
+  await writeFile(
+    join(directory, 'login.json'),
+    JSON.stringify({ resource: `http://127.0.0.1:${address.port}/mcp`, access_token: 'oauth' }),
+    { mode: 0o600 },
+  )
+  await writeFile(join(directory, 'bot.env'), 'DISCORD_BOT_TOKEN=bot\n', { mode: 0o600 })
+  const token = (id: string) =>
+    `TEXTILE_ACCESS_CLIENT_ID=${id}\nTEXTILE_ACCESS_CLIENT_SECRET=secret\n`
+  await writeFile(join(directory, 'access.env'), token('first'), { mode: 0o600 })
+  const {
+    TEXTILE_ACCESS_CLIENT_ID: _id,
+    TEXTILE_ACCESS_CLIENT_SECRET: _secret,
+    ...inherited
+  } = process.env
+  const child = spawn(process.execPath, ['scripts/client.mjs'], {
+    env: { ...inherited, DISCORD_MCP_CONFIG_DIR: directory },
+  })
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  try {
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })}\n`)
+    await lines.next()
+    await writeFile(join(directory, 'access.env'), token('rotated'), { mode: 0o600 })
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })}\n`)
+    await lines.next()
+    expect(received).toEqual(['first', 'rotated'])
+  } finally {
+    child.kill()
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 it('serialises concurrent bridge refreshes into one valid login and refreshes on a rejected token', async () => {
   const oauth = discordOAuth()
   let handle: ReturnType<typeof toNodeHandler>

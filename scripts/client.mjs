@@ -14,18 +14,21 @@ const REFRESH_EARLY_SECONDS = 24 * 3600
 const LOCK_STALE_MS = 30_000
 const controllers = new Map()
 let protocol = '2025-06-18'
-// A Cloudflare Access service token, for a relay behind Access such as staging: from the
-// environment, or else from access.env beside login.json, so agent configs hold no credentials.
-const accessFile = await readFile(join(directory, 'access.env'), 'utf8').catch(() => '')
-const fromFile = (name) => new RegExp(`^${name}=(\\S+)$`, 'm').exec(accessFile)?.[1]
-const accessId = process.env.TEXTILE_ACCESS_CLIENT_ID ?? fromFile('TEXTILE_ACCESS_CLIENT_ID')
-const accessSecret =
-  process.env.TEXTILE_ACCESS_CLIENT_SECRET ?? fromFile('TEXTILE_ACCESS_CLIENT_SECRET')
-if (!accessId !== !accessSecret)
-  throw new Error('Set TEXTILE_ACCESS_CLIENT_ID and TEXTILE_ACCESS_CLIENT_SECRET together.')
-const access = accessId
-  ? { 'cf-access-client-id': accessId, 'cf-access-client-secret': accessSecret }
-  : {}
+/**
+ * A Cloudflare Access service token's headers, for a relay behind Access such as staging: from
+ * the environment, or else from access.env beside login.json, so agent configs hold no
+ * credentials. Read per request, as bot.env is, so a rotated token reaches running bridges.
+ */
+const accessHeaders = async () => {
+  const file = await readFile(join(directory, 'access.env'), 'utf8').catch(() => '')
+  const fromFile = (name) => new RegExp(`^${name}=(\\S+)$`, 'm').exec(file)?.[1]
+  const id = process.env.TEXTILE_ACCESS_CLIENT_ID ?? fromFile('TEXTILE_ACCESS_CLIENT_ID')
+  const secret =
+    process.env.TEXTILE_ACCESS_CLIENT_SECRET ?? fromFile('TEXTILE_ACCESS_CLIENT_SECRET')
+  if (!id !== !secret)
+    throw new Error('Set TEXTILE_ACCESS_CLIENT_ID and TEXTILE_ACCESS_CLIENT_SECRET together.')
+  return id ? { 'cf-access-client-id': id, 'cf-access-client-secret': secret } : {}
+}
 
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`)
 const failure = (id, message) => send({ jsonrpc: '2.0', id, error: { code: -32000, message } })
@@ -88,7 +91,10 @@ const refresh = (stale) =>
     if (current.refresh_token !== stale.refresh_token) return current
     const response = await fetch(new URL('/token', current.resource), {
       method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded', ...access },
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        ...(await accessHeaders()),
+      },
       body: new URLSearchParams({
         grant_type: 'refresh_token',
         refresh_token: current.refresh_token,
@@ -137,6 +143,7 @@ const forward = async (message) => {
   try {
     // Re-read on every request so replacing credentials also updates running agents.
     const { login, bot } = await credentials()
+    const access = await accessHeaders()
     const post = (current) =>
       fetch(current.resource, {
         method: 'POST',
