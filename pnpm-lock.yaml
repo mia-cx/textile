@@ -43,8 +43,24 @@ importers:
         specifier: 4.147.0
         version: 4.147.0(@types/node@24.10.1)
 
+  apps/bundler:
+    dependencies:
+      '@textile/workflow-bundle':
+        specifier: workspace:*
+        version: link:../../packages/workflow-bundle
+      esbuild-wasm:
+        specifier: 0.28.1
+        version: 0.28.1
+    devDependencies:
+      wrangler:
+        specifier: 4.147.0
+        version: 4.147.0(@types/node@24.10.1)
+
   apps/cli:
     dependencies:
+      '@effect/platform-node':
+        specifier: 4.0.0-beta.101
+        version: 4.0.0-beta.101(effect@4.0.0-beta.101)(ioredis@5.11.1)
       '@textile/auth':
         specifier: workspace:*
         version: link:../../packages/auth
@@ -54,18 +70,12 @@ importers:
       '@textile/persistence':
         specifier: workspace:*
         version: link:../../packages/persistence
-      '@effect/platform-node':
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101(effect@4.0.0-beta.101)(ioredis@5.11.1)
       effect:
         specifier: 4.0.0-beta.101
         version: 4.0.0-beta.101
 
   apps/docs:
     devDependencies:
-      '@textile/web':
-        specifier: workspace:*
-        version: link:../web
       '@svartz/config':
         specifier: 2.2.0
         version: 2.2.0(@types/node@24.10.1)
@@ -90,6 +100,9 @@ importers:
       '@tailwindcss/vite':
         specifier: 4.3.3
         version: 4.3.3(vite@7.3.7(@types/node@24.10.1)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.1)(yaml@2.9.0))
+      '@textile/web':
+        specifier: workspace:*
+        version: link:../web
       svartz:
         specifier: 2.2.0
         version: 2.2.0(@sveltejs/vite-plugin-svelte@6.2.4(svelte@5.57.1)(vite@7.3.7(@types/node@24.10.1)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.1)(yaml@2.9.0)))(@types/node@24.10.1)(svelte@5.57.1)(tailwindcss@4.3.3)(vite@7.3.7(@types/node@24.10.1)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.1)(yaml@2.9.0))
@@ -98,7 +111,7 @@ importers:
         version: 5.57.1
       svelte-check:
         specifier: 4.7.6
-        version: 4.7.6(picomatch@4.0.7)(svelte@5.57.1)(typescript@6.0.3)
+        version: 4.7.6(picomatch@4.0.5)(svelte@5.57.1)(typescript@6.0.3)
       tailwindcss:
         specifier: 4.3.3
         version: 4.3.3
@@ -111,6 +124,15 @@ importers:
 
   apps/server:
     dependencies:
+      '@effect/platform-node':
+        specifier: 4.0.0-beta.101
+        version: 4.0.0-beta.101(effect@4.0.0-beta.101)(ioredis@5.11.1)
+      '@modelcontextprotocol/node':
+        specifier: 2.1.1
+        version: 2.1.1(@modelcontextprotocol/server@2.3.1)
+      '@modelcontextprotocol/server':
+        specifier: 2.3.1
+        version: 2.3.1
       '@textile/auth':
         specifier: workspace:*
         version: link:../../packages/auth
@@ -147,15 +169,6 @@ importers:
       '@textile/workflow-sdk':
         specifier: workspace:*
         version: link:../../packages/workflow-sdk
-      '@effect/platform-node':
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101(effect@4.0.0-beta.101)(ioredis@5.11.1)
-      '@modelcontextprotocol/node':
-        specifier: 2.1.1
-        version: 2.1.1(@modelcontextprotocol/server@2.3.1)
-      '@modelcontextprotocol/server':
-        specifier: 2.3.1
-        version: 2.3.1
       effect:
         specifier: 4.0.0-beta.101
         version: 4.0.0-beta.101
@@ -207,7 +220,7 @@ importers:
         version: 5.57.1
       svelte-check:
         specifier: 4.7.6
-        version: 4.7.6(picomatch@4.0.5)(svelte@5.57.1)(typescript@6.0.3)
+        version: 4.7.6(picomatch@4.0.7)(svelte@5.57.1)(typescript@6.0.3)
       tailwindcss:
         specifier: 4.3.3
         version: 4.3.3
@@ -244,9 +257,6 @@ importers:
 
   packages/bot-host:
     dependencies:
-      '@textile/storage':
-        specifier: workspace:*
-        version: link:../storage
       '@discordjs/opus':
         specifier: 0.10.0
         version: 0.10.0(patch_hash=ecd919d2e5f57f9586591cb16c30bbde56d7aaf0d8afaaa1a3d0bb1f04db1f86)
@@ -256,6 +266,9 @@ importers:
       '@snazzah/davey':
         specifier: 0.1.12
         version: 0.1.12(@emnapi/core@1.11.3)(@emnapi/runtime@1.11.3)
+      '@textile/storage':
+        specifier: workspace:*
+        version: link:../storage
       ws:
         specifier: 8.22.0
         version: 8.22.0
@@ -281,6 +294,12 @@ importers:
 
   packages/discord-api:
     dependencies:
+      '@discordjs/rest':
+        specifier: 2.6.3
+        version: 2.6.3
+      '@mia-cx/discord-catalog':
+        specifier: workspace:*
+        version: link:../discord-catalog
       '@textile/core':
         specifier: workspace:*
         version: link:../core
@@ -290,12 +309,6 @@ importers:
       '@textile/persistence':
         specifier: workspace:*
         version: link:../persistence
-      '@discordjs/rest':
-        specifier: 2.6.3
-        version: 2.6.3
-      '@mia-cx/discord-catalog':
-        specifier: workspace:*
-        version: link:../discord-catalog
       ajv:
         specifier: 8.20.0
         version: 8.20.0
@@ -333,6 +346,12 @@ importers:
 
   packages/discord-gateway:
     dependencies:
+      '@discordjs/rest':
+        specifier: 2.6.3
+        version: 2.6.3
+      '@discordjs/ws':
+        specifier: 2.0.4
+        version: 2.0.4
       '@textile/core':
         specifier: workspace:*
         version: link:../core
@@ -342,12 +361,6 @@ importers:
       '@textile/persistence':
         specifier: workspace:*
         version: link:../persistence
-      '@discordjs/rest':
-        specifier: 2.6.3
-        version: 2.6.3
-      '@discordjs/ws':
-        specifier: 2.0.4
-        version: 2.0.4
       discord-api-types:
         specifier: 0.38.51
         version: 0.38.51
@@ -369,6 +382,9 @@ importers:
 
   packages/isolate:
     dependencies:
+      '@mia-cx/discord-catalog':
+        specifier: workspace:*
+        version: link:../discord-catalog
       '@textile/core':
         specifier: workspace:*
         version: link:../core
@@ -378,12 +394,9 @@ importers:
       '@textile/storage':
         specifier: workspace:*
         version: link:../storage
-      '@mia-cx/discord-catalog':
+      '@textile/workflow-bundle':
         specifier: workspace:*
-        version: link:../discord-catalog
-      acorn:
-        specifier: 8.15.0
-        version: 8.15.0
+        version: link:../workflow-bundle
       discord.js:
         specifier: 14.27.0
         version: 14.27.0
@@ -400,18 +413,21 @@ importers:
       '@textile/bot-host':
         specifier: workspace:*
         version: link:../bot-host
+      '@textile/bundler':
+        specifier: workspace:*
+        version: link:../../apps/bundler
 
   packages/login:
     dependencies:
+      '@modelcontextprotocol/server':
+        specifier: 2.3.1
+        version: 2.3.1
       '@textile/core':
         specifier: workspace:*
         version: link:../core
       '@textile/discord-api':
         specifier: workspace:*
         version: link:../discord-api
-      '@modelcontextprotocol/server':
-        specifier: 2.3.1
-        version: 2.3.1
       effect:
         specifier: 4.0.0-beta.101
         version: 4.0.0-beta.101
@@ -425,12 +441,12 @@ importers:
 
   packages/persistence:
     dependencies:
-      '@textile/core':
-        specifier: workspace:*
-        version: link:../core
       '@effect/sql-sqlite-node':
         specifier: 4.0.0-beta.101
         version: 4.0.0-beta.101(effect@4.0.0-beta.101)
+      '@textile/core':
+        specifier: workspace:*
+        version: link:../core
       effect:
         specifier: 4.0.0-beta.101
         version: 4.0.0-beta.101
@@ -440,6 +456,22 @@ importers:
       wrangler:
         specifier: 4.147.0
         version: 4.147.0(@types/node@24.10.1)
+
+  packages/workflow-bundle:
+    dependencies:
+      acorn:
+        specifier: 8.15.0
+        version: 8.15.0
+      semver:
+        specifier: 7.8.5
+        version: 7.8.5
+    devDependencies:
+      '@types/semver':
+        specifier: 7.7.1
+        version: 7.7.1
+      esbuild:
+        specifier: 0.28.1
+        version: 0.28.1
 
   packages/workflow-runtime:
     dependencies:
@@ -2033,6 +2065,9 @@ packages:
   '@types/pngjs@6.0.5':
     resolution: {integrity: sha512-0k5eKfrA83JOZPppLtS2C7OUtyNAl2wKNxfyYl9Q5g9lPkgBl/9hNyAu6HuEH2J4XmIv2znEpkDd0SaZVxW6iQ==}
 
+  '@types/semver@7.7.1':
+    resolution: {integrity: sha512-FmgJfu+MOcQ370SD0ev7EI8TlCAfKYU+B4m5T3yXc1CiRN94g/SZPtsCkk506aUDtlMnFZvasDwHHUcZUEaYuA==}
+
   '@types/trusted-types@2.0.7':
     resolution: {integrity: sha512-ScaPdn1dQczgbl0QFTeTOmVHFULt394XJgOQNoyVhZ6r2vLnMLJfBPd53SB52T/3G36VI1/g2MZaX0cwDuXsfw==}
 
@@ -2253,6 +2288,7 @@ packages:
   argon2@0.45.1:
     resolution: {integrity: sha512-skm+/WCjkGqCQxF7FG1LuZXM5yvbFjgbfiCGsud2oLgaDhh6b6dbH0b1EkghbM+xx4Bj8Ape+KKgixoIlWZicQ==}
     engines: {node: '>=16.17.0'}
+    deprecated: This version has a bug in hash encoding and generates invalid hashes, please update to v0.45.2 or later
 
   argparse@1.0.10:
     resolution: {integrity: sha512-o5Roy6tNG4SL/FOkCAN6RzjiakZS25RLYFrcMttJqbdd8BWrnA+fGz57iN5Pb06pvBGvl5gQ0B48dJlslXvoTg==}
@@ -2657,6 +2693,11 @@ packages:
 
   es-toolkit@1.53.1:
     resolution: {integrity: sha512-VhMc6IXmexu8iYFfL2aaAww6IvJTdHlqBLruLoEUs33YD4IcP5DdZcLOybMsMmmLsiy1c8PsiLsrM0DdIuuRUA==}
+
+  esbuild-wasm@0.28.1:
+    resolution: {integrity: sha512-p/GD4E8oYRjg3kjdKrnMb0s4PzXgJF42e0MF4H0+ACyK/kIlFRp3e0fzOleIG+wBBm6MM3XQrbpe7soEA+vJIA==}
+    engines: {node: '>=18'}
+    hasBin: true
 
   esbuild@0.28.1:
     resolution: {integrity: sha512-HrJrvZv5ayxBzPfwphOoNzkzOIIlifzk0KJrGK2c8R4+LKpMtpYLQeUdjnwjWv/LZlkH2laZk+4w78pi99D4Vw==}
@@ -5487,6 +5528,8 @@ snapshots:
     dependencies:
       '@types/node': 24.10.1
 
+  '@types/semver@7.7.1': {}
+
   '@types/trusted-types@2.0.7':
     optional: true
 
@@ -6055,6 +6098,8 @@ snapshots:
   es-module-lexer@1.7.0: {}
 
   es-toolkit@1.53.1: {}
+
+  esbuild-wasm@0.28.1: {}
 
   esbuild@0.28.1:
     optionalDependencies:

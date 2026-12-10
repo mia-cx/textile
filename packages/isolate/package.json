@@ -18,14 +18,15 @@
     }
   },
   "devDependencies": {
-    "@textile/bot-host": "workspace:*"
+    "@textile/bot-host": "workspace:*",
+    "@textile/bundler": "workspace:*"
   },
   "dependencies": {
     "@textile/core": "workspace:*",
     "@textile/discord-api": "workspace:*",
     "@textile/storage": "workspace:*",
+    "@textile/workflow-bundle": "workspace:*",
     "@mia-cx/discord-catalog": "workspace:*",
-    "acorn": "8.15.0",
     "discord.js": "14.27.0",
     "effect": "4.0.0-beta.101",
     "esbuild": "0.28.1",

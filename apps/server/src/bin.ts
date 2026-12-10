@@ -22,6 +22,7 @@ import {
 import {
   makeIsolateHost,
   makeWorkflowHost,
+  remoteBundler,
   type WorkflowEvent,
   type WorkflowHost,
 } from '@textile/isolate'
@@ -123,6 +124,17 @@ const connectStorageWorker = (url: string) =>
   })
 
 /**
+ * The bundling Worker at BUNDLER_URL, which publishing calls so this host never bundles; without
+ * it, this process bundles, as in local development.
+ */
+const configuredBundler = Effect.gen(function* () {
+  const url = yield* Config.string('BUNDLER_URL').pipe(Config.withDefault(''))
+  if (url === '') return undefined
+  const secret = Redacted.value(yield* Config.redacted('BUNDLER_SECRET'))
+  return remoteBundler({ url, secret })
+})
+
+/**
  * Bot hosting keeps bots online, stores their tokens and Gateway sessions, and runs their
  * workflows. It starts only with the storage Worker and an allowlist naming who may use it; otherwise the
  * process stays a plain relay.
@@ -154,6 +166,7 @@ const startBotHosting = (
       )
     }
     const storage = yield* connectStorageWorker(url)
+    const bundler = yield* configuredBundler
     const context = yield* Effect.context<never>()
     const log = (message: string) => Effect.runForkWith(context)(Effect.log(message))
     const catalog = yield* Effect.provide(OperationCatalog, OperationCatalog.layer)
@@ -198,6 +211,7 @@ const startBotHosting = (
           },
           clock: systemClock,
           operations: catalog.all,
+          ...(bundler && { bundler }),
           rest: limiters.lend,
           log,
         })

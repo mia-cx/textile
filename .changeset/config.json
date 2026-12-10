@@ -21,6 +21,7 @@
     "@textile/persistence",
     "@textile/storage",
     "@textile/workflow-runtime",
+    "@textile/workflow-bundle",
     "@textile/workflow-sdk",
     "@mia-cx/discord-catalog"
   ],

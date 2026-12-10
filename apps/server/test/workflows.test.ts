@@ -4,7 +4,12 @@ import type { AddressInfo } from 'node:net'
 import { type BotRuntimes, createBotRuntimes, createTokenVault } from '@textile/bot-host'
 import { fakeGateway, manualClock } from '@textile/bot-host/testing'
 import { DiscordRest, OperationCatalog } from '@textile/discord-api'
-import { makeIsolateHost, makeWorkflowHost, type WorkflowHost } from '@textile/isolate'
+import {
+  localBundler,
+  makeIsolateHost,
+  makeWorkflowHost,
+  type WorkflowHost,
+} from '@textile/isolate'
 import { fixtureRegistry } from '@textile/isolate/testing'
 import { inMemoryStorage } from '@textile/storage/testing'
 import { Effect, Layer, Redacted } from 'effect'
@@ -201,7 +206,7 @@ const platform = async (shards = 1) => {
       },
     },
     operations: catalog.all,
-    registry: registry.url,
+    bundler: localBundler(registry.url),
     rest: (_botId, token) => ({ client: client(token), release: () => {} }),
     log,
   })

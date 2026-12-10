@@ -11,11 +11,17 @@ import type {
   WorkflowRevision,
   WorkflowRunOutcome,
 } from '@textile/storage'
+import type { Bundler, WorkflowSource } from '@textile/workflow-bundle'
 import { Effect, Redacted } from 'effect'
 import { type KvStore, makeBroker, type Presence } from './broker.ts'
-import { bundleWorkflow, ScriptBuildError, type ScriptModule, withRuntime } from './bundle.ts'
+import {
+  bundleWorkflow,
+  localBundler,
+  ScriptBuildError,
+  type ScriptModule,
+  withRuntime,
+} from './bundle.ts'
 import { checkScheduleFloor, MIN_SCHEDULE_INTERVAL_MINUTES, parseCron } from './cron.ts'
-import { type Dependencies, DependencyError, withDependencies } from './dependencies.ts'
 import type { ForwardedInteraction } from './grants.ts'
 import type {
   GatewayEvent,
@@ -25,7 +31,6 @@ import type {
   ScriptOutcome,
 } from './isolate-host.ts'
 import { makeScheduler, type SchedulerClock } from './schedules.ts'
-import { unsupportedUses } from './unsupported.ts'
 
 /** Discord's Gateway intent bits, by discord.js's names. */
 const INTENT = {
@@ -335,8 +340,11 @@ export interface WorkflowHostOptions {
   /** The wall clock schedules fire and run records are dated by. */
   readonly clock: SchedulerClock
   readonly operations: ReadonlyArray<OperationEntry>
-  /** The npm registry workflow dependencies install from; npm's public one by default. */
-  readonly registry?: string
+  /**
+   * Builds each published revision: the bundling Worker's `remoteBundler`, or by default this
+   * process, installing from npm's public registry.
+   */
+  readonly bundler?: Bundler
   /**
    * Borrow the REST client a bot's workflows call Discord through, acting with `token`. The bot
    * host lends the bot's own rate limiter, so workflows and agent calls share its limits.
@@ -520,26 +528,13 @@ const compile = (storage: Storage, { workflowId, botId, name, revision }: Enable
 
 /**
  * Check a workflow for what can't run in an isolate, then bundle it with its dependencies. Every
- * failure is the agent's to fix, so each becomes a validation error.
+ * failure the agent can fix becomes a validation error.
  */
-const buildRevision = async (
-  source: string,
-  dependencies: Dependencies,
-): Promise<{ readonly value: string; readonly packages: ReadonlyArray<string> }> => {
-  const misuses = await unsupportedUses(source)
-  if (misuses.length > 0) {
-    throw invalid("The workflow uses discord.js features workflows can't run.", ...misuses)
-  }
-  const none =
-    Object.keys(dependencies.dependencies).length === 0 && dependencies.lockfile === undefined
+const buildRevision = async (bundler: Bundler, workflow: WorkflowSource) => {
   try {
-    return none
-      ? { value: await bundleWorkflow(source), packages: [] }
-      : await withDependencies(dependencies, (root) => bundleWorkflow(source, root))
+    return await bundler(workflow)
   } catch (error) {
-    if (error instanceof ScriptBuildError || error instanceof DependencyError) {
-      throw invalid(error.message, ...error.issues)
-    }
+    if (error instanceof ScriptBuildError) throw invalid(error.message, ...error.issues)
     throw error
   }
 }
@@ -719,7 +714,7 @@ export const makeWorkflowHost = ({
   bots,
   clock,
   operations,
-  registry,
+  bundler = localBundler(),
   rest,
   log,
 }: WorkflowHostOptions): WorkflowHost => {
@@ -1201,10 +1196,10 @@ export const makeWorkflowHost = ({
       if (Buffer.byteLength(source) > SOURCE_LIMIT_BYTES) {
         throw invalid(`The source exceeds ${SOURCE_LIMIT_BYTES} bytes.`)
       }
-      const { value: bundle, packages } = await buildRevision(source, {
+      const { bundle, packages } = await buildRevision(bundler, {
+        source,
         dependencies,
         ...(lockfile === undefined ? {} : { lockfile }),
-        ...(registry === undefined ? {} : { registry }),
       })
       const declared = await probe(caller, await withRuntime(bundle))
       const supported = (event: string) => WORKFLOW_EVENTS.has(event) || event === SCHEDULE_EVENT
