@@ -30,7 +30,9 @@
   "vars": {
     "CLOUDFLARE_ACCOUNT_ID": "492214885e7a580ccc1d141dfdb4dc5f",
     "DISPATCH_NAMESPACE": "textile-staging",
-    "FIRE_SCHEDULES": "off"
+    "FIRE_SCHEDULES": "off",
+    // The hostname that serves Discord Activities, and nothing else, so their code never runs beside Textile's sessions.
+    "ACTIVITY_HOST": "activities.textile.cx"
   },
   // DISPATCH_SECRET too, once bot hosts post events here; until it is set, `/runs` answers 401. CLOUDFLARE_D1_TOKEN
   // (D1 Edit) creates and queries bots' databases; until it is set, workflows that declare one fail and say so.
@@ -44,7 +46,12 @@
       "triggers": { "crons": ["* * * * *"] },
       // Where bot hosts post events, behind Cloudflare Access with their storage service token. Its DNS record and
       // Access application are made by hand (ops/production.md).
-      "routes": [{ "pattern": "staging-dispatch.textile.cx/*", "zone_name": "textile.cx" }],
+      // Discord Activities, outside Access, which their Developer Portal URL mappings point at; its DNS record is made by
+      // hand too.
+      "routes": [
+        { "pattern": "staging-dispatch.textile.cx/*", "zone_name": "textile.cx" },
+        { "pattern": "staging-activities.textile.cx/*", "zone_name": "textile.cx" }
+      ],
       // Environments don't inherit bindings.
       "dispatch_namespaces": [
         {
@@ -66,7 +73,8 @@
         "CLOUDFLARE_ACCOUNT_ID": "492214885e7a580ccc1d141dfdb4dc5f",
         "DISPATCH_NAMESPACE": "textile-staging",
         // `on` in the same change that gives bot hosts WORKFLOW_DISPATCH_URL, which stops them firing schedules.
-        "FIRE_SCHEDULES": "off"
+        "FIRE_SCHEDULES": "off",
+        "ACTIVITY_HOST": "staging-activities.textile.cx"
       },
       "secrets": { "required": ["STORAGE_SECRET", "CLOUDFLARE_NAMESPACE_TOKEN"] }
     }

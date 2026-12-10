@@ -1,7 +1,13 @@
 /**
- * What runs on Cloudflare as well as on bot hosts: the broker, grants, inbound routes, and run
- * records. Nothing here starts a process or reads a file, so Workers bundle it.
+ * What runs on Cloudflare as well as on bot hosts: the broker, grants, inbound routes, Activities,
+ * and run records. Nothing here starts a process or reads a file, so Workers bundle it.
  */
+export {
+  ACTIVITY_API_PREFIX,
+  ACTIVITY_CLIENT_SECRET,
+  ACTIVITY_TOKEN_PATH,
+  activityOf,
+} from './activities.ts'
 export {
   type Broker,
   type BrokerOptions,
@@ -47,10 +53,12 @@ export type {
 } from './isolate-host.ts'
 export {
   answer,
+  forwardRoute,
   handleRoute,
   ROUTE_DEADLINE_MS,
   ROUTE_REQUESTS_PER_BOT,
   ROUTE_TIMEOUT_MS,
+  readBody,
   refuseRoute,
   type ServeRoute,
 } from './routes.ts'

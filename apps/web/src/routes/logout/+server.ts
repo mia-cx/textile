@@ -3,7 +3,7 @@ import { endSession } from '$lib/server/session'
 import type { RequestHandler } from './$types'
 
 /** Signs out: a form POST, so SvelteKit's origin check stops other sites from signing people out. */
-export const POST: RequestHandler = ({ url, cookies }) => {
-  endSession(cookies, url)
+export const POST: RequestHandler = ({ cookies }) => {
+  endSession(cookies)
   redirect(303, '/')
 }

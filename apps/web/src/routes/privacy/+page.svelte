@@ -71,7 +71,7 @@ const email = 'hello@mia.cx'
     days and live in the client's encrypted registration credential, not a registry database.
   </p>
   <p>
-    Signing in on textile.cx also sets a secure, HTTP-only <code>textile_session</code> cookie that holds your Discord
+    Signing in on textile.cx also sets a secure, HTTP-only <code>__Host-textile_session</code> cookie that holds your Discord
     user ID, your name, and the site's access credential, sealed so only the site can read it. It lasts seven days, or
     less if that credential expires sooner, and signing out clears it.
   </p>

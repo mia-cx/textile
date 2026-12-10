@@ -31,6 +31,24 @@ export interface BotBroker extends DatabasePreviews {
   admit(limit: number, ttlMs: number): string | undefined
   release(lease: string): void
   user(botId: string): unknown
+  /** Trade an Activity's sign-in code for an access token, with the bot's client secret. */
+  signIn(
+    botId: string,
+    code: unknown,
+  ): {
+    readonly status: number
+    readonly body: Readonly<Record<string, unknown>>
+    /** Seconds to wait, when Discord isn't to be asked now. */
+    readonly retryAfter?: number
+  }
+  /**
+   * Whom an Activity's access token belongs to: a user, nobody Discord accepts, or not known
+   * until `retryAfter` seconds pass, while the bot's OAuth2 calls are throttled.
+   */
+  activityUser(
+    botId: string,
+    token: string,
+  ): { readonly userId: string } | { readonly invalid: true } | { readonly retryAfter: number }
   redact(
     botId: string,
     runId: string,
@@ -80,6 +98,8 @@ export interface Env extends DeployEnv, DatabaseEnv {
   /** The bundling Worker, which builds revisions stored before bundles were. */
   readonly BUNDLER?: Fetcher
   readonly BUNDLER_SECRET?: string
+  /** The hostname that serves Discord Activities, and nothing else. Without it, none are served. */
+  readonly ACTIVITY_HOST?: string
 }
 
 /** Where the Bot objects live, as the broker places them. */
@@ -87,6 +107,9 @@ const LOCATION = 'enam'
 /** The most a run's result may take, as on bot hosts. */
 const RESULT_LIMIT_CHARS = 1024 * 1024
 const NOT_FOUND = 'Worker not found'
+
+/** Whether `error` says the namespace has no user Worker of the name asked for. */
+export const missingWorker = (error: unknown) => String(error).includes(NOT_FOUND)
 
 /** Operator-facing. Never receives a token. */
 // biome-ignore lint/suspicious/noConsole: a Worker logs to the console, which Workers Logs collects.
@@ -138,7 +161,8 @@ const bundleOf = async (env: Env, source: string) => {
 
 /**
  * Upload `revision`'s user Worker from its stored bundle, or one built from its source, bound to
- * its bot's database when it declares one, which is created first if the bot has none.
+ * its bot's database when it declares one, which is created first if the bot has none, and with
+ * its Activity's files when it carries them.
  */
 export const deployFromStorage = async (env: Env, storage: Storage, revision: EnabledRevision) => {
   const stored = await storage.loadWorkflowRevision(
@@ -148,11 +172,12 @@ export const deployFromStorage = async (env: Env, storage: Storage, revision: En
   )
   // A workflow deleted and published again reuses revision numbers, but not its ID.
   if (stored?.workflowId !== revision.workflowId) throw new Error('The revision no longer exists.')
-  const [bundle, database] = await Promise.all([
+  const [bundle, database, files] = await Promise.all([
     stored.bundle ?? bundleOf(env, stored.source),
     stored.database ? ensureDatabase(env, storage, revision.botId) : undefined,
+    stored.activity ? storage.loadActivityFiles(stored.workflowId, stored.revision) : [],
   ])
-  await deploy(env, revision, bundle, database)
+  await deploy(env, revision, bundle, database, files)
 }
 
 /** The run couldn't start by its deadline, so it never ran: an interaction Discord stopped waiting for. */
@@ -255,7 +280,7 @@ export const invoke = async (
   let text: string
   try {
     text = await attempt().catch(async (error: unknown) => {
-      if (redeploy === undefined || !String(error).includes(NOT_FOUND)) throw error
+      if (redeploy === undefined || !missingWorker(error)) throw error
       await redeploy()
       return attempt()
     })

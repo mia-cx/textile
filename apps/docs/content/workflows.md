@@ -665,6 +665,152 @@ they encrypt bot tokens with, so storage holds only ciphertext. No tool returns 
 `discord_secret_list` shows each secret's name and when it was set, and `discord_secret_delete`
 removes one. A value a run reads is redacted from its logs and errors.
 
+### Discord Activities
+
+A workflow can carry a [Discord Activity](https://docs.discord.com/developers/activities/overview):
+a web app that opens inside Discord. Textile serves its files, signs its users in, and runs its
+API in the workflow's fetch handler, which knows who signed in and uses the bot's database like
+any run. The Activity needs no server of its own. Activities need workflows to run on Workers for
+Platforms; elsewhere, publishing one fails and says so.
+
+1. **Publish the Activity.** Pass its files in `discord_workflow_publish`'s `activity`, by path:
+   text as it is, other files as `{ "base64": "..." }`. It needs `index.html`, at most 200 files,
+   and 8 MiB in all. Paths under `api/` belong to the fetch handler. The result's `activity` is
+   the Activity's address on the relay's Activity host, `<Activity host>/<bot ID>/<name>`.
+2. **Set it up in the Developer Portal.** Under **Activities**, turn on **Enable Activities**.
+   Under **URL Mappings**, map the root, `/`, to the `activity` address from step 1. Under
+   **OAuth2**, add a redirect; `https://127.0.0.1` will do, since the SDK brings the user back.
+   Copy the **Client Secret** from **OAuth2**.
+3. **Give Textile the client secret.** Set it as the bot's secret `DISCORD_CLIENT_SECRET` with
+   `discord_secret_set`. Textile trades sign-in codes with it. The name is reserved: no workflow
+   can declare it, so no run ever reads it.
+4. **Enable the workflow** with `discord_workflow_enable`.
+
+The client signs in with Discord's
+[Embedded App SDK](https://github.com/discord/embedded-app-sdk), then calls its API under
+`/.proxy/api/` with the access token. Discord's CSP lets an Activity load only what its URL
+mappings reach, so this one, with no build step, imports the SDK through a second mapping, `/npm`
+to `cdn.jsdelivr.net/npm`, listed above `/`:
+
+```html
+<!doctype html>
+<p id="score">Signing in…</p>
+<button id="play">Play</button>
+<script type="module">
+  import { DiscordSDK } from '/.proxy/npm/@discord/embedded-app-sdk@2.5.0/+esm'
+
+  // The Activity's address is <application ID>.discordsays.com.
+  const clientId = location.hostname.split('.')[0]
+  const sdk = new DiscordSDK(clientId)
+  await sdk.ready()
+  const { code } = await sdk.commands.authorize({
+    client_id: clientId,
+    response_type: 'code',
+    state: '',
+    prompt: 'none',
+    scope: ['identify'],
+  })
+  // Textile answers this one: it trades the code with the client secret.
+  const { access_token } = await (
+    await fetch('/.proxy/api/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code }),
+    })
+  ).json()
+  await sdk.commands.authenticate({ access_token })
+
+  const api = (path, init = {}) =>
+    fetch(`/.proxy/api/${path}`, {
+      ...init,
+      headers: { authorization: `Bearer ${access_token}`, ...init.headers },
+    }).then((response) => response.json())
+  const show = ({ score }) => (document.querySelector('#score').textContent = `Score: ${score}`)
+  show(await api('score'))
+  document.querySelector('#play').onclick = async () =>
+    show(await api('score', { method: 'POST' }))
+</script>
+```
+
+The `identify` scope is required: Textile reads the user from it. Every request under `api/`
+other than `api/token` must carry the access token. Textile asks Discord whom it belongs to, and
+that it was issued to this bot's application, before anything runs; a request without a valid one
+gets 401 and runs nothing. A token Discord accepted is trusted for up to a minute, and one it
+refused stays refused for 30 seconds. Each bot's sign-ins and token checks share a budget of
+calls to Discord; past it, or while Discord says to wait, a request gets 503 with `Retry-After`,
+so the client tries again then rather than signing its user out.
+
+The fetch handler then gets the signed-in user's Discord ID in the `x-textile-discord-user-id`
+header. Textile removes that header from everything callers send, on Activity and webhook
+requests alike, so the handler can trust it whenever it is there. The access token itself never
+reaches the handler: its Discord calls go out as the bot, so the token would be no use to it.
+Anything that needs the user's own Discord data, such as their servers, the client asks Discord
+for itself. This handler, published with `database: true` beside the file above, keeps each
+player's score:
+
+```ts
+import { db } from 'textile'
+
+export default {
+  async fetch(request: Request) {
+    const player = request.headers.get('x-textile-discord-user-id')
+    // Absent on the workflow's public route, /workflows/<bot ID>/<name>.
+    if (player === null) return new Response('Sign in through the Activity.', { status: 401 })
+    if (request.method === 'POST') {
+      await db
+        .prepare(
+          `INSERT INTO scores (player, score) VALUES (?, 1)
+           ON CONFLICT (player) DO UPDATE SET score = score + 1`,
+        )
+        .bind(player)
+        .run()
+    }
+    const row = await db.prepare('SELECT score FROM scores WHERE player = ?').bind(player).first()
+    return Response.json({ score: row?.score ?? 0 })
+  },
+}
+```
+
+Create its table first with `discord_database_query`:
+`CREATE TABLE scores (player TEXT PRIMARY KEY, score INTEGER NOT NULL)`. Activity requests run as
+route requests do: 10 seconds each, within the bot's eight at once, recorded as `HTTP` runs in
+`discord_workflow_logs`.
+
+To open the Activity from Discord, users pick it from the Activity launcher, or run its entry
+point command. Enabling Activities creates one, **Launch**, which Discord answers itself. For the
+workflow to answer it instead, for example to check something first, register the
+`PRIMARY_ENTRY_POINT` command with handler `1` (`APP_HANDLER`) from a script. An application has
+one, global only, so this script edits Discord's **Launch** if it exists, granted
+`list_application_commands`, `create_application_command`, and `update_application_command`:
+
+```ts
+import { ApplicationCommandType, EntryPointCommandHandlerType } from 'discord.js'
+
+export default async ({ client }) => {
+  const commands = await client.application.commands.fetch()
+  const launch = commands.find(({ type }) => type === ApplicationCommandType.PrimaryEntryPoint)
+  const command = {
+    name: 'launch',
+    description: 'Open the scoreboard',
+    type: ApplicationCommandType.PrimaryEntryPoint,
+    handler: EntryPointCommandHandlerType.AppHandler,
+  }
+  return launch === undefined
+    ? client.application.commands.create(command)
+    : client.application.commands.edit(launch, command)
+}
+```
+
+The workflow then answers it, granted the `interaction` family:
+
+```ts
+client.on(Events.InteractionCreate, async (interaction) => {
+  if (interaction.isPrimaryEntryPointCommand()) await interaction.launchActivity()
+})
+```
+
+Any other command or component can answer with `launchActivity()` too, as its first response.
+
 ### Logs and changes
 
 `discord_workflow_logs` shows the bot's recent runs, newest first: each run's event

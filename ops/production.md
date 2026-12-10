@@ -437,6 +437,30 @@ D1's API with `CLOUDFLARE_D1_TOKEN`, which is optional: without it, those runs f
 2. Publish a workflow with `database: true`, enable it, and run it. Its run should complete, the
    database should appear under Workers & Pages, D1, and `discord_database_query` should read it.
 
+### Discord Activities on staging
+
+The dispatch Worker serves workflows' Discord Activities on their own hostname,
+`staging-activities.textile.cx` (`ACTIVITY_HOST` in `apps/dispatch/wrangler.jsonc`), at
+`/<bot ID>/<workflow name>/`, so an Activity's code never runs on `staging.textile.cx` beside the
+website's session and Access's cookie. Its Worker route deploys with the dispatch Worker; the
+hostname needs the rest. [The design](../apps/docs/research/discord-activities.md) explains it.
+Do these once, after the switches above:
+
+1. Add a proxied DNS record for `staging-activities` in `textile.cx`, as for `staging-dispatch`.
+2. Keep it outside Cloudflare Access: Discord's proxy fetches it with no Access credentials, and
+   each request authenticates itself with the user's Discord token. If an Access application
+   covers it, as one on `*.textile.cx` would, add a Bypass policy for `staging-activities.textile.cx`,
+   as `/workflows/*` has on `staging.textile.cx`.
+3. Tell bot hosts the hostname, so publishing accepts Activities and shows their URL mapping
+   target: in `deploy/staging/bot-host.yaml`, set `ACTIVITY_HOST` to
+   `staging-activities.textile.cx`, beside `WORKFLOW_DISPATCH_URL`.
+4. Check it: publish a workflow with an `activity` holding `index.html`, enable it, and open
+   `https://staging-activities.textile.cx/<bot ID>/<name>/`, which should serve the file. Then
+   follow "Discord Activities" in the workflows docs with a test application.
+
+Production repeats these for `activities.textile.cx` once production runs workflows on Workers for
+Platforms.
+
 ## The old relay on olympus
 
 Public routing and Athena's forwarding units live in `mia-cx/yggdrasil-spec`.

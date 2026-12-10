@@ -1,4 +1,5 @@
 import type {
+  ActivityFile,
   BotOnline,
   BotRanAs,
   BotRequest,
@@ -90,7 +91,8 @@ const online = (row: BotRow): BotOnline | undefined =>
 
 /** A revision's columns but its source, which `enabledRevisions` leaves out with the bundle. */
 const ENABLED_COLUMNS = `w.id AS workflow_id, w.bot_id, w.name, r.revision, r.packages, r.grants,
-  r.events, r.intents, r.route, r.schedules, r.secrets, r.database, r.published_by, r.published_at`
+  r.events, r.intents, r.route, r.schedules, r.secrets, r.database, r.activity, r.published_by,
+  r.published_at`
 const REVISION_COLUMNS = `${ENABLED_COLUMNS}, r.source`
 
 interface EnabledRow {
@@ -106,6 +108,7 @@ interface EnabledRow {
   schedules: string
   secrets: string
   database: number
+  activity: number
   published_by: string
   published_at: number
 }
@@ -127,25 +130,26 @@ const revision = (row: EnabledRow): EnabledRevision => ({
   schedules: JSON.parse(row.schedules),
   secrets: JSON.parse(row.secrets),
   database: row.database === 1,
+  activity: row.activity === 1,
   publishedBy: row.published_by,
   publishedAt: new Date(row.published_at),
 })
 
 /** A D1 row holds at most 2 MB, and a JavaScript character is at most 3 UTF-8 bytes. */
-const BUNDLE_PART_CHARS = 600_000
+const PART_CHARS = 600_000
 
-/** A bundle in pieces that each fit a D1 row, never splitting a surrogate pair. */
-const bundleParts = (bundle: string): ReadonlyArray<string> => {
-  const parts: string[] = []
+/** A bundle, or Activity files as JSON, in pieces that each fit a D1 row, never splitting a surrogate pair. */
+const parts = (text: string): ReadonlyArray<string> => {
+  const pieces: string[] = []
   let start = 0
   do {
-    let end = Math.min(start + BUNDLE_PART_CHARS, bundle.length)
-    const last = bundle.charCodeAt(end - 1)
-    if (end < bundle.length && last >= 0xd800 && last <= 0xdbff) end -= 1
-    parts.push(bundle.slice(start, end))
+    let end = Math.min(start + PART_CHARS, text.length)
+    const last = text.charCodeAt(end - 1)
+    if (end < text.length && last >= 0xd800 && last <= 0xdbff) end -= 1
+    pieces.push(text.slice(start, end))
     start = end
-  } while (start < bundle.length)
-  return parts
+  } while (start < text.length)
+  return pieces
 }
 
 const bytes = (text: string) => new TextEncoder().encode(text).length
@@ -452,10 +456,21 @@ export const methods = (env: Env) => {
       name,
       secrets = [],
       database = false,
+      activity = [],
       ...published
     }: PublishWorkflow): Promise<WorkflowRevision> => {
       const publishedAt = Date.now()
       const workflow = 'FROM workflows WHERE bot_id = ? AND name = ?'
+      /** Statements storing `text` in pieces in `table`, for the revision being published. */
+      const stored = (table: string, text: string) =>
+        parts(text).map((data, part) =>
+          db
+            .prepare(
+              `INSERT INTO ${table} (workflow_id, revision, part, data, bytes)
+               SELECT id, latest_revision, ?, ?, ? ${workflow}`,
+            )
+            .bind(part, data, bytes(JSON.stringify(data)), botId, name),
+        )
       // One transaction, so concurrent publishes number their revisions in turn.
       const [upserted] = await db.batch<{ id: string; latest_revision: number }>([
         db
@@ -468,8 +483,9 @@ export const methods = (env: Env) => {
         db
           .prepare(
             `INSERT INTO workflow_revisions (workflow_id, revision, source, packages, grants,
-             events, intents, route, schedules, secrets, database, published_by, published_at)
-             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
+             events, intents, route, schedules, secrets, database, activity, published_by,
+             published_at)
+             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
           )
           .bind(
             published.source,
@@ -481,6 +497,7 @@ export const methods = (env: Env) => {
             JSON.stringify(published.schedules ?? []),
             JSON.stringify(secrets),
             database ? 1 : 0,
+            activity.length > 0 ? 1 : 0,
             actorId,
             publishedAt,
             botId,
@@ -492,29 +509,36 @@ export const methods = (env: Env) => {
              SELECT bot_id, name, 'publish', latest_revision, ?, ? ${workflow}`,
           )
           .bind(actorId, publishedAt, botId, name),
-        ...(typeof published.bundle === 'string' ? bundleParts(published.bundle) : []).map(
-          (data, part) =>
-            db
-              .prepare(
-                `INSERT INTO workflow_bundle_parts (workflow_id, revision, part, data, bytes)
-               SELECT id, latest_revision, ?, ?, ? ${workflow}`,
-              )
-              .bind(part, data, bytes(JSON.stringify(data)), botId, name),
-        ),
+        ...(typeof published.bundle === 'string'
+          ? stored('workflow_bundle_parts', published.bundle)
+          : []),
+        ...(activity.length > 0 ? stored('workflow_activity_parts', JSON.stringify(activity)) : []),
       ])
-      const stored = upserted?.results[0]
-      if (stored === undefined) throw new Error(`Publishing workflow ${name} stored nothing.`)
+      const created = upserted?.results[0]
+      if (created === undefined) throw new Error(`Publishing workflow ${name} stored nothing.`)
       return {
-        workflowId: stored.id,
+        workflowId: created.id,
         botId,
         name,
-        revision: stored.latest_revision,
+        revision: created.latest_revision,
         publishedBy: actorId,
         publishedAt: new Date(publishedAt),
         secrets,
         database,
+        activity: activity.length > 0,
         ...published,
       }
+    },
+    loadActivityFiles: async (workflowId: string, revision: number) => {
+      const { results } = await db
+        .prepare(
+          'SELECT data FROM workflow_activity_parts WHERE workflow_id = ? AND revision = ? ORDER BY part',
+        )
+        .bind(workflowId, revision)
+        .all<{ data: string }>()
+      return results.length === 0
+        ? []
+        : (JSON.parse(results.map(({ data }) => data).join('')) as ReadonlyArray<ActivityFile>)
     },
     listWorkflows: async (botId: string): Promise<ReadonlyArray<WorkflowSummary>> => {
       const { results } = await db

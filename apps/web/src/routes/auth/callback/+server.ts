@@ -16,7 +16,7 @@ export const GET: RequestHandler = async ({ url, cookies, locals }) => {
   // A stale or forged callback: back to where signing in starts, leaving a newer sign-in's cookie for its own callback.
   if (!flow || params.get('state') !== flow.state || params.get('iss') !== issuer)
     redirect(303, '/access')
-  cookies.delete(FLOW_COOKIE, { ...cookieOptions(url), path: '/auth' })
+  cookies.delete(FLOW_COOKIE, cookieOptions)
   const error = params.get('error')
   if (error === 'access_denied')
     redirect(303, params.get('waitlist') === 'joined' ? '/access?waitlist' : '/access?denied')
@@ -30,6 +30,6 @@ export const GET: RequestHandler = async ({ url, cookies, locals }) => {
     console.error('Sign-in failed: the auth server did not redeem the code.')
   })
   if (redeemed === undefined) redirect(303, FAILED)
-  await writeSession(cookies, url, sessionKey, { token: redeemed.token }, redeemed.seconds)
+  await writeSession(cookies, sessionKey, { token: redeemed.token }, redeemed.seconds)
   redirect(303, '/access')
 }

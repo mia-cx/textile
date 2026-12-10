@@ -5,6 +5,7 @@ import { AUTH_ORIGIN, cookiesOf, env, ORIGIN, request } from './server.ts'
 
 const CLIENT_ID = 'registered-client'
 const ACCESS_TOKEN = 'auth-server-access-token'
+const SESSION = '__Host-textile_session'
 
 /**
  * The auth server's registration and token endpoints, faked as `scripts/login.mjs` meets them. The token endpoint
@@ -110,7 +111,7 @@ describe('Sign in through the auth server', () => {
     })
     expect(authorize.searchParams.get('code_challenge')).toMatch(/^[A-Za-z0-9_-]{43}$/)
     // The state and verifier wait sealed, so the cookie names neither.
-    expect(cookie).toMatch(/^textile_oauth=/)
+    expect(cookie).toMatch(/^__Host-textile_oauth=/)
     expect(cookie).not.toContain(authorize.searchParams.get('state'))
   })
 
@@ -129,7 +130,7 @@ describe('Sign in through the auth server', () => {
       })
       expect(response.status).toBe(303)
       expect(response.headers.get('location')).toBe('/access')
-      const session = response.headers.getSetCookie().find((c) => c.startsWith('textile_session='))
+      const session = response.headers.getSetCookie().find((c) => c.startsWith(`${SESSION}=`))
       expect(session).toMatch(/HttpOnly/i)
       expect(session).toMatch(/Secure/i)
       expect(session).toMatch(/SameSite=Lax/i)
@@ -173,9 +174,7 @@ describe('Sign in through the auth server', () => {
       iss: AUTH_ORIGIN,
     })
     expect(response.headers.get('location')).toBe('/access?denied')
-    expect(response.headers.getSetCookie().some((c) => c.startsWith('textile_session='))).toBe(
-      false,
-    )
+    expect(response.headers.getSetCookie().some((c) => c.startsWith(`${SESSION}=`))).toBe(false)
     const page = await (await request('/access?denied')).text()
     expect(page).toContain("You aren't signed in")
     expect(page).toContain('Join the Discord server')
@@ -215,9 +214,7 @@ describe('Sign in through the auth server', () => {
       iss: AUTH_ORIGIN,
     })
     expect(response.headers.get('location')).toBe('/access?failed')
-    expect(response.headers.getSetCookie().some((c) => c.startsWith('textile_session='))).toBe(
-      false,
-    )
+    expect(response.headers.getSetCookie().some((c) => c.startsWith(`${SESSION}=`))).toBe(false)
     const page = await (await request('/access?failed')).text()
     expect(page).toContain("Sign-in didn't finish")
     expect(page).toContain('href="/login"')
@@ -264,10 +261,32 @@ describe('Sign in through the auth server', () => {
       state: authorize.searchParams.get('state') ?? '',
       iss: AUTH_ORIGIN,
     })
-    const value = cookiesOf(response).match(/textile_session=([^;]+)/)?.[1] ?? ''
+    const value = cookiesOf(response).match(/__Host-textile_session=([^;]+)/)?.[1] ?? ''
     const middle = Math.floor(value.length / 2)
     const flipped = value[middle] === 'A' ? 'B' : 'A'
-    const tampered = `textile_session=${value.slice(0, middle)}${flipped}${value.slice(middle + 1)}`
+    const tampered = `${SESSION}=${value.slice(0, middle)}${flipped}${value.slice(middle + 1)}`
     expect(await accessPage(tampered)).toContain('Sign in to Textile')
+  })
+
+  // Proves no other host under the domain, such as the Activity host's agent-written pages, can set or shadow them:
+  // browsers accept a `__Host-` cookie only when it is Secure, on `/`, and names no Domain.
+  it('sets its sign-in cookies so that only this host can set them', async () => {
+    const auth = fakeAuthServer()
+    const started = await request('/login')
+    const authorize = new URL(started.headers.get('location') ?? '')
+    auth.authorized(authorize)
+    const signedIn = await callback(cookiesOf(started), {
+      code: 'the-code',
+      state: authorize.searchParams.get('state') ?? '',
+      iss: AUTH_ORIGIN,
+    })
+
+    const set = [...started.headers.getSetCookie(), ...signedIn.headers.getSetCookie()]
+    const named = (name: string) => set.find((cookie) => cookie.startsWith(`${name}=`)) ?? ''
+    for (const cookie of [named('__Host-textile_oauth'), named(SESSION)]) {
+      expect(cookie).toMatch(/; Secure/i)
+      expect(cookie).toMatch(/; Path=\/(;|$)/i)
+      expect(cookie).not.toMatch(/; Domain=/i)
+    }
   })
 })

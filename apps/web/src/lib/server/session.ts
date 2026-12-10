@@ -9,7 +9,7 @@ export interface Session {
   readonly token: string
 }
 
-export const SESSION_COOKIE = 'textile_session'
+export const SESSION_COOKIE = '__Host-textile_session'
 const MAX_AGE_SECONDS = 7 * 86_400
 const IV_BYTES = 12
 
@@ -70,23 +70,22 @@ export async function unseal<T>(
 }
 
 /**
- * How the sign-in cookies are set. Secure only over https: a browser drops secure cookies over plain http, so a
- * local preview could never sign in.
+ * How the sign-in cookies are set. Their `__Host-` names make browsers refuse them unless they are Secure, on `/`, and
+ * host-only, so no other host under the site's domain, such as the Activity host that serves agent-written pages, can
+ * set or shadow them. Browsers treat `localhost` as secure, so a local preview still signs in over plain http.
  */
-export const cookieOptions = (url: URL) =>
-  ({ path: '/', httpOnly: true, sameSite: 'lax', secure: url.protocol === 'https:' }) as const
+export const cookieOptions = { path: '/', httpOnly: true, sameSite: 'lax', secure: true } as const
 
 /** Keeps `session` for seven days, or until the auth server's token expires, if sooner. */
 export async function writeSession(
   cookies: Cookies,
-  url: URL,
   key: string,
   session: Session,
   seconds: number,
 ) {
   const maxAge = Math.min(seconds, MAX_AGE_SECONDS)
   cookies.set(SESSION_COOKIE, await seal(key, SESSION_COOKIE, session, maxAge), {
-    ...cookieOptions(url),
+    ...cookieOptions,
     maxAge,
   })
 }
@@ -94,5 +93,4 @@ export async function writeSession(
 export const readSession = (cookies: Cookies, key: string | undefined) =>
   unseal<Session>(key, SESSION_COOKIE, cookies.get(SESSION_COOKIE))
 
-export const endSession = (cookies: Cookies, url: URL) =>
-  cookies.delete(SESSION_COOKIE, cookieOptions(url))
+export const endSession = (cookies: Cookies) => cookies.delete(SESSION_COOKIE, cookieOptions)

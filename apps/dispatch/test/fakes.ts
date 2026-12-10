@@ -20,7 +20,8 @@ export const D1_POOL = ['D1_0', 'D1_1', 'D1_2', 'D1_3'] as const
  * Worker Loader, one isolate serving overlapping requests, and each run's `globalOutbound` is
  * `Outbound`, which hands every request to the
  * bot's `Bot` object with the run's parameters, as the broker's own outbound handler does. A D1
- * binding in an upload's metadata binds the pool database its ID names. `GET /__uploads` lists
+ * binding in an upload's metadata binds the pool database its ID names, and an assets binding the
+ * static files its upload session sent, served by `Assets`. `GET /__uploads` lists
  * what was uploaded, and `GET /__databases` every database created and each creation asked for.
  */
 export const fakeCloudflare = `
@@ -28,6 +29,32 @@ import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers'
 
 const scripts = new Map()
 const UPLOAD = /^\\/client\\/v4\\/accounts\\/[^/]+\\/workers\\/dispatch\\/namespaces\\/[^/]+\\/scripts\\/([^/]+)$/
+const ASSETS_SESSION = /^\\/client\\/v4\\/accounts\\/[^/]+\\/workers\\/dispatch\\/namespaces\\/[^/]+\\/scripts\\/([^/]+)\\/assets-upload-session$/
+const ASSETS_UPLOAD = /^\\/client\\/v4\\/accounts\\/[^/]+\\/workers\\/assets\\/upload$/
+/** Static assets: each upload session's manifest by its token, and every file by its hash. */
+const sessions = new Map()
+const files = new Map()
+
+/** Cloudflare's static assets upload: a session per manifest, then the files it asks for. */
+const assets = async (request, url) => {
+  const session = url.pathname.match(ASSETS_SESSION)
+  if (session !== null) {
+    if (request.headers.get('authorization') !== 'Bearer ${NAMESPACE_TOKEN}') return failed(403, 'Authentication error')
+    const { manifest } = await request.json()
+    const jwt = 'upload-' + crypto.randomUUID()
+    sessions.set(jwt, manifest)
+    const missing = Object.values(manifest).map(({ hash }) => hash).filter((hash) => !files.has(hash))
+    return ok({ jwt, buckets: missing.length === 0 ? [] : [missing] })
+  }
+  const jwt = (request.headers.get('authorization') ?? '').replace('Bearer ', '')
+  if (!sessions.has(jwt) || url.searchParams.get('base64') !== 'true') return failed(401, 'Bad upload token')
+  for (const [hash, value] of await request.formData()) {
+    files.set(hash, { base64: await value.text(), type: value.type })
+  }
+  const complete = 'complete-' + jwt
+  sessions.set(complete, sessions.get(jwt))
+  return Response.json({ success: true, errors: [], result: { jwt: complete } }, { status: 201 })
+}
 /** How long each upload takes, which \`PUT /__delay?ms=\` sets, and each deletion, \`?delete=\`. */
 let uploadMs = 0
 let deleteMs = 0
@@ -75,6 +102,7 @@ export default {
     if (url.pathname === '/__databases') return Response.json({ databases, creations })
     const database = url.pathname.match(D1)
     if (database !== null) return d1(request, env, url, database[1])
+    if (ASSETS_SESSION.test(url.pathname) || ASSETS_UPLOAD.test(url.pathname)) return assets(request, url)
     if (url.pathname === '/__delay') {
       uploadMs = Number(url.searchParams.get('ms') ?? uploadMs)
       deleteMs = Number(url.searchParams.get('delete') ?? deleteMs)
@@ -109,7 +137,10 @@ export default {
       modules[name] = value.type === 'application/javascript+module' ? { js: source } : { cjs: source }
     }
     await new Promise((resolve) => setTimeout(resolve, uploadMs))
-    scripts.set(match[1], { name: match[1], metadata, modules })
+    // An upload names its static assets by the completion token of their upload.
+    const manifest = metadata.assets === undefined ? undefined : sessions.get(metadata.assets.jwt)
+    if (metadata.assets !== undefined && manifest === undefined) return failed(400, 'Unknown assets token')
+    scripts.set(match[1], { name: match[1], metadata, modules, manifest })
     return Response.json({ success: true, errors: [], result: {} })
   },
 }
@@ -125,6 +156,34 @@ export class Outbound extends WorkerEntrypoint {
   fetch(request) {
     const run = current.get(this.ctx.props.isolate)
     return this.env.BOT.get(this.env.BOT.idFromName(run.botId)).serve(request, run)
+  }
+}
+
+/**
+ * A user Worker's ASSETS binding: its manifest's file at the request's path, a directory's
+ * index.html, or else index.html, as single-page-application handling serves. As auto-trailing-slash
+ * handling does, a directory asked for without its slash redirects to it, and a page of its own
+ * asked for with one redirects to it without.
+ */
+export class Assets extends WorkerEntrypoint {
+  fetch(request) {
+    const { manifest } = scripts.get(this.ctx.props.script)
+    let { pathname, search } = new URL(request.url)
+    if (!pathname.endsWith('/') && manifest[pathname + '/index.html'] !== undefined) {
+      return new Response(null, { status: 307, headers: { location: pathname + '/' + search } })
+    }
+    // A page of its own, \`guide.html\`, is served at \`/guide\`, and \`/guide/\` redirects there.
+    const page = pathname.replace(/\\/$/, '')
+    if (pathname !== '/' && manifest[page + '.html'] !== undefined) {
+      if (pathname.endsWith('/')) {
+        return new Response(null, { status: 307, headers: { location: page + search } })
+      }
+      pathname = page + '.html'
+    }
+    const entry = manifest[pathname.endsWith('/') ? pathname + 'index.html' : pathname] ?? manifest['/index.html']
+    const { base64, type } = files.get(entry.hash)
+    const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
+    return new Response(request.method === 'HEAD' ? null : bytes, { headers: { 'content-type': type } })
   }
 }
 
@@ -154,9 +213,11 @@ export class Namespace extends WorkerEntrypoint {
       mainModule: script.metadata.main_module,
       modules: script.modules,
       env: Object.fromEntries(
-        script.metadata.bindings
-          .filter(({ type }) => type === 'd1')
-          .map(({ name, id }) => [name, this.env[id]]),
+        script.metadata.bindings.flatMap(({ type, name, id }) =>
+          type === 'd1' ? [[name, this.env[id]]]
+          : type === 'assets' ? [[name, this.ctx.exports.Assets({ props: { script: script.name } })]]
+          : [],
+        ),
       ),
       globalOutbound: this.ctx.exports.Outbound({ props: { isolate } }),
     }))
@@ -166,8 +227,9 @@ export class Namespace extends WorkerEntrypoint {
 `
 
 /**
- * Discord's REST API, as the broker's outbound service. It answers the bot's user and message
- * creation, and `GET https://calls.test/` lists every request it received. After
+ * Discord's REST API, as the broker's outbound service. It answers the bot's user, message
+ * creation, and an Activity's OAuth2 code exchange and token check, and
+ * `GET https://calls.test/` lists every request it received. After
  * `PUT https://calls.test/limit?seconds=<n>`, each message it creates exhausts its rate-limit
  * bucket for that long; `seconds=0` stops it.
  */
@@ -190,6 +252,36 @@ export default {
       authorization: request.headers.get('authorization'),
       body,
     })
+    // An Activity's sign-in: code \`code-<user ID>\` trades for token \`access-<user ID>\`.
+    if (url.pathname === '/api/v10/oauth2/token') {
+      const code = new URLSearchParams(body).get('code') ?? ''
+      if (!code.startsWith('code-')) return Response.json({ error: 'invalid_grant' }, { status: 400 })
+      return Response.json({
+        access_token: 'access-' + code.slice(5),
+        token_type: 'Bearer',
+        expires_in: 604800,
+        refresh_token: 'refresh-token-value',
+        scope: 'identify',
+      })
+    }
+    // A token's authorization: \`access-<user ID>\` is this application's, \`foreign-<user ID>\` another's,
+    // and \`limited\` meets Discord's rate limit.
+    if (url.pathname === '/api/v10/oauth2/@me') {
+      if (request.headers.get('authorization') === 'Bearer limited') {
+        return Response.json(
+          { message: 'You are being rate limited.', retry_after: 2.5, global: false },
+          { status: 429, headers: { 'retry-after': '3' } },
+        )
+      }
+      const [, kind, userId] = (request.headers.get('authorization') ?? '').match(/^Bearer (access|foreign)-(\\d+)$/) ?? []
+      if (userId === undefined) return Response.json({ code: 0, message: '401: Unauthorized' }, { status: 401 })
+      return Response.json({
+        application: { id: kind === 'access' ? '${bot.id}' : '999999999999999999' },
+        scopes: ['identify'],
+        expires: new Date(Date.now() + 604800000).toISOString(),
+        user: { id: userId, username: 'player', discriminator: '0', avatar: null },
+      })
+    }
     if (url.pathname === '/api/v10/users/@me') {
       return Response.json({ id: '${bot.id}', username: '${bot.username}', discriminator: '0', avatar: null, bot: true })
     }
