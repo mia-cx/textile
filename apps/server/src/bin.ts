@@ -7,7 +7,9 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import {
   type BotRuntimes,
   createBotRuntimes,
+  createHandoff,
   createTokenVault,
+  type Handoff,
   systemClock,
 } from '@textile/bot-host'
 import { ConfigurationError } from '@textile/core'
@@ -42,6 +44,7 @@ import {
   forwardRoutesToBotHosts,
   forwardToBotHosts,
   forwardVoiceToBotHosts,
+  recordAgentCalls,
   routeDispatches,
 } from './tiers.ts'
 import { createVoiceUpgrade } from './voice.ts'
@@ -75,7 +78,49 @@ interface Placement {
    * them; one process serving every bot has nobody to hand a bot to.
    */
   readonly fenced: boolean
+  /** Opens the tokens central records agent calls with, so this host brings their bots online. */
+  readonly handoff?: Handoff
 }
+
+/** STORAGE_URL, or '' when this process runs without the storage Worker. */
+const storageUrl = Config.string('STORAGE_URL').pipe(Config.withDefault(''))
+
+/** Connect to the storage Worker at `url`, until the program stops. */
+const connectStorageWorker = (url: string) =>
+  Effect.gen(function* () {
+    const secret = Redacted.value(yield* Config.redacted('STORAGE_SECRET'))
+    // The Cloudflare Access service token, where Access guards the storage Worker.
+    const clientId = yield* Config.string('STORAGE_ACCESS_CLIENT_ID').pipe(Config.withDefault(''))
+    const clientSecret = Redacted.value(
+      yield* Config.redacted('STORAGE_ACCESS_CLIENT_SECRET').pipe(
+        Config.withDefault(Redacted.make('')),
+      ),
+    )
+    if ((clientId === '') !== (clientSecret === '')) {
+      return yield* Effect.fail(
+        new ConfigurationError({
+          variable: clientId === '' ? 'STORAGE_ACCESS_CLIENT_ID' : 'STORAGE_ACCESS_CLIENT_SECRET',
+          message: 'STORAGE_ACCESS_CLIENT_ID and STORAGE_ACCESS_CLIENT_SECRET go together.',
+        }),
+      )
+    }
+    return yield* Effect.acquireRelease(
+      Effect.tryPromise({
+        try: () =>
+          connectStorage({
+            url,
+            secret,
+            ...(clientId !== '' && { access: { clientId, clientSecret } }),
+          }),
+        catch: (cause) =>
+          new ConfigurationError({
+            variable: 'STORAGE_URL',
+            message: `STORAGE_URL: ${cause instanceof Error ? cause.message : String(cause)}`,
+          }),
+      }),
+      (storage) => Effect.promise(() => storage.close()),
+    )
+  })
 
 /**
  * Bot hosting keeps bots online, stores their tokens and Gateway sessions, and runs their
@@ -88,8 +133,8 @@ const startBotHosting = (
   placement: Placement,
 ) =>
   Effect.gen(function* () {
-    const storageUrl = yield* Config.string('STORAGE_URL').pipe(Config.withDefault(''))
-    if (storageUrl === '') return undefined
+    const url = yield* storageUrl
+    if (url === '') return undefined
     if (allowedUserIds === undefined || allowedUserIds.length === 0) {
       yield* Effect.logWarning(
         'Bot hosting is off: it needs DISCORD_OAUTH_ALLOWED_USER_IDS to list allowed users. Serving the relay only.',
@@ -108,40 +153,9 @@ const startBotHosting = (
         }),
       )
     }
-    const storageSecret = Redacted.value(yield* Config.redacted('STORAGE_SECRET'))
-    // The Cloudflare Access service token, where Access guards the storage Worker.
-    const clientId = yield* Config.string('STORAGE_ACCESS_CLIENT_ID').pipe(Config.withDefault(''))
-    const clientSecret = Redacted.value(
-      yield* Config.redacted('STORAGE_ACCESS_CLIENT_SECRET').pipe(
-        Config.withDefault(Redacted.make('')),
-      ),
-    )
-    if ((clientId === '') !== (clientSecret === '')) {
-      return yield* Effect.fail(
-        new ConfigurationError({
-          variable: clientId === '' ? 'STORAGE_ACCESS_CLIENT_ID' : 'STORAGE_ACCESS_CLIENT_SECRET',
-          message: 'STORAGE_ACCESS_CLIENT_ID and STORAGE_ACCESS_CLIENT_SECRET go together.',
-        }),
-      )
-    }
+    const storage = yield* connectStorageWorker(url)
     const context = yield* Effect.context<never>()
     const log = (message: string) => Effect.runForkWith(context)(Effect.log(message))
-    const storage = yield* Effect.acquireRelease(
-      Effect.tryPromise({
-        try: () =>
-          connectStorage({
-            url: storageUrl,
-            secret: storageSecret,
-            ...(clientId !== '' && { access: { clientId, clientSecret } }),
-          }),
-        catch: (cause) =>
-          new ConfigurationError({
-            variable: 'STORAGE_URL',
-            message: `STORAGE_URL: ${cause instanceof Error ? cause.message : String(cause)}`,
-          }),
-      }),
-      (storage) => Effect.promise(() => storage.close()),
-    )
     const catalog = yield* Effect.provide(OperationCatalog, OperationCatalog.layer)
     // A bot's agent requests and workflows share its one rate limiter.
     // The limiters ask the runtimes, created next, whether this host still serves a bot.
@@ -165,6 +179,7 @@ const startBotHosting = (
           self: placement.self,
           hostCount: placement.hostCount,
           owns: placement.owns,
+          ...(placement.handoff && { handoff: placement.handoff }),
           onDispatch: (botId, t, d) => {
             const token = bots.tokenOf(botId)
             if (route === undefined || token === undefined) return
@@ -381,6 +396,7 @@ const main = Effect.gen(function* () {
       owns: (botId) => ownerOf(members.hosts, botId) === self,
       route: (local) => routeDispatches({ ...members, self }, local, log),
       fenced: true,
+      handoff: createHandoff(members.secret),
     })
     return yield* listen({
       ...createBotHost({ ...members, self }, createExecutor({ rest, scripts, ...hosting }), {
@@ -406,9 +422,17 @@ const main = Effect.gen(function* () {
   })
   const community = yield* communityConfig
   const context = yield* Effect.context<never>()
-  // Central holds no bot tokens: it only forwards them, voice sockets, and workflow routes to the
-  // bot host that owns each bot.
+  // Central holds no bot tokens: it records agent calls in storage, which bot hosts follow, and
+  // forwards requests, voice sockets, and workflow routes to the bot host that owns each bot. It
+  // records only where bot hosts host bots, which takes an allowlist naming users.
   const members = tier === 'central' ? yield* membership : undefined
+  const centralStorageUrl = members === undefined ? '' : yield* storageUrl
+  const record =
+    members === undefined || centralStorageUrl === '' || !allowlist?.length
+      ? undefined
+      : recordAgentCalls(yield* connectStorageWorker(centralStorageUrl), members, (message) =>
+          Effect.runForkWith(context)(Effect.logWarning(message)),
+        )
   // Replicas of one process, such as during a rolling update, share shards like bot hosts, and
   // each serves every bot's REST traffic.
   const hosting =
@@ -424,7 +448,7 @@ const main = Effect.gen(function* () {
   const execute =
     members === undefined
       ? createExecutor({ rest, scripts, ...hosting })
-      : forwardToBotHosts(members)
+      : forwardToBotHosts(members, record)
   const owners =
     members === undefined
       ? { upgrade: voiceFor(hosting), route: hosting?.workflows?.serve }

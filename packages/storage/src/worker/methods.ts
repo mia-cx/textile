@@ -1,6 +1,7 @@
 import type {
   BotOnline,
   BotRanAs,
+  BotRequest,
   EnabledRevision,
   Fence,
   Lease,
@@ -50,6 +51,8 @@ const call =
 const HELD = `EXISTS (
   SELECT 1 FROM workflows w WHERE w.bot_id = bots.id AND w.enabled_revision IS NOT NULL
 )`
+/** Discord's close codes for refused intents: invalid (4013), or privileged and not allowed (4014). */
+const INTENT_REFUSALS = '4013, 4014'
 /** Every enabled workflow's intents, OR-ed together a bit at a time, since SQLite has no bit_or. */
 const INTENTS = `coalesce((
   WITH RECURSIVE bits(v) AS (SELECT 1 UNION ALL SELECT v * 2 FROM bits WHERE v < 1073741824)
@@ -70,6 +73,7 @@ interface BotRow {
   online_until: number | null
   rejected_code: number | null
   presence: string | null
+  token_mark: string | null
   held: number
   intents: number
 }
@@ -147,6 +151,34 @@ export const methods = (env: Env) => {
   const inState = call(env)
   const changed = async (statement: Promise<{ meta: { changes: number } }>) =>
     (await statement).meta.changes > 0
+  /** Tell every bot host the bot changed, so it catches up now rather than on its next pass. */
+  const announce = (botId: string) => inState('announceBot', botId)
+  /**
+   * What follows a change to a bot's workflows in its batch, after the `change` it records: its
+   * intents, and whether they hold it online, may differ. Intents Discord refused may try again,
+   * once the change landed; an offline bot its workflows hold waits for a bot host to bring it
+   * online on its stored token.
+   */
+  const workflowsChanged = (botId: string) => [
+    db
+      .prepare(
+        `UPDATE bots SET rejected_code = NULL
+         WHERE changes() > 0 AND id = ? AND rejected_code IN (${INTENT_REFUSALS})`,
+      )
+      .bind(botId),
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO bot_requests (bot_id, handoff) SELECT id, NULL FROM bots
+         WHERE id = ? AND online_until IS NULL AND rejected_code IS NULL AND ${HELD}`,
+      )
+      .bind(botId),
+  ]
+  /** Whether `statement` changed the bot, announcing it when it did. */
+  const announced = async (botId: string, statement: Promise<{ meta: { changes: number } }>) => {
+    if (!(await changed(statement))) return false
+    await announce(botId)
+    return true
+  }
   const change = (
     botId: string,
     { workflowName, action, revision, actorId }: Omit<WorkflowChange, 'at'>,
@@ -173,17 +205,64 @@ export const methods = (env: Env) => {
   }
 
   return {
-    storeSealedToken: async (botId: string, sealedToken: string) => {
+    // A bot host from before tokens had marks stores none.
+    storeSealedToken: async (
+      botId: string,
+      sealedToken: string,
+      tokenMark: string | null = null,
+    ) => {
       const through = await inState('lastSessionSave')
       await db
         .prepare(
-          `INSERT INTO bots (id, sealed_token) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET
-           sealed_token = excluded.sealed_token, shard_count = NULL, gateway_url = NULL,
-           online_until = NULL, presence = NULL, rejected_code = NULL`,
+          `INSERT INTO bots (id, sealed_token, token_mark) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE
+           SET sealed_token = excluded.sealed_token, token_mark = excluded.token_mark,
+           shard_count = NULL, gateway_url = NULL, online_until = NULL, presence = NULL,
+           rejected_code = NULL`,
         )
-        .bind(botId, sealedToken)
+        .bind(botId, sealedToken, tokenMark)
         .run()
       await inState('deleteSessions', botId, through)
+      await announce(botId)
+    },
+    useBot: async (botId: string, tokenMark: string, handoff: string, until: number) => {
+      const stored = await db
+        .prepare('SELECT online_until, rejected_code FROM bots WHERE id = ? AND token_mark = ?')
+        .bind(botId, tokenMark)
+        .first<{ online_until: number | null; rejected_code: number | null }>()
+      // Discord refused this token; only a new one brings the bot back.
+      if (stored?.rejected_code != null) return false
+      const kept =
+        stored?.online_until != null &&
+        (await changed(
+          db
+            .prepare(
+              `UPDATE bots SET online_until = max(online_until, ?)
+               WHERE id = ? AND token_mark = ? AND online_until IS NOT NULL`,
+            )
+            .bind(until, botId, tokenMark)
+            .run(),
+        ))
+      if (kept) return false
+      await db
+        .prepare('INSERT OR REPLACE INTO bot_requests (bot_id, handoff) VALUES (?, ?)')
+        .bind(botId, handoff)
+        .run()
+      await announce(botId)
+      return true
+    },
+    takeBotRequests: async (): Promise<ReadonlyArray<BotRequest>> => {
+      const { results } = await db
+        .prepare('DELETE FROM bot_requests RETURNING bot_id, handoff')
+        .all<{ bot_id: string; handoff: string | null }>()
+      return results.map(({ bot_id, handoff }) => ({ botId: bot_id, handoff }))
+    },
+    markToken: async (botId: string, sealedToken: string, tokenMark: string) => {
+      await db
+        .prepare(
+          'UPDATE bots SET token_mark = ? WHERE id = ? AND sealed_token = ? AND token_mark IS NULL',
+        )
+        .bind(tokenMark, botId, sealedToken)
+        .run()
     },
     loadBot: async (botId: string): Promise<StoredBot | undefined> => {
       const row = await db
@@ -198,6 +277,7 @@ export const methods = (env: Env) => {
         presence: row.presence,
         rejectedCode: row.rejected_code,
         online: online(row),
+        tokenMark: row.token_mark,
       }
     },
     setBotOnline: async (botId: string, sealedToken: string, bot: BotOnline) => {
@@ -211,7 +291,8 @@ export const methods = (env: Env) => {
       // bot comes online, sparing sessions of shards running now, so a call that loses the race to
       // bring it online never ends the winner's.
       await inState('deleteEndedSessions', botId)
-      return changed(
+      return announced(
+        botId,
         db
           .prepare(
             `UPDATE bots SET shard_count = ?, gateway_url = ?, online_until = ? WHERE ${offline}`,
@@ -228,7 +309,8 @@ export const methods = (env: Env) => {
           .run(),
       ),
     setBotPresence: (botId: string, presence: string) =>
-      changed(
+      announced(
+        botId,
         db
           .prepare('UPDATE bots SET presence = ? WHERE id = ? AND online_until IS NOT NULL')
           .bind(presence, botId)
@@ -275,8 +357,10 @@ export const methods = (env: Env) => {
           .bind(...values)
           .run(),
       )
-      if (ended) await inState('deleteSessions', botId, through)
-      return ended
+      if (!ended) return false
+      await inState('deleteSessions', botId, through)
+      await announce(botId)
+      return true
     },
     loadOnlineBots: async (): Promise<ReadonlyArray<OnlineBot>> => {
       const { results } = await db
@@ -430,15 +514,21 @@ export const methods = (env: Env) => {
           revision: enabled,
           actorId,
         }),
+        ...workflowsChanged(botId),
       ])
-      return (updated?.meta.changes ?? 0) > 0
+      if ((updated?.meta.changes ?? 0) === 0) return false
+      await announce(botId)
+      return true
     },
     deleteWorkflow: async (botId: string, name: string, actorId: string) => {
       const [deleted] = await db.batch([
         db.prepare('DELETE FROM workflows WHERE bot_id = ? AND name = ?').bind(botId, name),
         change(botId, { workflowName: name, action: 'delete', revision: null, actorId }),
+        ...workflowsChanged(botId),
       ])
-      return (deleted?.meta.changes ?? 0) > 0
+      if ((deleted?.meta.changes ?? 0) === 0) return false
+      await announce(botId)
+      return true
     },
     enabledRevisions: async (botId: string | null): Promise<ReadonlyArray<EnabledRevision>> => {
       const { results } = await db

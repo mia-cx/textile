@@ -283,7 +283,9 @@ as many replicas as it needs:
   reads the bot ID from the first segment of the bot token, and forwards the request to the
   bot host that owns that bot. It relays each [voice socket](#voice) to that bot host the same
   way. A workflow route names its bot in its path and is forwarded without a login. Central
-  holds no bot tokens and calls Discord only to check logins.
+  holds no bot tokens and calls Discord only to check logins. With `STORAGE_URL` and
+  `STORAGE_SECRET`, central also records each agent call in storage, which keeps its bot
+  online: bot hosts follow storage, so a bot comes online whether or not its owner answers.
 - **Bot hosts** check each bot token with Discord and run its requests. All requests for one
   bot share one rate limiter, whichever central replica received them. `STORAGE_URL`,
   `STORAGE_SECRET` and `TOKEN_VAULT_KEY` go on bot hosts, and scripts and workflows run there, sharing the bot's

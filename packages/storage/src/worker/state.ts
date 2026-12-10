@@ -1,8 +1,9 @@
-import type { Fence, Lease, VoiceOptOutChange } from '../index.ts'
-import { type Call, decode, encode } from '../wire.ts'
+import type { BotChange, Fence, Lease, VoiceOptOutChange } from '../index.ts'
+import { type Call, decode, encode, FEED_PATH } from '../wire.ts'
 import type { DurableObjectState, SqlStorage } from './cloudflare.ts'
 
 const OPT_OUT_LISTENERS = 'opt-outs'
+const BOT_LISTENERS = 'bots'
 
 /**
  * Shard leases and Gateway sessions, in the one Durable Object every bot host shares, so each
@@ -12,7 +13,8 @@ const OPT_OUT_LISTENERS = 'opt-outs'
  * `hold`. A session write lands only under the hold it was made for: a holder that lost a lease and
  * took it back cannot overwrite what the holder in between stored.
  *
- * It also relays voice opt-out changes to every bot host listening on a WebSocket.
+ * It also relays voice opt-out changes, and which bots changed, to every bot host listening on a
+ * WebSocket.
  */
 export class State {
   private readonly sql: SqlStorage
@@ -50,7 +52,13 @@ export class State {
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get('Upgrade') === 'websocket') {
       const { 0: client, 1: server } = new WebSocketPair()
-      this.ctx.acceptWebSocket(server, [OPT_OUT_LISTENERS])
+      // A host from before the feed carried bot changes listens on the opt-outs path, and would
+      // misread one.
+      const feed = new URL(request.url).pathname === FEED_PATH
+      this.ctx.acceptWebSocket(
+        server,
+        feed ? [OPT_OUT_LISTENERS, BOT_LISTENERS] : [OPT_OUT_LISTENERS],
+      )
       return new Response(null, { status: 101, webSocket: client } as ResponseInit)
     }
     const { method, args } = decode(await request.text()) as Call
@@ -195,15 +203,20 @@ export class State {
           shardId: row.shard_id,
           sealedSession: row.sealed_session,
         })),
-    announceVoiceOptOut: (change: VoiceOptOutChange) => {
-      const message = JSON.stringify(change)
-      for (const socket of this.ctx.getWebSockets(OPT_OUT_LISTENERS)) {
-        try {
-          socket.send(message)
-        } catch {
-          // Closing; it listens again and reads opt-outs afresh.
-        }
+    announceVoiceOptOut: (change: VoiceOptOutChange) =>
+      this.announce(OPT_OUT_LISTENERS, JSON.stringify(change)),
+    /** A bot's online state, token, intents, presence, or requests changed. */
+    announceBot: (botId: string) =>
+      this.announce(BOT_LISTENERS, JSON.stringify({ bot: botId } satisfies BotChange)),
+  }
+
+  private announce(tag: string, message: string) {
+    for (const socket of this.ctx.getWebSockets(tag)) {
+      try {
+        socket.send(message)
+      } catch {
+        // Closing; it listens again and reads everything afresh.
       }
-    },
+    }
   }
 }

@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { type Call, decode, encode, OPT_OUTS_PATH, RPC_PATH } from '../wire.ts'
+import { type Call, decode, encode, FEED_PATH, OPT_OUTS_PATH, RPC_PATH } from '../wire.ts'
 import { type Env, methods, state } from './methods.ts'
 
 export { State } from './state.ts'
@@ -19,7 +19,7 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (!authorized(request, env)) return new Response('Unauthorized', { status: 401 })
     const { pathname } = new URL(request.url)
-    if (pathname === OPT_OUTS_PATH) return state(env).fetch(request)
+    if (pathname === FEED_PATH || pathname === OPT_OUTS_PATH) return state(env).fetch(request)
     if (pathname !== RPC_PATH || request.method !== 'POST')
       return new Response(null, { status: pathname === '/' ? 204 : 404 })
     const { method, args } = decode(await request.text()) as Call

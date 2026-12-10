@@ -3,6 +3,7 @@ import { inMemoryStorage } from '@textile/storage/testing'
 import { expect, it, vi } from 'vitest'
 import { shardOwner } from '../src/assign.ts'
 import type { Clock } from '../src/clock.ts'
+import { LEASE_TTL_MS } from '../src/leases.ts'
 import {
   type BotRuntimesOptions,
   createBotRuntimes,
@@ -11,7 +12,7 @@ import {
   RECONCILE_MS,
 } from '../src/runtimes.ts'
 import { fakeGateway, manualClock } from '../src/testing.ts'
-import { createTokenVault } from '../src/vault.ts'
+import { createHandoff, createTokenVault, tokenMark } from '../src/vault.ts'
 
 /** `GUILDS` and `GUILD_VOICE_STATES`, which every bot identifies with for voice. */
 const VOICE_INTENTS = 129
@@ -508,6 +509,11 @@ it('stops the shards of a host that cannot renew its leases before another host 
   await hosts[0]?.use(BOT_ID, 'private-token-a')
   clock.advance(RECONCILE_MS)
   await vi.waitFor(() => expect(identified(gateway)).toHaveLength(4))
+  // That pass renewed every shard's lease, even one queued behind a pass storage's feed started.
+  const renewedUntil = clock.date() + LEASE_TTL_MS
+  await vi.waitFor(async () =>
+    expect(await storage.liveLeases('shard:', renewedUntil - 1)).toHaveLength(4),
+  )
   const stranded = [0, 1, 2, 3].filter(
     (id) => shardOwner(['host-a', 'host-b'], BOT_ID, id) === 'host-a',
   )
@@ -811,6 +817,40 @@ it('lets a bot go idle once its last workflow is disabled, even if no host relea
   await storage.setEnabledRevision(BOT_ID, 'replies', null, ACTOR_ID, new Date())
   clock.advance(IDLE_TIMEOUT_MS)
   await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(1000))
+
+  await bots.close()
+  await gateway.close()
+  await storage.close()
+})
+
+it('keeps a bot online through a pass between disabling its last workflow and releasing it', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(1000 * HOUR)
+  const clock = manualClock()
+  await createTokenVault(KEY, storage).store(BOT_ID, 'private-token-a')
+  const bots = startHost(storage, clock, gateway.discordFetch(), { leaseTtlMs: 1000 * HOUR })
+  await enableWorkflow(storage, 'replies', 512)
+  await bots.hold(BOT_ID, 512)
+  await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/1']))
+  // Held for two days without an agent call.
+  clock.advance(2 * IDLE_TIMEOUT_MS)
+  await vi.waitFor(async () =>
+    expect((await storage.loadBot(BOT_ID))?.online?.until).toBeGreaterThan(clock.date()),
+  )
+
+  // A pass reads the disabled workflow before the workflow host releases the bot: its shard
+  // drops Message events and reconnects, rather than going offline.
+  await storage.setEnabledRevision(BOT_ID, 'replies', null, ACTOR_ID, new Date())
+  clock.advance(RECONCILE_MS)
+  await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(4000))
+  clock.advance(TURN_MS)
+  await vi.waitFor(() =>
+    expect(gateway.connections[1]?.received[0]).toMatchObject({
+      op: 2,
+      d: { intents: VOICE_INTENTS },
+    }),
+  )
+  await bots.hold(BOT_ID, undefined)
 
   await bots.close()
   await gateway.close()
@@ -1408,6 +1448,94 @@ it('leaves a bot online whose intents Discord refused after its workflows change
 
   await vi.waitFor(() => expect(offlineCalls).toBe(1))
   expect(await storage.loadBot(BOT_ID)).toMatchObject({ rejectedCode: null, online: {} })
+
+  await bots.close()
+  await gateway.close()
+  await storage.close()
+})
+
+it('brings a bot online for an agent call central recorded, once Discord accepts its token', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway()
+  const clock = manualClock()
+  const log = vi.fn()
+  const handoff = createHandoff('test-bot-host-secret-0123456789abcdef')
+  const fetchAs = gateway.discordFetch()
+  // Discord knows the bot by its real token alone.
+  const discordFetch: typeof fetch = async (input, init) => {
+    if (!String(input).endsWith('/users/@me')) return fetchAs(input, init)
+    const known = new Headers(init?.headers).get('authorization') === 'Bot private-token-a'
+    return known ? Response.json({ id: BOT_ID, bot: true }) : new Response(null, { status: 401 })
+  }
+  const bots = startHost(storage, clock, discordFetch, { handoff, log })
+  const call = (token: string) =>
+    storage.useBot(BOT_ID, tokenMark(token), handoff.seal(BOT_ID, token), IDLE_TIMEOUT_MS)
+
+  // A token Discord refuses is never stored, so it can't take the bot from its real token.
+  await call('forged-token')
+  await vi.waitFor(() =>
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('Discord refused the token')),
+  )
+  expect(await storage.loadBot(BOT_ID)).toBeUndefined()
+
+  // Storage announces the call, so no pass is due before the bot identifies.
+  await call('private-token-a')
+  await vi.waitFor(() => expect(gateway.connections[0]?.received[0]).toMatchObject({ op: 2 }))
+  expect(await storage.loadBot(BOT_ID)).toMatchObject({ tokenMark: tokenMark('private-token-a') })
+
+  await bots.close()
+  await gateway.close()
+  await storage.close()
+})
+
+it('brings a bot online once storage alone records a workflow that holds it', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(1000 * HOUR)
+  const clock = manualClock()
+  await createTokenVault(KEY, storage).store(BOT_ID, 'private-token-a')
+  const bots = startHost(storage, clock, gateway.discordFetch(), { leaseTtlMs: 1000 * HOUR })
+
+  // No host hears of it but through storage.
+  await enableWorkflow(storage, 'replies', 512)
+  await vi.waitFor(() =>
+    expect(gateway.connections[0]?.received[0]).toMatchObject({
+      op: 2,
+      d: { token: 'private-token-a', intents: 512 | VOICE_INTENTS },
+    }),
+  )
+
+  await bots.close()
+  await gateway.close()
+  await storage.close()
+})
+
+it('marks a token stored before tokens had marks, leaving its bot online as it was', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(1000 * HOUR)
+  const clock = manualClock()
+  const bots = startHost(storage, clock, gateway.discordFetch())
+  await bots.use(BOT_ID, 'private-token-a')
+  await vi.waitFor(() => expect(gateway.connections[0]?.received[0]).toMatchObject({ op: 2 }))
+  const idle = { since: null, activities: [], status: 'idle', afk: false }
+  await bots.updatePresence(BOT_ID, idle)
+  // As a bot host from before marks stores it: the same token, and no mark.
+  const { sealedToken } = (await storage.loadBot(BOT_ID)) ?? { sealedToken: '' }
+  const storeUnmarked = storage.storeSealedToken as (id: string, sealed: string) => Promise<void>
+  await storeUnmarked(BOT_ID, sealedToken)
+  await storage.setBotOnline(BOT_ID, sealedToken, {
+    shardCount: 1,
+    gatewayUrl: gateway.url,
+    until: IDLE_TIMEOUT_MS,
+  })
+  await storage.setBotPresence(BOT_ID, JSON.stringify(idle))
+  expect(await storage.loadBot(BOT_ID)).toMatchObject({ tokenMark: null })
+
+  await bots.use(BOT_ID, 'private-token-a')
+  expect(await storage.loadBot(BOT_ID)).toMatchObject({
+    tokenMark: tokenMark('private-token-a'),
+    presence: JSON.stringify(idle),
+    online: { shardCount: 1 },
+  })
 
   await bots.close()
   await gateway.close()

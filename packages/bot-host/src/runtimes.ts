@@ -1,4 +1,4 @@
-import type { BotRanAs, Storage, VoiceOptOutChange } from '@textile/storage'
+import type { BotRanAs, BotRequest, Storage, VoiceOptOutChange } from '@textile/storage'
 import { shardOwner } from './assign.ts'
 import type { Clock } from './clock.ts'
 import { createConsent } from './consent.ts'
@@ -10,7 +10,7 @@ import {
 } from './identify.ts'
 import { createLeases } from './leases.ts'
 import { type Presence, type Shard, type ShardSession, startShard } from './shard.ts'
-import { type OnlineVaultBot, type TokenVault, tokenMark } from './vault.ts'
+import { type Handoff, type OnlineVaultBot, type TokenVault, tokenMark } from './vault.ts'
 import { type BotVoice, createVoice, JOIN_TIMEOUT_MS, type Voice } from './voice.ts'
 
 export const IDLE_TIMEOUT_MS = 24 * 60 * 60 * 1000
@@ -98,6 +98,11 @@ export interface BotRuntimesOptions {
    * the bot is online, so the bot's schedules run here. Every bot, by default.
    */
   readonly owns?: (botId: string) => boolean
+  /**
+   * Opens the tokens central hands over with each agent call it records in storage. With it, this
+   * host takes those calls' requests and brings their bots online, as `use` would.
+   */
+  readonly handoff?: Pick<Handoff, 'open'>
 }
 
 export interface BotRuntimes {
@@ -188,8 +193,9 @@ const reason = (cause: unknown) => (cause instanceof Error ? cause.message : Str
  * Keeps bots online across every bot host sharing the database. Each host runs the shards that
  * rendezvous hashing assigns it among the live hosts, each under a lease, so a shard runs on one
  * host at a time and moves, resuming its stored session, when hosts join or leave. A bot's online
- * state lives in storage, so any host resumes its shards without asking Discord first. Starts at
- * once.
+ * state lives in storage, so any host resumes its shards without asking Discord first. Hosts catch
+ * up each time storage announces a bot changed, each time its feed reconnects, and every
+ * `RECONCILE_MS` besides. Starts at once.
  */
 export const createBotRuntimes = ({
   vault,
@@ -202,6 +208,7 @@ export const createBotRuntimes = ({
   onDispatch,
   leaseTtlMs,
   owns = () => true,
+  handoff,
 }: BotRuntimesOptions): BotRuntimes => {
   const hostLease = `${HOST_LEASE}${self}`
   /** Shards this host runs, by lease name. */
@@ -234,7 +241,7 @@ export const createBotRuntimes = ({
   // A click applies to this host's voices as soon as it is stored, whichever host's shard heard
   // it. Every bot host, this one included, hears it again from the storage Worker. While that feed isn't
   // listening, an opt-out made elsewhere would go unheard, so nobody is relayed until it is back
-  // and everyone is checked.
+  // and everyone is checked. Bot changes missed meanwhile are read afresh once it is back.
   const consent = createConsent({
     storage,
     discordFetch,
@@ -244,26 +251,32 @@ export const createBotRuntimes = ({
     changed: optOutChanged,
   })
   let feedLive = false
+  /** The feed was live before, so bot changes may have gone unheard since. */
+  let feedLost = false
   const recheckAll = () => {
     for (const { voice } of voices.values()) voice.recheck()
   }
   const watching = storage
-    .watchVoiceOptOuts({
-      changed: optOutChanged,
+    .watch({
+      optOutChanged,
+      botChanged: () => void tick(),
       live: () => {
         feedLive = true
         recheckAll()
+        // The first pass, at start, already read every bot.
+        if (feedLost) void tick()
       },
       lost: (error) => {
         log(
-          `Lost the voice opt-out feed from the storage Worker; relaying nobody until it is back: ${error.message}`,
+          `Lost the feed from the storage Worker; relaying nobody's voice until it is back: ${error.message}`,
         )
         feedLive = false
+        feedLost = true
         recheckAll()
       },
     })
     .catch((cause) => {
-      log(`Could not follow voice opt-outs from other bot hosts: ${reason(cause)}`)
+      log(`Could not follow changes from other bot hosts: ${reason(cause)}`)
       return async () => {}
     })
 
@@ -610,7 +623,9 @@ export const createBotRuntimes = ({
 
   /**
    * The bots online in storage, after taking offline those a shard here was closed for good and
-   * those idle for 24 hours without workflows to hold them.
+   * those idle for 24 hours without workflows to hold them. Holding a bot counts as using it, so
+   * its idle timer never lapses while held: storage releases the hold the moment its last
+   * workflow is disabled, and a pass may run before the workflow host starts the timer over.
    */
   const onlineBots = async () => {
     for (const run of running.values()) {
@@ -626,6 +641,10 @@ export const createBotRuntimes = ({
     const now = clock.date()
     const online = new Map<string, OnlineVaultBot>()
     for (const bot of await vault.loadOnline()) {
+      // Once half the timer has run, so a held bot costs a write twice a day, not every pass.
+      if (bot.held && bot.until < now + IDLE_TIMEOUT_MS / 2) {
+        await storage.keepBotOnline(bot.botId, now + IDLE_TIMEOUT_MS)
+      }
       if (bot.until > now || bot.held) {
         online.set(bot.botId, bot)
       } else if (await storage.setBotOffline(bot.botId, { idleAt: now })) {
@@ -799,6 +818,13 @@ export const createBotRuntimes = ({
   /** Renew this host's leases and run exactly the shards assigned to it among the live hosts. */
   const reconcile = async () => {
     await leases.renew()
+    // Beside the pass, which would otherwise wait on Discord; each starts another once it's done.
+    // A storage Worker from before requests has none to give, and the pass goes on without.
+    const requests = await storage.takeBotRequests().catch((cause) => {
+      log(`Taking requests to bring bots online failed: ${reason(cause)}`)
+      return []
+    })
+    for (const request of requests) void accept(request)
     const member = leases.holds(hostLease) || (await leases.claim(hostLease))
     const hosts = (await leases.live(HOST_LEASE)).map((name) => name.slice(HOST_LEASE.length))
     // An agent's voice socket keeps its bot online.
@@ -924,6 +950,8 @@ export const createBotRuntimes = ({
       if (closed) return
       const stored = await vault.load(botId)
       if (stored?.token === latest) {
+        // A token stored before tokens had marks gets one, so central's calls find it.
+        if (stored.tokenMark === null) await vault.mark(botId, latest)
         // Discord refused it on the Gateway; a new token, or for intents new workflows, bring the
         // bot back.
         if (stored.rejectedCode !== null) return
@@ -934,6 +962,69 @@ export const createBotRuntimes = ({
       }
       await bringOnline(botId, latest)
     }).catch((cause) => log(`Bot ${botId} stays offline: ${reason(cause)}`))
+
+  /** Whether Discord accepts `token` as the bot `botId`. */
+  const isBot = async (botId: string, token: string) => {
+    const response = await discordFetch(`${DISCORD_API_URL}/users/@me`, {
+      headers: { authorization: `Bot ${token}` },
+      signal: AbortSignal.timeout(GATEWAY_BOT_TIMEOUT_MS),
+    })
+    if (response.status === UNAUTHORIZED) return false
+    if (!response.ok) throw new Error(`Discord answered GET /users/@me with ${response.status}`)
+    const user = (await response.json()) as { readonly id?: string; readonly bot?: boolean }
+    return user.id === botId && user.bot === true
+  }
+
+  /** Bring a bot that enabled workflows hold online from its stored token, if it is offline. */
+  const wake = (botId: string) =>
+    write(lifecycle(botId), async () => {
+      if (closed) return
+      const stored = await vault.load(botId)
+      if (stored === undefined) return log(`Bot ${botId} stays offline: it has no stored token.`)
+      // Discord refused its token, or intents its workflows still declare.
+      if (!stored.held || stored.rejectedCode !== null || stored.online !== undefined) return
+      await bringOnline(botId, stored.token)
+    }).catch((cause) => log(`Bot ${botId} stays offline: ${reason(cause)}`))
+
+  /**
+   * A request storage holds for the bot: an agent call central recorded, run as `use` runs one
+   * here, or workflows that hold the bot. Central never checks a token with Discord, so this host
+   * does before storing it, asking again each minute while Discord can't say.
+   */
+  const accept = async (request: BotRequest): Promise<void> => {
+    const { botId, handoff: sealed } = request
+    if (sealed === null) {
+      await wake(botId)
+      if (!known.has(botId)) await tick()
+      return
+    }
+    let token: string
+    try {
+      if (handoff === undefined) throw new Error('this host has no key for tokens from central')
+      token = handoff.open(botId, sealed)
+    } catch (cause) {
+      return log(
+        `Bot ${botId} stays offline: opening an agent call's token failed: ${reason(cause)}`,
+      )
+    }
+    try {
+      if (await isBot(botId, token)) return await use(botId, token)
+      log(`Bot ${botId} stays offline: Discord refused the token an agent call gave for it.`)
+    } catch (cause) {
+      if (closed) return
+      log(
+        `Bot ${botId} is offline: checking an agent call's token with Discord failed: ${reason(cause)}. Retrying in a minute.`,
+      )
+      onlineRetries.get(botId)?.()
+      onlineRetries.set(
+        botId,
+        clock.schedule(() => {
+          onlineRetries.delete(botId)
+          void accept(request)
+        }, RETRY_MS),
+      )
+    }
+  }
 
   const own = async (botId: string) =>
     !closed && (leases.holds(restLease(botId)) || leases.claim(restLease(botId)))
@@ -946,20 +1037,19 @@ export const createBotRuntimes = ({
       if (closed) return
       if (intents === undefined) holding.delete(botId)
       else holding.add(botId)
+      // Storage reads the hold and its intents from the enabled workflows, and lets refused
+      // intents try again; releasing starts the idle timer over.
       await write(lifecycle(botId), async () => {
         if (closed) return
-        // Storage reads the hold and its intents from the enabled workflows; releasing starts the
-        // idle timer over.
         if (intents === undefined)
           await storage.keepBotOnline(botId, clock.date() + IDLE_TIMEOUT_MS)
+        // A storage Worker from before workflow changes did so leaves refused intents to this
+        // host: storing the token again clears them.
         const stored = await vault.load(botId)
-        if (stored === undefined) return log(`Bot ${botId} stays offline: it has no stored token.`)
-        // Discord refused the intents the bot had; its workflows just changed, so try again.
-        const retry = stored.rejectedCode !== null && INTENT_CLOSE_CODES.has(stored.rejectedCode)
-        if (retry) await vault.store(botId, stored.token)
-        if (intents === undefined || (stored.rejectedCode !== null && !retry)) return
-        if (stored.online === undefined || retry) await bringOnline(botId, stored.token)
+        if (stored?.rejectedCode != null && INTENT_CLOSE_CODES.has(stored.rejectedCode))
+          await vault.store(botId, stored.token)
       }).catch((cause) => log(`Bot ${botId} stays offline: ${reason(cause)}`))
+      if (intents !== undefined) await wake(botId)
       // This host's shards take up new intents before this resolves; other hosts' on their next
       // pass.
       await tick()

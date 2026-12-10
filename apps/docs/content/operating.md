@@ -216,10 +216,12 @@ auth server, so signing everyone out of the site takes rotating `SESSION_KEY` to
 Bot hosts keep everything they store in the storage Worker (`packages/storage`): leases and each
 shard's Gateway session in one Durable Object, which runs every claim and fenced write alone, and
 bots, workflows, workflow state, runs, and voice opt-outs in D1. Both are pinned to eastern North
-America, next to the bot hosts in `us-east1`. Bot hosts call it at `STORAGE_URL` with
-`Authorization: Bearer $STORAGE_SECRET`; voice opt-out changes reach every bot host over a
-WebSocket from the Durable Object. Tokens and sessions arrive sealed with `TOKEN_VAULT_KEY`, which
-only bot hosts hold. Set it up from `packages/storage`:
+America, next to the bot hosts in `us-east1`. Bot hosts and central call it at `STORAGE_URL` with
+`Authorization: Bearer $STORAGE_SECRET`. Central records each agent call there, and every change
+to which bots are online, and with what intents and presence, reaches every bot host over a
+WebSocket from the Durable Object, beside voice opt-out changes. Tokens and sessions arrive sealed
+with `TOKEN_VAULT_KEY`, which only bot hosts hold; the token central passes along with a call is
+sealed under a key derived from `BOT_HOST_SECRET`. Set it up from `packages/storage`:
 
 1. Create the database in eastern North America:
 
@@ -238,16 +240,16 @@ only bot hosts hold. Set it up from `packages/storage`:
    ```
 
 4. Set `env.production.routes` in `wrangler.jsonc` to the storage hostname on your domain, and
-   deploy: `pnpm exec wrangler deploy --env production`. Bot hosts then take
+   deploy: `pnpm exec wrangler deploy --env production`. Bot hosts and central then take
    `STORAGE_URL=https://<that hostname>`.
 
 A later migration in `migrations/` goes out with `wrangler d1 migrations apply` before the deploy
 that needs it.
 
 To keep the storage Worker off the open internet, put a Cloudflare Access application on its
-hostname that admits only a service token. Give bot hosts the token's Client ID and Client Secret as
-`STORAGE_ACCESS_CLIENT_ID` and `STORAGE_ACCESS_CLIENT_SECRET`, and they send them as the
-`CF-Access-Client-Id` and `CF-Access-Client-Secret` headers on every request, the voice opt-out
+hostname that admits only a service token. Give bot hosts and central the token's Client ID and
+Client Secret as `STORAGE_ACCESS_CLIENT_ID` and `STORAGE_ACCESS_CLIENT_SECRET`, and they send them
+as the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers on every request, the feed's
 WebSocket included. A request then needs both that token and `STORAGE_SECRET`.
 
 The same Worker also runs in wrangler's local runtime from `docker/storage.Dockerfile`

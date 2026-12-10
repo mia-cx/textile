@@ -1,7 +1,7 @@
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import opus from '@discordjs/opus'
-import type { OptOutWatcher, Storage } from '@textile/storage'
+import type { Storage, StorageWatcher } from '@textile/storage'
 import { inMemoryStorage } from '@textile/storage/testing'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket, WebSocketServer } from 'ws'
@@ -65,7 +65,7 @@ const start = async ({
   const vault = createTokenVault(Buffer.alloc(32, 1), storage)
   // The opt-out feed from storage, which a test can cut and restore, and opt-out lookups, which
   // it can hold.
-  let feed: OptOutWatcher | undefined
+  let feed: StorageWatcher | undefined
   let cut = false
   let held: Promise<void> | undefined
   let release = () => {}
@@ -108,12 +108,12 @@ const start = async ({
         await held
         return storage.voiceOptedOut(...lookup)
       },
-      watchVoiceOptOuts: (watcher) => {
+      watch: (watcher) => {
         feed = watcher
-        return storage.watchVoiceOptOuts({
+        return storage.watch({
           ...watcher,
-          changed: (change) => {
-            if (!cut) watcher.changed(change)
+          optOutChanged: (change) => {
+            if (!cut) watcher.optOutChanged(change)
           },
         })
       },
@@ -621,6 +621,10 @@ describe('voice', () => {
     )
 
     const joining = owner?.voice(BOT_ID)?.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID)
+    // Host a pins the shard, even behind passes storage's feed started.
+    await vi.waitFor(async () =>
+      expect(await storage.liveLeases('pin:', clock.date())).toHaveLength(1),
+    )
     // Host b hands shard 0 over on its next pass, and host a resumes it.
     clock.advance(5_000)
     await vi.waitFor(() => expect(before?.closeCode).toBe(4000))
@@ -709,7 +713,8 @@ describe('voice', () => {
     const voiceServer = await fakeVoiceServer()
     const gateway = await fakeGateway(100 * HOUR, { botId: BOT_ID, endpoint: voiceServer.endpoint })
     const clock = manualClock()
-    // Of two shards, host b runs shard 0, which carries this server's events.
+    // Of two shards, host b runs shard 0, which carries this server's events. Host a's list makes
+    // it the bot's REST owner, which checks how Discord delivers the notice's clicks.
     const hosts = ['host-a', 'host-b'].map((self) =>
       createBotRuntimes({
         vault: createTokenVault(Buffer.alloc(32, 1), storage),
@@ -719,6 +724,7 @@ describe('voice', () => {
         self,
         discordFetch: gateway.discordFetch({ shards: 2, maxConcurrency: 2 }),
         leaseTtlMs: 100 * HOUR,
+        owns: () => self === 'host-a',
       }),
     )
     const [owner, other] = hosts
@@ -734,6 +740,9 @@ describe('voice', () => {
     await sessionsSaved(storage, 2)
 
     const joining = owner?.voice(BOT_ID)?.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)
+    await vi.waitFor(async () =>
+      expect(await storage.liveLeases('pin:', clock.date())).toHaveLength(1),
+    )
     clock.advance(5_000)
     clock.advance(5_000)
     await vi.waitFor(() => expect(gateway.connections[2]?.received[0]).toMatchObject({ op: 6 }))
