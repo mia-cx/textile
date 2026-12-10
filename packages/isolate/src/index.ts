@@ -23,7 +23,7 @@ export {
 export { handleRoute, NOT_FORWARDED, routeOf, type ServeRoute } from './routes.ts'
 export type { SchedulerClock } from './schedules.ts'
 export { ScriptRunner, scriptRun } from './tool.ts'
-export { Workflows, workflowTools } from './workflow-tools.ts'
+export { BUILDING_BOTS_GUIDE, Workflows, workflowTools } from './workflow-tools.ts'
 export {
   type BorrowedRest,
   INTERACTION_ADMISSION_MS,

@@ -6,6 +6,7 @@ import {
   registerResources,
   registerTools,
 } from '@textile/core'
+import { BUILDING_BOTS_GUIDE } from '@textile/isolate'
 import type { ManagedRuntime } from 'effect'
 import { allResources, allTools, selectionFor } from './app.ts'
 import type { ServerConfig } from './config.ts'
@@ -26,6 +27,10 @@ const INSTRUCTIONS = [
   '',
   'On a permission failure, call discord_permissions_explain rather than retrying with different',
   'arguments. Repeated rejected requests are rate-limited by this server before they reach Discord.',
+  '',
+  `Before writing a workflow bot, read ${BUILDING_BOTS_GUIDE.uri} (also ${BUILDING_BOTS_GUIDE.url}):`,
+  'bots serve many servers, and people configure each feature inside Discord with its own slash',
+  "command, using defineSettings from 'textile'. Never write server IDs into a workflow.",
 ].join('\n')
 
 export interface BuildOptions<R> {

@@ -6,6 +6,7 @@ import {
   buildError,
   bundleWorkflow as bundleWith,
   type Esbuild,
+  hardCodedIds,
   makeBundler,
   STUBS,
   WORKERD,
@@ -110,6 +111,10 @@ export const prepareScript = async (source: string): Promise<ReadonlyArray<Scrip
 /** Bundle a workflow without dependencies, as revisions stored before bundles were. */
 export const bundleWorkflow = (source: string): Promise<string> =>
   bundleWith(source, new Map(), esbuild)
+
+/** The Discord IDs written into a workflow's literals: what per-server settings should hold. */
+export const hardCodedIdsIn = (source: string): Promise<ReadonlyArray<string>> =>
+  hardCodedIds(source, esbuild)
 
 /** Publishing's bundler in this process, installing from `registry`, npm's by default. */
 export const localBundler = (registry?: string): Bundler => makeBundler(esbuild, registry)

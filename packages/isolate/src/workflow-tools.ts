@@ -2,6 +2,7 @@ import { defineTool, ValidationError } from '@textile/core'
 import { DiscordRest } from '@textile/discord-api/relay'
 import type { WorkflowRevision } from '@textile/storage'
 import { Context, Effect, Schema } from 'effect'
+import { hardCodedIdsIn } from './bundle.ts'
 import { MIN_SCHEDULE_INTERVAL_MINUTES } from './cron.ts'
 import { DATABASE_ROWS_SHOWN } from './dispatch.ts'
 import { SECRET_VALUE_LIMIT_BYTES } from './secrets.ts'
@@ -74,6 +75,26 @@ const describeRevision = ({
   database,
 })
 
+/** How to design a bot that serves many servers and is configured inside Discord. */
+export const BUILDING_BOTS_GUIDE = {
+  uri: 'discord://guides/building-bots',
+  url: 'https://textile.cx/docs/building-bots.md',
+} as const
+
+const guide = `${BUILDING_BOTS_GUIDE.uri} (also ${BUILDING_BOTS_GUIDE.url})`
+
+/** IDs a warning names before it says how many more it found. */
+const IDS_SHOWN = 5
+
+/** Publishing's advice, which never fails it: some IDs, like the bot's home server, belong. */
+const warningsFor = (ids: ReadonlyArray<string>) => {
+  if (ids.length === 0) return []
+  const more = ids.length > IDS_SHOWN ? ` and ${ids.length - IDS_SHOWN} more` : ''
+  return [
+    `source: the Discord IDs written into it, ${ids.slice(0, IDS_SHOWN).join(', ')}${more}, tie the workflow to one server. Keep server-specific values in per-server settings, with defineSettings from 'textile'; see ${guide}.`,
+  ]
+}
+
 const Name = Schema.String.annotate({ description: 'The workflow name, unique per bot.' })
 
 const PublishInput = Schema.Struct({
@@ -102,6 +123,7 @@ export const workflowPublish = defineTool({
   title: 'Publish a workflow',
   description: [
     "Publish discord.js code that runs as this bot on Gateway events, cron schedules, and inbound HTTP requests, even while no agent is connected. Each publish stores the workflow's next immutable revision; it runs only once enabled with discord_workflow_enable.",
+    `Before writing a bot, read the guide ${guide}: build every feature for many servers, keep server-specific values such as roles and channels in per-server settings people change with the feature's own slash command (\`import { defineSettings } from 'textile'\`), and never write IDs into \`source\`. The result's \`warnings\` lists what to fix, such as hard-coded IDs; they never fail the publish.`,
     `\`source\` is a module that creates a discord.js Client at the top level and adds listeners, as an ordinary bot does; \`login()\` does nothing. It can listen for ${[...WORKFLOW_EVENTS].join(', ')}, and receives the events its Client's intents cover. No top-level await.`,
     "Import discord.js, textile, node:*, and the npm packages listed in `dependencies`; pass a `lockfile` to pin every version. Packages install without their install scripts and are bundled for the isolate; one that can't run there fails the publish. The result's `packages` lists every version installed.",
     `To run on a schedule, list up to ${MAX_SCHEDULES} five-field cron expressions, in UTC and together at least ${MIN_SCHEDULE_INTERVAL_MINUTES} minutes apart, in the Client's \`schedules\` option, and listen for \`${SCHEDULE_EVENT}\` on that Client: \`new Client({ intents: [], schedules: ['0 9 * * *'] })\`, then \`client.on('${SCHEDULE_EVENT}', async ({ cron, scheduledAt }) => { ... })\`. Each tick runs once. A tick missed while the bot host was down or the bot offline runs late, once per schedule, when the bot is back online; earlier missed ticks are skipped, and \`scheduledAt\` says when it was due.`,
@@ -133,7 +155,8 @@ export const workflowPublish = defineTool({
           ...(args.database === undefined ? {} : { database: args.database }),
         }),
       )
-      return { ...describeRevision(revision), enabled: false }
+      const ids = yield* Effect.promise(() => hardCodedIdsIn(args.source))
+      return { ...describeRevision(revision), enabled: false, warnings: warningsFor(ids) }
     }),
 })
 

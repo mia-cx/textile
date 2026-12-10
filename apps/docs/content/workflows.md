@@ -7,7 +7,8 @@ order: 2
 Agents write plain discord.js. A script runs once, now. A workflow is published, then runs as the
 bot on events, schedules, and HTTP requests while no agent is connected. Both run in sandboxed
 [workerd](https://github.com/cloudflare/workerd) isolates that never see the bot's token; see
-[Security](security.md).
+[Security](security.md). Before writing a bot, read [Building bots](building-bots.md): it covers
+per-server settings, configuration commands, and serving many servers.
 
 ## Scripts
 
@@ -426,6 +427,9 @@ import { kv } from 'textile'
 const count = ((await kv.get('count')) ?? 0) + 1
 await kv.set('count', count)
 ```
+
+Keep per-server settings, such as the role a feature gives, with `defineSettings`; see
+[Building bots](building-bots.md#settings).
 
 Values are anything JSON can hold. State belongs to the workflow, not a revision: it lasts
 across runs, revisions, and restarts, and goes when the workflow is deleted. A workflow's
