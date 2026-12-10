@@ -263,6 +263,7 @@ echo "$*" >> "$GH_LOG"
 case "$*" in
   "pr list"*) [ -n "$RELEASE_PR_OPEN" ] || exit 1; printf '%s\\n' "$RELEASE_PR_OPEN" ;;
   api*changeset-release*) [ -n "$RELEASE_BASE" ] || exit 1; printf '%s\\n' "$RELEASE_BASE" ;;
+  api*check-runs*) printf '%s\\n' "$HEAD_CHECKED" ;;
   api*) printf '%s\\n' "$MAIN_HEAD" ;;
 esac
 `,
@@ -635,6 +636,78 @@ esac
   assert.match(update, /if: steps.digests.outputs.pins != ''/)
   assert.match(update, /HEAD_SHA: \$\{\{ steps.digests.outputs.head \}\}/)
   assert.doesNotMatch(update, /GITHUB_SHA/)
+})
+
+test("staging's storage Worker deploys main's head after its checks, migrations first", (t) => {
+  const storage = job(workflow('ci'), 'staging-storage')
+  assert.match(storage, /\n {4}needs: check\n/)
+  assert.match(
+    storage,
+    /\n {4}if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'\n/,
+  )
+  assert.match(storage, /concurrency:\n\s+group: staging-storage\n\s+cancel-in-progress: false/)
+  assert.match(storage, /permissions:\n\s+contents: read\n\s+checks: read\n/)
+
+  const directory = mkdtempSync(join(tmpdir(), 'textile-staging-storage-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  fakeGh(directory)
+  const head = 'b'.repeat(40)
+  const old = 'a'.repeat(40)
+  const resolve = (sha, headChecked) =>
+    runStep(step(storage, "Resolve main's checked head"), directory, {
+      GH_LOG: join(directory, 'gh-log'),
+      MAIN_HEAD: head,
+      GITHUB_SHA: sha,
+      HEAD_CHECKED: headChecked,
+    })
+  // The head's own run deploys it; its `needs: check` already proved it.
+  const current = resolve(head, 'false')
+  assert.equal(current.status, 0, current.stderr)
+  assert.equal(current.output, `sha=${head}\n`)
+  // A run main moved past, holding the lock, deploys the head in place of the head's own job,
+  // which it may have displaced from GitHub's single pending slot.
+  const stale = resolve(old, 'true')
+  assert.equal(stale.status, 0, stale.stderr)
+  assert.equal(stale.output, `sha=${head}\n`)
+  // A head still being checked, or failed, is left to its own run.
+  const unchecked = resolve(old, 'false')
+  assert.equal(unchecked.status, 0, unchecked.stderr)
+  assert.equal(unchecked.output, '')
+
+  const wrangler = ['Apply storage database migrations', 'Deploy the storage Worker']
+  const order = [
+    "Resolve main's checked head",
+    'Check out repository',
+    'Set up pnpm',
+    'Set up Node.js',
+    'Install dependencies',
+    ...wrangler,
+  ]
+  const positions = order.map((name) => storage.indexOf(`- name: ${name}\n`))
+  assert.ok(
+    positions.every((position, i) => position >= 0 && (i === 0 || position > positions[i - 1])),
+    `staging storage steps out of order: ${positions}`,
+  )
+  // Every step after the resolve works on the head it resolved, or doesn't run.
+  for (const name of order.slice(1))
+    assert.match(step(storage, name), /if: steps.head.outputs.sha != ''\n/, name)
+  assert.match(step(storage, 'Check out repository'), /ref: \$\{\{ steps.head.outputs.sha \}\}\n/)
+  assert.match(
+    step(storage, wrangler[0]),
+    /wrangler d1 migrations apply textile-storage-staging --remote --env staging/,
+  )
+  assert.match(
+    step(storage, wrangler[1]),
+    /wrangler deploy --env staging --message "main \$HEAD_SHA"/,
+  )
+  // Only Wrangler sees the token.
+  const tokenSteps = storage
+    .split('\n      - name: ')
+    .slice(1)
+    .filter((body) => body.includes('secrets.CLOUDFLARE_API_TOKEN'))
+    .map((body) => body.slice(0, body.indexOf('\n')))
+  assert.deepEqual(tokenSteps, wrangler)
+  assert.equal(storage.match(/secrets\.CLOUDFLARE_API_TOKEN/g).length, wrangler.length)
 })
 
 test('every third-party action is pinned to a full commit SHA', () => {

@@ -354,6 +354,8 @@ export interface Fence {
 export interface StorageConnection {
   readonly url: string
   readonly secret: string
+  /** The Cloudflare Access service token in front of the Worker, when one guards it. */
+  readonly access?: { readonly clientId: string; readonly clientSecret: string }
 }
 
 const REQUEST_TIMEOUT_MS = 30_000
@@ -417,8 +419,18 @@ const errorIn = (text: string) => {
  * Connect to the storage Worker (src/worker), failing unless it lets this process in. Each call
  * is one HTTPS request; voice opt-out changes arrive on a WebSocket of their own.
  */
-export const connectStorage = async ({ url, secret }: StorageConnection): Promise<Storage> => {
-  const headers = { Authorization: `Bearer ${secret}` }
+export const connectStorage = async ({
+  url,
+  secret,
+  access,
+}: StorageConnection): Promise<Storage> => {
+  const headers = {
+    Authorization: `Bearer ${secret}`,
+    ...(access && {
+      'CF-Access-Client-Id': access.clientId,
+      'CF-Access-Client-Secret': access.clientSecret,
+    }),
+  }
   const request = async (path: string, init: RequestInit = {}) => {
     const response = await fetch(new URL(path, url), {
       ...init,
