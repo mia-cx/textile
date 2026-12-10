@@ -26,6 +26,7 @@ export {
   type DispatchedRevision,
   type DispatchedRun,
   type DispatchedScript,
+  paramsRefusal,
   RUNS_PATH,
   readsOnly,
   SCRIPT_TIMEOUT_LIMIT_MS,

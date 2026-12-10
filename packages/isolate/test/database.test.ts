@@ -28,18 +28,31 @@ it('runs only plain reads without a preview', () => {
     'SELECT * FROM ledger',
     '  -- the balance\n/* of one member */ select coins from balances where member = ?;',
     'EXPLAIN QUERY PLAN SELECT 1',
-    'PRAGMA table_info(ledger)',
+    'VALUES (1)',
   ]
   const writes = [
     'DELETE FROM ledger',
     'WITH gone AS (SELECT 1) DELETE FROM ledger',
     'SELECT 1; DROP TABLE ledger',
     "SELECT ';'",
+    // Every PRAGMA, since some change the database with no `=`.
+    'PRAGMA optimize',
+    'PRAGMA table_info(ledger)',
     'PRAGMA foreign_keys = OFF',
     'CREATE TABLE t (v)',
     '/* SELECT */ UPDATE balances SET coins = 0',
+    '/* unterminated SELECT',
   ]
 
   expect(reads.filter(readsOnly)).toEqual(reads)
   expect(writes.filter(readsOnly)).toEqual([])
+})
+
+it('classifies SQL in time linear in its length', () => {
+  const started = performance.now()
+
+  expect(readsOnly(`SELECT 1${'\t'.repeat(200_000)}x`)).toBe(true)
+  expect(readsOnly(`${'\t'.repeat(200_000)};`)).toBe(false)
+
+  expect(performance.now() - started).toBeLessThan(1_000)
 })

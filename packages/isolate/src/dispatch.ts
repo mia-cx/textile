@@ -55,8 +55,8 @@ export const DATABASE_ROWS_SHOWN = 100
 export interface DatabaseQuery {
   readonly botId: string
   readonly sql: string
-  /** Values for the statement's `?` placeholders. */
-  readonly params?: ReadonlyArray<unknown>
+  /** Values for the statement's `?` placeholders, as strings, which D1's query API takes. */
+  readonly params?: ReadonlyArray<string>
   /** The token a preview of this exact write returned, which executing it spends. */
   readonly previewToken?: string
 }
@@ -80,26 +80,44 @@ export type DatabaseAnswer =
   | {
       readonly ran: false
       readonly sql: string
-      readonly params: ReadonlyArray<unknown>
+      readonly params: ReadonlyArray<string>
       /** The database it would run against, or null when running it creates the bot's first. */
       readonly database: string | null
       readonly previewToken: string
       readonly expiresAt: string
     }
 
+/** A comment at the start of SQL, after any whitespace. */
+const LEADING_COMMENT = /^\s*(?:--[^\n]*|\/\*[\s\S]*?\*\/)/
+/** The statements SQLite runs without changing the database. */
+const READ = /^(?:select|explain|values)\b/i
+
 /**
- * Whether `sql` only reads: one SELECT, EXPLAIN, VALUES, or PRAGMA without `=`. Anything else,
- * including a `WITH` that may end in a write, takes a preview. A `;` before the end counts as a
- * second statement, even inside a string, so doubt always falls on the side of a preview.
+ * Whether `sql` only reads: one SELECT, EXPLAIN, or VALUES. Anything else takes a preview,
+ * including every PRAGMA, since some change the database without `=` (`PRAGMA optimize`), and a
+ * `WITH`, which may end in a write. A `;` before the end counts as a second statement, even inside
+ * a string, so doubt always falls on the side of a preview. Linear in `sql`'s length.
  */
 export const readsOnly = (sql: string) => {
-  const statement = sql
-    .replace(/^(\s+|--[^\n]*(\n|$)|\/\*[\s\S]*?\*\/)*/, '')
-    .replace(/[\s;]+$/, '')
-  if (statement.includes(';')) return false
-  if (/^(select|explain|values)\b/i.test(statement)) return true
-  return /^pragma\b/i.test(statement) && !statement.includes('=')
+  let statement = sql
+  for (
+    let comment = LEADING_COMMENT.exec(statement);
+    comment !== null;
+    comment = LEADING_COMMENT.exec(statement)
+  ) {
+    statement = statement.slice(comment[0].length)
+  }
+  let end = statement.length
+  while (end > 0 && (statement[end - 1] === ';' || /\s/.test(statement[end - 1] ?? ''))) end -= 1
+  statement = statement.slice(0, end).trimStart()
+  return !statement.includes(';') && READ.test(statement)
 }
+
+/** Why D1's query API refuses `params`, or undefined: it takes them as strings only. */
+export const paramsRefusal = (params: ReadonlyArray<unknown>) =>
+  params.every((param) => typeof param === 'string')
+    ? undefined
+    : 'Each parameter is a string, as D1\'s query API takes them. Write a number as text, like "100", which a numeric column stores as a number, and write NULL in the SQL itself.'
 
 /** One enabled workflow revision, by its bot, workflow, and number. */
 export interface DispatchedRevision {

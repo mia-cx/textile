@@ -447,40 +447,57 @@ by its key. Use the database for real data: anything several workflows share, an
 query by more than its key, like a leaderboard, and anything that has to change together, like
 a balance and its ledger.
 
-Publish the workflow with `database: true`, then use D1's own API:
+Publish the workflow with `database: true`, then use D1's own API in a listener or fetch
+handler. The database is there only while a run handles something, not while the module loads:
 
 ```ts
 import { db } from 'textile'
 
-const top = await db
-  .prepare('SELECT member, coins FROM balances ORDER BY coins DESC LIMIT ?')
-  .bind(10)
-  .all()
+client.on(Events.InteractionCreate, async (interaction) => {
+  if (!interaction.isChatInputCommand() || interaction.commandName !== 'top') return
+  const { results } = await db
+    .prepare('SELECT member, coins FROM balances WHERE guild = ? ORDER BY coins DESC LIMIT 10')
+    .bind(interaction.guildId)
+    .all()
+  await interaction.reply(results.map(({ member, coins }) => `<@${member}>: ${coins}`).join('\n'))
+})
 ```
 
 `db.prepare(sql)` returns a statement, with `bind(...)` for its `?` placeholders and `first()`,
 `all()`, `run()`, and `raw()` to run it. `db.exec(sql)` runs plain SQL, and `db.batch([...])`
 runs statements as one transaction: they commit together or not at all, and no other write lands
-between them. So a purchase writes its ledger row and its debit in one batch, and a `CHECK`
-constraint stops the balance going below zero:
+between them.
+
+So a purchase checks the balance and debits it in one batch. Its ledger row takes the cost from a
+subquery that finds the member only when they can pay; otherwise the subquery is NULL, the
+`NOT NULL` cost fails the insert, and the whole batch fails with it, debit included:
 
 ```ts
+// CREATE TABLE balances (member TEXT PRIMARY KEY, coins INTEGER NOT NULL CHECK (coins >= 0))
+// CREATE TABLE ledger (member TEXT NOT NULL, item TEXT NOT NULL, cost INTEGER NOT NULL)
 await db.batch([
-  db.prepare('INSERT INTO ledger (member, item) VALUES (?, ?)').bind(member, item),
-  db.prepare('UPDATE balances SET coins = coins - ? WHERE member = ?').bind(cost, member),
+  db
+    .prepare(
+      `INSERT INTO ledger (member, item, cost)
+       VALUES (?1, ?2, (SELECT ?3 FROM balances WHERE member = ?1 AND coins >= ?3))`,
+    )
+    .bind(member, item, cost),
+  db.prepare('UPDATE balances SET coins = coins - ?2 WHERE member = ?1').bind(member, cost),
 ])
 ```
 
-When two purchases race for one balance that covers only one, the second batch fails whole, its
-ledger row included. A balance read in one call and written in another can't do that: another
-run can write between them.
+A purchase the balance can't cover, or by a member with no balance, throws and records nothing.
+When two purchases race for one balance that covers only one, the second fails whole. A balance
+read in one call and written in another can't do that: another run can write between them.
 
 Create and change tables with `discord_database_query`, before enabling the workflows that need
-them. A read, one `SELECT`, `EXPLAIN`, `VALUES`, or `PRAGMA` without `=`, runs at once and
-shows each statement's rows, up to 100, with the rows it read and wrote, how long it took, and
-the database's size. Anything else is a write. A write runs nothing at first: it returns a
-preview token for exactly that SQL and those parameters, which runs it once, within 60 seconds.
-Without parameters, one write may hold several statements, as a migration does.
+them. A read, one `SELECT`, `EXPLAIN`, or `VALUES` statement, runs at once and shows each
+statement's rows, up to 100, with the rows it read and wrote, how long it took, and the
+database's size. Anything else is a write, every `PRAGMA` included, since some change the
+database. A write runs nothing at first: it returns a preview token for exactly that SQL and
+those parameters, which runs it once, within 60 seconds. Without parameters, one write may hold
+several statements, as a migration does. Parameters are strings, as D1's query API takes them: a
+numeric column stores `"100"` as the number 100, and NULL goes in the SQL itself.
 
 Textile creates the database the first time a workflow that declares it is enabled, or the first
 time `discord_database_query` writes to it. It belongs to the bot, not a workflow: deleting every

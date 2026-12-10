@@ -737,8 +737,9 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
 })
 
 /**
- * A purchase as Solum makes one: a ledger row and the debit that pays for it, in one batch. The
- * balance can't go below zero, so a purchase it can't cover fails, and its ledger row with it.
+ * A purchase as Solum makes one, as the docs show it: a ledger row whose NOT NULL cost comes from
+ * the balance only when it covers the cost, and the debit, in one batch. A purchase the balance
+ * can't cover fails whole.
  */
 const SHOP = `
 import { db } from 'textile'
@@ -748,8 +749,12 @@ export default {
     const { member, item, cost } = await request.json()
     try {
       await db.batch([
-        db.prepare('INSERT INTO ledger (member, item) VALUES (?, ?)').bind(member, item),
-        db.prepare('UPDATE balances SET coins = coins - ? WHERE member = ?').bind(cost, member),
+        db
+          .prepare(
+            'INSERT INTO ledger (member, item, cost) VALUES (?1, ?2, (SELECT ?3 FROM balances WHERE member = ?1 AND coins >= ?3))',
+          )
+          .bind(member, item, cost),
+        db.prepare('UPDATE balances SET coins = coins - ?2 WHERE member = ?1').bind(member, cost),
       ])
       return Response.json({ bought: true })
     } catch {
@@ -788,7 +793,7 @@ const MEMBER = '234567890123456789'
 describe("a bot's database", () => {
   const client = () => remoteDispatch({ url: dispatchUrl.href, secret: DISPATCH_SECRET })
   /** Preview `sql`, then run it with the preview's token, as an agent does. */
-  const write = async (sql: string, params: ReadonlyArray<unknown> = [], botId = BOT.id) => {
+  const write = async (sql: string, params: ReadonlyArray<string> = [], botId = BOT.id) => {
     const preview = await client().query({ botId, sql, params })
     if (preview.ran) throw new Error(`${sql} ran without a preview`)
     return client().query({ botId, sql, params, previewToken: preview.previewToken })
@@ -837,7 +842,8 @@ describe("a bot's database", () => {
   })
 
   it('runs a write only with the token its preview returned, once, and reads at once', async () => {
-    const sql = 'CREATE TABLE ledger (member TEXT NOT NULL, item TEXT NOT NULL)'
+    const sql =
+      'CREATE TABLE ledger (member TEXT NOT NULL, item TEXT NOT NULL, cost INTEGER NOT NULL)'
 
     const preview = await client().query({ botId: BOT.id, sql })
     expect(preview).toEqual({
@@ -869,7 +875,8 @@ describe("a bot's database", () => {
     await write(
       'CREATE TABLE balances (member TEXT PRIMARY KEY, coins INTEGER NOT NULL CHECK (coins >= 0))',
     )
-    await write('INSERT INTO balances (member, coins) VALUES (?, ?)', [MEMBER, 100])
+    // As text, which D1's query API takes, stored as a number by the INTEGER column.
+    await write('INSERT INTO balances (member, coins) VALUES (?, ?)', [MEMBER, '100'])
 
     expect(
       await client().query({ botId: BOT.id, sql: 'SELECT member, coins FROM balances' }),
@@ -889,12 +896,16 @@ describe("a bot's database", () => {
     expect((await databases()).creations).toBe(1)
   })
 
-  it('commits a batch whole or not at all: of two purchases one balance covers once, one succeeds', async () => {
-    const buy = (item: string) =>
-      request(`/workflows/${BOT.id}/shop`, { member: MEMBER, item, cost: 60 }).then(
-        async (response) => (await response.json()) as { bought: boolean },
-      )
+  const buy = (item: string, member = MEMBER) =>
+    request(`/workflows/${BOT.id}/shop`, { member, item, cost: 60 }).then(
+      async (response) => (await response.json()) as { bought: boolean },
+    )
+  const ledger = async () => {
+    const read = await client().query({ botId: BOT.id, sql: 'SELECT member, item FROM ledger' })
+    return read.ran ? read.statements[0]?.rows : undefined
+  }
 
+  it('checks and debits a balance in one batch: of two purchases it covers once, one succeeds', async () => {
     const bought = await Promise.all([buy('sword'), buy('shield')])
 
     expect(bought.filter(({ bought }) => bought)).toHaveLength(1)
@@ -902,8 +913,42 @@ describe("a bot's database", () => {
     expect(await (await request(`/workflows/${BOT.id}/teller?member=${MEMBER}`)).json()).toEqual({
       coins: 40,
     })
-    const ledger = await client().query({ botId: BOT.id, sql: 'SELECT item FROM ledger' })
-    expect(ledger.ran && ledger.statements[0]?.rows).toHaveLength(1)
+    expect(await ledger()).toHaveLength(1)
+  })
+
+  it('records no sale for a member with no balance', async () => {
+    const before = await ledger()
+
+    expect(await buy('crown', '999999999999999999')).toEqual({ bought: false })
+
+    expect(await ledger()).toEqual(before)
+  })
+
+  it('previews every PRAGMA, which can change the database without `=`', async () => {
+    expect(await client().query({ botId: BOT.id, sql: 'PRAGMA optimize' })).toMatchObject({
+      ran: false,
+      previewToken: expect.any(String),
+    })
+  })
+
+  it("takes parameters only as strings, as D1's query API does", async () => {
+    // As a bot host would post them if the tool's own check were bypassed.
+    const posted = await post(
+      { botId: BOT.id, sql: 'SELECT coins FROM balances WHERE coins > ?', params: [10] },
+      DISPATCH_SECRET,
+      '/database',
+    )
+
+    expect(posted.status).toBe(422)
+    expect(await posted.json()).toEqual({ error: expect.stringContaining('is a string') })
+    // The same value as text reads as usual.
+    expect(
+      await client().query({
+        botId: BOT.id,
+        sql: 'SELECT coins FROM balances WHERE coins > ?',
+        params: ['10'],
+      }),
+    ).toMatchObject({ ran: true, statements: [{ rows: [{ coins: 40 }] }] })
   })
 
   it("keeps each bot's database its own", async () => {

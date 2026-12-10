@@ -11,6 +11,7 @@ import {
   type DatabaseAnswer,
   type DatabaseQuery,
   type DatabaseStatement,
+  paramsRefusal,
   readsOnly,
 } from '@textile/isolate/cloud'
 import type { Storage } from '@textile/storage'
@@ -121,7 +122,7 @@ const statement = ({ results = [], meta = {} }: D1Result): DatabaseStatement => 
 })
 
 /** What a preview token stands for: the exact SQL and parameters, as a digest. */
-const bindingOf = (sql: string, params: ReadonlyArray<unknown>) =>
+const bindingOf = (sql: string, params: ReadonlyArray<string>) =>
   createHash('sha256')
     .update(JSON.stringify([sql, params]))
     .digest('hex')
@@ -137,6 +138,8 @@ export const query = async (
   previews: DatabasePreviews,
   { botId, sql, params = [], previewToken }: DatabaseQuery,
 ): Promise<DatabaseAnswer> => {
+  const refused = paramsRefusal(params)
+  if (refused !== undefined) throw new Refused(refused)
   const run = async (database: string) => ({
     ran: true as const,
     statements: (
