@@ -162,6 +162,11 @@ recovery decision. `PLAN.md` describes that historical design.
   creates it the first time a workflow declares it, and agents query and migrate it over MCP
   (#142). Workers for Platforms is already paid for, so the database rides on it, not on a
   storage layer of Textile's own.
+- Staging stays on Mia's own hardware, reachable only over the mesh, so nobody else can use it.
+  It skips Workers for Platforms: workflows keep running in the self-hosted workerd runners, and
+  their database is a SQLite file per bot behind D1's API. Workflow code runs unchanged in both,
+  and one test suite runs against that adapter and against D1, so they can't drift. Only the
+  dispatch to user Workers goes untested before production.
 - The website at `textile.cx`: one SvelteKit app on Cloudflare Workers for marketing, docs, and
   later the dashboard, where humans manage their bots and workflows beside the agents that do so
   over MCP. Every page has a Markdown twin, served to agents by `Accept` or user agent and at
