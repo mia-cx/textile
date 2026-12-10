@@ -47,6 +47,7 @@ import {
 } from '@textile/workflow-runtime'
 import { Effect, Layer } from 'effect'
 import type { ServerConfig } from './config.ts'
+import { buildingBotsGuide } from './guides.ts'
 
 /** Every tool the process knows how to register, before toolset and gate selection. */
 export const allTools: ReadonlyArray<AnyToolDef> = [
@@ -72,6 +73,7 @@ export const allTools: ReadonlyArray<AnyToolDef> = [
 export const allResources: ReadonlyArray<AnyResourceDef> = [
   ...catalogResources,
   ...workflowResources,
+  buildingBotsGuide,
 ]
 
 /**

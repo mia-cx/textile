@@ -3,7 +3,13 @@ import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server'
 import type { BotRuntimes, BotVoice } from '@textile/bot-host'
-import { authorizeWithPrincipal, type Principal, registerTools, renderCause } from '@textile/core'
+import {
+  authorizeWithPrincipal,
+  type Principal,
+  registerResources,
+  registerTools,
+  renderCause,
+} from '@textile/core'
 import {
   createRateLimiter,
   DEFAULT_WINDOW_MS,
@@ -16,6 +22,7 @@ import {
 } from '@textile/discord-api/relay'
 import {
   type BorrowedRest,
+  BUILDING_BOTS_GUIDE,
   type IsolateHost,
   makeIsolateHost,
   ROUTE_PREFIX,
@@ -27,6 +34,7 @@ import {
 } from '@textile/isolate'
 import { createDiscordLogin, type LoginConfig } from '@textile/login'
 import { Effect, Layer, ManagedRuntime, Redacted } from 'effect'
+import { buildingBotsGuide } from './guides.ts'
 import { botIdFromToken } from './router.ts'
 import { handleRoute, type ServeRoute } from './routes.ts'
 import {
@@ -83,12 +91,17 @@ export const buildRelayServer = (
     kind: 'discord-bot',
     scopes: new Set(['mcp:read', 'mcp:write', 'mcp:destructive', 'bot:admin']),
   }
+  const instructions = [
+    'Discord API relay. Search with discord_api_search, inspect with discord_api_describe, then use the dispatcher matching the operation risk. Every call acts as the bot whose token accompanies this request. Discord permissions determine access.',
+    ...(features.workflows
+      ? [
+          `Before writing a workflow bot, read ${BUILDING_BOTS_GUIDE.uri} (also ${BUILDING_BOTS_GUIDE.url}): bots serve many servers, and people configure each feature inside Discord with its own slash command, using defineSettings from 'textile'. Never write server IDs into a workflow.`,
+        ]
+      : []),
+  ]
   const server = new McpServer(
     { name: 'textile', version: '0.1.0' },
-    {
-      instructions:
-        'Discord API relay. Search with discord_api_search, inspect with discord_api_describe, then use the dispatcher matching the operation risk. Every call acts as the bot whose token accompanies this request. Discord permissions determine access.',
-    },
+    { instructions: instructions.join('\n\n') },
   )
   registerTools({
     server,
@@ -103,6 +116,7 @@ export const buildRelayServer = (
     authorize: authorizeWithPrincipal(() => Effect.succeed(principal)),
     authProfile: 'bot',
   })
+  if (features.workflows) registerResources({ server, resources: [buildingBotsGuide], runtime })
   return server
 }
 

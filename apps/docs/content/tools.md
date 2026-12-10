@@ -1,7 +1,7 @@
 ---
 title: MCP tools
 description: Every tool Textile serves over MCP, for the Discord API, scripts, workflows, and voice.
-order: 6
+order: 7
 ---
 
 Every call acts as the bot whose token comes with the request, and Discord checks that bot's

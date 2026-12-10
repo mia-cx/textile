@@ -12,6 +12,7 @@ models.
 | --- | --- |
 | Add Textile to Claude Code, Codex, Cursor, or another MCP client | [Connect an agent](connecting.md) |
 | Run code on events, slash commands, schedules, or webhooks | [Scripts and workflows](workflows.md) |
+| Design a bot that serves many servers and is configured inside Discord | [Building bots](building-bots.md) |
 | Play and hear audio in a voice channel | [Voice](voice.md) |
 | Know what each credential grants and what agent code can reach | [Security](security.md) |
 | Run your own relay | [Operating the relay](operating.md) |

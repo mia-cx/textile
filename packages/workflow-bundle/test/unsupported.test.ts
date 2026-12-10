@@ -1,8 +1,33 @@
 import * as esbuild from 'esbuild'
 import { describe, expect, it } from 'vitest'
-import { unsupportedUses as find } from '../src/unsupported.ts'
+import { unsupportedUses as find, hardCodedIds as findIds } from '../src/unsupported.ts'
 
 const unsupportedUses = (source: string) => find(source, esbuild)
+const hardCodedIds = (source: string) => findIds(source, esbuild)
+
+const ROLE = '523456789012345678'
+const CHANNEL = '12345678901234567890'
+
+describe('finding Discord IDs written into a workflow', () => {
+  it.each([
+    ['a role in a string', `member.roles.add('${ROLE}')`, [ROLE]],
+    ['a channel in a route', `rest.post(\`/channels/${CHANNEL}/messages\`, {})`, [CHANNEL]],
+    ['a mention in text', `m.reply('Ask <@&${ROLE}> in <#${CHANNEL}>')`, [ROLE, CHANNEL]],
+    ['a bigint', `const role = ${ROLE}n`, [ROLE]],
+    // Rounded on compiling, as it is at runtime: a number can't hold an ID exactly.
+    ['a number', `const role = ${ROLE}`, [expect.stringMatching(/^5234567890123456\d\d$/)]],
+    ['a repeated ID once', `const a = '${ROLE}', b = "${ROLE}"`, [ROLE]],
+    ['an ID in a TypeScript type', `const id: string = '${ROLE}' as const`, [ROLE]],
+    // Ordinary code: settings, short numbers, timestamps, and IDs only in comments.
+    ['an ID read from settings', 'const { role } = await autorole.get(member.guild.id)', []],
+    ['a millisecond timestamp', 'if (Date.now() - 1767225600000 > 86400000) return', []],
+    ['an ID in a comment', `// was ${ROLE}\n/* ${CHANNEL} */ m.reply('pong')`, []],
+    ['a longer run of digits', `const big = '${'9'.repeat(21)}'`, []],
+    ['source that does not compile', `m.reply('${ROLE}'`, []],
+  ])('%s', async (_, source, ids) => {
+    expect(await hardCodedIds(source)).toEqual(ids)
+  })
+})
 
 const COLLECTOR = expect.stringContaining('collectors and awaitMessages')
 
