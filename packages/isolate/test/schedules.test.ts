@@ -459,6 +459,29 @@ describe('work a workflow schedules', () => {
     expect(await host.request(`?cancel=${id}`)).toBe('false')
   })
 
+  it('publish a closure given through a let alias, then refuse it as schedule() is called, storing nothing', async () => {
+    // Publishing reads only calls certainly of Textile's `schedule`; a `let` can be reassigned.
+    const host = await scheduling(`
+      import { schedule } from 'textile'
+      let later = schedule
+      export default {
+        async fetch() {
+          try {
+            await later('1h', () => {}, {})
+            return new Response('scheduled')
+          } catch (error) {
+            return new Response(error.message)
+          }
+        },
+      }
+    `)
+
+    expect(await host.request()).toBe(
+      'schedule() is given an anonymous function as its handler, which is not a top-level export. Each run ends with its work, so a later run can only call a top-level export. Export the handler, as in `export async function lift(payload) { ... }`, and pass it to schedule() by name.',
+    )
+    expect((await host.host.list(BOT.id)).scheduled.pending).toBe(0)
+  })
+
   it('refuse a payload past its limit, and say where larger data goes', async () => {
     const host = await scheduling(`
       import { schedule } from 'textile'

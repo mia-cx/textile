@@ -142,8 +142,9 @@ public registry with install scripts off, through a proxy that reaches only the 
 Each revision records every package version it was built with. Publishing fails, before any
 revision is stored, on a package that can't be bundled or loaded in workerd, such as a native
 addon, and on code that can't work when each event runs in a fresh isolate: collectors,
-`awaitMessages`, and a `schedule()` handler that isn't a top-level export. These checks read the workflow's own syntax, so a call built at runtime, or
-made inside a dependency, gets past them. Installs are capped at 256 MB
+`awaitMessages`, and a direct `schedule()` call given a handler that isn't a top-level export
+(see [Later work](#later-work)). These checks read the workflow's own syntax, so a call built at
+runtime, or made inside a dependency, gets past them. Installs are capped at 256 MB
 and two at a time per bot host. discord.js and `textile` always come from the platform, even
 for a package that installs its own.
 
@@ -483,8 +484,11 @@ await unschedule(id)
   or a five-field cron expression, in UTC, which repeats until cancelled, at most every five
   minutes. Either way, it first fires within 366 days.
 - `handler` must be a top-level export, since a later run calls it by its export name.
-  Publishing fails on a `schedule()` call given anything else, such as an arrow function or a
-  function the module doesn't export, and names it.
+  Publishing catches direct calls: when `schedule` is imported, or destructured from
+  `require('textile')` into a `const`, a call given an arrow function, or a function the module
+  never exports, fails the publish and names it. `schedule()` catches the rest as it is called,
+  such as a call through a `let` alias: it throws the same error, in the run that called it, and
+  stores nothing.
 - `payload` is plain data, as JSON keeps it, at most 8 KiB. Store anything larger with `kv`
   and schedule its key.
 - `unschedule(id)` cancels a schedule, resolving whether it was still pending.

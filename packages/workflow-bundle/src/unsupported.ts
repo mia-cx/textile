@@ -61,10 +61,14 @@ const collects = (node: Node) => {
 }
 
 /** The compiled source's syntax tree, or undefined for what acorn can't read, like deep nesting. */
-const syntaxOf = (code: string) => {
+const syntaxOf = (code: string, sourceType?: 'module') => {
   try {
     // CommonJS allows a top-level return.
-    return parse(code, { ecmaVersion: 'latest', allowReturnOutsideFunction: true })
+    const options = { ecmaVersion: 'latest', allowReturnOutsideFunction: true } as const
+    return parse(
+      code,
+      sourceType === undefined ? options : { ...options, sourceType },
+    ) as unknown as Node
   } catch {
     return undefined
   }
@@ -83,8 +87,7 @@ const compiledSyntax = async (source: string, { transform }: Pick<Esbuild, 'tran
     target: 'es2023',
     logLevel: 'silent',
   }).catch(() => undefined)
-  const syntax = compiled === undefined ? undefined : syntaxOf(compiled.code)
-  return syntax as unknown as Node | undefined
+  return compiled === undefined ? undefined : syntaxOf(compiled.code)
 }
 
 /**
@@ -107,115 +110,75 @@ export const unsupportedUses = async (
 }
 
 const nodeList = (value: unknown) => (Array.isArray(value) ? value.filter(isNode) : [])
+const children = (node: Node) =>
+  Object.values(node).flatMap((value) => nodeList(Array.isArray(value) ? value : [value]))
 const identifier = (node: unknown) =>
   isNode(node) && node.type === 'Identifier' ? String(node.name) : undefined
 
-/** `exports`, or `module.exports`: what a CommonJS module exports. */
-const isExports = (node: unknown) =>
-  identifier(node) === 'exports' ||
-  (isNode(node) &&
-    node.type === 'MemberExpression' &&
-    identifier(node.object) === 'module' &&
-    nameOf(node.property, node.computed) === 'exports')
-
-/** `require('textile')`. */
-const requiresTextile = (node: unknown) =>
-  isNode(node) &&
-  node.type === 'CallExpression' &&
-  identifier(node.callee) === 'require' &&
-  text(nodeList(node.arguments)[0]) === 'textile'
-
 /**
- * The local names a module's exports are bound to: its top-level ES exports, and what CommonJS
- * assigns to `exports.name`, `module.exports.name`, or `module.exports = { … }`. A name bound to
- * another, as esbuild binds `export default lift` to a temporary, counts as that one too.
+ * A binding as the publish check sees it. `schedule` is certainly Textile's: imported by name, or
+ * a `const` destructured from `require('textile')` or set to `require('textile').schedule`.
+ * `namespace` is `import * as textile from 'textile'`. `function` is a function that a `function`
+ * declaration or a `const` binds outside an export statement. Anything else, such as a `let` or
+ * `var`, which can be reassigned, is `other`.
  */
-const exportedLocals = (program: Node) => {
-  const body = nodeList(program.body)
-  const exported = new Set(
-    body.flatMap((statement) => {
-      if (statement.type === 'ExportDefaultDeclaration') {
-        const declaration = statement.declaration as Node
-        return [identifier(declaration) ?? identifier(declaration.id)]
-      }
-      if (statement.type !== 'ExportNamedDeclaration' || statement.source != null) return []
-      const declaration = statement.declaration as Node | null
-      const declared =
-        declaration?.type === 'VariableDeclaration'
-          ? nodeList(declaration.declarations).map(({ id }) => identifier(id))
-          : [identifier(declaration?.id)]
-      return [...declared, ...nodeList(statement.specifiers).map(({ local }) => identifier(local))]
-    }),
-  )
-  for (const node of nodes(program)) {
-    if (node.type !== 'AssignmentExpression') continue
-    const [left, right] = [node.left as Node, node.right as Node]
-    if (left.type === 'MemberExpression' && isExports(left.object)) {
-      exported.add(identifier(right))
-    } else if (isExports(left) && right.type === 'ObjectExpression') {
-      for (const { value } of nodeList(right.properties)) exported.add(identifier(value))
-    }
-  }
-  /** Each top-level `const a = b`, as a → b. */
-  const aliases = new Map<string, string>()
-  for (const statement of body) {
-    if (statement.type !== 'VariableDeclaration') continue
-    for (const { id, init } of nodeList(statement.declarations)) {
-      const [alias, target] = [identifier(id), identifier(init)]
-      if (alias !== undefined && target !== undefined) aliases.set(alias, target)
-    }
-  }
-  for (const name of exported) {
-    const target = name === undefined ? undefined : aliases.get(name)
-    // A Set visits what is added while it is iterated, so chains of aliases resolve.
-    if (target !== undefined) exported.add(target)
-  }
-  exported.delete(undefined)
-  return exported as ReadonlySet<string>
-}
+type Binding = 'schedule' | 'namespace' | 'function' | 'other'
 
-/** What a name or an expression is, as far as Textile's `schedule` goes. */
-type Kind = 'schedule' | 'textile' | 'other'
-
-/** The names one function, block, or the module declares, in its enclosing scopes' chain. */
+/** The names one function, block, or the module declares, inside its enclosing scope. */
 interface Scope {
   readonly parent: Scope | undefined
-  /** Each name's kind, worked out on first use, since an initializer can name later bindings. */
-  readonly names: Map<string, () => Kind>
+  /** Each name's binding, read when used, since a later declaration can shadow `require`. */
+  readonly names: Map<string, () => Binding>
 }
 
 const FUNCTIONS = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'])
+/** A handler written in the call itself, which no export can be. */
+const LITERAL_HANDLERS = new Set([
+  'FunctionExpression',
+  'ArrowFunctionExpression',
+  'ClassExpression',
+])
 
-/** What an expression is in `scope`: `schedule`, the `textile` module, or anything else. */
-const kindOf = (scope: Scope, node: unknown): Kind => {
-  const name = identifier(node)
-  if (name !== undefined) {
-    for (let at: Scope | undefined = scope; at !== undefined; at = at.parent) {
-      const kind = at.names.get(name)
-      if (kind !== undefined) return kind()
-    }
-    // A global, such as a `schedule` of the platform's own, is none of Textile's.
-    return 'other'
+const lookup = (scope: Scope, name: string): Binding | undefined => {
+  for (let at: Scope | undefined = scope; at !== undefined; at = at.parent) {
+    const binding = at.names.get(name)
+    if (binding !== undefined) return binding()
   }
-  if (requiresTextile(node)) return 'textile'
-  return isNode(node) &&
-    node.type === 'MemberExpression' &&
-    nameOf(node.property, node.computed) === 'schedule' &&
-    kindOf(scope, node.object) === 'textile'
-    ? 'schedule'
-    : 'other'
+  return undefined
 }
 
-/** Declare `name` in `scope` as `kind`, worked out once, and `other` while it is being. */
-const declare = (scope: Scope, name: string | undefined, kind: () => Kind = () => 'other') => {
-  if (name === undefined) return
-  let known: Kind | undefined
-  scope.names.set(name, () => {
-    if (known !== undefined) return known
-    known = 'other'
-    known = kind()
-    return known
-  })
+const declare = (
+  scope: Scope,
+  name: string | undefined,
+  binding: () => Binding = () => 'other',
+) => {
+  if (name !== undefined) scope.names.set(name, binding)
+}
+
+/** `require('textile')`, with `require` the global one. */
+const requiresTextile = (scope: Scope, node: unknown) =>
+  isNode(node) &&
+  node.type === 'CallExpression' &&
+  identifier(node.callee) === 'require' &&
+  lookup(scope, 'require') === undefined &&
+  text(nodeList(node.arguments)[0]) === 'textile'
+
+/** `<object>.schedule`, or `<object>['schedule']`. */
+const scheduleOf = (node: unknown) =>
+  isNode(node) &&
+  node.type === 'MemberExpression' &&
+  nameOf(node.property, node.computed) === 'schedule'
+    ? (node.object as Node)
+    : undefined
+
+/** Whether `callee` is certainly Textile's `schedule` where it is called. */
+const isSchedule = (scope: Scope, callee: Node) => {
+  const name = identifier(callee)
+  if (name !== undefined) return lookup(scope, name) === 'schedule'
+  const object = scheduleOf(callee)
+  const module = identifier(object)
+  if (module !== undefined) return lookup(scope, module) === 'namespace'
+  return requiresTextile(scope, object)
 }
 
 /** Every name a binding pattern declares, such as `{ a, b: [c] = [], ...d }`. */
@@ -235,135 +198,129 @@ const patternNames = (pattern: unknown): ReadonlyArray<string> => {
 }
 
 /**
- * Declare what `const <id> = <init>` binds: `textile` for the module required or aliased whole,
- * `schedule` for it taken out by destructuring, `require('textile').schedule`, or an alias.
+ * Declare what `<id> = <init>` binds. Only a `const` outside an export statement binds anything
+ * but `other`: a function, or Textile's `schedule`.
  */
-const declareVariable = (scope: Scope, { id, init }: Node) => {
+const declareVariable = (scope: Scope, { id, init }: Node, certain: boolean) => {
+  for (const name of patternNames(id)) declare(scope, name)
+  if (!certain) return
   const target = id as Node
-  if (target.type === 'Identifier')
-    return declare(scope, String(target.name), () => kindOf(scope, init))
-  for (const property of target.type === 'ObjectPattern' ? nodeList(target.properties) : [target]) {
-    const value = property.type === 'Property' ? (property.value as Node) : undefined
-    const local = identifier(value?.type === 'AssignmentPattern' ? value.left : value)
-    const takesSchedule =
-      local !== undefined && nameOf(property.key, property.computed) === 'schedule'
-    for (const name of patternNames(property)) {
-      declare(scope, name, () =>
-        takesSchedule && name === local && kindOf(scope, init) === 'textile' ? 'schedule' : 'other',
-      )
+  if (target.type === 'Identifier') {
+    const binding = (): Binding => {
+      if (isNode(init) && FUNCTIONS.has(init.type)) return 'function'
+      return requiresTextile(scope, scheduleOf(init)) ? 'schedule' : 'other'
     }
+    return declare(scope, String(target.name), binding)
+  }
+  for (const property of target.type === 'ObjectPattern' ? nodeList(target.properties) : []) {
+    if (property.type !== 'Property' || nameOf(property.key, property.computed) !== 'schedule')
+      continue
+    declare(scope, identifier(property.value), () =>
+      requiresTextile(scope, init) ? 'schedule' : 'other',
+    )
   }
 }
 
-/** What an import specifier binds: Textile's `schedule`, the module whole, or anything else. */
-const importedKind = (declaration: Node, specifier: Node): Kind => {
+/** What an import specifier binds: Textile's `schedule`, its namespace, or anything else. */
+const importedBinding = (declaration: Node, specifier: Node): Binding => {
   if (text(declaration.source) !== 'textile') return 'other'
-  if (specifier.type !== 'ImportSpecifier') return 'textile'
+  if (specifier.type === 'ImportNamespaceSpecifier') return 'namespace'
+  if (specifier.type !== 'ImportSpecifier') return 'other'
   return nameOf(specifier.imported, false) === 'schedule' ? 'schedule' : 'other'
 }
 
-/** Declare a statement list's own bindings in `scope`: all but its `var`s. */
-const declareLexical = (scope: Scope, statements: ReadonlyArray<Node>) => {
-  for (const statement of statements) {
-    const declared =
-      statement.type === 'ExportNamedDeclaration' || statement.type === 'ExportDefaultDeclaration'
-        ? (statement.declaration as Node | null)
-        : statement
-    if (declared?.type === 'VariableDeclaration' && declared.kind !== 'var') {
-      for (const declarator of nodeList(declared.declarations)) declareVariable(scope, declarator)
-    } else if (declared?.type === 'FunctionDeclaration' || declared?.type === 'ClassDeclaration') {
-      declare(scope, identifier(declared.id))
-    } else if (declared?.type === 'ImportDeclaration') {
-      for (const specifier of nodeList(declared.specifiers)) {
-        const kind = importedKind(declared, specifier)
-        declare(scope, identifier(specifier.local), () => kind)
-      }
+/** Declare one statement's own bindings in `scope`, unless they are `var`s. */
+const declareStatement = (scope: Scope, statement: Node) => {
+  const exported =
+    statement.type === 'ExportNamedDeclaration' || statement.type === 'ExportDefaultDeclaration'
+  const declared = exported ? (statement.declaration as Node | null) : statement
+  if (declared?.type === 'VariableDeclaration' && declared.kind !== 'var') {
+    const certain = declared.kind === 'const' && !exported
+    for (const declarator of nodeList(declared.declarations)) {
+      declareVariable(scope, declarator, certain)
+    }
+  } else if (declared?.type === 'FunctionDeclaration') {
+    declare(scope, identifier(declared.id), () => (exported ? 'other' : 'function'))
+  } else if (declared?.type === 'ClassDeclaration') {
+    declare(scope, identifier(declared.id))
+  } else if (declared?.type === 'ImportDeclaration') {
+    for (const specifier of nodeList(declared.specifiers)) {
+      const binding = importedBinding(declared, specifier)
+      declare(scope, identifier(specifier.local), () => binding)
     }
   }
 }
 
-/** Declare in a function's or the module's `scope` every `var` in `body`, outside nested functions. */
-const declareVars = (scope: Scope, body: ReadonlyArray<Node>) => {
-  for (const stack = [...body]; stack.length > 0; ) {
+/** A scope inside `parent` with `statements`' own bindings, and a function's `var`s with `vars`. */
+const scopeOf = (
+  parent: Scope | undefined,
+  statements: ReadonlyArray<Node>,
+  { vars = false, params = [] as ReadonlyArray<unknown> } = {},
+): Scope => {
+  const scope: Scope = { parent, names: new Map() }
+  for (const param of params) for (const name of patternNames(param)) declare(scope, name)
+  // Hoisted to the function, past blocks, but not into nested functions.
+  for (const stack = vars ? [...statements] : []; stack.length > 0; ) {
     const node = stack.pop()
     if (node === undefined || FUNCTIONS.has(node.type)) continue
     if (node.type === 'VariableDeclaration' && node.kind === 'var') {
-      for (const declarator of nodeList(node.declarations)) declareVariable(scope, declarator)
+      for (const declarator of nodeList(node.declarations)) {
+        declareVariable(scope, declarator, false)
+      }
     }
-    for (const value of Object.values(node))
-      stack.push(...nodeList(Array.isArray(value) ? value : [value]))
+    stack.push(...children(node))
   }
-}
-
-/** A scope inside `parent` that declares `statements`'s own bindings. */
-const blockScope = (parent: Scope, statements: ReadonlyArray<Node>): Scope => {
-  const scope: Scope = { parent, names: new Map() }
-  declareLexical(scope, statements)
+  for (const statement of statements) declareStatement(scope, statement)
   return scope
 }
 
-/** A scope inside `parent` that declares `params`, by their patterns. */
-const paramScope = (parent: Scope, params: ReadonlyArray<unknown>): Scope => {
-  const scope: Scope = { parent, names: new Map() }
-  for (const param of params) for (const name of patternNames(param)) declare(scope, name)
-  return scope
-}
-
-/** The scope a function's parameters and body run in, and what to walk in it. */
-const functionScope = (node: Node, parent: Scope) => {
-  const params = nodeList(node.params)
-  const scope = paramScope(parent, params)
-  // A function expression's own name is its own; a declaration's is its scope's.
-  if (node.type === 'FunctionExpression') declare(scope, identifier(node.id))
-  const body = node.body as Node
-  if (body.type !== 'BlockStatement') return { scope, children: [...params, body] }
-  const statements = nodeList(body.body)
-  declareVars(scope, statements)
-  declareLexical(scope, statements)
-  return { scope, children: [...params, ...statements] }
-}
-
-/** The scope `node`'s children run in, inside `parent`'s, and the children to walk. */
-const enter = (node: Node, parent: Scope) => {
-  if (FUNCTIONS.has(node.type)) return functionScope(node, parent)
-  const children = Object.values(node).flatMap((value) =>
-    nodeList(Array.isArray(value) ? value : [value]),
-  )
+/** The scope `node`'s children run in, inside `parent`, and the children to walk. */
+const enter = (node: Node, parent: Scope): { scope: Scope; children: ReadonlyArray<Node> } => {
+  if (FUNCTIONS.has(node.type)) {
+    const params = nodeList(node.params)
+    const body = node.body as Node
+    const statements = body.type === 'BlockStatement' ? nodeList(body.body) : []
+    const scope = scopeOf(parent, statements, { vars: true, params })
+    // A function expression's own name is its own; a declaration's is its scope's.
+    if (node.type === 'FunctionExpression') declare(scope, identifier(node.id))
+    return {
+      scope,
+      children: [...params, ...(body.type === 'BlockStatement' ? statements : [body])],
+    }
+  }
   if (node.type === 'BlockStatement' || node.type === 'StaticBlock') {
-    return { scope: blockScope(parent, nodeList(node.body)), children }
+    return { scope: scopeOf(parent, nodeList(node.body)), children: children(node) }
   }
   if (node.type === 'SwitchStatement') {
     const cases = nodeList(node.cases).flatMap(({ consequent }) => nodeList(consequent))
-    return { scope: blockScope(parent, cases), children }
+    return { scope: scopeOf(parent, cases), children: children(node) }
   }
-  if (node.type === 'CatchClause') return { scope: paramScope(parent, [node.param]), children }
+  if (node.type === 'CatchClause') {
+    return { scope: scopeOf(parent, [], { params: [node.param] }), children: children(node) }
+  }
   if (/^For(In|Of)?Statement$/.test(node.type)) {
     const head = (node.type === 'ForStatement' ? node.init : node.left) as Node | null
-    return {
-      scope: blockScope(parent, head?.type === 'VariableDeclaration' ? [head] : []),
-      children,
-    }
+    const declared = head?.type === 'VariableDeclaration' ? [head] : []
+    return { scope: scopeOf(parent, declared), children: children(node) }
   }
-  return { scope: parent, children }
+  return { scope: parent, children: children(node) }
 }
 
 /**
- * Every call of Textile's `schedule` in `program`, however it is reached: imported, required,
- * taken from the module, or aliased. Each call's callee is resolved in its own scope, so a
- * function's own `schedule`, such as a parameter, is never taken for Textile's. Walked without
- * recursion, as `nodes` is.
+ * Every call certainly of Textile's `schedule` in `program`, with the scope it is made in. Each
+ * callee resolves to its binding in its own scope, so a function's own `schedule`, such as a
+ * parameter or a reassigned alias, is never taken for Textile's. Walked without recursion, as
+ * `nodes` is.
  */
-const scheduleCalls = (program: Node): ReadonlyArray<Node> => {
-  const calls: Node[] = []
-  const top: Scope = { parent: undefined, names: new Map() }
+const scheduleCalls = (program: Node) => {
+  const calls: Array<{ readonly call: Node; readonly scope: Scope }> = []
   const statements = nodeList(program.body)
-  declareVars(top, statements)
-  declareLexical(top, statements)
+  const top = scopeOf(undefined, statements, { vars: true })
   const stack: Array<readonly [Node, Scope]> = statements.map((node) => [node, top] as const)
   for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
     const [node, scope] = next
-    if (node.type === 'CallExpression' && kindOf(scope, node.callee) === 'schedule') {
-      calls.push(node)
+    if (node.type === 'CallExpression' && isSchedule(scope, node.callee as Node)) {
+      calls.push({ call: node, scope })
     }
     const inner = enter(node, scope)
     for (const child of inner.children) stack.push([child, inner.scope])
@@ -371,53 +328,61 @@ const scheduleCalls = (program: Node): ReadonlyArray<Node> => {
   return calls
 }
 
-/** Whether `handler` names an export: an exported binding, or `exports.name` itself. */
-const isExport = (handler: Node, exported: ReadonlySet<string>) => {
-  const name = identifier(handler)
-  if (name !== undefined) return exported.has(name)
-  return handler.type === 'MemberExpression' && isExports(handler.object)
-}
-
 /** How a handler that isn't an export reads in an error: its name, or its code, cut short. */
 const HANDLER_SHOWN_CHARS = 40
 
 /**
- * The handlers passed to Textile's `schedule()` (`scheduleCalls`) that aren't exports, as the
- * source names them. A later run calls the handler by its export name, so a closure or an unexported
- * function can't run. Read from the syntax, as `unsupportedUses` is; a call built at runtime gets
- * past, and `schedule()` itself refuses it then.
+ * The handlers passed to Textile's `schedule()` that certainly aren't exports, as the source names
+ * them: a function written in the call, or a function a `function` declaration or `const` binds
+ * whose name the module uses nowhere else, so no export can hold it. Only calls whose callee is
+ * certainly Textile's `schedule` are read (`scheduleCalls`), so nothing valid is refused; any other
+ * call, such as one through a `let` alias, is left to `schedule()`, which refuses a handler that
+ * isn't an export as it is called. Source that doesn't compile, or that the parser can't read,
+ * yields nothing here.
  */
 export const unexportedHandlers = async (
   source: string,
   { transform }: Pick<Esbuild, 'transform'>,
 ): Promise<ReadonlyArray<string>> => {
+  // No module format, so imports, exports, and `require` stay as written.
   const compiled = await transform(source, {
     loader: 'ts',
-    format: 'esm',
     target: 'es2023',
     logLevel: 'silent',
   }).catch(() => undefined)
-  if (compiled === undefined) return []
-  let program: Node
-  try {
-    program = parse(compiled.code, {
-      ecmaVersion: 'latest',
-      sourceType: 'module',
-    }) as unknown as Node
-  } catch {
-    return []
+  const program = compiled === undefined ? undefined : syntaxOf(compiled.code, 'module')
+  if (compiled === undefined || program === undefined) return []
+  const calls = scheduleCalls(program).flatMap(({ call, scope }) => {
+    const [, handler] = nodeList(call.arguments)
+    return handler === undefined ? [] : [{ handler, scope }]
+  })
+  /** How often each name appears anywhere, declarations, shadows, and property keys included. */
+  const mentions = new Map<string, number>()
+  for (const node of nodes(program)) {
+    const name = identifier(node)
+    if (name !== undefined) mentions.set(name, (mentions.get(name) ?? 0) + 1)
   }
-  const exported = exportedLocals(program)
-  const handlers = new Set<string>()
-  for (const node of scheduleCalls(program)) {
-    const [, handler] = nodeList(node.arguments)
-    if (handler === undefined || isExport(handler, exported)) continue
+  /** How often each name is passed as a handler to those calls. */
+  const passed = new Map<string, number>()
+  for (const { handler } of calls) {
     const name = identifier(handler)
+    if (name !== undefined) passed.set(name, (passed.get(name) ?? 0) + 1)
+  }
+  const handlers = new Set<string>()
+  for (const { handler, scope } of calls) {
+    const name = identifier(handler)
+    if (name !== undefined) {
+      // Named only where it is declared and passed to schedule(): nothing exports it.
+      const unmentioned = (mentions.get(name) ?? 0) === (passed.get(name) ?? 0) + 1
+      if (lookup(scope, name) === 'function' && unmentioned) handlers.add(name)
+      continue
+    }
+    if (!LITERAL_HANDLERS.has(handler.type)) continue
     const code = compiled.code
       .slice(Number(handler.start), Number(handler.end))
       .replace(/\s+/g, ' ')
     handlers.add(
-      name ?? (code.length > HANDLER_SHOWN_CHARS ? `${code.slice(0, HANDLER_SHOWN_CHARS)}…` : code),
+      code.length > HANDLER_SHOWN_CHARS ? `${code.slice(0, HANDLER_SHOWN_CHARS)}…` : code,
     )
   }
   return [...handlers]

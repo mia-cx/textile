@@ -70,7 +70,12 @@ Object.defineProperty(exports, 'useExports', {
   },
 })
 
-/** The name `handler` is exported under: only an export can be called again in a later run. */
+/**
+ * The name `handler` is exported under, found by identity among the workflow's top-level exports:
+ * only an export can be called again in a later run. Otherwise it throws before anything is stored,
+ * as publishing refuses the calls it can see (`unexportedHandlers` in packages/workflow-bundle),
+ * in the same words.
+ */
 const exportNameOf = (handler) => {
   const name =
     typeof handler === 'function'
@@ -80,7 +85,7 @@ const exportNameOf = (handler) => {
   const shown =
     typeof handler === 'function' ? handler.name || 'an anonymous function' : 'not a function'
   throw new TypeError(
-    `schedule()'s handler is ${shown}, not a top-level export of the workflow. Each run ends with its work, so a later run can only call an export: write \`export async function ${handler?.name || 'lift'}(payload) { ... }\` and pass it.`,
+    `schedule() is given ${shown} as its handler, which is not a top-level export. Each run ends with its work, so a later run can only call a top-level export. Export the handler, as in \`export async function lift(payload) { ... }\`, and pass it to schedule() by name.`,
   )
 }
 

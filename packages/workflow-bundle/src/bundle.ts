@@ -131,6 +131,7 @@ export const makeBundler =
     if (handlers.length > 0) {
       throw new ScriptBuildError(
         [
+          // In the words `schedule()` uses at runtime for the calls this can't see.
           'source: each run ends with its work, so a later run can only call a top-level export. Export the handler, as in `export async function lift(payload) { ... }`, and pass it to schedule() by name.',
         ],
         `schedule() is given ${handlers.join(', ')} as its handler, which is not a top-level export.`,

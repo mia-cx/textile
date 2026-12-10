@@ -21,7 +21,6 @@ describe("finding schedule() handlers that aren't top-level exports", () => {
       [],
     ],
     ['a default export', `${IMPORT}export default function lift() {}\nschedule('1h', lift)`, []],
-    // esbuild binds the default export to a temporary of its own.
     [
       'a function exported as the default by name',
       `${IMPORT}function lift() {}\nexport default lift\nschedule('1h', lift)`,
@@ -36,11 +35,6 @@ describe("finding schedule() handlers that aren't top-level exports", () => {
       'a function it keeps to itself, with schedule required by another name',
       "const { schedule: later } = require('textile')\nfunction lift() {}\nlater('1h', lift)",
       ['lift'],
-    ],
-    [
-      'a closure, with the module required whole',
-      "const textile = require('textile')\ntextile.schedule('1h', () => 1)",
-      ['() => 1'],
     ],
     [
       'a closure, scheduled straight from require',
@@ -68,7 +62,6 @@ describe("finding schedule() handlers that aren't top-level exports", () => {
       ['lift'],
     ],
     ['a closure', `${IMPORT}schedule('1h', () => unban(id))`, ['() => unban(id)']],
-    ['a method', `${IMPORT}schedule('1h', handlers.lift)`, ['handlers.lift']],
     [
       'a renamed import',
       "import { schedule as later } from 'textile'\nfunction lift() {}\nlater('1h', lift)",
@@ -111,6 +104,37 @@ describe("finding schedule() handlers that aren't top-level exports", () => {
     [
       'a closure given to a parameter named schedule, beside the import',
       `${IMPORT}export function lift() {}\nschedule('1h', lift)\nfunction queue(schedule) { schedule('now', () => 1) }`,
+      [],
+    ],
+    // What isn't certainly Textile's `schedule`, or certainly not an export, is left to
+    // `schedule()` itself, which refuses a handler that isn't an export as it is called.
+    [
+      'a closure given to a reassigned alias of schedule',
+      `${IMPORT}export function remind() { return 'reminder' }
+       export function run(defer) {
+         let enqueue = schedule
+         if (!defer) {
+           enqueue = (_when, task) => task()
+           return enqueue(0, () => 'ran locally')
+         }
+         return enqueue('1h', remind)
+       }`,
+      [],
+    ],
+    [
+      'a closure given to a let alias of schedule',
+      `${IMPORT}let later = schedule\nlater('1h', () => 1)`,
+      [],
+    ],
+    [
+      'a closure, with the module required whole',
+      "const textile = require('textile')\ntextile.schedule('1h', () => 1)",
+      [],
+    ],
+    ['a method', `${IMPORT}schedule('1h', handlers.lift)`, []],
+    [
+      'a function named somewhere besides the call',
+      `${IMPORT}function lift() {}\nconst handlers = { lift }\nschedule('1h', lift)`,
       [],
     ],
     // Another module's `schedule`, such as a cron library's, is none of Textile's business.
