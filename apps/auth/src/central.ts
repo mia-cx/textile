@@ -257,7 +257,8 @@ export const createCentral = ({
         ? await readBody(request, NEVER, MCP_BODY_LIMIT_BYTES)
         : undefined
     if (typeof read === 'number') return tooLarge()
-    const body = read?.toString('utf8')
+    // TextDecoder drops a leading byte order mark, as `request.text()` does.
+    const body = read === undefined ? undefined : new TextDecoder().decode(read)
     const called = body === undefined ? undefined : toolCalled(body)
     if (body !== undefined && called !== undefined && tools !== undefined) {
       const local = await tools()
