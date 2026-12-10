@@ -6,13 +6,19 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { createSecretVault, createTokenVault, deriveVaultKeys } from '@textile/bot-host'
 import { prepareScript } from '@textile/isolate'
-import { makeBroker, withSecrets } from '@textile/isolate/cloud'
+import { INTERACTION_ADMISSION_MS, makeBroker, withSecrets } from '@textile/isolate/cloud'
 import type { Storage, WorkflowGrants } from '@textile/storage'
 import { storageServer } from '@textile/storage/testing'
 import { Effect } from 'effect'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { fakeCloudflare, fakeDiscord, NAMESPACE_TOKEN } from './fakes.ts'
+import {
+  BUNDLER_SECRET,
+  fakeBundler,
+  fakeCloudflare,
+  fakeDiscord,
+  NAMESPACE_TOKEN,
+} from './fakes.ts'
 
 /**
  * Inbound routes end to end without Cloudflare: the dispatch Worker and the broker as wrangler
@@ -136,6 +142,99 @@ const recorded = async (name: string) =>
     ({ outcome, error, logs }) => ({ outcome, error, logs }),
   )
 
+/** What bot hosts post runs with. */
+const DISPATCH_SECRET = 'dispatch-secret'
+const GUILD = '111111111111111111'
+const INTERACTION_TOKEN = 'interaction-token-value'
+
+/** A workflow that answers messages and slash commands, and its yearly schedule. */
+const LISTENER = `
+import { Client, Events } from 'discord.js'
+
+const client = new Client({ intents: [], schedules: ['0 0 1 1 *'] })
+
+client.on(Events.MessageCreate, async (message) => {
+  console.log('heard', message.content)
+  await message.channel.send('echo ' + message.content)
+})
+client.on(Events.InteractionCreate, async (interaction) => {
+  console.log('answering', interaction.token)
+  await interaction.reply('pong')
+})
+client.on('schedule', ({ cron }) => console.log('tick', cron))
+`
+const LISTENER_GRANTS: WorkflowGrants = {
+  operations: ['create_message'],
+  families: ['interaction', 'webhook'],
+  hosts: [],
+}
+
+const message = (content: string) => ({
+  t: 'MESSAGE_CREATE',
+  d: {
+    id: '900000000000000002',
+    channel_id: CHANNEL,
+    guild_id: GUILD,
+    author: { id: '234567890123456789', username: 'someone', discriminator: '0', avatar: null },
+    content,
+    timestamp: new Date().toISOString(),
+    edited_timestamp: null,
+    tts: false,
+    mention_everyone: false,
+    mentions: [],
+    mention_roles: [],
+    attachments: [],
+    embeds: [],
+    pinned: false,
+    type: 0,
+  },
+})
+
+const slashCommand = {
+  t: 'INTERACTION_CREATE',
+  d: {
+    id: '900000000000000003',
+    application_id: BOT.id,
+    type: 2,
+    token: INTERACTION_TOKEN,
+    version: 1,
+    guild_id: GUILD,
+    channel_id: CHANNEL,
+    channel: { id: CHANNEL, type: 0, guild_id: GUILD },
+    member: {
+      user: { id: '234567890123456789', username: 'someone', discriminator: '0', avatar: null },
+      roles: [],
+      joined_at: new Date().toISOString(),
+      permissions: '0',
+    },
+    data: { id: '900000000000000004', name: 'ping', type: 1 },
+    app_permissions: '0',
+    locale: 'en-US',
+    entitlements: [],
+    authorizing_integration_owners: {},
+    context: 0,
+  },
+}
+
+/** Post one run, or to `path`, as a bot host does, signed with `secret`. */
+const post = async (body: unknown, secret = DISPATCH_SECRET, path = '/runs') =>
+  (await worker('dispatch')).fetch(`https://staging-dispatch.textile.test${path}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+
+/** How long the fake API takes over each upload from now on. */
+const uploadsTake = async (ms: number) =>
+  (await worker('cloudflare')).fetch(`https://api.test/__delay?ms=${ms}`, { method: 'PUT' })
+
+/** The bundle publishing stores for `source`, which a revision runs as `script.js`. */
+const scriptOf = async (source: string) => {
+  const script = (await prepareScript(source)).find((module) => module.name === 'script.js')
+  if (script === undefined) throw new Error('No script module')
+  return script.source
+}
+
 let server: Awaited<ReturnType<typeof storageServer>>
 let storage: Storage
 let mf: Miniflare
@@ -153,24 +252,42 @@ const enable = async (
   source: string,
   grants: WorkflowGrants,
   secrets: ReadonlyArray<string> = [],
+  {
+    schedules = [],
+    since = new Date(),
+    legacy = false,
+  }: {
+    schedules?: ReadonlyArray<string>
+    since?: Date
+    /** Stored with no bundle, as revisions were before revisions kept one. */
+    legacy?: boolean
+  } = {},
 ) => {
-  const script = (await prepareScript(source)).find((module) => module.name === 'script.js')
-  if (script === undefined) throw new Error('No script module')
-  const { revision } = await storage.publishWorkflow({
+  const published = await storage.publishWorkflow({
     botId: BOT.id,
     name,
     source,
-    bundle: script.source,
+    bundle: await scriptOf(source),
     packages: [],
     grants,
     events: [],
     intents: 0,
     route: true,
-    schedules: [],
+    schedules,
     secrets,
     actorId: HUMAN,
   })
-  await storage.setEnabledRevision(BOT.id, name, revision, HUMAN, new Date())
+  if (legacy) {
+    // No parts, no bundle: as revisions were stored before revisions kept one.
+    await server.sql(
+      'DELETE FROM workflow_bundle_parts WHERE workflow_id = ? AND revision = ?',
+      published.workflowId,
+      published.revision,
+    )
+  }
+  // Its schedules owe every tick after `since`.
+  await storage.setEnabledRevision(BOT.id, name, published.revision, HUMAN, since)
+  return published
 }
 
 const request = async (path: string, body?: unknown) =>
@@ -204,10 +321,14 @@ beforeAll(async () => {
             DISPATCH_NAMESPACE: 'textile-test',
             CLOUDFLARE_NAMESPACE_TOKEN: NAMESPACE_TOKEN,
             STORAGE_SECRET: server.connection.secret,
+            DISPATCH_SECRET,
+            FIRE_SCHEDULES: 'on',
+            BUNDLER_SECRET,
           },
           serviceBindings: {
             DISPATCHER: { name: 'cloudflare', entrypoint: 'Namespace' },
             STORAGE: storageBinding,
+            BUNDLER: 'bundler',
           },
           durableObjects: { BOT: { className: 'Bot', scriptName: 'broker' } },
           outboundService: 'cloudflare',
@@ -235,6 +356,12 @@ beforeAll(async () => {
           durableObjects: { BOT: { className: 'Bot', scriptName: 'broker' } },
         },
         { ...shared, name: 'discord', modules: true, script: fakeDiscord(BOT) },
+        {
+          ...shared,
+          name: 'bundler',
+          modules: true,
+          script: fakeBundler(await scriptOf(LISTENER)),
+        },
       ],
     }),
   )
@@ -437,5 +564,158 @@ describe('inbound routes on the dispatch Worker', () => {
     // Redacted whole, then cut: the cut falls inside `[redacted]`, never inside the secret.
     expect(run?.error).toMatch(/p\[reda \[truncated\]$/)
     expect(run?.error).not.toContain(fragment)
+  })
+})
+
+describe('Gateway events and schedules on the dispatch Worker', () => {
+  const runOf = async (name: string, input: unknown, receivedAt = Date.now()) => {
+    const revision = await storage.loadWorkflowRevision(BOT.id, name)
+    return {
+      botId: BOT.id,
+      workflowId: revision?.workflowId,
+      revision: revision?.revision,
+      user: { id: BOT.id, username: BOT.username, discriminator: '0', avatar: null, bot: true },
+      input,
+      receivedAt,
+    }
+  }
+
+  it('runs an event a bot host posts, as the bot, and records it', async () => {
+    await enable('listener', LISTENER, LISTENER_GRANTS)
+    const before = (await discordCalls()).length
+
+    const response = await post(await runOf('listener', { event: message('hi') }))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ outcome: 'completed' })
+    expect((await discordCalls()).slice(before)).toEqual([
+      {
+        method: 'POST',
+        url: `https://discord.com/api/v10/channels/${CHANNEL}/messages`,
+        authorization: `Bot ${TOKEN}`,
+        body: expect.stringContaining('"content":"echo hi"'),
+      },
+    ])
+    await expect
+      .poll(async () => (await recorded('listener'))[0])
+      .toEqual({ outcome: 'completed', error: null, logs: ['heard hi'] })
+  })
+
+  it('answers an interaction with its own token, which its record never shows', async () => {
+    const before = (await discordCalls()).length
+
+    const response = await post(await runOf('listener', { event: slashCommand }))
+
+    expect(await response.json()).toEqual({ outcome: 'completed' })
+    const [callback] = (await discordCalls()).slice(before)
+    expect(callback).toMatchObject({
+      method: 'POST',
+      url: expect.stringContaining(
+        `/interactions/900000000000000003/${INTERACTION_TOKEN}/callback`,
+      ),
+      authorization: null,
+    })
+    await expect
+      .poll(async () => (await recorded('listener'))[0])
+      .toEqual({ outcome: 'completed', error: null, logs: ['answering [redacted]'] })
+  })
+
+  it('skips an interaction that arrives too late to be answered in time', async () => {
+    const late = Date.now() - 5_000
+
+    const response = await post(await runOf('listener', { event: slashCommand }, late))
+
+    expect(await response.json()).toEqual({ outcome: 'skipped' })
+    await expect
+      .poll(async () => (await recorded('listener'))[0])
+      .toEqual({
+        outcome: 'skipped',
+        error: 'It could not start within 2000 ms.',
+        logs: [],
+      })
+  })
+
+  it('refuses a run without the secret, and runs nothing for a revision that is not enabled', async () => {
+    const runs = (await recorded('listener')).length
+    const posted = await runOf('listener', { event: message('stale') })
+
+    expect((await post(posted, 'wrong-secret')).status).toBe(401)
+    expect((await post({ ...posted, revision: 99 })).status).toBe(409)
+
+    expect(await recorded('listener')).toHaveLength(runs)
+  })
+
+  it('fires each schedule tick once from its cron trigger, however often the trigger runs', async () => {
+    // Enabled before the last 1 January, so its yearly schedule owes that one tick.
+    const since = new Date(Date.UTC(new Date().getUTCFullYear() - 1, 11, 31))
+    await enable('yearly', LISTENER, LISTENER_GRANTS, [], { schedules: ['0 0 1 1 *'], since })
+    const dispatch = await worker('dispatch')
+
+    await dispatch.scheduled({ cron: '* * * * *' })
+    await dispatch.scheduled({ cron: '* * * * *' })
+
+    await expect
+      .poll(async () => recorded('yearly'))
+      .toEqual([{ outcome: 'completed', error: null, logs: ['tick 0 0 1 1 *'] }])
+    const [workflow] = (await storage.scheduledWorkflows()).filter(({ name }) => name === 'yearly')
+    expect(workflow?.cursor.getTime()).toBeGreaterThan(since.getTime())
+  })
+
+  /** The interaction callbacks Discord received since `before` calls. */
+  const callbacksSince = async (before: number) =>
+    (await discordCalls()).slice(before).filter(({ url }) => url.includes('/callback'))
+
+  it('skips an interaction whose first upload outlasts its deadline, running nothing', async () => {
+    await enable('slow-upload', LISTENER, LISTENER_GRANTS)
+    await uploadsTake(INTERACTION_ADMISSION_MS + 500)
+    const before = (await discordCalls()).length
+    try {
+      const response = await post(await runOf('slow-upload', { event: slashCommand }))
+
+      expect(await response.json()).toEqual({ outcome: 'skipped' })
+    } finally {
+      await uploadsTake(0)
+    }
+    expect(await callbacksSince(before)).toEqual([])
+    await expect
+      .poll(async () => recorded('slow-upload'))
+      .toEqual([{ outcome: 'skipped', error: 'It could not start within 2000 ms.', logs: [] }])
+  })
+
+  it('answers the first interaction in time once its revision was uploaded as it was enabled', async () => {
+    const { workflowId, revision } = await enable('uploaded-ahead', LISTENER, LISTENER_GRANTS)
+    expect(
+      (await post({ botId: BOT.id, workflowId, revision }, DISPATCH_SECRET, '/deploy')).status,
+    ).toBe(204)
+    // Uploads are slow from now on, but this revision needs none.
+    await uploadsTake(INTERACTION_ADMISSION_MS + 500)
+    const before = (await discordCalls()).length
+    try {
+      const response = await post(await runOf('uploaded-ahead', { event: slashCommand }))
+
+      expect(await response.json()).toEqual({ outcome: 'completed' })
+    } finally {
+      await uploadsTake(0)
+    }
+    expect(await callbacksSince(before)).toHaveLength(1)
+  })
+
+  it('runs a revision stored before bundles, built from its source by the bundling Worker', async () => {
+    await enable('legacy', LISTENER, LISTENER_GRANTS, [], { legacy: true })
+    expect((await storage.loadWorkflowRevision(BOT.id, 'legacy'))?.bundle).toBeNull()
+
+    const response = await post(await runOf('legacy', { event: message('old') }))
+
+    expect(await response.json()).toEqual({ outcome: 'completed' })
+    const asked = await (await worker('bundler')).fetch('https://bundler.test/__requests')
+    expect(await asked.json()).toEqual([
+      {
+        authorization: `Bearer ${BUNDLER_SECRET}`,
+        workflow: { source: LISTENER, dependencies: {} },
+      },
+    ])
+    await expect
+      .poll(async () => (await recorded('legacy'))[0])
+      .toEqual({ outcome: 'completed', error: null, logs: ['heard old'] })
   })
 })

@@ -356,6 +356,65 @@ Worker (step 6), route requests still reach bot hosts through the Tunnel. Do the
    ```
    Delete `binding-probe` from the namespace afterwards if it was created.
 
+### Workflow events and schedules on Workers for Platforms
+
+The dispatch Worker also runs workflows' Gateway events and fires their schedules. Bot hosts keep
+each bot's Gateway connection, choose which workflows hear an event, and post each run to
+`https://staging-dispatch.textile.cx/runs`, one at a time per guild, DM channel, or interaction
+line, as they order runs today. Slash commands and autocomplete don't wait. The dispatch Worker
+answers once the run ends, and records it. Its cron trigger fires every schedule's due ticks each
+minute, each at most once (`advanceScheduleCursor`), whether or not the bot's Gateway connection
+is up.
+
+Two settings switch it on, and they change together, in one pull request: bot hosts with
+`WORKFLOW_DISPATCH_URL` post events and fire no schedules, and the dispatch Worker with
+`FIRE_SCHEDULES` set to `on` fires them. Until both switch, events and schedules run on the bot
+hosts. A tick fires at most once whichever side fires it, so the moment between the two deploys
+is safe: a tick neither side fires catches up at the next minute.
+
+Do these once, in order, after the route switch above:
+
+1. In Cloudflare Access, add the hostname `staging-dispatch.textile.cx` to the application that
+   admits the bot hosts' service token at `staging-storage.textile.cx`. Bot hosts send that token
+   here too.
+2. Add a proxied DNS record for `staging-dispatch` in `textile.cx`, as for `staging-storage`. The
+   dispatch Worker's route for it deploys with the Worker.
+3. Make `DISPATCH_SECRET`, which bot hosts post runs with, and put it in both places:
+   ```sh
+   openssl rand -base64 32 | tr -d '\n' > dispatch-secret
+   gcloud secrets create textile-staging-dispatch-secret --project textile-515510 --data-file dispatch-secret
+   (cd apps/dispatch && pnpm exec wrangler secret put DISPATCH_SECRET --env staging < ../../dispatch-secret)
+   rm dispatch-secret
+   ```
+   Then grant the bot hosts' service account `textile-staging-bot-host@textile-515510.iam.gserviceaccount.com`
+   the Secret Accessor role on it, as on the other `textile-staging-*` secrets.
+
+   Give the dispatch Worker the bundling Worker's secret too. It builds any revision stored
+   before revisions kept bundles from its source, as bot hosts do; without it, such a revision's
+   runs fail and say to publish it again:
+   ```sh
+   gcloud secrets versions access latest --secret textile-staging-bundler-secret --project textile-515510 \
+     | (cd apps/dispatch && pnpm exec wrangler secret put BUNDLER_SECRET --env staging)
+   ```
+4. Check the dispatch Worker lets a bot host in. Without the secret it answers 401; with it, a
+   `GET` answers 405:
+   ```sh
+   curl -s -o /dev/null -w '%{http_code}\n' \
+     -H "CF-Access-Client-Id: $STORAGE_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $STORAGE_ACCESS_CLIENT_SECRET" \
+     -H "Authorization: Bearer $(gcloud secrets versions access latest --secret textile-staging-dispatch-secret --project textile-515510)" \
+     https://staging-dispatch.textile.cx/runs   # 405
+   ```
+5. Switch, in one pull request:
+   - In `deploy/staging/secrets.yaml`, mount `textile-staging-dispatch-secret` for
+     `textile-bot-host` at `path: DISPATCH_SECRET`.
+   - In `deploy/staging/bot-host.yaml`, set `WORKFLOW_DISPATCH_URL` to
+     `https://staging-dispatch.textile.cx`.
+   - In `apps/dispatch/wrangler.jsonc`, set `env.staging.vars.FIRE_SCHEDULES` to `on`.
+
+   Once it deploys, send a message a workflow listens for, run one of its slash commands, and wait
+   for a schedule tick; check each run with `discord_workflow_logs`. To switch back, revert that
+   pull request.
+
 ## The old relay on olympus
 
 Public routing and Athena's forwarding units live in `mia-cx/yggdrasil-spec`.

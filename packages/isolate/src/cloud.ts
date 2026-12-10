@@ -12,8 +12,14 @@ export {
   storedKv,
 } from './broker.ts'
 export type { ScriptModule } from './bundle.ts'
+export {
+  DEPLOY_PATH,
+  type DispatchedRevision,
+  type DispatchedRun,
+  RUNS_PATH,
+} from './dispatch.ts'
 export { checkHost, type ForwardedInteraction, type ScriptGrants } from './grants.ts'
-export type { RouteRequest, ScriptOutcome } from './isolate-host.ts'
+export type { GatewayEvent, RouteRequest, ScheduleTick, ScriptOutcome } from './isolate-host.ts'
 export {
   answer,
   handleRoute,
@@ -25,11 +31,14 @@ export {
 } from './routes.ts'
 export {
   clippedError,
+  EVENT_TIMEOUT_MS,
   failure,
+  INTERACTION_ADMISSION_MS,
   RUNS_KEPT,
   redactor,
   reportedOutcome,
   storable,
   storedLogs,
 } from './runs.ts'
+export { dueTicks } from './schedules.ts'
 export { withSecrets } from './secrets.ts'

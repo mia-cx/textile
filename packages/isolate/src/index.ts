@@ -8,6 +8,7 @@ export {
   ScriptBuildError,
   type ScriptModule,
 } from './bundle.ts'
+export { type Dispatch, type DispatchConnection, remoteDispatch } from './dispatch.ts'
 export { EgressBlockedError, fetchPublic, isPublicAddress } from './egress.ts'
 export { checkHost, checkOperation, matchOperation, type ScriptGrants } from './grants.ts'
 export {

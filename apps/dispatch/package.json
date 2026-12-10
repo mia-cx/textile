@@ -9,7 +9,8 @@
   },
   "dependencies": {
     "@textile/isolate": "workspace:*",
-    "@textile/storage": "workspace:*"
+    "@textile/storage": "workspace:*",
+    "@textile/workflow-bundle": "workspace:*"
   },
   "devDependencies": {
     "@textile/bot-host": "workspace:*",

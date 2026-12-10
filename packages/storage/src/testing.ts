@@ -49,6 +49,13 @@ export const storageServer = async () => {
         .fetch('https://state/rpc', { method: 'POST', body: encode({ method, args }) })
       return (decode(await response.text()) as { result: unknown }).result
     },
+    /** Runs SQL on the Worker's D1, so a test can set up a row no storage call writes anymore. */
+    sql: async (query: string, ...bindings: ReadonlyArray<string | number>) => {
+      await db
+        .prepare(query)
+        .bind(...bindings)
+        .run()
+    },
     close: () => worker.dispose(),
   }
 }

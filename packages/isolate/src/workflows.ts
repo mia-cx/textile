@@ -23,14 +23,16 @@ import {
   withRuntime,
 } from './bundle.ts'
 import { checkScheduleFloor, MIN_SCHEDULE_INTERVAL_MINUTES, parseCron } from './cron.ts'
+import type { Dispatch } from './dispatch.ts'
 import { fetchPublic } from './egress.ts'
 import type { ForwardedInteraction } from './grants.ts'
-import type {
-  GatewayEvent,
-  IsolateHost,
-  RouteRequest,
-  ScheduleTick,
-  ScriptOutcome,
+import {
+  type GatewayEvent,
+  type IsolateHost,
+  makeRunQueue,
+  type RouteRequest,
+  type ScheduleTick,
+  type ScriptOutcome,
 } from './isolate-host.ts'
 import {
   answer,
@@ -42,12 +44,23 @@ import {
   routePath,
   WORKFLOW_NAME,
 } from './routes.ts'
-import { clippedError, failure, RUNS_KEPT, redactor, storable, storedLogs } from './runs.ts'
+import {
+  clippedError,
+  EVENT_TIMEOUT_MS,
+  failure,
+  INTERACTION_ADMISSION_MS,
+  RUNS_KEPT,
+  redactor,
+  storable,
+  storedLogs,
+} from './runs.ts'
 import { makeScheduler, type SchedulerClock } from './schedules.ts'
 import { SECRET_NAME, SECRET_VALUE_LIMIT_BYTES, type SecretVault, withSecrets } from './secrets.ts'
 
 export { KV_KEY_LIMIT_BYTES, KV_LIMIT_BYTES } from './broker.ts'
 export {
+  EVENT_TIMEOUT_MS,
+  INTERACTION_ADMISSION_MS,
   ROUTE_BODY_LIMIT_BYTES,
   ROUTE_PREFIX,
   ROUTE_TIMEOUT_MS,
@@ -290,12 +303,12 @@ const ACTOR_OF = new Map<string, (d: Record<string, unknown>) => unknown>([
 const SOURCE_LIMIT_BYTES = 256 * 1024
 const PROBE_TIMEOUT_MS = 10_000
 /**
- * How long after its shard received it an interaction may still start and be answered in time.
- * Bot hosts stop forwarding one past it too.
+ * Runs one bot host may have posted to the dispatch Worker and not yet heard back from. Each is
+ * an HTTP request, not a process, so far more than `isolates` runs.
  */
-export const INTERACTION_ADMISSION_MS = 2_000
-/** How long one workflow may take over one event. */
-export const EVENT_TIMEOUT_MS = 30_000
+const DISPATCHED_AT_ONCE = 256
+/** A run on the dispatch Worker loads nothing here: its user Worker carries its modules. */
+const NO_MODULES: ReadonlyArray<ScriptModule> = []
 /** How long a route request may wait for a process slot before it is turned away. */
 const ROUTE_ADMISSION_MS = 2_000
 
@@ -350,6 +363,13 @@ export interface WorkflowHostOptions {
   readonly rest: (botId: string, token: Redacted.Redacted<string>) => BorrowedRest
   /** Bots' workflow secrets, which runs read their declared ones from. */
   readonly secrets: SecretVault
+  /**
+   * Runs Gateway events as user Workers on the dispatch Worker, which records them, in place of
+   * `isolates`. This host still decides which workflows hear each event and keeps their order, and
+   * fires no schedules: the dispatch Worker's cron trigger does. Routes and publishing are
+   * unchanged.
+   */
+  readonly dispatch?: Dispatch
   /** Operator-facing failures. Never receives a token or a secret. */
   readonly log: (message: string) => void
 }
@@ -668,9 +688,12 @@ export const makeWorkflowHost = ({
   bundler = localBundler(),
   rest,
   secrets,
+  dispatch,
   log,
 }: WorkflowHostOptions): WorkflowHost => {
   const now = clock.date
+  /** The order and admission of runs posted to the dispatch Worker, as `isolates` keeps its own. */
+  const dispatched = dispatch === undefined ? undefined : makeRunQueue(DISPATCHED_AT_ONCE)
   /** Each bot's enabled revisions, compiled once and dropped whenever they change. */
   const enabled = new Map<string, Promise<ReadonlyArray<Enabled>>>()
   /** Routing for one bot runs in event order, so its workflows' lines fill in event order. */
@@ -898,36 +921,66 @@ export const makeWorkflowHost = ({
     modules: ReadonlyArray<ScriptModule>,
     receivedAt = now(),
   ) => {
-    const { client, release } = rest(botId, Redacted.make(token))
-    const dispatch = 'event' in trigger ? trigger.event : undefined
-    const d = dispatch?.d ?? {}
+    const packet = 'event' in trigger ? trigger.event : undefined
+    const d = packet?.d ?? {}
     const { name } = workflow.revision
     const label = labelOf(workflow.revision)
     /** What it ran for, as its logs and run record name it. */
-    const cause = dispatch?.t ?? `schedule ${'tick' in trigger ? trigger.tick.cron : ''}`
-    const isInteraction = dispatch?.t === 'INTERACTION_CREATE'
+    const cause = packet?.t ?? `schedule ${'tick' in trigger ? trigger.tick.cron : ''}`
+    const isInteraction = packet?.t === 'INTERACTION_CREATE'
     const hidden = [
       token,
       ...(isInteraction && typeof d.token === 'string' && d.token !== '' ? [d.token] : []),
     ]
     const redact = redactor(hidden)
     const record = recorder(workflow.revision, cause, new Date(receivedAt), redact)
+    const queued = {
+      // A workflow never waits on another workflow. Ticks queue apart from events.
+      botId,
+      queue: `${botId}:${name}:${packet === undefined ? SCHEDULE_EVENT : queueOf(packet)}`,
+      signal: workflow.stop.signal,
+      urgent: isInteraction,
+      // Discord drops an interaction not answered within three seconds of the event, so the
+      // wait to start counts from its receipt.
+      ...(isInteraction
+        ? { admitWithinMs: Math.max(0, INTERACTION_ADMISSION_MS - (now() - receivedAt)) }
+        : {}),
+    }
+    if (dispatch !== undefined && dispatched !== undefined) {
+      // The dispatch Worker records every run it receives, so this host records only one it never
+      // sent, and only says why one it sent may not have run.
+      let sent = false
+      return dispatched
+        .run(queued, () => {
+          sent = true
+          return dispatch.run(
+            {
+              botId,
+              workflowId: workflow.revision.workflowId,
+              revision: workflow.revision.revision,
+              user: botUser,
+              input: trigger,
+              receivedAt,
+            },
+            workflow.stop.signal,
+          )
+        })
+        .catch((error: unknown) => {
+          // Disabled or deleted while queued or running.
+          if (workflow.stop.signal.aborted) return
+          const reason = clippedError(redact(String(error)))
+          log(`${label} did not run${sent ? ' on the dispatch Worker' : ''}: ${reason}`)
+          if (!sent) return record('skipped', reason, [])
+        })
+    }
+    const { client, release } = rest(botId, Redacted.make(token))
     return isolates
       .run({
-        // A workflow never waits on another workflow. Ticks queue apart from events.
-        botId,
-        queue: `${botId}:${name}:${dispatch === undefined ? SCHEDULE_EVENT : queueOf(dispatch)}`,
+        ...queued,
         botUser,
         modules,
         timeoutMs: EVENT_TIMEOUT_MS,
         input: trigger,
-        signal: workflow.stop.signal,
-        urgent: isInteraction,
-        // Discord drops an interaction not answered within three seconds of the event, so the
-        // wait to start counts from its receipt.
-        ...(isInteraction
-          ? { admitWithinMs: Math.max(0, INTERACTION_ADMISSION_MS - (now() - receivedAt)) }
-          : {}),
         broker: brokerFor(
           workflow.revision,
           client,
@@ -1061,7 +1114,7 @@ export const makeWorkflowHost = ({
       enqueuing.set(workflow, lines)
       const line = queueOf(dispatch)
       const enqueued = (lines.get(line) ?? Promise.resolve())
-        .then(() => Promise.all([botUser, modulesOf(workflow)]))
+        .then(() => Promise.all([botUser, eventModulesOf(workflow)]))
         .then(([user, modules]) => {
           if (modules === undefined) return
           void run(
@@ -1105,6 +1158,13 @@ export const makeWorkflowHost = ({
     const [botUser, modules] = await Promise.all([userFor(botId, token), modulesOf(workflow)])
     if (modules !== undefined) await run(botId, token, { tick }, workflow, botUser, modules)
   }
+
+  /**
+   * What an event's run needs loaded here: the revision's modules, or nothing when it runs on the
+   * dispatch Worker, whose user Worker carries them.
+   */
+  const eventModulesOf = (workflow: Enabled) =>
+    dispatch === undefined ? modulesOf(workflow) : Promise.resolve(NO_MODULES)
 
   const scheduler = makeScheduler({
     storage,
@@ -1293,6 +1353,17 @@ export const makeWorkflowHost = ({
       )
       if (!enabled) throw invalid(`No workflow is named ${name}.`)
       await refresh(caller.botId)
+      // Uploaded now, so its first event, an interaction most of all, doesn't wait for it. The
+      // dispatch Worker uploads on first use too, so a failure here only costs that run time.
+      await dispatch
+        ?.deploy({
+          botId: caller.botId,
+          workflowId: revision.workflowId,
+          revision: revision.revision,
+        })
+        .catch((error: unknown) =>
+          log(`${labelOf(revision)} was not uploaded ahead of its first run: ${String(error)}`),
+        )
       return revision
     },
 
@@ -1379,7 +1450,8 @@ export const makeWorkflowHost = ({
         intents.set(botId, (intents.get(botId) ?? 0) | own)
       }
       await Promise.all([...intents].map(([botId, all]) => bots.hold(botId, all)))
-      scheduler.start(owns)
+      // With the dispatch Worker, its cron trigger fires every bot's schedules instead.
+      if (dispatch === undefined) scheduler.start(owns)
     },
 
     close: () => scheduler.close(),

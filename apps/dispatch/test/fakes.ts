@@ -20,12 +20,18 @@ import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers'
 
 const scripts = new Map()
 const UPLOAD = /^\\/client\\/v4\\/accounts\\/[^/]+\\/workers\\/dispatch\\/namespaces\\/[^/]+\\/scripts\\/([^/]+)$/
+/** How long each upload takes, which \`PUT /__delay?ms=\` sets. */
+let uploadMs = 0
 
 export default {
   async fetch(request) {
     const url = new URL(request.url)
     if (url.pathname === '/__uploads') {
       return Response.json([...scripts.values()].map(({ name, metadata }) => ({ name, metadata })))
+    }
+    if (url.pathname === '/__delay') {
+      uploadMs = Number(url.searchParams.get('ms'))
+      return new Response(null, { status: 204 })
     }
     const match = url.pathname.match(UPLOAD)
     if (match === null || request.method !== 'PUT') {
@@ -42,6 +48,7 @@ export default {
       const source = await value.text()
       modules[name] = value.type === 'application/javascript+module' ? { js: source } : { cjs: source }
     }
+    await new Promise((resolve) => setTimeout(resolve, uploadMs))
     scripts.set(match[1], { name: match[1], metadata, modules })
     return Response.json({ success: true, errors: [], result: {} })
   },
@@ -113,11 +120,34 @@ export default {
     if (url.pathname === '/api/v10/users/@me') {
       return Response.json({ id: '${bot.id}', username: '${bot.username}', discriminator: '0', avatar: null, bot: true })
     }
+    // An interaction's answer, which carries its own token and never the bot's.
+    if (/^\\/api\\/v10\\/interactions\\/\\d+\\/[^/]+\\/callback$/.test(url.pathname)) {
+      return new Response(null, { status: 204 })
+    }
     const message = url.pathname.match(/^\\/api\\/v10\\/channels\\/(\\d+)\\/messages$/)
     if (message !== null && request.method === 'POST') {
       return Response.json({ id: '900000000000000001', channel_id: message[1], content: JSON.parse(body).content })
     }
     return Response.json({ code: 0, message: '404: Not Found' }, { status: 404 })
+  },
+}
+`
+
+/** The secret the fake bundling Worker expects. */
+export const BUNDLER_SECRET = 'bundler-secret'
+
+/**
+ * The bundling Worker (apps/bundler), as the dispatch Worker's `BUNDLER` binding reaches it. It
+ * answers every build with `bundle`, and `GET /__requests` lists what it was asked.
+ */
+export const fakeBundler = (bundle: string) => `
+const requests = []
+
+export default {
+  async fetch(request) {
+    if (new URL(request.url).pathname === '/__requests') return Response.json(requests)
+    requests.push({ authorization: request.headers.get('authorization'), workflow: await request.json() })
+    return Response.json({ bundle: ${JSON.stringify(bundle)}, packages: [] })
   },
 }
 `

@@ -8,6 +8,11 @@ const REMOTE_TIMEOUT_MS = 10 * 60 * 1000
 export interface BundlerConnection {
   readonly url: string
   readonly secret: string
+  /**
+   * How requests reach it: the global `fetch` by default, or a Worker's service binding to it,
+   * which stays inside Cloudflare, so `url` then only names the path.
+   */
+  readonly fetch?: (request: Request) => Promise<Response>
 }
 
 /**
@@ -16,16 +21,18 @@ export interface BundlerConnection {
  * and issues bundling here would throw.
  */
 export const remoteBundler =
-  ({ url, secret }: BundlerConnection): Bundler =>
+  ({ url, secret, fetch: send = (request) => fetch(request) }: BundlerConnection): Bundler =>
   async (workflow) => {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
-      body: JSON.stringify(workflow),
-      // Builds take turns there; past this, a publish fails rather than waiting on a Worker that
-      // stopped answering.
-      signal: AbortSignal.timeout(REMOTE_TIMEOUT_MS),
-    })
+    const response = await send(
+      new Request(url, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+        body: JSON.stringify(workflow),
+        // Builds take turns there; past this, a publish fails rather than waiting on a Worker that
+        // stopped answering.
+        signal: AbortSignal.timeout(REMOTE_TIMEOUT_MS),
+      }),
+    )
     if (response.status === 422) {
       const { message, issues } = (await response.json()) as {
         message: string

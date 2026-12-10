@@ -110,6 +110,9 @@ importers:
       '@textile/storage':
         specifier: workspace:*
         version: link:../../packages/storage
+      '@textile/workflow-bundle':
+        specifier: workspace:*
+        version: link:../../packages/workflow-bundle
     devDependencies:
       '@textile/bot-host':
         specifier: workspace:*
