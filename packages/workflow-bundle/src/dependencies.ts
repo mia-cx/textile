@@ -429,13 +429,19 @@ export const install = async (
     const files = new Map<string, Uint8Array>()
     const packages = new Set<string>()
     const queue = [...placed]
+    // The first failure is the install's answer: it cancels the other downloads, and none starts.
+    let failure: { readonly error: unknown } | undefined
+    const cancel = new AbortController()
+    const downloading = AbortSignal.any([signal, cancel.signal])
     const download = async () => {
       for (let placement = queue.shift(); placement; placement = queue.shift()) {
-        const unpacked = await unpack(placement, budget, signal).catch((error: unknown) => {
-          // The install has failed: no other download starts.
+        const unpacked = await unpack(placement, budget, downloading).catch((error: unknown) => {
+          failure ??= { error }
           queue.length = 0
-          throw error
+          cancel.abort()
+          return undefined
         })
+        if (unpacked === undefined) return
         for (const [file, contents] of unpacked) {
           files.set(`/${placement.path}/${file}`, contents)
         }
@@ -448,10 +454,9 @@ export const install = async (
         packages.add(`${String(name)}@${String(version)}`)
       }
     }
-    // Downloads already running finish before the install answers, so none outlives it.
-    const downloads = await Promise.allSettled(Array.from({ length: DOWNLOADS }, download))
-    const failure = downloads.find((result) => result.status === 'rejected')
-    if (failure !== undefined) throw failure.reason
+    // Cancelled downloads settle before the install answers, so none outlives it.
+    await Promise.all(Array.from({ length: DOWNLOADS }, download))
+    if (failure !== undefined) throw failure.error
     return { files, packages: [...packages].sort() }
   } catch (error) {
     if (signal.aborted) {

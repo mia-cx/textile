@@ -22,11 +22,12 @@ const authorized = (request: Request, { BUNDLER_SECRET: secret }: Env) =>
 let started: Promise<void> | undefined
 
 /**
- * How long one build holds the isolate before the next goes anyway: the install's two-minute
- * deadline and esbuild's time after it. A build whose request was cancelled stops without ever
- * saying it finished, so its turn ends by the clock.
+ * How long one build holds the isolate before the next goes anyway. No live build runs longer:
+ * its install stops at two minutes, and esbuild at the Worker's two-minute CPU limit, past which
+ * the runtime ends the isolate. A build whose caller hung up is cancelled without ever settling,
+ * so only the clock ends its turn.
  */
-const TURN_MS = 150_000
+const TURN_MS = 250_000
 
 /** The build this isolate runs now, and when its turn began. */
 let turn: { readonly finished: Promise<void>; readonly since: number } | undefined

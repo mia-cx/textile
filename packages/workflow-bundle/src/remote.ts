@@ -1,7 +1,8 @@
 import type { BuiltWorkflow, Bundler } from './bundle.ts'
 import { ScriptBuildError } from './errors.ts'
 
-const REMOTE_TIMEOUT_MS = 5 * 60 * 1000
+/** Long enough to wait out one stalled build's turn and run its own. */
+const REMOTE_TIMEOUT_MS = 10 * 60 * 1000
 
 /** Where the bundling Worker answers, and the secret it lets callers in with. */
 export interface BundlerConnection {
@@ -21,8 +22,8 @@ export const remoteBundler =
       method: 'POST',
       headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
       body: JSON.stringify(workflow),
-      // Builds take turns there, each for at most two and a half minutes; past this, a publish
-      // fails rather than waiting on a Worker that stopped answering.
+      // Builds take turns there; past this, a publish fails rather than waiting on a Worker that
+      // stopped answering.
       signal: AbortSignal.timeout(REMOTE_TIMEOUT_MS),
     })
     if (response.status === 422) {
