@@ -5,9 +5,12 @@ import { dirname, join } from 'node:path'
 import { OperationCatalog } from '@mia-cx/discord-catalog'
 import { createSecretVault } from '@textile/bot-host'
 import { manualClock } from '@textile/bot-host/testing'
+import { bundlerServer } from '@textile/bundler/testing'
 import { inMemoryStorage } from '@textile/storage/testing'
+import { type Bundler, remoteBundler } from '@textile/workflow-bundle'
 import { Effect } from 'effect'
 import { afterAll, describe, expect, it, vi } from 'vitest'
+import { localBundler } from '../src/bundle.ts'
 import { makeIsolateHost } from '../src/isolate-host.ts'
 import { fixtureRegistry } from '../src/testing.ts'
 import { makeWorkflowHost } from '../src/workflows.ts'
@@ -67,6 +70,22 @@ const registry = await fixtureRegistry([
     dependencies: { evil: `http://127.0.0.1:${elsewherePort}/evil.tgz` },
     files: { 'index.js': 'module.exports = 1' },
   },
+  // Laid out as npm lays it out: a subpath import from below the package root, and an optional
+  // dependency that overrides a required one no version satisfies.
+  {
+    name: 'layered',
+    version: '1.0.0',
+    dependencies: { shout: '^9.0.0' },
+    manifest: {
+      main: 'lib/index.js',
+      imports: { '#loud': './lib/loud.js' },
+      optionalDependencies: { shout: '^1.0.0' },
+    },
+    files: {
+      'lib/index.js': "module.exports = require('#loud')",
+      'lib/loud.js': "module.exports = require('shout')",
+    },
+  },
   // An npm package that shares the platform module's name, and one that imports it.
   { name: 'textile', version: '1.0.0', files: { 'index.js': "exports.kv = 'impostor'" } },
   {
@@ -84,7 +103,9 @@ const registry = await fixtureRegistry([
     },
   },
 ])
+const worker = await bundlerServer(registry.url)
 afterAll(async () => {
+  await worker.close()
   await registry.close()
   elsewhere.close()
   await rm(dirname(secret), { recursive: true, force: true })
@@ -92,7 +113,7 @@ afterAll(async () => {
 
 const catalog = await Effect.runPromise(Effect.provide(OperationCatalog, OperationCatalog.layer))
 
-const setup = async () => {
+const setup = async (bundler: Bundler) => {
   const storage = await inMemoryStorage()
   const calls: Array<{ route: string; body: unknown }> = []
   const host = makeWorkflowHost({
@@ -106,7 +127,7 @@ const setup = async () => {
     },
     clock: manualClock(),
     operations: catalog.all,
-    registry: registry.url,
+    bundler,
     rest: () => ({
       client: {
         raw: undefined as never,
@@ -134,9 +155,13 @@ const client = new Client({ intents: [${INTENTS}] })
 client.on('messageCreate', (message) => message.channel.send(greet(message.content)))
 `
 
-describe('publishing a workflow with npm dependencies', () => {
+// Bot hosts bundle only without BUNDLER_URL, as in local dev; the Worker must build the same.
+describe.each([
+  ['in this process', localBundler(registry.url)],
+  ['by the bundling Worker', worker.bundler],
+])('publishing a workflow with npm dependencies, bundled %s', (_, bundler) => {
   it('installs them, records every version, and runs them on events with discord.js’s own collections', async () => {
-    const { storage, host, calls } = await setup()
+    const { storage, host, calls } = await setup(bundler)
 
     const revision = await host.publish(caller, {
       name: 'greeter',
@@ -187,8 +212,22 @@ describe('publishing a workflow with npm dependencies', () => {
     await storage.close()
   }, 60_000)
 
+  it('installs and resolves packages as npm lays them out', async () => {
+    const { storage, host } = await setup(bundler)
+
+    const revision = await host.publish(caller, {
+      name: 'layered',
+      source: GREETER.replace("'greet'", "'layered'"),
+      grants,
+      dependencies: { layered: '1.0.0' },
+    })
+
+    expect(revision.packages).toEqual(['layered@1.0.0', 'shout@1.1.0'])
+    await storage.close()
+  }, 60_000)
+
   it('leaves textile to the platform, even when a package installs one of that name', async () => {
-    const { storage, host } = await setup()
+    const { storage, host } = await setup(bundler)
 
     const revision = await host.publish(caller, {
       name: 'kv-user',
@@ -210,7 +249,7 @@ describe('publishing a workflow with npm dependencies', () => {
   ])(
     '%s',
     async (_, tarball, recorded) => {
-      const { storage, host } = await setup()
+      const { storage, host } = await setup(bundler)
       const lockfile = JSON.stringify({
         lockfileVersion: 3,
         requires: true,
@@ -280,14 +319,14 @@ describe('publishing a workflow with npm dependencies', () => {
       { dependencies: { snoop: '1.0.0' } },
       GREETER.replace("'greet'", "'snoop'"),
       "A dependency can't run in a workflow.",
-      /reaches a file outside the workflow's dependencies/,
+      /^node_modules\/snoop\/index\.js:1:\d+: An import built from a variable can't be bundled/,
     ],
     [
       'a dependency fetched from outside the registry',
       { dependencies: { exotic: '1.0.0' } },
       GREETER.replace("'greet'", "'exotic'"),
-      'npm could not install the dependencies.',
-      /./,
+      'The dependencies could not be installed.',
+      /exotic@1\.0\.0: evil comes from http:/,
     ],
     [
       'a lockfile installing from outside the registry',
@@ -308,10 +347,30 @@ describe('publishing a workflow with npm dependencies', () => {
       'The lockfile installs packages from outside the registry.',
       /node_modules\/greet/,
     ],
+    [
+      'a tarball that does not match its integrity hash',
+      {
+        dependencies: { shout: '1.0.0' },
+        lockfile: JSON.stringify({
+          lockfileVersion: 3,
+          packages: {
+            '': { dependencies: { shout: '1.0.0' } },
+            'node_modules/shout': {
+              version: '1.0.0',
+              resolved: registry.dist('shout', '1.0.0').tarball,
+              integrity: registry.dist('shout', '1.1.0').integrity,
+            },
+          },
+        }),
+      },
+      GREETER.replace("'greet'", "'shout'"),
+      'The dependencies could not be installed.',
+      /node_modules\/shout: the tarball does not match its integrity hash/,
+    ],
   ])(
     'refuses %s before storing a revision',
     async (_, extra, source, message, issue) => {
-      const { storage, host } = await setup()
+      const { storage, host } = await setup(bundler)
 
       const failure = host.publish(caller, { name: 'broken', source, grants, ...extra })
 
@@ -319,10 +378,22 @@ describe('publishing a workflow with npm dependencies', () => {
         message,
         issues: expect.arrayContaining([expect.stringMatching(issue)]),
       })
+      // Nor does the refusal name the host's own files.
+      expect(JSON.stringify(await failure.catch((error) => error.issues))).not.toContain(
+        dirname(secret),
+      )
       expect(await storage.listWorkflows(BOT.id)).toEqual([])
       expect(elsewhereHits).toEqual([])
       await storage.close()
     },
     60_000,
+  )
+})
+
+it('bundles nothing for a caller without the bundling Worker’s secret', async () => {
+  const stranger = remoteBundler({ url: worker.connection.url, secret: 'not-the-secret' })
+
+  await expect(stranger({ source: GREETER, dependencies: { greet: '1.0.0' } })).rejects.toThrow(
+    'The bundling Worker answered 401.',
   )
 })

@@ -271,6 +271,38 @@ docker exec <storage container> pnpm exec wrangler d1 execute textile-storage --
   --persist-to /data --file /tmp/opt-outs.sql
 ```
 
+## The bundling Worker on Cloudflare
+
+Bot hosts never bundle. Publishing a workflow sends its source, dependencies, and lockfile to the
+bundling Worker (`apps/bundler`), which installs the packages from the npm registry, checks each
+tarball against its integrity hash, and bundles them with esbuild-wasm. It applies the same rules,
+from `packages/workflow-bundle`, that a bot host applies when it bundles itself, so publishing
+answers the same bundle or the same validation errors either way. Bot hosts call it at
+`BUNDLER_URL` with `Authorization: Bearer $BUNDLER_SECRET`; without `BUNDLER_URL`, they bundle
+in-process, as in local development. Set it up from `apps/bundler`:
+
+1. Generate the secret once and keep it in your deployment's secret store. Put it in the Worker,
+   and give bot hosts the same value as `BUNDLER_SECRET`:
+
+   ```sh
+   BUNDLER_SECRET=$(openssl rand -base64 32)
+   printf %s "$BUNDLER_SECRET" | pnpm exec wrangler secret put BUNDLER_SECRET --env production
+   ```
+
+2. Set `env.production.routes` in `wrangler.jsonc` to the bundler hostname on your domain, build
+   its shared package with `pnpm exec tsc --build`, and deploy:
+   `pnpm exec wrangler deploy --env production`. Bot hosts then take
+   `BUNDLER_URL=https://<that hostname>`.
+
+The Worker holds a workflow's packages in memory, so their tarballs and unpacked files together
+are capped at 64 MB, it runs one build at a time, and its CPU limit is raised to two minutes for
+large bundles. Registry redirects fail the install.
+
+To move bot hosts onto it, put `BUNDLER_SECRET` in the Worker and in the bot hosts' secret store,
+deploy the Worker, and only then set `BUNDLER_URL` on the bot hosts: a bot host with
+`BUNDLER_URL` but no `BUNDLER_SECRET` fails to start. Imports built from a variable,
+like `require('./locales/' + name)`, don't bundle on either path.
+
 ## Central and bot hosts on GKE, behind Cloudflare
 
 Central and the bot hosts can run on GKE Autopilot with everything else on Cloudflare: the storage

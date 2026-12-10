@@ -9,6 +9,8 @@ export interface FixturePackage {
   readonly name: string
   readonly version: string
   readonly dependencies?: Readonly<Record<string, string>>
+  /** More package.json fields, such as `imports` or `optionalDependencies`, listed in the registry too. */
+  readonly manifest?: Readonly<Record<string, unknown>>
   /** Files by path inside the package; `package.json` is written for it. */
   readonly files: Readonly<Record<string, string>>
 }
@@ -50,17 +52,17 @@ export const fixtureRegistry = async (packages: ReadonlyArray<FixturePackage>) =
       shasum: createHash('sha1').update(tarball).digest('hex'),
     }
   }
-  const manifest = (pkg: FixturePackage) => ({
-    name: pkg.name,
-    version: pkg.version,
-    dependencies: pkg.dependencies ?? {},
-    dist: dist(pkg),
+  const packageJson = ({ name, version, dependencies = {}, manifest: more }: FixturePackage) => ({
+    ...more,
+    name,
+    version,
+    dependencies,
   })
+  const manifest = (pkg: FixturePackage) => ({ ...packageJson(pkg), dist: dist(pkg) })
 
   for (const pkg of packages) {
     const root = join(dir, `${pkg.name}@${pkg.version}`)
-    const { name, version, dependencies = {} } = pkg
-    const files = { ...pkg.files, 'package.json': JSON.stringify({ name, version, dependencies }) }
+    const files = { ...pkg.files, 'package.json': JSON.stringify(packageJson(pkg)) }
     for (const [file, contents] of Object.entries(files)) {
       await mkdir(dirname(join(root, 'package', file)), { recursive: true })
       await writeFile(join(root, 'package', file), contents)

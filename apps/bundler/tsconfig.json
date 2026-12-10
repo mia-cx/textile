@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    // Wrangler's declarations, which src/testing.ts imports, do not typecheck with Node-only libs.
+    "skipLibCheck": true
+  },
+  "include": ["src/**/*", "../../types/globals.d.ts"],
+  "references": [
+    {
+      "path": "../../packages/workflow-bundle"
+    }
+  ]
+}

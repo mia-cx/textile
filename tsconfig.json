@@ -29,7 +29,13 @@
       "path": "./packages/discord-blueprints"
     },
     {
+      "path": "./packages/workflow-bundle"
+    },
+    {
       "path": "./packages/isolate"
+    },
+    {
+      "path": "./apps/bundler"
     },
     {
       "path": "./packages/login"

@@ -1,6 +1,13 @@
 /** One-off discord.js scripts in workerd isolates, brokered through the relay's own client. */
+export { remoteBundler } from '@textile/workflow-bundle'
 export { type Broker, type Denial, makeBroker, type Presence } from './broker.ts'
-export { loadRuntime, prepareScript, ScriptBuildError, type ScriptModule } from './bundle.ts'
+export {
+  loadRuntime,
+  localBundler,
+  prepareScript,
+  ScriptBuildError,
+  type ScriptModule,
+} from './bundle.ts'
 export { EgressBlockedError, fetchPublic, isPublicAddress } from './egress.ts'
 export { checkHost, checkOperation, matchOperation, type ScriptGrants } from './grants.ts'
 export {
