@@ -188,9 +188,9 @@ recovery decision. `PLAN.md` describes that historical design.
   again. Only voice connects to a bot host directly, through a Cloudflare Tunnel the cluster
   dials out. The gateway sits behind its own seam, so it can move to Rust if measurements show
   per-pod cost matters.
-- Publishing bundles before the code reaches a bot host's side, never on it: the CLI bundles
-  locally, and a publish that sends only source, as an agent does over MCP, is bundled by a
-  Worker on Cloudflare. So nothing on GKE builds user code, and the Tunnel carries voice alone.
+- Bot hosts never bundle: the CLI bundles locally, and a publish that sends only source, as an
+  agent does over MCP, is bundled by a Worker on Cloudflare. So nothing on GKE builds user code,
+  and the Tunnel carries voice alone.
 - Each bot gets its own D1 database, bound to every user Worker its workflows run as, so a bot's
   real data (tables, ledgers) lives beside its per-workflow KV, through D1's own API. Textile
   creates it the first time a workflow declares it, and agents query and migrate it over MCP
