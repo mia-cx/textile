@@ -3,7 +3,8 @@ name: CI
 # Every push and every pull request is checked. Images are built on all of them — a Dockerfile that
 # stopped building should fail the pull request, not the release — but only pushed from `main`,
 # which staging runs, and from a version tag. Each published image is tagged `sha-<commit>`, which
-# deployments pin by digest, and each push to `main` proposes those digests to staging.
+# deployments pin by digest, and each push to `main` deploys staging: its Workers to Cloudflare
+# and its server image to GKE.
 on:
   push:
     branches: [main]
@@ -15,7 +16,7 @@ on:
 # finishing. On `main` and tags, cancelling could abandon a half-pushed manifest. GitHub keeps one
 # pending run per group, so a shared `main` group would let a re-run of an old push displace the
 # head's queued build. Each `main` commit builds in its own group instead, and only the staging
-# update is serialised.
+# deploys are serialised.
 concurrency:
   group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
@@ -201,7 +202,7 @@ jobs:
             type=sha,format=long
           # `latest` follows the newest version tag, never `main`: someone who pulls `latest`
           # should get a release, not whatever was merged an hour ago. `main` gets no moving tag,
-          # because its commits build in parallel and could publish one out of order; staging pins
+          # because its commits build in parallel and could publish one out of order; staging deploys
           # `sha-<commit>` digests instead.
           flavor: |
             latest=${{ startsWith(github.ref, 'refs/tags/v') }}
@@ -297,30 +298,92 @@ jobs:
           HEAD_SHA: ${{ steps.head.outputs.sha }}
         run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
 
-  # Staging on olympus runs what ArgoCD reads from mia-cx/yggdrasil-spec, pinned by digest. Each
-  # push to `main` moves those pins to the images of `main`'s head on one standing pull request
-  # there, `textile-staging`, so merging it puts staging on the newest `main`.
-  staging:
-    name: Propose staging images
+  # Staging's website is textile.cx's Worker deployed as its `env.staging` on staging.textile.cx,
+  # and follows main's head as staging's storage Worker does.
+  staging-web:
+    name: Deploy staging website
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: staging-web
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      checks: read
+    env:
+      CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
+    steps:
+      - name: Resolve main's checked head
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            passed="$(gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=Check" --jq 'any(.check_runs[]; .conclusion == "success")')"
+            if [ "$passed" != true ]; then
+              echo "::notice::main is at $head, which hasn't passed its checks, so its own CI run deploys staging's website."
+              exit 0
+            fi
+          fi
+          echo "sha=$head" >> "$GITHUB_OUTPUT"
+
+      - name: Check out repository
+        if: steps.head.outputs.sha != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.head.outputs.sha }}
+          persist-credentials: false
+
+      - name: Set up pnpm
+        if: steps.head.outputs.sha != ''
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        if: steps.head.outputs.sha != ''
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      # The site and the docs it serves under /docs; `check` already tested the head.
+      - name: Install dependencies
+        if: steps.head.outputs.sha != ''
+        run: pnpm install --frozen-lockfile --filter @textile/web --filter @textile/docs
+
+      - name: Build the site
+        if: steps.head.outputs.sha != ''
+        run: pnpm site:build
+
+      - name: Deploy the site
+        if: steps.head.outputs.sha != ''
+        working-directory: apps/web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          HEAD_SHA: ${{ steps.head.outputs.sha }}
+        run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
+
+  # Staging's central, bot hosts, and tunnel run on GKE from deploy/staging. Deploys take turns, and
+  # each one, when its turn comes, applies main's head with that commit's server image. A stale run
+  # that displaced the head's own job deploys the head in its place, so staging never moves back or
+  # stalls; a head whose image isn't published yet is left to its own run.
+  staging-gke:
+    name: Deploy staging to GKE
     needs: manifest
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     concurrency:
-      group: staging-pins
+      group: staging-gke
       cancel-in-progress: false
     permissions:
       contents: read
       packages: read
-    env:
-      YGG_REPOSITORY: mia-cx/yggdrasil-spec
-      YGG_BRANCH: textile-staging
+      # Workload Identity Federation signs in to Google Cloud with GitHub's OIDC token, so no key.
+      id-token: write
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
       - name: Log in to GHCR
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
@@ -328,70 +391,66 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Staging follows main's head, whichever run holds the lock. A re-run of an older push, or a
-      # run that displaced the head's own staging job, proposes the head's images once CI has
-      # published them, so staging never moves back and never stalls.
-      - name: Resolve main's image digests
-        id: digests
+      - name: Resolve main's server image
+        id: head
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
-          pins=''
+          image="${REGISTRY}/${GITHUB_REPOSITORY}/server"
           error="$(mktemp)"
-          for image in server web storage; do
-            name="${REGISTRY}/${GITHUB_REPOSITORY}/${image}"
-            if ! manifest="$(docker buildx imagetools inspect "${name}:sha-${head}" --format '{{json .Manifest}}' 2> "$error")"; then
-              cat "$error" >&2
-              # Only another commit's image can be missing, because this run just published its own.
-              # Any other registry error fails the run, so it shows red and can be re-run.
-              if [ "$head" = "$GITHUB_SHA" ] || ! grep -q ': not found' "$error"; then
-                exit 1
-              fi
-              echo "::notice::main is at $head, whose images aren't published yet, so its own CI run proposes them."
-              exit 0
+          if ! manifest="$(docker buildx imagetools inspect "${image}:sha-${head}" --format '{{json .Manifest}}' 2> "$error")"; then
+            cat "$error" >&2
+            # Only another commit's image can be missing, because this run just published its own.
+            # Any other registry error fails the run, so it shows red and can be re-run.
+            if [ "$head" = "$GITHUB_SHA" ] || ! grep -q ': not found' "$error"; then
+              exit 1
             fi
-            pins="$pins ${name}@$(jq -r .digest <<< "$manifest")"
-          done
-          echo "head=$head" >> "$GITHUB_OUTPUT"
-          echo "pins=${pins# }" >> "$GITHUB_OUTPUT"
+            echo "::notice::main is at $head, whose server image isn't published yet, so its own CI run deploys staging."
+            exit 0
+          fi
+          echo "sha=$head" >> "$GITHUB_OUTPUT"
+          echo "server=${image}@$(jq -r .digest <<< "$manifest")" >> "$GITHUB_OUTPUT"
 
-      # Needs YGG_STAGING_TOKEN (ops/production.md, Releasing). Without it, staging is pinned by hand.
-      - name: Open or update the staging pull request
-        if: steps.digests.outputs.pins != ''
+      - name: Check out repository
+        if: steps.head.outputs.sha != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.head.outputs.sha }}
+          persist-credentials: false
+
+      # The deployer can only be assumed from this workflow on `main`, and edits only namespace
+      # `textile-staging`.
+      - name: Sign in to Google Cloud
+        if: steps.head.outputs.sha != ''
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/248969293116/locations/global/workloadIdentityPools/github/providers/textile
+          service_account: textile-staging-deployer@textile-515510.iam.gserviceaccount.com
+
+      - name: Set up gcloud
+        if: steps.head.outputs.sha != ''
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          install_components: gke-gcloud-auth-plugin
+
+      - name: Get cluster credentials
+        if: steps.head.outputs.sha != ''
+        run: gcloud container clusters get-credentials textile --project=textile-515510 --location=us-east1 --dns-endpoint
+
+      - name: Apply the manifests
+        if: steps.head.outputs.sha != ''
+        working-directory: deploy/staging
         env:
-          GH_TOKEN: ${{ secrets.YGG_STAGING_TOKEN }}
-          HEAD_SHA: ${{ steps.digests.outputs.head }}
-          PINS: ${{ steps.digests.outputs.pins }}
+          SERVER: ${{ steps.head.outputs.server }}
         run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::warning::YGG_STAGING_TOKEN is not set, so staging keeps its current images."
-            exit 0
-          fi
-          gh auth setup-git
-          ygg="$RUNNER_TEMP/ygg"
-          git clone --depth 1 "https://github.com/${YGG_REPOSITORY}.git" "$ygg"
-          # shellcheck disable=SC2086 # PINS is a space-separated list of image refs.
-          changed="$(node .github/scripts/staging-pins.mjs "$ygg/argocd/textile" $PINS)"
-          if [ -z "$changed" ]; then
-            echo "Staging already runs these images."
-            exit 0
-          fi
-          short="${HEAD_SHA:0:7}"
-          title="chore(textile): staging runs mia-cx/textile@${short}"
-          cd "$ygg"
-          git switch -c "$YGG_BRANCH"
-          git -c user.name='github-actions[bot]' \
-            -c user.email='41898283+github-actions[bot]@users.noreply.github.com' \
-            commit -am "$title"
-          git push --force origin "$YGG_BRANCH"
-          body="Moves staging's Textile images to the ones CI built from ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${HEAD_SHA}.
+          kustomize edit set image "ghcr.io/mia-cx/textile/server=$SERVER"
+          kubectl apply -k .
 
-          Pins: \`${PINS// /\`, \`}\`
-
-          Opened by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. Each push to Textile's \`main\` updates this pull request."
-          if gh pr view "$YGG_BRANCH" --repo "$YGG_REPOSITORY" --json state --jq .state | grep -qx OPEN; then
-            gh pr edit "$YGG_BRANCH" --repo "$YGG_REPOSITORY" --title "$title" --body "$body"
-          else
-            gh pr create --repo "$YGG_REPOSITORY" --base main --head "$YGG_BRANCH" --title "$title" --body "$body"
-          fi
+      # A new node on Autopilot takes a few minutes, so each rollout gets ten.
+      - name: Wait for the rollouts
+        if: steps.head.outputs.sha != ''
+        run: |
+          for workload in deployment/cloudflared deployment/textile-central statefulset/textile-bot-host; do
+            kubectl --namespace textile-staging rollout status "$workload" --timeout=10m
+          done

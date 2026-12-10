@@ -48,6 +48,12 @@ EOF
 unset MCP_ACCESS_TOKEN
 ```
 
+When Cloudflare Access guards the relay, set `TEXTILE_ACCESS_CLIENT_ID` and
+`TEXTILE_ACCESS_CLIENT_SECRET` to an Access service token's Client ID and Client Secret. The login
+helper and the stdio bridge (`scripts/client.mjs`) then send them as `CF-Access-Client-Id` and
+`CF-Access-Client-Secret` on every request, the OAuth ones included. With curl, add both headers
+the same way as the others. The browser step of the login goes through Access's own sign-in.
+
 Disable shell tracing when handling credentials. Do not print the credential
 file, record headers in logs, or put tokens in URLs. Signed JWT claims are readable;
 the relay uses encrypted JWTs for OAuth grants and never embeds a bot token.
@@ -194,6 +200,12 @@ To update a deployment, apply any new migrations in `apps/auth/migrations/` with
 lets nobody in, and `*` is refused. Change it with `wrangler secret put` again, which deploys
 it at once.
 
+The site can also sign people in through central instead of the auth server, as when both share
+one hostname: set its `AUTH_URL` to central's origin and leave out the `AUTH` binding, so `/register`
+and `/token` go out over the internet. When Cloudflare Access guards that hostname, give the site an
+Access service token with `wrangler secret put ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`; it sends
+them on both requests.
+
 Two keys sign people out, each from a different place. Rotating the auth server's
 `OAUTH_ENCRYPTION_KEY` voids every relay credential, so MCP clients must sign in again. The
 website keeps its own sessions, sealed with its `SESSION_KEY`, and doesn't check them against the
@@ -234,57 +246,11 @@ sealed under a key derived from `BOT_HOST_SECRET`. Set it up from `packages/stor
 A later migration in `migrations/` goes out with `wrangler d1 migrations apply` before the deploy
 that needs it.
 
-Staging's storage Worker runs on Cloudflare too, from `env.staging` in `wrangler.jsonc`, at
-`https://staging-storage.textile.cx`, with its own D1, `textile-storage-staging`, and its own
-Durable Object. CI applies its migrations and deploys it on every push to `main`. A Cloudflare
-Access application on the hostname admits only a service token, so a request needs both that token
-and staging's `STORAGE_SECRET`. Set it up once, from `packages/storage`:
-
-1. Put staging's secret before CI's first deploy, which fails without it. When the Worker doesn't
-   exist yet, this creates it:
-
-   ```sh
-   STORAGE_SECRET=$(openssl rand -base64 32)
-   printf %s "$STORAGE_SECRET" | pnpm exec wrangler secret put STORAGE_SECRET --env staging
-   ```
-
-2. Copy the voice opt-outs from the store staging's bot hosts use now: the storage Worker in
-   wrangler's local runtime below, `textile-storage` in namespace `textile` on olympus. Bots come
-   back online on their agents' next call, but a lost opt-out lets the bot hear that user again.
-   Stop staging's bot hosts first, so no opt-out lands after the export: set `textile-bot-host`'s
-   `replicas` to 0 in mia-cx/yggdrasil-spec and merge, since ArgoCD undoes a `kubectl scale`. The
-   old store's D1 is a SQLite file under `/data/v3/d1/` in that pod, which wrangler reads with
-   `--local --persist-to /data`. Export both tables as SQL and apply it to the new D1:
-
-   ```sh
-   cat > export.sql <<'SQL'
-   SELECT 'INSERT OR IGNORE INTO voice_global_opt_outs (user_id) VALUES (' || quote(user_id) || ');' AS statement
-   FROM voice_global_opt_outs
-   UNION ALL
-   SELECT 'INSERT OR IGNORE INTO voice_opt_outs (bot_id, guild_id, user_id) VALUES ('
-     || quote(bot_id) || ', ' || quote(guild_id) || ', ' || quote(user_id) || ');'
-   FROM voice_opt_outs
-   SQL
-   kubectl -n textile exec -i deploy/textile-storage -- sh -c \
-     'node_modules/.bin/wrangler d1 execute textile-storage --local --persist-to /data --json --command "$(cat)"' \
-     < export.sql | jq -r '.[0].results[].statement' > opt-outs.sql
-   pnpm exec wrangler d1 execute textile-storage-staging --remote --env staging --file opt-outs.sql
-   ```
-
-   Skip the last command when `opt-outs.sql` is empty. Then check both tables' counts match:
-
-   ```sh
-   count='SELECT (SELECT count(*) FROM voice_global_opt_outs) AS global, (SELECT count(*) FROM voice_opt_outs) AS per_guild'
-   kubectl -n textile exec deploy/textile-storage -- \
-     node_modules/.bin/wrangler d1 execute textile-storage --local --persist-to /data --command "$count"
-   pnpm exec wrangler d1 execute textile-storage-staging --remote --env staging --command "$count"
-   ```
-
-3. Give staging's bot hosts and central `STORAGE_URL=https://staging-storage.textile.cx`, the
-   same `STORAGE_SECRET`, and the Access service token's Client ID and Client Secret as
-   `STORAGE_ACCESS_CLIENT_ID` and `STORAGE_ACCESS_CLIENT_SECRET`, and set the bot hosts'
-   `replicas` back. Each sends the token as the `CF-Access-Client-Id` and
-   `CF-Access-Client-Secret` headers on every request, the feed's WebSocket included.
+To keep the storage Worker off the open internet, put a Cloudflare Access application on its
+hostname that admits only a service token. Give bot hosts and central the token's Client ID and
+Client Secret as `STORAGE_ACCESS_CLIENT_ID` and `STORAGE_ACCESS_CLIENT_SECRET`, and they send them
+as the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers on every request, the feed's
+WebSocket included. A request then needs both that token and `STORAGE_SECRET`.
 
 The same Worker also runs in wrangler's local runtime from `docker/storage.Dockerfile`
 (published by CI as `ghcr.io/mia-cx/textile/storage`), beside its bot hosts, with its D1 and Durable Object on a persistent volume at `/data` and
@@ -304,3 +270,56 @@ docker cp opt-outs.sql <storage container>:/tmp/opt-outs.sql
 docker exec <storage container> pnpm exec wrangler d1 execute textile-storage --local \
   --persist-to /data --file /tmp/opt-outs.sql
 ```
+
+## Central and bot hosts on GKE, behind Cloudflare
+
+Central and the bot hosts can run on GKE Autopilot with everything else on Cloudflare: the storage
+Worker [above](#bot-host-storage-on-cloudflare), the site, and a Cloudflare Tunnel as central's
+only way in. One hostname serves both: the tunnel takes central's paths, and the site's Worker takes
+the rest. Cloudflare Access guards the hostname. `deploy/staging/` in the repository is a working
+kustomization of this setup; copy it and replace its project, hostnames, and names with your own.
+
+| Piece | What runs |
+| --- | --- |
+| `central.yaml` | Central, a Deployment, and its Service on port 3000, which only cloudflared reaches. |
+| `bot-host.yaml` | The bot hosts, a StatefulSet of two on separate nodes, with the headless Service `BOT_HOSTS` names. Only central and each other reach them. They call the storage Worker through its Access application. |
+| `cloudflared.yaml` | `cloudflared`, running the remotely managed tunnel from its token. Nothing reaches it. |
+| `secrets.yaml` | One `SecretProviderClass` per workload, for GKE's Secret Manager add-on. |
+| `service-account.yaml` | The Kubernetes service account the pods run as, bound by Workload Identity to a Google service account that can read the secrets. |
+
+Every secret is a Secret Manager secret, mounted as a file named after the environment variable it
+feeds. The server's command exports each file in `/secrets` before it starts, and cloudflared
+reads `TUNNEL_TOKEN` with `--token-file`. Central gets `BOT_HOST_SECRET`,
+`DISCORD_OAUTH_CLIENT_SECRET`, `DISCORD_OAUTH_ALLOWED_USER_IDS`, `OAUTH_ENCRYPTION_KEY`, and the
+[community settings](#community-server-and-waitlist). Bot hosts get `BOT_HOST_SECRET`,
+`DISCORD_OAUTH_ALLOWED_USER_IDS`, `TOKEN_VAULT_KEY`, `STORAGE_SECRET`, and the storage Worker's
+Access service token. Only bot hosts hold the vault key.
+
+Set it up once:
+
+1. Create the Secret Manager secrets, and grant the Google service account `roles/secretmanager.secretAccessor` on them.
+2. Put an Access application on `<your domain>` that admits you by login and your MCP clients by
+   service token, and bypasses `/workflows/*`, which bots' external services call. It goes first,
+   so the hostname is never public without it.
+3. Create a remotely managed tunnel, and apply the kustomization with its token in Secret Manager
+   and the server image pinned by digest:
+
+   ```sh
+   cd deploy/staging
+   kustomize edit set image ghcr.io/mia-cx/textile/server=ghcr.io/mia-cx/textile/server@sha256:<digest>
+   kubectl apply -k .
+   ```
+
+4. Deploy the site's Worker on `<your domain>/*` as a route, with `AUTH_URL` set to
+   `https://<your domain>`, no `AUTH` binding, and the Access service token, as
+   [above](#the-auth-server-and-the-site-on-cloudflare).
+5. Add Worker routes with no Worker for central's paths, so they go to the tunnel instead of the
+   site: `/mcp`, `/voice*`, `/register`, `/authorize*`, `/token`, `/auth/discord/*`,
+   `/.well-known/*`, `/workflows/*`, and `/health/*`, each on `<your domain>`. Route patterns match
+   the query string too, so the paths that carry one end in `*`.
+6. Give the tunnel the public hostname `<your domain>` with the service
+   `http://<central's Service>.<namespace>.svc.cluster.local:3000`. That creates the DNS record.
+
+Check it: `https://<your domain>/health/ready` answers central's `{"ok":true}` with the service
+token's headers and Access's sign-in without them, and `node scripts/login.mjs https://<your domain>/mcp`
+signs in with `TEXTILE_ACCESS_CLIENT_ID` and `TEXTILE_ACCESS_CLIENT_SECRET` set.

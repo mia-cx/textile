@@ -26,7 +26,13 @@ it('requires an operator-supplied relay URL before starting login', async () => 
 it('logs in through the CLI loopback callback and writes an owner-only credential file without bot secrets', async () => {
   const oauth = discordOAuth()
   let handle: ReturnType<typeof toNodeHandler>
+  /** The Cloudflare Access service token on each request, by path, as `id:secret`. */
+  const access = new Map<string, string>()
   const server = createServer((request, response) => {
+    access.set(
+      new URL(request.url ?? '/', 'http://localhost').pathname,
+      `${request.headers['cf-access-client-id']}:${request.headers['cf-access-client-secret']}`,
+    )
     void handle(
       {
         method: request.method ?? 'GET',
@@ -52,7 +58,15 @@ it('logs in through the CLI loopback callback and writes an owner-only credentia
   const child = spawn(
     process.execPath,
     ['scripts/login.mjs', `${issuer}/mcp`, '--no-open', '--output', output],
-    { stdio: ['ignore', 'pipe', 'pipe'] },
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      // As for a relay behind Cloudflare Access.
+      env: {
+        ...process.env,
+        TEXTILE_ACCESS_CLIENT_ID: 'access-id',
+        TEXTILE_ACCESS_CLIENT_SECRET: 'access-secret',
+      },
+    },
   )
   let stdout = ''
   let stderr = ''
@@ -95,6 +109,9 @@ it('logs in through the CLI loopback callback and writes an owner-only credentia
     expect(credentials.refresh_token).toEqual(expect.any(String))
     expect(JSON.stringify(credentials)).not.toContain('private-')
     expect((await stat(output)).mode & 0o777).toBe(0o600)
+    // Every request the helper makes carries the Access service token.
+    expect(access.get('/register')).toBe('access-id:access-secret')
+    expect(access.get('/token')).toBe('access-id:access-secret')
   } finally {
     child.kill()
     server.closeAllConnections()

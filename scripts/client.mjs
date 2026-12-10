@@ -14,6 +14,14 @@ const REFRESH_EARLY_SECONDS = 24 * 3600
 const LOCK_STALE_MS = 30_000
 const controllers = new Map()
 let protocol = '2025-06-18'
+// A Cloudflare Access service token, for a relay behind Access such as staging.
+const { TEXTILE_ACCESS_CLIENT_ID: accessId, TEXTILE_ACCESS_CLIENT_SECRET: accessSecret } =
+  process.env
+if (!accessId !== !accessSecret)
+  throw new Error('Set TEXTILE_ACCESS_CLIENT_ID and TEXTILE_ACCESS_CLIENT_SECRET together.')
+const access = accessId
+  ? { 'cf-access-client-id': accessId, 'cf-access-client-secret': accessSecret }
+  : {}
 
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`)
 const failure = (id, message) => send({ jsonrpc: '2.0', id, error: { code: -32000, message } })
@@ -76,7 +84,7 @@ const refresh = (stale) =>
     if (current.refresh_token !== stale.refresh_token) return current
     const response = await fetch(new URL('/token', current.resource), {
       method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      headers: { 'content-type': 'application/x-www-form-urlencoded', ...access },
       body: new URLSearchParams({
         grant_type: 'refresh_token',
         refresh_token: current.refresh_token,
@@ -134,6 +142,7 @@ const forward = async (message) => {
           accept: 'application/json, text/event-stream',
           'content-type': 'application/json',
           'mcp-protocol-version': protocol,
+          ...access,
         },
         body: JSON.stringify(message),
         redirect: 'error',

@@ -1,0 +1,152 @@
+# Bot hosts: each owns the bots that rendezvous hashing over BOT_HOSTS gives it, holding their
+# decrypted tokens, rate limiters, Gateway shards, voice and workflows. Scripts and workflows run in
+# workerd processes inside this pod. One host per node; a stopped host's shards resume on the other
+# within seconds. Their state lives in staging's storage Worker on Cloudflare, behind Access.
+# BOT_HOSTS must match central's; change both together.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: textile-bot-host
+spec:
+  serviceName: textile-bot-host
+  replicas: 2
+  # A host waiting for its node never holds back the other.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: textile-bot-host
+  template:
+    metadata:
+      labels:
+        app: textile-bot-host
+    spec:
+      serviceAccountName: textile-bot-host
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10000
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app: textile-bot-host
+      containers:
+        - name: server
+          image: ghcr.io/mia-cx/textile/server
+          # Each file in /secrets becomes the environment variable it is named after.
+          command:
+            - /bin/sh
+            - -c
+            - |
+              for file in /secrets/*; do export "${file##*/}=$(cat "$file")"; done
+              exec node /app/apps/server/dist/bin.js
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: DISCORD_MCP_TIER
+              value: bot-host
+            - name: MCP_TRANSPORT
+              value: http
+            - name: MCP_HTTP_HOST
+              value: 0.0.0.0
+            - name: MCP_HTTP_PORT
+              value: "3000"
+            - name: BOT_HOSTS
+              value: http://textile-bot-host-0.textile-bot-host.textile-staging.svc.cluster.local:3000,http://textile-bot-host-1.textile-bot-host.textile-staging.svc.cluster.local:3000
+            - name: BOT_HOST_URL
+              value: http://$(POD_NAME).textile-bot-host.textile-staging.svc.cluster.local:3000
+            - name: STORAGE_URL
+              value: https://staging-storage.textile.cx
+          volumeMounts:
+            - name: secrets
+              mountPath: /secrets
+              readOnly: true
+            # workerd configs, script working directories, and npm installs for workflow publishing.
+            - name: tmp
+              mountPath: /tmp
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 15
+          resources:
+            requests:
+              # Autopilot's least for a pod with anti-affinity.
+              cpu: 500m
+              memory: 512Mi
+              # Covers /tmp, which Autopilot counts as ephemeral storage.
+              ephemeral-storage: 2Gi
+            limits:
+              memory: 2Gi
+      volumes:
+        - name: secrets
+          csi:
+            driver: secrets-store-gke.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: textile-bot-host
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi
+---
+# Headless: gives each bot host the stable name BOT_HOSTS lists.
+apiVersion: v1
+kind: Service
+metadata:
+  name: textile-bot-host
+spec:
+  clusterIP: None
+  selector:
+    app: textile-bot-host
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+---
+# The hop from central is plain HTTP carrying bot tokens: only central and the other bot host, which
+# forwards its shards' events, reach a bot host.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: textile-bot-host
+spec:
+  podSelector:
+    matchLabels:
+      app: textile-bot-host
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [textile-central, textile-bot-host]
+      ports:
+        - protocol: TCP
+          port: 3000

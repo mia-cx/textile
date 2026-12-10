@@ -30,11 +30,21 @@ export function signInConfig(env: Env) {
 
 /**
  * A request to the auth server, through the `AUTH` binding when there is one: a service binding to the auth Worker on
- * Cloudflare, or central inside the cluster when self-hosted. Without it, as in a local preview, the request goes out
- * to `AUTH_URL`.
+ * Cloudflare, or central inside the cluster when self-hosted. Without it, as on staging or in a local preview, the
+ * request goes out to `AUTH_URL`, with the Access service token when one is set.
  */
-const toAuth = (env: Env, url: string, init: RequestInit) =>
-  (env.AUTH ? env.AUTH.fetch(url, init) : fetch(url, init)).catch(() => error(502, UNAVAILABLE))
+const toAuth = (env: Env, url: string, init: RequestInit) => {
+  const headers = new Headers(init.headers)
+  if (env.ACCESS_CLIENT_ID && env.ACCESS_CLIENT_SECRET) {
+    headers.set('CF-Access-Client-Id', env.ACCESS_CLIENT_ID)
+    headers.set('CF-Access-Client-Secret', env.ACCESS_CLIENT_SECRET)
+  }
+  // A redirect would carry the service token elsewhere; as a non-2xx answer, it fails the request instead.
+  const request: RequestInit = { ...init, headers, redirect: 'manual' }
+  return (env.AUTH ? env.AUTH.fetch(url, request) : fetch(url, request)).catch(() =>
+    error(502, UNAVAILABLE),
+  )
+}
 
 const UNAVAILABLE = 'Sign-in is unavailable right now. Try again in a minute.'
 

@@ -40,10 +40,18 @@ const issuer = endpoint.origin
 const resource = `${issuer}/mcp`
 const output = values.output ?? join(homedir(), '.config', 'discord-mcp', 'login.json')
 const random = () => randomBytes(32).toString('base64url')
+// A Cloudflare Access service token, for a relay behind Access such as staging.
+const { TEXTILE_ACCESS_CLIENT_ID: accessId, TEXTILE_ACCESS_CLIENT_SECRET: accessSecret } =
+  process.env
+if (!accessId !== !accessSecret)
+  throw new Error('Set TEXTILE_ACCESS_CLIENT_ID and TEXTILE_ACCESS_CLIENT_SECRET together.')
+const access = accessId
+  ? { 'cf-access-client-id': accessId, 'cf-access-client-secret': accessSecret }
+  : {}
 const post = async (path, body, type = 'application/x-www-form-urlencoded') => {
   const response = await fetch(`${issuer}${path}`, {
     method: 'POST',
-    headers: { 'content-type': type },
+    headers: { 'content-type': type, ...access },
     body,
     redirect: 'error',
     signal: AbortSignal.timeout(15_000),
