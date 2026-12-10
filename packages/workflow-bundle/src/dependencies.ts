@@ -7,7 +7,10 @@ export const NPM_REGISTRY = 'https://registry.npmjs.org/'
 export const RUNTIME_MODULES = ['discord.js', 'textile']
 const DIRECT_DEPENDENCY_LIMIT = 100
 const INSTALL_TIMEOUT_MS = 120_000
-/** Unpacked, every tarball together. The bundling Worker holds them all in its 128 MB. */
+/**
+ * Every tarball together, downloaded and unpacked. The bundling Worker holds them all in its
+ * 128 MB, beside esbuild.
+ */
 const INSTALL_LIMIT_BYTES = 64 * 1024 * 1024
 /** Where npm places a package: nested `node_modules` directories, never out of the install. */
 const INSTALL_PATH =
@@ -187,7 +190,11 @@ const pick = ({ 'dist-tags': tags = {}, versions = {} }: Packument, spec: string
   return best === null ? undefined : versions[best]
 }
 
-/** Each package's own dependencies to install, peers included as npm 7 installs them. */
+/**
+ * Each package's own dependencies to install, once per name: peers as npm 7 installs them, its
+ * dependencies over those, and an optional dependency over a required one of the same name, as
+ * npm lets it override.
+ */
 const dependenciesOf = (manifest: Manifest) => {
   const bundled = manifest.bundleDependencies ?? manifest.bundledDependencies
   const shipped = new Set(Array.isArray(bundled) ? bundled.map(String) : [])
@@ -195,19 +202,16 @@ const dependenciesOf = (manifest: Manifest) => {
     ([name]) =>
       manifest.peerDependenciesMeta?.[name]?.optional !== true && !RUNTIME_MODULES.includes(name),
   )
-  return [
-    ...Object.entries(manifest.dependencies ?? {}).map(([name, spec]) => ({
-      name,
-      spec,
-      optional: false,
-    })),
-    ...peers.map(([name, spec]) => ({ name, spec, optional: false })),
-    ...Object.entries(manifest.optionalDependencies ?? {}).map(([name, spec]) => ({
-      name,
-      spec,
-      optional: true,
-    })),
-  ].filter(({ name }) => !shipped.has(name))
+  const wanted = new Map<string, { spec: string; optional: boolean }>()
+  for (const [name, spec] of [...peers, ...Object.entries(manifest.dependencies ?? {})]) {
+    wanted.set(name, { spec, optional: false })
+  }
+  for (const [name, spec] of Object.entries(manifest.optionalDependencies ?? {})) {
+    wanted.set(name, { spec, optional: true })
+  }
+  return [...wanted]
+    .filter(([name]) => !shipped.has(name))
+    .map(([name, { spec, optional }]) => ({ name, spec, optional }))
 }
 
 /**
@@ -227,6 +231,8 @@ const registryPlacements = async (
       fetched = fetch(new URL(name.replaceAll('/', '%2f'), registry), {
         headers: { accept: 'application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8' },
         signal,
+        // A redirect could lead off the registry, so it fails the install like any other answer.
+        redirect: 'manual',
       }).then((response) =>
         response.status === 404 ? undefined : (ok(response, name).json() as Promise<Packument>),
       )
@@ -332,32 +338,73 @@ const verify = async (bytes: Uint8Array<ArrayBuffer>, integrity: unknown, what: 
   throw failed(`${what}: it has no integrity hash to check the tarball against.`)
 }
 
-/** A gzipped tarball, unzipped within what the install has left to spend. */
-const gunzip = async (bytes: Uint8Array<ArrayBuffer>, budget: { left: number }) => {
-  const chunks: Uint8Array[] = []
-  let length = 0
-  for await (const chunk of new Blob([bytes])
-    .stream()
-    .pipeThrough(new DecompressionStream('gzip'))) {
-    budget.left -= chunk.length
-    // A small tarball can unpack to gigabytes, so the install is measured while it unzips.
-    if (budget.left < 0) {
+/**
+ * What an install holds in memory at once: downloaded tarballs until they are unzipped, unzipped
+ * ones for good, and each copy made between. It fails the install the moment it would run over,
+ * so a small tarball that unpacks to gigabytes stops while it unzips.
+ */
+const memoryBudget = () => {
+  let left = INSTALL_LIMIT_BYTES
+  return {
+    spend: (bytes: number) => {
+      left -= bytes
+      if (left >= 0) return
       throw new ScriptBuildError(
         ['dependencies: import fewer or smaller packages.'],
         `The dependencies take more than ${INSTALL_LIMIT_BYTES / 1024 / 1024} MB installed.`,
       )
-    }
+    },
+    refund: (bytes: number) => {
+      left += bytes
+    },
+  }
+}
+type Budget = ReturnType<typeof memoryBudget>
+
+/**
+ * A stream's bytes as one array. Its chunks and their copy are both charged while it reads, and
+ * the chunks refunded once copied.
+ */
+const collect = async (stream: ReadableStream<Uint8Array>, budget: Budget) => {
+  const chunks: Uint8Array[] = []
+  let length = 0
+  for await (const chunk of stream) {
+    budget.spend(chunk.length * 2)
     chunks.push(chunk)
     length += chunk.length
   }
-  const tar = new Uint8Array(length)
+  const all = new Uint8Array(length)
   let offset = 0
   for (const chunk of chunks) {
-    tar.set(chunk, offset)
+    all.set(chunk, offset)
     offset += chunk.length
   }
-  return tar
+  budget.refund(length)
+  return all
 }
+
+/** One tarball's files, by their paths in the install, unzipped within `budget`. */
+const unpack = async (
+  { path, tarball, integrity }: Placement,
+  budget: Budget,
+  signal: AbortSignal,
+) => {
+  const response = ok(await fetch(tarball, { signal, redirect: 'manual' }), path)
+  const gzipped = await collect(response.body ?? new ReadableStream(), budget)
+  await verify(gzipped, integrity, path)
+  const unzipped = new ReadableStream<Uint8Array>({
+    start: (controller) => {
+      controller.enqueue(gzipped)
+      controller.close()
+    },
+  }).pipeThrough(new DecompressionStream('gzip'))
+  const tar = await collect(unzipped, budget)
+  budget.refund(gzipped.length)
+  return untar(tar)
+}
+
+/** Tarballs downloading at once: as many as a Worker opens connections in parallel. */
+const DOWNLOADS = 6
 
 const decoder = new TextDecoder()
 
@@ -378,26 +425,26 @@ export const install = async (
   const signal = AbortSignal.timeout(INSTALL_TIMEOUT_MS)
   try {
     const placed = placements ?? (await registryPlacements(dependencies, registryUrl, signal))
-    const budget = { left: INSTALL_LIMIT_BYTES }
+    const budget = memoryBudget()
     const files = new Map<string, Uint8Array>()
-    const packages = await Promise.all(
-      placed.map(async ({ path, tarball, integrity }) => {
-        const response = ok(await fetch(tarball, { signal }), path)
-        const bytes = new Uint8Array(await response.arrayBuffer())
-        await verify(bytes, integrity, path)
-        for (const [file, contents] of untar(await gunzip(bytes, budget))) {
-          files.set(`/${path}/${file}`, contents)
+    const packages = new Set<string>()
+    const queue = [...placed]
+    const download = async () => {
+      for (let placement = queue.shift(); placement; placement = queue.shift()) {
+        for (const [file, contents] of await unpack(placement, budget, signal)) {
+          files.set(`/${placement.path}/${file}`, contents)
         }
-        const manifest = files.get(`/${path}/package.json`)
-        if (manifest === undefined) return []
+        const manifest = files.get(`/${placement.path}/package.json`)
+        if (manifest === undefined) continue
         const { name, version } = JSON.parse(decoder.decode(manifest)) as {
           name?: unknown
           version?: unknown
         }
-        return [`${String(name)}@${String(version)}`]
-      }),
-    )
-    return { files, packages: [...new Set(packages.flat())].sort() }
+        packages.add(`${String(name)}@${String(version)}`)
+      }
+    }
+    await Promise.all(Array.from({ length: DOWNLOADS }, download))
+    return { files, packages: [...packages].sort() }
   } catch (error) {
     if (signal.aborted) {
       throw new ScriptBuildError([], `Installing took longer than ${INSTALL_TIMEOUT_MS / 1000} s.`)

@@ -294,8 +294,13 @@ in-process, as in local development. Set it up from `apps/bundler`:
    `pnpm exec wrangler deploy --env production`. Bot hosts then take
    `BUNDLER_URL=https://<that hostname>`.
 
-The Worker holds a workflow's unpacked packages in memory, so their installed size is capped at
-64 MB, and its CPU limit is raised to two minutes for large bundles. Imports built from a variable,
+The Worker holds a workflow's packages in memory, so their tarballs and unpacked files together
+are capped at 64 MB, it runs one build at a time, and its CPU limit is raised to two minutes for
+large bundles. Registry redirects fail the install.
+
+To move bot hosts onto it, put `BUNDLER_SECRET` in the Worker and in the bot hosts' secret store,
+deploy the Worker, and only then set `BUNDLER_URL` on the bot hosts: a bot host with
+`BUNDLER_URL` but no `BUNDLER_SECRET` fails to start. Imports built from a variable,
 like `require('./locales/' + name)`, don't bundle on either path.
 
 ## Central and bot hosts on GKE, behind Cloudflare

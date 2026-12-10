@@ -19,6 +19,12 @@ const authorized = (request: Request, { BUNDLER_SECRET: secret }: Env) =>
 /** esbuild's WebAssembly service, started by the first request and shared by every later one. */
 let started: Promise<void> | undefined
 
+/**
+ * The build this isolate runs now. Builds take turns, so one install's packages and esbuild's heap
+ * have the isolate's memory to themselves.
+ */
+let building: Promise<unknown> = Promise.resolve()
+
 const isStrings = (value: unknown): value is Record<string, string> =>
   typeof value === 'object' &&
   value !== null &&
@@ -55,8 +61,10 @@ export default {
       started = starting
     }
     await started
+    const build = building.then(() => makeBundler(esbuild, env.NPM_REGISTRY)(workflow))
+    building = build.catch(() => {})
     try {
-      return Response.json(await makeBundler(esbuild, env.NPM_REGISTRY)(workflow))
+      return Response.json(await build)
     } catch (error) {
       if (!(error instanceof ScriptBuildError)) throw error
       return Response.json({ message: error.message, issues: error.issues }, { status: 422 })

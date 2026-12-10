@@ -144,16 +144,24 @@ export const inMemory = (
   }
   const decoder = new TextDecoder()
   const manifests = new Map<string, Readonly<Record<string, unknown>> | undefined>()
+  /** `dir`'s package.json, `{}` when it doesn't parse, and undefined when there is none. */
   const manifest = (dir: string) => {
     if (!manifests.has(dir)) {
       const bytes = files.get(`${dir}/package.json`)
-      let parsed: Readonly<Record<string, unknown>> | undefined
+      let parsed: unknown
       try {
         parsed = bytes === undefined ? undefined : JSON.parse(decoder.decode(bytes))
       } catch {
         parsed = {}
       }
-      manifests.set(dir, typeof parsed === 'object' && parsed !== null ? parsed : {})
+      manifests.set(
+        dir,
+        bytes === undefined
+          ? undefined
+          : typeof parsed === 'object' && parsed !== null
+            ? (parsed as Readonly<Record<string, unknown>>)
+            : {},
+      )
     }
     return manifests.get(dir)
   }

@@ -69,6 +69,22 @@ const registry = await fixtureRegistry([
     dependencies: { evil: `http://127.0.0.1:${elsewherePort}/evil.tgz` },
     files: { 'index.js': 'module.exports = 1' },
   },
+  // Laid out as npm lays it out: a subpath import from below the package root, and an optional
+  // dependency that overrides a required one no version satisfies.
+  {
+    name: 'layered',
+    version: '1.0.0',
+    dependencies: { shout: '^9.0.0' },
+    manifest: {
+      main: 'lib/index.js',
+      imports: { '#loud': './lib/loud.js' },
+      optionalDependencies: { shout: '^1.0.0' },
+    },
+    files: {
+      'lib/index.js': "module.exports = require('#loud')",
+      'lib/loud.js': "module.exports = require('shout')",
+    },
+  },
   // An npm package that shares the platform module's name, and one that imports it.
   { name: 'textile', version: '1.0.0', files: { 'index.js': "exports.kv = 'impostor'" } },
   {
@@ -191,6 +207,20 @@ describe.each([
         }),
       { timeout: 15_000 },
     )
+    await storage.close()
+  }, 60_000)
+
+  it('installs and resolves packages as npm lays them out', async () => {
+    const { storage, host } = await setup(bundler)
+
+    const revision = await host.publish(caller, {
+      name: 'layered',
+      source: GREETER.replace("'greet'", "'layered'"),
+      grants,
+      dependencies: { layered: '1.0.0' },
+    })
+
+    expect(revision.packages).toEqual(['layered@1.0.0', 'shout@1.1.0'])
     await storage.close()
   }, 60_000)
 
