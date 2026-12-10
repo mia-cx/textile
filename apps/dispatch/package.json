@@ -1,0 +1,20 @@
+{
+  "name": "@textile/dispatch",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The dispatch Worker: runs workflow revisions as user Workers in the dispatch namespace, uploading them as needed, and records their runs",
+  "type": "module",
+  "scripts": {
+    "runtime": "node scripts/runtime.ts"
+  },
+  "dependencies": {
+    "@textile/isolate": "workspace:*",
+    "@textile/storage": "workspace:*"
+  },
+  "devDependencies": {
+    "@textile/bot-host": "workspace:*",
+    "miniflare": "5.20261001.0-alpha",
+    "workerd": "1.20261030.1",
+    "wrangler": "4.147.0"
+  }
+}

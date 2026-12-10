@@ -690,12 +690,14 @@ esac
  * deploys main's head once that head has passed its checks. `steps` are the job's steps after the
  * resolve, in order, and `wrangler` the ones among them that get the Cloudflare token.
  */
-const checkStagingWorkerJob = (t, name, steps, wrangler) => {
+const checkStagingWorkerJob = (t, name, steps, wrangler, condition = '') => {
   const deploy = job(workflow('ci'), name)
   assert.match(deploy, /\n {4}needs: check\n/)
-  assert.match(
-    deploy,
-    /\n {4}if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'\n/,
+  assert.ok(
+    deploy.includes(
+      `\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'${condition}\n`,
+    ),
+    `${name} deploys only main`,
   )
   assert.match(
     deploy,
@@ -779,6 +781,19 @@ test("staging's website deploys main's head after its checks, built with its doc
   )
   assert.match(step(web, 'Build the site'), /run: pnpm site:build\n/)
   assert.match(step(web, 'Deploy the site'), /working-directory: apps\/web\n/)
+})
+
+test("staging's workflow Workers deploy main's head after its checks, once switched on", (t) => {
+  const wrangler = ['Deploy the broker', 'Deploy the dispatch Worker']
+  const workflows = checkStagingWorkerJob(
+    t,
+    'staging-workflows',
+    [...SETUP, 'Build the workspace', ...wrangler],
+    wrangler,
+    " && vars.WORKFLOW_DISPATCH == 'on'",
+  )
+  assert.match(step(workflows, 'Deploy the broker'), /working-directory: apps\/broker\n/)
+  assert.match(step(workflows, 'Deploy the dispatch Worker'), /working-directory: apps\/dispatch\n/)
 })
 
 test('every third-party action is pinned to a full commit SHA', () => {

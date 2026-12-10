@@ -44,6 +44,12 @@
       "path": "./apps/cli"
     },
     {
+      "path": "./apps/broker"
+    },
+    {
+      "path": "./apps/dispatch"
+    },
+    {
       "path": "./packages/workflow-runtime"
     },
     {
