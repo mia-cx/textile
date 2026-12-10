@@ -40,6 +40,7 @@ const autorole = defineSettings({
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers] })
 
+// `set` takes only a role the member could give out themselves.
 client.on(Events.InteractionCreate, (interaction) => autorole.handle(interaction))
 
 client.on(Events.GuildMemberAdd, async (member) => {
@@ -50,23 +51,30 @@ client.on(Events.GuildMemberAdd, async (member) => {
 })
 ```
 
+Publish it granted the `interaction`, `webhook`, `guild`, and `role` families: the first two
+answer the command, `guild` checks who may choose a role, and `role` gives it.
+
 - **Types:** `role`, `channel`, `user`, `boolean`, `integer`, and `string`. Add `list: true` for
   a list, as in `{ type: 'channel', list: true, description: 'Channels to ignore, as mentions' }`.
   A list is typed into one text option: mentions or IDs separated by spaces or commas, and
   strings separated by commas. Say so in its description.
+- **Lengths:** a string takes up to 100 characters and a list up to 1,000. Set `maxLength`, up to
+  6,000, for more, such as a welcome message.
 - **Names:** lowercase letters, digits, dashes, and underscores, up to 32 characters. Descriptions
   take up to 100 characters. A feature has at most 25 settings.
 - **`get(guildId)`** returns the server's settings with defaults filled in, or `undefined` until
   someone in that server runs `set`. Role, channel, and user settings hold IDs. An unset list is
   `[]`.
 - **`handle(interaction)`** answers the feature's command and returns `true`; for any other
-  interaction it returns `false`. Every answer is ephemeral and pings no one. Members without
-  Manage Server are refused.
+  interaction it returns `false`. Every answer is ephemeral and pings no one, and one too long
+  for a message comes as a file. Members without Manage Server are refused.
+- **Roles:** the bot gives a role with its own permissions, so `set` takes a role only from a
+  member who could give it out themselves: the owner, or a member with Manage Roles choosing a
+  role below their highest. No one can choose @everyone or a role an integration manages.
+  Checking this fetches the guild, so grant the `guild` family.
 - **`command`** is the command to register. It shows only to members with Manage Server, only in
   servers.
 - **Storage:** each server's settings are one KV key, `settings:<name>:<guild ID>`.
-
-Grant the workflow the `interaction` and `webhook` families, so it can answer the command.
 
 ### Register the command
 
