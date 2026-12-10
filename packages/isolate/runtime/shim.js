@@ -25,13 +25,8 @@ const sendToGateway = async (packet) => {
   if (!response.ok) throw new Error((await response.json()).message)
 }
 
-const PARTIALS = [
-  real.Partials.User,
-  real.Partials.Channel,
-  real.Partials.GuildMember,
-  real.Partials.Message,
-  real.Partials.Reaction,
-]
+/** Every partial discord.js has: the numeric values of its enum, not their reverse names. */
+const PARTIALS = Object.values(real.Partials).filter((value) => typeof value === 'number')
 
 export class Client extends real.Client {
   constructor(options) {
@@ -44,7 +39,8 @@ export class Client extends real.Client {
     super({
       ...options,
       // An isolate starts every event with empty caches, so without partials discord.js drops
-      // every event about an object it would have had to cache first, like a deleted message.
+      // every event about an object it would have had to cache first, like a deleted message or
+      // a scheduled event's subscriber.
       partials: [...new Set([...(options?.partials ?? []), ...PARTIALS])],
       sweepers,
       // The broker owns retries. A 429 it returns is still waited out here, per Retry-After.

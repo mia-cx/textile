@@ -7,7 +7,7 @@
 import { format } from 'node:util'
 import discord from 'discord.js'
 
-const { ChannelType, Client, ClientApplication, ClientUser, textile } = discord
+const { ChannelType, Client, ClientApplication, ClientUser, User, textile } = discord
 
 const LOG_LIMIT_CHARS = 64 * 1024
 const LEVELS = ['debug', 'info', 'log', 'warn', 'error']
@@ -43,26 +43,79 @@ const settle = async () => {
 }
 
 /**
- * discord.js drops an event for a guild or channel it has not cached, and an isolate caches
- * nothing between events. So each event brings a stand-in for its own guild and channel.
- *
- * A voice state gets no channel: discord.js delivers it for a cached guild alone, and its channel
- * may be a voice channel or a stage. A stand-in of either kind would stay cached with the wrong
- * type even after a fetch, so `client.channels.fetch(state.channelId)` reads the real one.
+ * Dispatches about a guild itself, which name it by `id`. GUILD_CREATE is left out: discord.js
+ * emits guildCreate only for a guild it has not cached.
+ */
+const GUILD_ITSELF = new Set(['GUILD_UPDATE', 'GUILD_DELETE'])
+
+/**
+ * Dispatches whose channel gets no stand-in, since discord.js delivers them without it and the
+ * channel may be a voice channel or a stage. A stand-in of either kind would stay cached with the
+ * wrong type even after a fetch, so `client.channels.fetch(id)` reads the real one.
+ */
+const UNSEEDED_CHANNEL = new Set([
+  'VOICE_STATE_UPDATE',
+  'VOICE_CHANNEL_EFFECT_SEND',
+  'GUILD_SCHEDULED_EVENT_CREATE',
+  'GUILD_SCHEDULED_EVENT_UPDATE',
+  'GUILD_SCHEDULED_EVENT_DELETE',
+])
+
+/** A stage instance's channel is always a stage; other events' channels stand in as text. */
+const channelTypeOf = (t, data) =>
+  t.startsWith('STAGE_INSTANCE_')
+    ? ChannelType.GuildStageVoice
+    : (data.channel_type ?? ChannelType.GuildText)
+
+/**
+ * A thread whose payload doesn't say which kind it is. A public thread stands in for any: the
+ * kinds differ only in their type.
+ */
+const threadOf = (client, guild, id) =>
+  client.channels._add({ id, type: ChannelType.PublicThread, guild_id: guild.id }, guild)
+
+/** A channel or thread as it was before an update: only its ID, type, and parent are known. */
+const channelBefore = (client, guild, data) =>
+  client.channels._add(
+    { id: data.id, type: data.type, parent_id: data.parent_id, guild_id: guild.id },
+    guild,
+  )
+
+/**
+ * What discord.js must find cached to emit an update or a delete: the object it updates or
+ * deletes. An update's object before stands in with only its IDs; a delete hands over the payload.
+ */
+const SUBJECTS = {
+  CHANNEL_UPDATE: channelBefore,
+  THREAD_UPDATE: channelBefore,
+  CHANNEL_DELETE: (client, guild, data) => client.channels._add(data, guild),
+  THREAD_DELETE: (client, guild, data) => client.channels._add(data, guild),
+  THREAD_MEMBERS_UPDATE: (client, guild, data) => threadOf(client, guild, data.id),
+  THREAD_MEMBER_UPDATE: (client, guild, data) =>
+    threadOf(client, guild, data.id).members._add({ user_id: data.user_id }),
+  GUILD_ROLE_UPDATE: (_, guild, data) => guild.roles._add({ id: data.role.id }),
+  GUILD_ROLE_DELETE: (_, guild, data) => guild.roles._add({ id: data.role_id }),
+  AUTO_MODERATION_RULE_DELETE: (_, guild, data) => guild.autoModerationRules._add(data),
+}
+
+/**
+ * discord.js drops an event for a guild, channel, or other object it has not cached, and an
+ * isolate caches nothing between events. So each event brings a stand-in for its own guild and
+ * channel, and for what it updates or deletes.
  */
 const seed = (client, { t, d: data }) => {
-  if (data.guild_id === undefined) {
+  const guildId = GUILD_ITSELF.has(t) ? data.id : data.guild_id
+  if (guildId == null) {
     if (data.channel_id != null) seedDirectMessage(client, data)
     return
   }
-  const guild = client.guilds._add({ id: data.guild_id, unavailable: true })
-  if (t === 'VOICE_STATE_UPDATE') return
+  const guild = client.guilds._add({ id: guildId, unavailable: true })
+  SUBJECTS[t]?.(client, guild, data)
+  if (UNSEEDED_CHANNEL.has(t)) return
   const channel =
     data.channel ??
-    (data.channel_id === undefined
-      ? undefined
-      : { id: data.channel_id, type: data.channel_type ?? ChannelType.GuildText })
-  if (channel !== undefined) client.channels._add({ ...channel, guild_id: data.guild_id }, guild)
+    (data.channel_id == null ? undefined : { id: data.channel_id, type: channelTypeOf(t, data) })
+  if (channel !== undefined) client.channels._add({ ...channel, guild_id: guildId }, guild)
 }
 
 /**
@@ -100,10 +153,20 @@ const signIn = (client, user) => {
   client.application = new ClientApplication(client, { id: user.id })
 }
 
+/**
+ * Who the bot was before `event`. discord.js emits userUpdate only when applying the update
+ * changes the profile, so a profile read after the change stands in with only the bot's ID.
+ */
+const userBefore = (client, { t, d }, user) => {
+  if (t !== 'USER_UPDATE') return user
+  const after = new User(client, user)
+  return after._update(d).equals(after) ? { id: user.id } : user
+}
+
 /** Hand one Gateway event to each client the workflow created, as its own shard would. */
 const deliver = async (event, user) => {
   for (const client of workflowClients()) {
-    signIn(client, user)
+    signIn(client, userBefore(client, event, user))
     seed(client, event)
     client.ws.handlePacket(event, { id: 0, status: client.ws.status })
   }
