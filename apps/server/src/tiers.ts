@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import type { Duplex } from 'node:stream'
-import type { BotRuntimes } from '@textile/bot-host'
+import { type BotRuntimes, createHandoff, IDLE_TIMEOUT_MS, tokenMark } from '@textile/bot-host'
 import {
   type GatewayEvent,
   type RouteRequest,
@@ -10,6 +10,7 @@ import {
   type WorkflowEvent,
   type WorkflowHost,
 } from '@textile/isolate'
+import type { Storage } from '@textile/storage'
 import { type Execute, json, type OwnerRoutes } from './relay.ts'
 import { botIdFromToken, ownerOf } from './router.ts'
 import { NOT_FORWARDED, routeOf, type ServeRoute } from './routes.ts'
@@ -32,12 +33,41 @@ const ACTOR_HEADER = 'x-discord-mcp-actor'
 const moving = (error: string) => json(503, { error }, { 'retry-after': '1' })
 
 /**
- * Central's executor: send each request to the bot host that owns its bot. The relay credential
- * stops here; the host gets the bot token and this tier's secret instead.
+ * Records each agent call in storage, which keeps its bot online: bot hosts follow storage, so
+ * central never asks one to. The token goes along sealed for bot hosts, in case one must bring
+ * the bot online with it. Failures are logged, never failing the agent's call.
+ */
+export const recordAgentCalls = (
+  storage: Pick<Storage, 'useBot'>,
+  { secret }: Pick<Membership, 'secret'>,
+  log: (message: string) => void,
+) => {
+  const handoff = createHandoff(secret)
+  return (botId: string, token: string) =>
+    storage
+      .useBot(botId, tokenMark(token), handoff.seal(botId, token), Date.now() + IDLE_TIMEOUT_MS)
+      .then(
+        () => {},
+        (cause: unknown) =>
+          log(
+            `Recording an agent call for bot ${botId} failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+          ),
+      )
+}
+
+/**
+ * Central's executor: send each request to the bot host that owns its bot, which holds the bot's
+ * one REST rate limiter. The relay credential stops here; the host gets the bot token and this
+ * tier's secret instead. With `record`, each call is first recorded with it, so the bot comes
+ * online whether or not its owner answers.
  */
 export const forwardToBotHosts =
-  ({ hosts, secret }: Membership): Execute =>
-  async (request, _credential, botId, actorId) => {
+  (
+    { hosts, secret }: Membership,
+    record?: (botId: string, token: string) => Promise<void>,
+  ): Execute =>
+  async (request, credential, botId, actorId) => {
+    void record?.(botId, credential)
     const owner = ownerOf(hosts, botId)
     if (owner === undefined) return moving('bot_host_unavailable')
     const headers = new Headers(request.headers)

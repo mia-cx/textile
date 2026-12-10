@@ -26,5 +26,10 @@ export interface Call {
 
 /** The Worker's paths. Every request carries `Authorization: Bearer <STORAGE_SECRET>`. */
 export const RPC_PATH = '/rpc'
-/** A WebSocket that hears every voice opt-out change as JSON text. Send `ping` to hear `pong`. */
+/**
+ * A WebSocket that hears every voice opt-out change, and every bot change (`BotChange`), as JSON
+ * text. Send `ping` to hear `pong`.
+ */
+export const FEED_PATH = '/feed'
+/** The feed without bot changes, for bot hosts from before it carried them. */
 export const OPT_OUTS_PATH = '/opt-outs'

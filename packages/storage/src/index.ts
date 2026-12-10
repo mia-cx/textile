@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { decode, encode, OPT_OUTS_PATH, RPC_PATH } from './wire.ts'
+import { decode, encode, FEED_PATH, RPC_PATH } from './wire.ts'
 
 /** What a workflow revision may do: catalog operation IDs, operation families, outbound hosts. */
 export interface WorkflowGrants {
@@ -102,9 +102,25 @@ export interface VoiceOptOutChange {
   readonly optedOut: boolean
 }
 
-/** Hears voice opt-out changes as they commit. */
-export interface OptOutWatcher {
-  readonly changed: (change: VoiceOptOutChange) => void
+/**
+ * A bot's online state, token, Gateway intents, presence, or requests changed: read it again. The
+ * storage Durable Object pushes one each time.
+ */
+export interface BotChange {
+  readonly bot: string
+}
+
+/** An agent call that needs a bot host to bring its bot online. */
+export interface BotRequest {
+  readonly botId: string
+  /** The call's token, sealed for bot hosts. */
+  readonly handoff: string
+}
+
+/** Hears voice opt-out and bot changes as they commit. */
+export interface StorageWatcher {
+  readonly optOutChanged: (change: VoiceOptOutChange) => void
+  readonly botChanged: (change: BotChange) => void
   /**
    * Listening started, first or after `lost`. Changes made before it were not heard; changes
    * from now on are, until `lost`.
@@ -145,10 +161,28 @@ export interface ScheduledWorkflow {
  */
 export interface Storage {
   /**
-   * Insert or replace a bot's token vault envelope. A replaced token ends the bot's sessions and
-   * takes it offline, since Discord ends them too.
+   * Insert or replace a bot's token vault envelope, with its token's mark. A replaced token ends
+   * the bot's sessions and takes it offline, since Discord ends them too.
    */
-  readonly storeSealedToken: (botId: string, sealedToken: string) => Promise<void>
+  readonly storeSealedToken: (
+    botId: string,
+    sealedToken: string,
+    tokenMark: string,
+  ) => Promise<void>
+  /**
+   * Record an agent call with the token marked `tokenMark`. An online bot with that token stays
+   * online until at least `until`; otherwise, unless Discord refused that token, a bot host is
+   * asked to bring the bot online with `handoff`, the token sealed for bot hosts. Resolves whether
+   * one was asked.
+   */
+  readonly useBot: (
+    botId: string,
+    tokenMark: string,
+    handoff: string,
+    until: number,
+  ) => Promise<boolean>
+  /** Take every waiting `useBot` request, so no other host takes them too. */
+  readonly takeBotRequests: () => Promise<ReadonlyArray<BotRequest>>
   readonly loadBot: (botId: string) => Promise<StoredBot | undefined>
   /**
    * Bring an offline, unrefused bot online until `online.until`, with no sessions to resume, if
@@ -289,10 +323,10 @@ export interface Storage {
   /** Whether a person opted out of relay by this bot in this server, or by every bot. */
   readonly voiceOptedOut: (botId: string, guildId: string, userId: string) => Promise<boolean>
   /**
-   * Hear every voice opt-out change any process sharing this storage makes, this one included,
-   * once it commits. Resolves to a function that stops listening.
+   * Hear every voice opt-out and bot change any process sharing this storage makes, this one
+   * included, once it commits. Resolves to a function that stops listening.
    */
-  readonly watchVoiceOptOuts: (watcher: OptOutWatcher) => Promise<() => Promise<void>>
+  readonly watch: (watcher: StorageWatcher) => Promise<() => Promise<void>>
   readonly close: () => Promise<void>
 }
 
@@ -324,6 +358,8 @@ export interface StoredBot extends BotGateway {
   readonly online: BotOnline | undefined
   /** The close code Discord refused the token with, or null. */
   readonly rejectedCode: number | null
+  /** Its token's mark, or null for a token stored before tokens had marks. */
+  readonly tokenMark: string | null
 }
 
 export interface OnlineBot extends BotOnline, BotGateway {
@@ -361,16 +397,18 @@ export interface StorageConnection {
 const REQUEST_TIMEOUT_MS = 30_000
 /** How long a schedule lock lasts unrenewed. The scheduler renews it every minute. */
 const SCHEDULE_LOCK_TTL_MS = 90_000
-/** How long a lost opt-out listener waits before listening again. */
+/** How long a lost feed waits before listening again. */
 const RELISTEN_MS = 1_000
-/** How often the opt-out listener proves its connection is alive; a dead one is noticed within twice this. */
+/** How often the feed proves its connection is alive; a dead one is noticed within twice this. */
 const LISTEN_HEARTBEAT_MS = 15_000
 
-type Remote = Omit<Storage, 'lockSchedules' | 'unlockSchedules' | 'watchVoiceOptOuts' | 'close'>
+type Remote = Omit<Storage, 'lockSchedules' | 'unlockSchedules' | 'watch' | 'close'>
 
 /** Every operation the Worker runs. */
 const REMOTE = {
   storeSealedToken: true,
+  useBot: true,
+  takeBotRequests: true,
   loadBot: true,
   setBotOnline: true,
   keepBotOnline: true,
@@ -417,7 +455,7 @@ const errorIn = (text: string) => {
 
 /**
  * Connect to the storage Worker (src/worker), failing unless it lets this process in. Each call
- * is one HTTPS request; voice opt-out changes arrive on a WebSocket of their own.
+ * is one HTTPS request; voice opt-out and bot changes arrive on a WebSocket of their own.
  */
 export const connectStorage = async ({
   url,
@@ -468,7 +506,7 @@ export const connectStorage = async ({
   const scheduleHolds = new Map<string, string>()
   const scheduleLease = (botId: string) => `schedules:${botId}`
 
-  const listenUrl = new URL(OPT_OUTS_PATH, url)
+  const listenUrl = new URL(FEED_PATH, url)
   listenUrl.protocol = listenUrl.protocol === 'https:' ? 'wss:' : 'ws:'
 
   return {
@@ -491,7 +529,7 @@ export const connectStorage = async ({
       scheduleHolds.delete(botId)
       await remote.releaseLease({ lease: scheduleLease(botId), hold })
     },
-    watchVoiceOptOuts: async ({ changed, live, lost }) => {
+    watch: async ({ optOutChanged, botChanged, live, lost }) => {
       let stopped = false
       let current: WebSocket | undefined
       let retry: ReturnType<typeof setTimeout> | undefined
@@ -515,21 +553,26 @@ export const connectStorage = async ({
           if (ended || stopped) return
           // A connection dropped without a FIN or RST reports nothing, so ask it something.
           heartbeat = setInterval(() => {
-            if (!answered) return reopen(new Error('The opt-out listener stopped hearing back.'))
+            if (!answered) return reopen(new Error('The storage feed stopped hearing back.'))
             answered = false
             socket.send('ping')
           }, LISTEN_HEARTBEAT_MS)
           live()
         })
         socket.addEventListener('message', ({ data }) => {
-          if (data === 'pong') answered = true
-          else changed(JSON.parse(String(data)) as VoiceOptOutChange)
+          if (data === 'pong') {
+            answered = true
+            return
+          }
+          const change = JSON.parse(String(data)) as VoiceOptOutChange | BotChange
+          if ('bot' in change) botChanged(change)
+          else optOutChanged(change)
         })
         socket.addEventListener('error', () =>
-          reopen(new Error("The opt-out listener's connection to the storage Worker failed.")),
+          reopen(new Error("The storage feed's connection to the storage Worker failed.")),
         )
         socket.addEventListener('close', () =>
-          reopen(new Error("The opt-out listener's connection to the storage Worker closed.")),
+          reopen(new Error("The storage feed's connection to the storage Worker closed.")),
         )
       }
       open()

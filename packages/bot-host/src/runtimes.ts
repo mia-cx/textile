@@ -1,4 +1,4 @@
-import type { BotRanAs, Storage, VoiceOptOutChange } from '@textile/storage'
+import type { BotRanAs, BotRequest, Storage, VoiceOptOutChange } from '@textile/storage'
 import { shardOwner } from './assign.ts'
 import type { Clock } from './clock.ts'
 import { createConsent } from './consent.ts'
@@ -10,7 +10,7 @@ import {
 } from './identify.ts'
 import { createLeases } from './leases.ts'
 import { type Presence, type Shard, type ShardSession, startShard } from './shard.ts'
-import { type OnlineVaultBot, type TokenVault, tokenMark } from './vault.ts'
+import { type Handoff, type OnlineVaultBot, type TokenVault, tokenMark } from './vault.ts'
 import { type BotVoice, createVoice, JOIN_TIMEOUT_MS, type Voice } from './voice.ts'
 
 export const IDLE_TIMEOUT_MS = 24 * 60 * 60 * 1000
@@ -98,6 +98,11 @@ export interface BotRuntimesOptions {
    * the bot is online, so the bot's schedules run here. Every bot, by default.
    */
   readonly owns?: (botId: string) => boolean
+  /**
+   * Opens the tokens central hands over with each agent call it records in storage. With it, this
+   * host takes those calls' requests and brings their bots online, as `use` would.
+   */
+  readonly handoff?: Pick<Handoff, 'open'>
 }
 
 export interface BotRuntimes {
@@ -188,8 +193,9 @@ const reason = (cause: unknown) => (cause instanceof Error ? cause.message : Str
  * Keeps bots online across every bot host sharing the database. Each host runs the shards that
  * rendezvous hashing assigns it among the live hosts, each under a lease, so a shard runs on one
  * host at a time and moves, resuming its stored session, when hosts join or leave. A bot's online
- * state lives in storage, so any host resumes its shards without asking Discord first. Starts at
- * once.
+ * state lives in storage, so any host resumes its shards without asking Discord first. Hosts catch
+ * up each time storage announces a bot changed, each time its feed reconnects, and every
+ * `RECONCILE_MS` besides. Starts at once.
  */
 export const createBotRuntimes = ({
   vault,
@@ -202,6 +208,7 @@ export const createBotRuntimes = ({
   onDispatch,
   leaseTtlMs,
   owns = () => true,
+  handoff,
 }: BotRuntimesOptions): BotRuntimes => {
   const hostLease = `${HOST_LEASE}${self}`
   /** Shards this host runs, by lease name. */
@@ -234,7 +241,7 @@ export const createBotRuntimes = ({
   // A click applies to this host's voices as soon as it is stored, whichever host's shard heard
   // it. Every bot host, this one included, hears it again from the storage Worker. While that feed isn't
   // listening, an opt-out made elsewhere would go unheard, so nobody is relayed until it is back
-  // and everyone is checked.
+  // and everyone is checked. Bot changes missed meanwhile are read afresh once it is back.
   const consent = createConsent({
     storage,
     discordFetch,
@@ -244,26 +251,32 @@ export const createBotRuntimes = ({
     changed: optOutChanged,
   })
   let feedLive = false
+  /** The feed was live before, so bot changes may have gone unheard since. */
+  let feedLost = false
   const recheckAll = () => {
     for (const { voice } of voices.values()) voice.recheck()
   }
   const watching = storage
-    .watchVoiceOptOuts({
-      changed: optOutChanged,
+    .watch({
+      optOutChanged,
+      botChanged: () => void tick(),
       live: () => {
         feedLive = true
         recheckAll()
+        // The first pass, at start, already read every bot.
+        if (feedLost) void tick()
       },
       lost: (error) => {
         log(
-          `Lost the voice opt-out feed from the storage Worker; relaying nobody until it is back: ${error.message}`,
+          `Lost the feed from the storage Worker; relaying nobody's voice until it is back: ${error.message}`,
         )
         feedLive = false
+        feedLost = true
         recheckAll()
       },
     })
     .catch((cause) => {
-      log(`Could not follow voice opt-outs from other bot hosts: ${reason(cause)}`)
+      log(`Could not follow changes from other bot hosts: ${reason(cause)}`)
       return async () => {}
     })
 
@@ -799,6 +812,9 @@ export const createBotRuntimes = ({
   /** Renew this host's leases and run exactly the shards assigned to it among the live hosts. */
   const reconcile = async () => {
     await leases.renew()
+    // Beside the pass, which would otherwise wait on Discord; `use` starts another once it's done.
+    if (handoff !== undefined)
+      for (const request of await storage.takeBotRequests()) void accept(request)
     const member = leases.holds(hostLease) || (await leases.claim(hostLease))
     const hosts = (await leases.live(HOST_LEASE)).map((name) => name.slice(HOST_LEASE.length))
     // An agent's voice socket keeps its bot online.
@@ -923,7 +939,8 @@ export const createBotRuntimes = ({
       // Queued behind work that outlasted close: another host serves the bot now.
       if (closed) return
       const stored = await vault.load(botId)
-      if (stored?.token === latest) {
+      // A token stored before tokens had marks is stored again, so central's calls find it.
+      if (stored?.token === latest && stored.tokenMark !== null) {
         // Discord refused it on the Gateway; a new token, or for intents new workflows, bring the
         // bot back.
         if (stored.rejectedCode !== null) return
@@ -934,6 +951,34 @@ export const createBotRuntimes = ({
       }
       await bringOnline(botId, latest)
     }).catch((cause) => log(`Bot ${botId} stays offline: ${reason(cause)}`))
+
+  /** Whether Discord accepts `token` as the bot `botId`. */
+  const isBot = async (botId: string, token: string) => {
+    const response = await discordFetch(`${DISCORD_API_URL}/users/@me`, {
+      headers: { authorization: `Bot ${token}` },
+      signal: AbortSignal.timeout(GATEWAY_BOT_TIMEOUT_MS),
+    })
+    if (response.status === UNAUTHORIZED) return false
+    if (!response.ok) throw new Error(`Discord answered GET /users/@me with ${response.status}`)
+    const user = (await response.json()) as { readonly id?: string; readonly bot?: boolean }
+    return user.id === botId && user.bot === true
+  }
+
+  /**
+   * An agent call central recorded in storage, as `use` records one here. Central never checks a
+   * token with Discord, so this host does before storing it. A request that fails is dropped: the
+   * agent's next call asks again.
+   */
+  const accept = async ({ botId, handoff: sealed }: BotRequest) => {
+    try {
+      const token = handoff?.open(botId, sealed)
+      if (token === undefined) return
+      if (await isBot(botId, token)) return await use(botId, token)
+      log(`Bot ${botId} stays offline: Discord refused the token an agent call gave for it.`)
+    } catch (cause) {
+      log(`Bot ${botId} stays offline: ${reason(cause)}`)
+    }
+  }
 
   const own = async (botId: string) =>
     !closed && (leases.holds(restLease(botId)) || leases.claim(restLease(botId)))

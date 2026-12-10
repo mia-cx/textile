@@ -3,6 +3,7 @@ import { inMemoryStorage } from '@textile/storage/testing'
 import { expect, it, vi } from 'vitest'
 import { shardOwner } from '../src/assign.ts'
 import type { Clock } from '../src/clock.ts'
+import { LEASE_TTL_MS } from '../src/leases.ts'
 import {
   type BotRuntimesOptions,
   createBotRuntimes,
@@ -11,7 +12,7 @@ import {
   RECONCILE_MS,
 } from '../src/runtimes.ts'
 import { fakeGateway, manualClock } from '../src/testing.ts'
-import { createTokenVault } from '../src/vault.ts'
+import { createHandoff, createTokenVault, tokenMark } from '../src/vault.ts'
 
 /** `GUILDS` and `GUILD_VOICE_STATES`, which every bot identifies with for voice. */
 const VOICE_INTENTS = 129
@@ -508,6 +509,11 @@ it('stops the shards of a host that cannot renew its leases before another host 
   await hosts[0]?.use(BOT_ID, 'private-token-a')
   clock.advance(RECONCILE_MS)
   await vi.waitFor(() => expect(identified(gateway)).toHaveLength(4))
+  // That pass renewed every shard's lease, even one queued behind a pass storage's feed started.
+  const renewedUntil = clock.date() + LEASE_TTL_MS
+  await vi.waitFor(async () =>
+    expect(await storage.liveLeases('shard:', renewedUntil - 1)).toHaveLength(4),
+  )
   const stranded = [0, 1, 2, 3].filter(
     (id) => shardOwner(['host-a', 'host-b'], BOT_ID, id) === 'host-a',
   )
@@ -1408,6 +1414,40 @@ it('leaves a bot online whose intents Discord refused after its workflows change
 
   await vi.waitFor(() => expect(offlineCalls).toBe(1))
   expect(await storage.loadBot(BOT_ID)).toMatchObject({ rejectedCode: null, online: {} })
+
+  await bots.close()
+  await gateway.close()
+  await storage.close()
+})
+
+it('brings a bot online for an agent call central recorded, once Discord accepts its token', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway()
+  const clock = manualClock()
+  const log = vi.fn()
+  const handoff = createHandoff('test-bot-host-secret-0123456789abcdef')
+  const fetchAs = gateway.discordFetch()
+  // Discord knows the bot by its real token alone.
+  const discordFetch: typeof fetch = async (input, init) => {
+    if (!String(input).endsWith('/users/@me')) return fetchAs(input, init)
+    const known = new Headers(init?.headers).get('authorization') === 'Bot private-token-a'
+    return known ? Response.json({ id: BOT_ID, bot: true }) : new Response(null, { status: 401 })
+  }
+  const bots = startHost(storage, clock, discordFetch, { handoff, log })
+  const call = (token: string) =>
+    storage.useBot(BOT_ID, tokenMark(token), handoff.seal(BOT_ID, token), IDLE_TIMEOUT_MS)
+
+  // A token Discord refuses is never stored, so it can't take the bot from its real token.
+  await call('forged-token')
+  await vi.waitFor(() =>
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('Discord refused the token')),
+  )
+  expect(await storage.loadBot(BOT_ID)).toBeUndefined()
+
+  // Storage announces the call, so no pass is due before the bot identifies.
+  await call('private-token-a')
+  await vi.waitFor(() => expect(gateway.connections[0]?.received[0]).toMatchObject({ op: 2 }))
+  expect(await storage.loadBot(BOT_ID)).toMatchObject({ tokenMark: tokenMark('private-token-a') })
 
   await bots.close()
   await gateway.close()

@@ -31,15 +31,16 @@ it('sends the Access service token with every request, the opt-out listener incl
   await storage.loadBot('345678901234567890')
   const lost: string[] = []
   cleanup.push(
-    await storage.watchVoiceOptOuts({
-      changed: () => {},
+    await storage.watch({
+      optOutChanged: () => {},
+      botChanged: () => {},
       live: () => {},
       lost: (error) => lost.push(error.message),
     }),
   )
   await vi.waitFor(() => expect(lost).not.toHaveLength(0))
 
-  expect(seen.map(({ path }) => path)).toEqual(['/', '/rpc', '/opt-outs'])
+  expect(seen.map(({ path }) => path)).toEqual(['/', '/rpc', '/feed'])
   for (const { headers } of seen)
     expect(headers).toMatchObject({
       authorization: 'Bearer storage-secret',

@@ -56,8 +56,9 @@ it("hears other processes' opt-outs, and listens again once its connection is cu
   const lost: string[] = []
   let live = 0
   cleanup.push(
-    await reader.watchVoiceOptOuts({
-      changed: (change) => changes.push(change),
+    await reader.watch({
+      optOutChanged: (change) => changes.push(change),
+      botChanged: () => {},
       live: () => {
         live += 1
       },
@@ -93,8 +94,9 @@ it('drops a person before their opt-out is stored and after, then has hosts look
   const changes: VoiceOptOutChange[] = []
   let live = false
   cleanup.push(
-    await storage.watchVoiceOptOuts({
-      changed: (change) => changes.push(change),
+    await storage.watch({
+      optOutChanged: (change) => changes.push(change),
+      botChanged: () => {},
       live: () => {
         live = true
       },

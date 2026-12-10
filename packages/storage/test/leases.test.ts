@@ -4,10 +4,11 @@ import { expect, it } from 'vitest'
 const BOT_ID = '345678901234567890'
 const LEASE = `shard:${BOT_ID}:0`
 const TOKEN = 'v1.sealed-token'
+const MARK = 'token-mark'
 
 const setup = async () => {
   const storage = await inMemoryStorage()
-  await storage.storeSealedToken(BOT_ID, TOKEN)
+  await storage.storeSealedToken(BOT_ID, TOKEN, MARK)
   await storage.setBotOnline(BOT_ID, TOKEN, { shardCount: 1, gatewayUrl: 'wss://g', until: 1e15 })
   const session = async () =>
     (await storage.loadOnlineBots())[0]?.sessions.find(({ shardId }) => shardId === 0)
@@ -74,7 +75,7 @@ it('ends a session made under an earlier hold only if nobody saved one since', a
 
 it("ends a bot's sessions as it comes online, but those its running shards saved", async () => {
   const storage = await inMemoryStorage()
-  await storage.storeSealedToken(BOT_ID, TOKEN)
+  await storage.storeSealedToken(BOT_ID, TOKEN, MARK)
   const taken = `shard:${BOT_ID}:1`
   const before = { lease: taken, hold: (await storage.claimLease(taken, 'host-a', 0, 1)).hold }
   await storage.storeSealedSession(BOT_ID, 1, 'taken', before)
@@ -98,7 +99,7 @@ it("ends a bot's sessions as it comes online, but those its running shards saved
 it('keeps a session saved once the bot is back online from a late offline cleanup', async () => {
   const server = await storageServer()
   const storage = await server.connect()
-  await storage.storeSealedToken(BOT_ID, TOKEN)
+  await storage.storeSealedToken(BOT_ID, TOKEN, MARK)
   await storage.setBotOnline(BOT_ID, TOKEN, { shardCount: 1, gatewayUrl: 'wss://g', until: 1e15 })
   const before = { lease: LEASE, hold: (await storage.claimLease(LEASE, 'host-a', 0, 1)).hold }
   await storage.storeSealedSession(BOT_ID, 0, 'before', before)

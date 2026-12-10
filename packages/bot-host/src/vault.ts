@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto'
 import type { BotGateway, BotOnline, BotRanAs, Fence, Storage, StoredBot } from '@textile/storage'
 import type { ShardSession } from './shard.ts'
 
@@ -55,10 +55,10 @@ export interface TokenVault {
 }
 
 /**
- * AES-256-GCM under a 32-byte key. The bot ID, and for sessions the shard ID, are authenticated
- * data, so an envelope copied to another bot's row, or between columns, fails to open.
+ * AES-256-GCM under a 32-byte key. `context` is authenticated data: an envelope opens only under
+ * the context it was sealed with.
  */
-export const createTokenVault = (key: Buffer, storage: Storage): TokenVault => {
+const envelopes = (key: Buffer) => {
   const seal = (context: string, plaintext: string) => {
     const iv = randomBytes(IV_BYTES)
     const cipher = createCipheriv(ALGORITHM, key, iv).setAAD(Buffer.from(context))
@@ -79,6 +79,32 @@ export const createTokenVault = (key: Buffer, storage: Storage): TokenVault => {
     const plaintext = [decipher.update(Buffer.from(ciphertext, 'base64url')), decipher.final()]
     return Buffer.concat(plaintext).toString('utf8')
   }
+  return { seal, open }
+}
+
+/** Seals an agent call's token for bot hosts, as central passes it to them through storage. */
+export interface Handoff {
+  readonly seal: (botId: string, token: string) => string
+  /** Throws for an envelope sealed for another bot, or under another secret. */
+  readonly open: (botId: string, sealed: string) => string
+}
+
+const HANDOFF_KEY_BYTES = 32
+
+/**
+ * Handoffs under a key derived from `secret`, which central and bot hosts share, with the bot ID
+ * as authenticated data.
+ */
+export const createHandoff = (secret: string): Handoff =>
+  envelopes(Buffer.from(hkdfSync('sha256', secret, '', 'textile bot handoff', HANDOFF_KEY_BYTES)))
+
+/**
+ * Seals tokens and sessions with `envelopes`. The bot ID, and for sessions the shard ID, are
+ * authenticated data, so an envelope copied to another bot's row, or between columns, fails to
+ * open.
+ */
+export const createTokenVault = (key: Buffer, storage: Storage): TokenVault => {
+  const { seal, open } = envelopes(key)
   // Bot IDs are digits only, so no session context can equal a token's.
   const sessionContext = (botId: string, shardId: number) => `session:${botId}:${shardId}`
   /** The envelope of `token` as stored, if it still is. Each store seals afresh. */
@@ -88,7 +114,7 @@ export const createTokenVault = (key: Buffer, storage: Storage): TokenVault => {
     return stored.sealedToken
   }
   return {
-    store: (botId, token) => storage.storeSealedToken(botId, seal(botId, token)),
+    store: (botId, token) => storage.storeSealedToken(botId, seal(botId, token), tokenMark(token)),
     load: async (botId) => {
       const stored = await storage.loadBot(botId)
       if (stored === undefined) return undefined
