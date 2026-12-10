@@ -520,8 +520,12 @@ done
 Worker. Signing in at `https://staging.textile.cx/access` registers a client and redeems its code
 through the Worker, by the site's `AUTH` binding.
 
-Moving MCP clients, voice, and workflow routes from the `textile-central` Deployment onto it takes
-two steps, once, in order:
+Staging's central runs on the Worker alone. Central's routes on `staging.textile.cx` point at
+`textile-auth-staging`, the hostname is a proxied `AAAA` record to `100::` that only Workers serve,
+tunnel `textile-staging` carries only the bot hosts' hostnames, and bot hosts admit only
+`cloudflared` and each other. Moving an environment's MCP clients, voice, and workflow routes from
+a `textile-central` Deployment onto its Worker takes two steps, once, in order; staging's
+commands below apply to production with its own names:
 
 1. Switch: in the `textile.cx` zone's Workers Routes, point each of central's routes on
    `staging.textile.cx` at `textile-auth-staging` instead of no Worker: `/mcp`, `/voice*`,
