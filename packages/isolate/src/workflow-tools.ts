@@ -3,6 +3,7 @@ import { DiscordRest } from '@textile/discord-api/relay'
 import type { WorkflowRevision } from '@textile/storage'
 import { Context, Effect, Schema } from 'effect'
 import { MIN_SCHEDULE_INTERVAL_MINUTES } from './cron.ts'
+import { SECRET_VALUE_LIMIT_BYTES } from './secrets.ts'
 import { GrantsInput, resolveGrants } from './tool.ts'
 import {
   EVENT_TIMEOUT_MS,
@@ -56,6 +57,7 @@ const describeRevision = ({
   schedules,
   grants,
   packages,
+  secrets,
 }: WorkflowRevision) => ({
   name,
   revision,
@@ -65,6 +67,7 @@ const describeRevision = ({
   schedules,
   grants,
   packages,
+  secrets,
 })
 
 const Name = Schema.String.annotate({ description: 'The workflow name, unique per bot.' })
@@ -81,6 +84,10 @@ const PublishInput = Schema.Struct({
     description:
       'The contents of a package-lock.json for `dependencies`, to install exactly the versions it pins.',
   }),
+  secrets: Schema.optionalKey(Schema.Array(Schema.String)).annotate({
+    description:
+      "The names of the bot's secrets the source reads, set with discord_secret_set. It reads no others.",
+  }),
 })
 
 export const workflowPublish = defineTool({
@@ -94,6 +101,7 @@ export const workflowPublish = defineTool({
     `To answer webhooks, default-export a fetch handler: \`export default { async fetch(request) { return new Response('ok') } }\`. Once enabled, every request to \`/workflows/<bot ID>/<name>\` on this relay, or any path below it, runs the handler, which may call Discord through a Client created at the top level. The route is public: anyone may call it, so verify the sender yourself, for example by checking a signature over \`await request.arrayBuffer()\`. Requests carry at most ${ROUTE_BODY_LIMIT_BYTES / 1024 / 1024} MiB. The response keeps only its status, body, and Content-Type, and a body over about 700 KiB fails.`,
     `Each event, tick, or request runs in a fresh isolate, an event or tick for at most ${EVENT_TIMEOUT_MS / 1000} seconds and a request for ${ROUTE_TIMEOUT_MS / 1000}, so nothing in memory lasts between runs: publishing refuses collectors and awaitMessages, which would never fire, and URL attachments, since workflows can't upload files. Caches start empty, so listeners may receive partial objects (check \`.partial\` and fetch). Without MessageContent, guild messages arrive without content unless they mention the bot. Events of one guild run in order. The bot's own messages are not delivered.`,
     `To remember things between runs, \`import { kv } from 'textile'\`: \`await kv.get(key)\` returns the stored value or undefined, \`await kv.set(key, value)\` stores any JSON value, and \`await kv.delete(key)\` removes it. State belongs to the workflow: it lasts across runs, revisions, and restarts, and goes when the workflow is deleted. Keys and values together take at most ${KV_LIMIT_BYTES / 1024} KiB, and a key at most ${KV_KEY_LIMIT_BYTES} bytes; a set past either throws and stores nothing. Only one guild's non-interaction events run in order: interactions, route requests, direct messages from different channels, and other guilds' events run at the same time, so their writes to one key can interleave and the last one wins. Read console output and failures with discord_workflow_logs.`,
+    "To use a credential, such as a webhook's shared secret or an API key, never write it in `source`: set it with discord_secret_set, list its name in `secrets`, and read it with `import { secrets } from 'textile'`, then `await secrets.get('NAME')` in a listener or fetch handler. A secret the workflow doesn't declare can't be read, and enabling fails while a declared one is unset.",
     'Every request the workflow makes is checked against `grants`, as for discord_script_run. Answering an interaction (reply, deferReply, editReply, followUp) needs the `interaction` and `webhook` families or those operations, and works only for the interaction being handled. setPresence needs no grant.',
     '`name` is unique per bot: lowercase letters, digits, and dashes. Publishing an existing name adds a revision and leaves the running one in place.',
   ].join('\n\n'),
@@ -113,6 +121,7 @@ export const workflowPublish = defineTool({
           grants,
           ...(args.dependencies === undefined ? {} : { dependencies: args.dependencies }),
           ...(args.lockfile === undefined ? {} : { lockfile: args.lockfile }),
+          ...(args.secrets === undefined ? {} : { secrets: args.secrets }),
         }),
       )
       return { ...describeRevision(revision), enabled: false }
@@ -125,7 +134,7 @@ export const workflowList = defineTool({
   name: 'discord_workflow_list',
   title: 'List workflows',
   description:
-    "List this bot's workflows: each one's latest revision, and the revision it runs with its events, intents, schedules, route, grants, and installed packages. `changes` lists the 20 most recent publishes, enables, disables, and deletes, newest first, with the Discord user ID of the human who made each.",
+    "List this bot's workflows: each one's latest revision, and the revision it runs with its events, intents, schedules, route, grants, installed packages, and declared secrets. `changes` lists the 20 most recent publishes, enables, disables, and deletes, newest first, with the Discord user ID of the human who made each.",
   toolset: 'api',
   risk: 'read',
   scopes: [],
@@ -230,7 +239,7 @@ export const workflowLogs = defineTool({
   title: 'Read workflow logs',
   description: [
     `This bot's recent workflow runs, newest first: the workflow and revision, the Gateway event, \`schedule <cron>\` for a tick, or \`HTTP <method>\` for a route request, the outcome (completed, threw, timed_out, crashed, or skipped when it never started), the error, and what it logged with console. Runs stay readable for ${RUN_RETENTION_MS / (24 * 60 * 60 * 1000)} days, up to the newest ${RUNS_KEPT} per workflow.`,
-    'Each run keeps up to 16,384 characters of console output. A run that timed out or crashed keeps none. Bot and interaction tokens in logs and errors read [redacted].',
+    'Each run keeps up to 16,384 characters of console output. A run that timed out or crashed keeps none. Bot and interaction tokens, and the secrets a run read, read [redacted] in logs and errors.',
   ].join('\n\n'),
   toolset: 'api',
   risk: 'read',
@@ -247,6 +256,76 @@ export const workflowLogs = defineTool({
     }),
 })
 
+const SecretName = Schema.String.annotate({
+  description:
+    'The secret name: 1 to 64 uppercase letters, digits, and underscores, not starting with a digit, as in WEBHOOK_SECRET.',
+})
+
+const SecretSetInput = Schema.Struct({
+  name: SecretName,
+  value: Schema.String.annotate({
+    description: `The secret value, 1 to ${SECRET_VALUE_LIMIT_BYTES} bytes. No tool returns it.`,
+  }),
+})
+
+export const secretSet = defineTool({
+  name: 'discord_secret_set',
+  title: 'Set a workflow secret',
+  description: [
+    "Store a secret for this bot's workflows, such as a webhook's shared secret or an outside service's API key, replacing any value it had. It is encrypted at rest, and no tool returns it.",
+    "A workflow reads only the secrets it declares in discord_workflow_publish's `secrets`, with `import { secrets } from 'textile'`, then `await secrets.get('NAME')` in a listener or fetch handler. Each run reads the current value. The value reads [redacted] in run logs and errors.",
+  ].join('\n\n'),
+  toolset: 'api',
+  risk: 'write',
+  scopes: [],
+  annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: false },
+  input: SecretSetInput,
+  handler: (args: typeof SecretSetInput.Type) =>
+    Effect.gen(function* () {
+      const { host, caller } = yield* access
+      yield* attempt(() => host.setSecret(caller, args.name, args.value))
+      return { name: args.name, set: true }
+    }),
+})
+
+const SecretNameInput = Schema.Struct({ name: SecretName })
+
+export const secretDelete = defineTool({
+  name: 'discord_secret_delete',
+  title: 'Delete a workflow secret',
+  description:
+    "Delete one of this bot's workflow secrets. Enabled workflows that declare it keep running, but `secrets.get` throws for it until it is set again, and no workflow that declares it can be enabled.",
+  toolset: 'api',
+  risk: 'destructive',
+  scopes: [],
+  annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+  input: SecretNameInput,
+  handler: (args: typeof SecretNameInput.Type) =>
+    Effect.gen(function* () {
+      const { host, caller } = yield* access
+      yield* attempt(() => host.deleteSecret(caller, args.name))
+      return { name: args.name, deleted: true }
+    }),
+})
+
+export const secretList = defineTool({
+  name: 'discord_secret_list',
+  title: 'List workflow secrets',
+  description:
+    "List this bot's workflow secrets by name, with when each was last set. Values are never shown.",
+  toolset: 'api',
+  risk: 'read',
+  scopes: [],
+  annotations: { readOnlyHint: true, openWorldHint: false },
+  input: ListInput,
+  handler: () =>
+    Effect.gen(function* () {
+      const { host, caller } = yield* access
+      const secrets = yield* attempt(() => host.listSecrets(caller.botId))
+      return { secrets }
+    }),
+})
+
 export const workflowTools = [
   workflowPublish,
   workflowList,
@@ -254,4 +333,7 @@ export const workflowTools = [
   workflowDisable,
   workflowDelete,
   workflowLogs,
+  secretSet,
+  secretDelete,
+  secretList,
 ] as const

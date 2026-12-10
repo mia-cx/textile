@@ -34,6 +34,9 @@ See [Scripts and workflows](workflows.md).
 | `discord_workflow_disable` | Stop running a workflow. |
 | `discord_workflow_delete` | Delete a workflow, its state, and its logs. |
 | `discord_workflow_logs` | Read recent runs, errors, and console output. |
+| `discord_secret_set` | Store a secret workflows can read, encrypted at rest. |
+| `discord_secret_delete` | Delete a workflow secret. |
+| `discord_secret_list` | List workflow secrets by name and when each was set. |
 
 ## Voice
 

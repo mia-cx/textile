@@ -355,14 +355,15 @@ listeners, but calls Discord through a client created at the top level:
 
 ```ts
 import { Client } from 'discord.js'
+import { secrets } from 'textile'
 
 const client = new Client({ intents: [] })
-// The secret you give the service that calls this route.
-const SECRET = 'replace-with-a-long-random-string'
 
 export default {
   async fetch(request: Request) {
-    if (request.headers.get('authorization') !== `Bearer ${SECRET}`) {
+    // The secret you gave the service that calls this route, set with discord_secret_set.
+    const secret = await secrets.get('WEBHOOK_SECRET')
+    if (request.headers.get('authorization') !== `Bearer ${secret}`) {
       return new Response('unauthorized', { status: 401 })
     }
     const { text } = await request.json()
@@ -371,6 +372,8 @@ export default {
   },
 }
 ```
+
+Publish it with `secrets: ['WEBHOOK_SECRET']` (see [Secrets](#secrets)).
 
 Once enabled, any request to `/workflows/<bot ID>/<name>` on the relay, or to a path below it,
 runs the handler in a fresh workerd process for at most 10 seconds. Built-in endpoints never
@@ -403,13 +406,36 @@ its clicks and modal submits with each other. Slash commands, route requests, di
 from different channels, other guilds' events, and a guild's clicks beside its events run at
 the same time, so their writes to one key can interleave, and the last one wins.
 
+### Secrets
+
+A credential, such as a webhook's shared secret or an outside service's API key, never goes in
+a workflow's source, which every revision stores and returns. Set it as one of the bot's secrets
+with `discord_secret_set`, then read it in a listener or fetch handler:
+
+```ts
+import { secrets } from 'textile'
+
+const apiKey = await secrets.get('WEATHER_API_KEY')
+```
+
+A workflow reads only the secrets it declares when published, in `discord_workflow_publish`'s
+`secrets` list, and `get` throws for any other. Enabling fails while a declared secret is unset.
+Names take 1 to 64 uppercase letters, digits, and underscores, not starting with a digit; values
+take up to 8 KiB. Each run reads the current value, so setting a secret again takes effect on
+the next run.
+
+Secrets belong to the bot, so all its workflows share them. Bot hosts encrypt them with the key
+they encrypt bot tokens with, so storage holds only ciphertext. No tool returns a value:
+`discord_secret_list` shows each secret's name and when it was set, and `discord_secret_delete`
+removes one. A value a run reads is redacted from its logs and errors.
+
 ### Logs and changes
 
 `discord_workflow_logs` shows the bot's recent runs, newest first: each run's event
 (`schedule <cron>` for a tick, `HTTP` and the method for a route request), outcome, error, and
 console output, filtered by workflow or to failures only. A run keeps up to 16,384 characters of
-output; one that timed out or crashed keeps none. Bot and interaction tokens in logs and errors
-read `[redacted]`. Runs stay readable for 7 days, up to the newest 1,000 per workflow. Bot hosts
+output; one that timed out or crashed keeps none. Bot and interaction tokens, and the secrets a
+run read, read `[redacted]` in logs and errors. Runs stay readable for 7 days, up to the newest 1,000 per workflow. Bot hosts
 delete expired runs at startup, and at most hourly while workflows run.
 
 Anyone with relay access and the bot's token manages its workflows. Every publish, enable,

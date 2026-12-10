@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { OperationCatalog } from '@mia-cx/discord-catalog'
+import { createSecretVault } from '@textile/bot-host'
 import { manualClock } from '@textile/bot-host/testing'
 import { inMemoryStorage } from '@textile/storage/testing'
 import { Effect } from 'effect'
@@ -119,6 +120,7 @@ const setup = async () => {
       },
       release: () => {},
     }),
+    secrets: createSecretVault(Buffer.alloc(32, 1), storage),
     log: () => {},
   })
   return { storage, host, calls }

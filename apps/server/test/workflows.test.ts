@@ -1,7 +1,13 @@
+import { createHmac } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, request as httpRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { type BotRuntimes, createBotRuntimes, createTokenVault } from '@textile/bot-host'
+import {
+  type BotRuntimes,
+  createBotRuntimes,
+  createSecretVault,
+  createTokenVault,
+} from '@textile/bot-host'
 import { fakeGateway, manualClock } from '@textile/bot-host/testing'
 import { DiscordRest, OperationCatalog } from '@textile/discord-api'
 import { makeIsolateHost, makeWorkflowHost, type WorkflowHost } from '@textile/isolate'
@@ -203,6 +209,7 @@ const platform = async (shards = 1) => {
     operations: catalog.all,
     registry: registry.url,
     rest: (_botId, token) => ({ client: client(token), release: () => {} }),
+    secrets: createSecretVault(Buffer.alloc(32, 1), storage),
     log,
   })
   await workflows.restore()
@@ -700,6 +707,108 @@ describe('workflow state and logs', () => {
     expect(everything).not.toContain(INTERACTION_TOKEN)
     expect(everything).not.toContain(TOKEN)
   }, 60_000)
+})
+
+/** Answers a webhook signed with HMAC-SHA256 over its body, under a secret it declares. */
+const SIGNED_WEBHOOK = `
+import { secrets } from 'textile'
+
+export default {
+  async fetch(request) {
+    const secret = await secrets.get('WEBHOOK_SECRET')
+    const undeclared = await secrets.get('DEPLOY_KEY').catch((error) => error.message)
+    console.log('verifying with', secret)
+    const key = await crypto.subtle.importKey(
+      'raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify'],
+    )
+    const signature = request.headers.get('x-signature') ?? ''
+    const valid = /^[0-9a-f]{64}$/.test(signature) &&
+      await crypto.subtle.verify('HMAC', key, Uint8Array.fromHex(signature), await request.arrayBuffer())
+    if (!valid) throw new Error('bad signature, expected one under ' + secret)
+    return Response.json({ verified: true, undeclared })
+  },
+}
+`
+
+describe('workflow secrets', () => {
+  it('verify a webhook with a secret set over MCP, which no tool, log, or error shows', async () => {
+    const { agent, log, relay } = await platform()
+    const asA = await agent(HUMAN_A)
+    const SECRET = 'whsec-7f3a9c2e1b8d4f60a5c7e9b1d3f5a7c9'
+    const DEPLOY_KEY = 'deploy-key-0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a'
+    const outputs: unknown[] = []
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const result = await asA(name, args)
+      outputs.push(result)
+      return result
+    }
+    const post = (body: string, signature: string) =>
+      relay.fetch(
+        new Request(`https://relay.test/workflows/${BOT.id}/signed`, {
+          method: 'POST',
+          headers: { 'x-signature': signature },
+          body,
+        }),
+      )
+    const sign = (body: string) => createHmac('sha256', SECRET).update(body).digest('hex')
+
+    const published = await call('discord_workflow_publish', {
+      name: 'signed',
+      source: SIGNED_WEBHOOK,
+      grants: {},
+      secrets: ['WEBHOOK_SECRET'],
+    })
+    expect(published.structuredContent.data).toMatchObject({ secrets: ['WEBHOOK_SECRET'] })
+
+    const unset = await call('discord_workflow_enable', { name: 'signed' })
+    expect(unset.isError).toBe(true)
+    expect(unset.content[0].text).toContain('not set: WEBHOOK_SECRET')
+
+    await call('discord_secret_set', { name: 'WEBHOOK_SECRET', value: SECRET })
+    // Set, but not declared by the workflow.
+    await call('discord_secret_set', { name: 'DEPLOY_KEY', value: DEPLOY_KEY })
+    const listed = await call('discord_secret_list')
+    expect(listed.structuredContent.data).toEqual({
+      secrets: [
+        { name: 'DEPLOY_KEY', setAt: expect.any(String) },
+        { name: 'WEBHOOK_SECRET', setAt: expect.any(String) },
+      ],
+    })
+    await call('discord_workflow_enable', { name: 'signed' })
+
+    const body = JSON.stringify({ text: 'deployed' })
+    const verified = await post(body, sign(body))
+    expect(verified.status).toBe(200)
+    expect(await verified.json()).toEqual({
+      verified: true,
+      undeclared:
+        'The workflow did not declare secret DEPLOY_KEY. Publish it with DEPLOY_KEY in `secrets`.',
+    })
+    expect((await post(body, sign('forged'))).status).toBe(502)
+
+    await vi.waitFor(async () => {
+      const { runs } = (await call('discord_workflow_logs', { name: 'signed' })).structuredContent
+        .data as { runs: ReadonlyArray<unknown> }
+      expect(runs).toEqual([
+        expect.objectContaining({
+          outcome: 'threw',
+          error: 'Error: bad signature, expected one under [redacted]',
+          logs: ['verifying with [redacted]'],
+        }),
+        expect.objectContaining({ outcome: 'completed', logs: ['verifying with [redacted]'] }),
+      ])
+    })
+
+    await call('discord_secret_delete', { name: 'DEPLOY_KEY' })
+    expect((await call('discord_secret_delete', { name: 'DEPLOY_KEY' })).isError).toBe(true)
+    expect((await call('discord_secret_list')).structuredContent.data).toEqual({
+      secrets: [{ name: 'WEBHOOK_SECRET', setAt: expect.any(String) }],
+    })
+
+    const everything = JSON.stringify([outputs, log.mock.calls])
+    expect(everything).not.toContain(SECRET)
+    expect(everything).not.toContain(DEPLOY_KEY)
+  }, 30_000)
 })
 
 describe("a bot's shared limiter", () => {
