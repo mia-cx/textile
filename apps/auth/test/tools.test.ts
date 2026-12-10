@@ -280,13 +280,21 @@ describe('Discord API tools on central', () => {
           controller.enqueue(CHUNK)
         },
       })
-      const response = await mf.dispatchFetch(`${ORIGIN}/mcp`, {
-        method: 'POST',
-        headers: headers(),
-        body: endless,
-        duplex: 'half',
-      })
-      await refused(response as unknown as Response)
+      const before = (await calls()).forwarded.length
+      // Central stops reading at the limit, so the upload may be cut off before its 413 arrives.
+      const response = await mf
+        .dispatchFetch(`${ORIGIN}/mcp`, {
+          method: 'POST',
+          headers: headers(),
+          body: endless,
+          duplex: 'half',
+        })
+        .catch((error: unknown) => {
+          expect(error).toMatchObject({ cause: { code: 'ECONNRESET' } })
+          return undefined
+        })
+      if (response !== undefined) await refused(response as unknown as Response)
+      expect((await calls()).forwarded.slice(before)).toEqual([])
     })
   })
 
