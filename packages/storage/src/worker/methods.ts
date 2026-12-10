@@ -154,26 +154,25 @@ export const methods = (env: Env) => {
   /** Tell every bot host the bot changed, so it catches up now rather than on its next pass. */
   const announce = (botId: string) => inState('announceBot', botId)
   /**
-   * A bot's workflows changed, and with them its intents and whether they hold it online. Intents
-   * Discord refused may now differ, so the bot may try again; an offline bot they now hold waits
-   * for a bot host to bring it online on its stored token.
+   * What follows a change to a bot's workflows in its batch, after the `change` it records: its
+   * intents, and whether they hold it online, may differ. Intents Discord refused may try again,
+   * once the change landed; an offline bot its workflows hold waits for a bot host to bring it
+   * online on its stored token.
    */
-  const workflowsChanged = async (botId: string) => {
-    await db.batch([
-      db
-        .prepare(
-          `UPDATE bots SET rejected_code = NULL WHERE id = ? AND rejected_code IN (${INTENT_REFUSALS})`,
-        )
-        .bind(botId),
-      db
-        .prepare(
-          `INSERT OR IGNORE INTO bot_requests (bot_id, handoff) SELECT id, NULL FROM bots
-           WHERE id = ? AND online_until IS NULL AND rejected_code IS NULL AND ${HELD}`,
-        )
-        .bind(botId),
-    ])
-    await announce(botId)
-  }
+  const workflowsChanged = (botId: string) => [
+    db
+      .prepare(
+        `UPDATE bots SET rejected_code = NULL
+         WHERE changes() > 0 AND id = ? AND rejected_code IN (${INTENT_REFUSALS})`,
+      )
+      .bind(botId),
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO bot_requests (bot_id, handoff) SELECT id, NULL FROM bots
+         WHERE id = ? AND online_until IS NULL AND rejected_code IS NULL AND ${HELD}`,
+      )
+      .bind(botId),
+  ]
   /** Whether `statement` changed the bot, announcing it when it did. */
   const announced = async (botId: string, statement: Promise<{ meta: { changes: number } }>) => {
     if (!(await changed(statement))) return false
@@ -515,18 +514,20 @@ export const methods = (env: Env) => {
           revision: enabled,
           actorId,
         }),
+        ...workflowsChanged(botId),
       ])
       if ((updated?.meta.changes ?? 0) === 0) return false
-      await workflowsChanged(botId)
+      await announce(botId)
       return true
     },
     deleteWorkflow: async (botId: string, name: string, actorId: string) => {
       const [deleted] = await db.batch([
         db.prepare('DELETE FROM workflows WHERE bot_id = ? AND name = ?').bind(botId, name),
         change(botId, { workflowName: name, action: 'delete', revision: null, actorId }),
+        ...workflowsChanged(botId),
       ])
       if ((deleted?.meta.changes ?? 0) === 0) return false
-      await workflowsChanged(botId)
+      await announce(botId)
       return true
     },
     enabledRevisions: async (botId: string | null): Promise<ReadonlyArray<EnabledRevision>> => {

@@ -1033,11 +1033,17 @@ export const createBotRuntimes = ({
       else holding.add(botId)
       // Storage reads the hold and its intents from the enabled workflows, and lets refused
       // intents try again; releasing starts the idle timer over.
+      await write(lifecycle(botId), async () => {
+        if (closed) return
+        if (intents === undefined)
+          await storage.keepBotOnline(botId, clock.date() + IDLE_TIMEOUT_MS)
+        // A storage Worker from before workflow changes did so leaves refused intents to this
+        // host: storing the token again clears them.
+        const stored = await vault.load(botId)
+        if (stored?.rejectedCode != null && INTENT_CLOSE_CODES.has(stored.rejectedCode))
+          await vault.store(botId, stored.token)
+      }).catch((cause) => log(`Bot ${botId} stays offline: ${reason(cause)}`))
       if (intents !== undefined) await wake(botId)
-      else
-        await write(lifecycle(botId), async () => {
-          if (!closed) await storage.keepBotOnline(botId, clock.date() + IDLE_TIMEOUT_MS)
-        }).catch((cause) => log(`Bot ${botId} may go offline early: ${reason(cause)}`))
       // This host's shards take up new intents before this resolves; other hosts' on their next
       // pass.
       await tick()
