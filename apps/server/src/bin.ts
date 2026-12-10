@@ -11,6 +11,7 @@ import {
   createSecretVault,
   createTokenVault,
   type Handoff,
+  resealStoredEnvelopes,
   systemClock,
 } from '@textile/bot-host'
 import { ConfigurationError } from '@textile/core'
@@ -174,6 +175,15 @@ const startBotHosting = (
     const bundler = yield* configuredBundler
     const context = yield* Effect.context<never>()
     const log = (message: string) => Effect.runForkWith(context)(Effect.log(message))
+    if (vaultDerivedKeys) {
+      // In the background, so the broker can open every stored token and secret without waiting
+      // for this host to read it first.
+      resealStoredEnvelopes(vaultKey, storage, log).then(
+        (count) => log(`Sealed ${count} stored tokens and secrets again under their derived keys.`),
+        (error: unknown) =>
+          log(`Stored tokens and secrets were not sealed again: ${String(error)}`),
+      )
+    }
     const catalog = yield* Effect.provide(OperationCatalog, OperationCatalog.layer)
     // A bot's agent requests and workflows share its one rate limiter.
     // The limiters ask the runtimes, created next, whether this host still serves a bot.
@@ -218,7 +228,7 @@ const startBotHosting = (
           operations: catalog.all,
           ...(bundler && { bundler }),
           rest: limiters.lend,
-          secrets: createSecretVault(vaultKey, storage),
+          secrets: createSecretVault(vaultKey, storage, { derivedKeys: vaultDerivedKeys, log }),
           log,
         })
         route = placement.route({ bots, workflows })

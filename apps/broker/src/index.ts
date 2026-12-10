@@ -14,19 +14,26 @@ import {
   EgressBlockedError,
   type ForwardedInteraction,
   makeBroker,
+  redactor,
   type ScriptGrants,
   storedKv,
+  withSecrets,
 } from '@textile/isolate/cloud'
 import { connectStorage } from '@textile/storage'
 import { Effect, Redacted } from 'effect'
+import { importKey, openEnvelope } from './envelope.ts'
+import { servedValues } from './served.ts'
 import { routeSlots } from './slots.ts'
-import { importTokenKey, openToken } from './token.ts'
 
 /** What a run may do, which the dispatch Worker reads from storage and passes as `env.run`. */
 export interface Run {
+  /** One run's own ID, which its secret reads and its record's redaction share. */
+  readonly runId: string
   readonly botId: string
   readonly workflowId: string
   readonly grants: ScriptGrants
+  /** The names of the bot's secrets the revision declared, the only ones the run may read. */
+  readonly secrets: ReadonlyArray<string>
   /** The interaction the run handles, whose token answers it. */
   readonly interaction?: ForwardedInteraction
 }
@@ -38,6 +45,8 @@ export interface Env {
   readonly STORAGE_SECRET: string
   /** The bot hosts' token key, from `deriveVaultKeys`, in base64. */
   readonly BOT_TOKEN_KEY: string
+  /** The bot hosts' workflow secret key, from `deriveVaultKeys`, in base64. */
+  readonly WORKFLOW_SECRET_KEY: string
   /** Textile's own zone, which workflows can't reach by URL. */
   readonly PLATFORM_ZONE: string
   /** The outbound parameter the dispatch Worker passes with each run. */
@@ -48,6 +57,11 @@ export interface Env {
 const LOCATION = 'enam'
 /** The `@discordjs/rest` settings agent calls use (`restConfig` in packages/discord-api). */
 const REST = { timeoutMs: 15_000, retries: 2, maxRateLimitWaitMs: 10_000 }
+/**
+ * How long the secret values a run read are kept for its record, well past the longest run, an
+ * event's 30 seconds, so a record written late still finds them.
+ */
+const SERVED_TTL_MS = 10 * 60 * 1000
 const UNAUTHORIZED = 401
 const UNAVAILABLE = 503
 
@@ -120,7 +134,8 @@ export class Bot extends DurableObject<Env> {
   readonly #token = retained(async () => {
     const bot = await (await this.#storage.get()).loadBot(this.#botId)
     if (bot === undefined) throw new Error(`Bot ${this.#botId} has no stored token.`)
-    return openToken(await importTokenKey(this.env.BOT_TOKEN_KEY), this.#botId, bot.sealedToken)
+    const key = await importKey(this.env.BOT_TOKEN_KEY)
+    return openEnvelope(key, this.#botId, bot.sealedToken, `Bot ${this.#botId}'s token`)
   })
   readonly #user = retained(() =>
     Effect.runPromise(
@@ -131,6 +146,7 @@ export class Bot extends DurableObject<Env> {
     ),
   )
   readonly #routes = routeSlots()
+  readonly #served = servedValues()
   readonly #limiter = createRateLimiter(REST)
 
   /** Each object serves the bot it is named for, which every call names too. */
@@ -188,7 +204,7 @@ export class Bot extends DurableObject<Env> {
     this.#serving(run.botId)
     const label = `Workflow ${run.workflowId} of bot ${run.botId}`
     const storage = await this.#storage.get()
-    return makeBroker({
+    const broker = makeBroker({
       operations,
       grants: run.grants,
       discord: this.#discord(label),
@@ -201,7 +217,58 @@ export class Bot extends DurableObject<Env> {
       kv: storedKv(storage, run.workflowId),
       egress: egress(this.env.PLATFORM_ZONE),
       onDenied: ({ method, reason }) => log(`${label}: refused ${method}: ${reason}`),
-    })(request)
+    })
+    // Each read loads afresh, so a secret set since the last one is read as it now is. What the
+    // run read is kept, by run, for `redact` to take when the run's record is written.
+    return withSecrets(
+      broker,
+      run.secrets,
+      () => this.#secretsOf(run.botId, run.secrets),
+      this.#served.of(run.runId, SERVED_TTL_MS),
+      (error) => log(`${label}: its secrets did not load: ${String(error)}`),
+    )(request)
+  }
+
+  /** The bot's secrets among `names` that are set, opened with the secret key. */
+  async #secretsOf(botId: string, names: ReadonlyArray<string>) {
+    if (names.length === 0) return new Map<string, string>()
+    const sealed = await (await this.#storage.get()).loadSealedSecrets(botId, names)
+    const key = await importKey(this.env.WORKFLOW_SECRET_KEY)
+    return new Map(
+      await Promise.all(
+        sealed.map(
+          async ({ name, sealedValue }) =>
+            [
+              name,
+              // As the bot hosts' vault seals it (`secretContext` in packages/bot-host).
+              await openEnvelope(
+                key,
+                `secret:${botId}:${name}`,
+                sealedValue,
+                `Bot ${botId}'s secret ${name}`,
+              ),
+            ] as const,
+        ),
+      ),
+    )
+  }
+
+  /**
+   * `texts` without the secret values run `runId` read, nor the current values of the bot's
+   * secrets among `names`, as a bot host redacts a run's error and logs before recording them. The
+   * values never leave this object, and the run's are forgotten here.
+   */
+  async redact(
+    botId: string,
+    runId: string,
+    names: ReadonlyArray<string>,
+    texts: ReadonlyArray<string>,
+  ): Promise<ReadonlyArray<string>> {
+    this.#serving(botId)
+    const read = this.#served.take(runId)
+    const current = (await this.#secretsOf(botId, names)).values()
+    const redact = redactor([...new Set([...read, ...current])])
+    return texts.map(redact)
   }
 
   /** The bot's own user, which a run's client reports as `client.user`. Read once. */

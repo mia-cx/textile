@@ -48,6 +48,12 @@ export interface SealedSecret {
   readonly sealedValue: string
 }
 
+/** Every stored envelope that starts with a prefix, the vault's mark of how it was sealed. */
+export interface SealedEnvelopes {
+  readonly tokens: ReadonlyArray<{ readonly botId: string; readonly sealedToken: string }>
+  readonly secrets: ReadonlyArray<SealedSecret & { readonly botId: string }>
+}
+
 /** An enabled revision as `enabledRevisions` lists it: everything but its source and bundle. */
 export type EnabledRevision = Omit<WorkflowRevision, 'source' | 'bundle'>
 
@@ -351,6 +357,13 @@ export interface Storage {
   readonly deleteSecret: (botId: string, name: string) => Promise<boolean>
   /** A bot's workflow secrets, by name. */
   readonly listSecrets: (botId: string) => Promise<ReadonlyArray<SecretSummary>>
+  /**
+   * Replace secret `name`'s envelope `from` with `to`, which seals the same value anew, if `from`
+   * is still stored. Unlike `storeSealedSecret`, it keeps when the secret was set.
+   */
+  readonly resealSecret: (botId: string, name: string, from: string, to: string) => Promise<void>
+  /** Every bot's stored tokens and secrets whose envelopes start with `prefix`. */
+  readonly envelopesSealedAs: (prefix: string) => Promise<SealedEnvelopes>
   /** The envelopes of the secrets among `names` that the bot has set. */
   readonly loadSealedSecrets: (
     botId: string,
@@ -489,6 +502,8 @@ const REMOTE = {
   storeSealedSecret: true,
   deleteSecret: true,
   listSecrets: true,
+  resealSecret: true,
+  envelopesSealedAs: true,
   loadSealedSecrets: true,
   setVoiceOptOut: true,
   voiceOptedOut: true,

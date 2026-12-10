@@ -47,9 +47,16 @@ export default {
   },
 }
 
+/**
+ * The run each isolate serves now, by isolate. Cloudflare passes each request's outbound
+ * parameters; an isolate's globalOutbound here is fixed when it loads, so it reads the latest run
+ * given for it. Overlapping runs then share one run ID, which only secret redaction uses.
+ */
+const current = new Map()
+
 export class Outbound extends WorkerEntrypoint {
   fetch(request) {
-    const { run } = this.ctx.props
+    const run = current.get(this.ctx.props.isolate)
     return this.env.BOT.get(this.env.BOT.idFromName(run.botId)).serve(request, run)
   }
 }
@@ -69,13 +76,16 @@ export class Namespace extends WorkerEntrypoint {
   get(name, _args, options) {
     const script = scripts.get(name)
     if (script === undefined) throw new Error('Worker not found: ' + name)
-    // One isolate per user Worker and run parameters, reused across requests, as Cloudflare may.
-    const worker = this.env.LOADER.get(name + ':' + JSON.stringify(options.outbound.run), () => ({
+    // One isolate per user Worker and its runs' grants, reused across requests, as Cloudflare may.
+    const { runId, ...grants } = options.outbound.run
+    const isolate = name + ':' + JSON.stringify(grants)
+    current.set(isolate, options.outbound.run)
+    const worker = this.env.LOADER.get(isolate, () => ({
       compatibilityDate: script.metadata.compatibility_date,
       compatibilityFlags: script.metadata.compatibility_flags,
       mainModule: script.metadata.main_module,
       modules: script.modules,
-      globalOutbound: this.ctx.exports.Outbound({ props: { run: options.outbound.run } }),
+      globalOutbound: this.ctx.exports.Outbound({ props: { isolate } }),
     }))
     return new UserWorker(worker.getEntrypoint())
   }

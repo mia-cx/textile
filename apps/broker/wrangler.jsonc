@@ -19,7 +19,7 @@
   "services": [{ "binding": "STORAGE", "service": "textile-storage" }],
   "vars": { "PLATFORM_ZONE": "textile.cx" },
   // On Cloudflare, with `wrangler secret put` (ops/production.md).
-  "secrets": { "required": ["STORAGE_SECRET", "BOT_TOKEN_KEY"] },
+  "secrets": { "required": ["STORAGE_SECRET", "BOT_TOKEN_KEY", "WORKFLOW_SECRET_KEY"] },
   "env": {
     "staging": {
       "workers_dev": false,
@@ -30,7 +30,7 @@
       "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Bot"] }],
       "services": [{ "binding": "STORAGE", "service": "textile-storage-staging" }],
       "vars": { "PLATFORM_ZONE": "textile.cx" },
-      "secrets": { "required": ["STORAGE_SECRET", "BOT_TOKEN_KEY"] }
+      "secrets": { "required": ["STORAGE_SECRET", "BOT_TOKEN_KEY", "WORKFLOW_SECRET_KEY"] }
     }
   }
 }

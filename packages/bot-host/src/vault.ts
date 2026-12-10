@@ -12,13 +12,21 @@ const ROOT = 'v1'
 const DERIVED = 'v2'
 
 /**
- * The keys bot tokens and Gateway sessions are sealed under, derived from the vault key. The
- * broker on Cloudflare holds only `token`, so it can open tokens but never resume a session.
+ * The keys bot tokens, Gateway sessions, and workflow secrets are sealed under, derived from the
+ * vault key. The broker on Cloudflare holds only `token` and `secret`, so it can call Discord as a
+ * bot and answer its workflows' secret reads, but never resume a session.
  */
 export const deriveVaultKeys = (vaultKey: Buffer) => {
   const derive = (info: string) => Buffer.from(hkdfSync('sha256', vaultKey, '', info, KEY_BYTES))
-  return { token: derive('textile bot token'), session: derive('textile gateway session') }
+  return {
+    token: derive('textile bot token'),
+    session: derive('textile gateway session'),
+    secret: derive('textile workflow secret'),
+  }
 }
+
+/** The vault keys the broker holds, by the names its Worker secrets take. */
+export const BROKER_KEYS = { BOT_TOKEN_KEY: 'token', WORKFLOW_SECRET_KEY: 'secret' } as const
 
 /** Marks a token's sessions, so none outlives it: a replaced token's late saves never resume. */
 export const tokenMark = (token: string) => createHash('sha256').update(token).digest('base64url')
@@ -101,29 +109,128 @@ const envelopes = (current: string, keys: Readonly<Record<string, Buffer>>) => {
   return { seal, open }
 }
 
+export interface VaultOptions {
+  /**
+   * Seal under the derived keys, and seal again each envelope found under `key` itself, so the
+   * broker can open it. Off, the vault still opens both kinds but seals as bot hosts before it did,
+   * so a rolling upgrade's older hosts read everything the newer ones write. Turn it on once every
+   * bot host runs this version.
+   */
+  readonly derivedKeys?: boolean
+  /** Operator-facing failures to seal an envelope again. Never receives what it holds. */
+  readonly log?: (message: string) => void
+}
+
+/**
+ * Seals an envelope found under the vault key itself again under its kind's derived key, in the
+ * background and once per process, so a read never waits on it, and a storage Worker that can't
+ * seal again yet only costs a log line.
+ */
+const backgroundResealer = (log: (message: string) => void) => {
+  const tried = new Set<string>()
+  return (sealed: string, what: string, reseal: () => Promise<void>) => {
+    if (sealed.startsWith(`${DERIVED}.`) || tried.has(sealed)) return
+    tried.add(sealed)
+    reseal().catch((error: unknown) =>
+      log(`${what} was not sealed again under its derived key: ${String(error)}`),
+    )
+  }
+}
+
 /**
  * Stores bots' workflow secrets sealed like their tokens, so storage only ever holds ciphertext.
  * The bot ID and secret name are authenticated data, so an envelope opens only as the secret it
- * was sealed for.
+ * was sealed for. Envelopes under `key` itself and under the secret key from `deriveVaultKeys`
+ * both open.
  */
-export const createSecretVault = (key: Buffer, storage: Storage) => {
-  const { seal, open } = envelopes(ROOT, { [ROOT]: key })
-  // Bot IDs are digits only, so no secret context can equal a token's or a session's.
-  const context = (botId: string, name: string) => `secret:${botId}:${name}`
+export const createSecretVault = (
+  key: Buffer,
+  storage: Storage,
+  { derivedKeys = false, log = () => {} }: VaultOptions = {},
+) => {
+  const { seal, open } = envelopes(derivedKeys ? DERIVED : ROOT, {
+    [ROOT]: key,
+    [DERIVED]: deriveVaultKeys(key).secret,
+  })
+  const reseal = backgroundResealer(log)
   return {
     set: (botId: string, name: string, value: string) =>
-      storage.storeSealedSecret(botId, name, seal(context(botId, name), value)),
+      storage.storeSealedSecret(botId, name, seal(secretContext(botId, name), value)),
     delete: (botId: string, name: string) => storage.deleteSecret(botId, name),
     list: (botId: string) => storage.listSecrets(botId),
     /** The values of the secrets among `names` that the bot has set, opened. */
     load: async (botId: string, names: ReadonlyArray<string>) =>
       new Map(
-        (await storage.loadSealedSecrets(botId, names)).map(({ name, sealedValue }) => [
-          name,
-          open(context(botId, name), sealedValue),
-        ]),
+        (await storage.loadSealedSecrets(botId, names)).map(({ name, sealedValue }) => {
+          const context = secretContext(botId, name)
+          const value = open(context, sealedValue)
+          if (derivedKeys) {
+            reseal(sealedValue, `Bot ${botId}'s secret ${name}`, () =>
+              storage.resealSecret(botId, name, sealedValue, seal(context, value)),
+            )
+          }
+          return [name, value]
+        }),
       ),
   }
+}
+
+/**
+ * The authenticated data of a workflow secret's envelope. Bot IDs are digits only, so no secret
+ * context can equal a token's or a session's. The broker opens secrets under the same context.
+ */
+export const secretContext = (botId: string, name: string) => `secret:${botId}:${name}`
+
+/**
+ * Seals every stored token and workflow secret still under the vault key itself again under its
+ * derived key, so the broker opens each without waiting for a bot host to read it first. Bot hosts
+ * run it in the background when they start with derived keys on; every host may, since each
+ * envelope is replaced only while it is unchanged. A failure is logged, and the envelope stays as
+ * it was until the next start or read. Resolves how many it sealed again.
+ */
+export const resealStoredEnvelopes = async (
+  key: Buffer,
+  storage: Storage,
+  log: (message: string) => void,
+) => {
+  const derived = deriveVaultKeys(key)
+  const tokens = envelopes(DERIVED, { [ROOT]: key, [DERIVED]: derived.token })
+  const secrets = envelopes(DERIVED, { [ROOT]: key, [DERIVED]: derived.secret })
+  const legacy = await storage.envelopesSealedAs(`${ROOT}.`)
+  const resealing = [
+    ...legacy.tokens.map(({ botId, sealedToken }) => ({
+      what: `Bot ${botId}'s token`,
+      reseal: () =>
+        storage.resealToken(
+          botId,
+          sealedToken,
+          tokens.seal(botId, tokens.open(botId, sealedToken)),
+        ),
+    })),
+    ...legacy.secrets.map(({ botId, name, sealedValue }) => {
+      const context = secretContext(botId, name)
+      return {
+        what: `Bot ${botId}'s secret ${name}`,
+        reseal: () =>
+          storage.resealSecret(
+            botId,
+            name,
+            sealedValue,
+            secrets.seal(context, secrets.open(context, sealedValue)),
+          ),
+      }
+    }),
+  ]
+  let resealed = 0
+  for (const { what, reseal } of resealing) {
+    try {
+      await reseal()
+      resealed += 1
+    } catch (error) {
+      log(`${what} was not sealed again under its derived key: ${String(error)}`)
+    }
+  }
+  return resealed
 }
 
 /** Seals an agent call's token for bot hosts, as central passes it to them through storage. */
@@ -142,18 +249,6 @@ export const createHandoff = (secret: string): Handoff =>
     [ROOT]: Buffer.from(hkdfSync('sha256', secret, '', 'textile bot handoff', KEY_BYTES)),
   })
 
-export interface TokenVaultOptions {
-  /**
-   * Seal under the derived keys, and seal again each token found under `key` itself, so the broker
-   * can open it. Off, the vault still opens both kinds but seals as bot hosts before it did, so a
-   * rolling upgrade's older hosts read everything the newer ones write. Turn it on once every bot
-   * host runs this version.
-   */
-  readonly derivedKeys?: boolean
-  /** Operator-facing failures to seal a token again. Never receives a token. */
-  readonly log?: (message: string) => void
-}
-
 /**
  * Seals tokens and sessions with `envelopes`. The bot ID, and for sessions the shard ID, are
  * authenticated data, so an envelope copied to another bot's row, or between columns, fails to
@@ -162,7 +257,7 @@ export interface TokenVaultOptions {
 export const createTokenVault = (
   key: Buffer,
   storage: Storage,
-  { derivedKeys = false, log = () => {} }: TokenVaultOptions = {},
+  { derivedKeys = false, log = () => {} }: VaultOptions = {},
 ): TokenVault => {
   const derived = deriveVaultKeys(key)
   const sealing = derivedKeys ? DERIVED : ROOT
@@ -170,21 +265,14 @@ export const createTokenVault = (
   const sessions = envelopes(sealing, { [ROOT]: key, [DERIVED]: derived.session })
   // Bot IDs are digits only, so no session context can equal a token's.
   const sessionContext = (botId: string, shardId: number) => `session:${botId}:${shardId}`
-  /** Envelopes this process has tried to seal again, so each is tried once. */
-  const resealing = new Set<string>()
-  /**
-   * The token in `sealed`. One sealed under `key` itself is sealed again under the token key in
-   * the background, best-effort: a storage Worker older than `resealToken` must not stop a read.
-   */
+  const reseal = backgroundResealer(log)
+  /** The token in `sealed`, sealed again under the token key if it isn't yet. */
   const opened = (botId: string, sealed: string) => {
     const token = tokens.open(botId, sealed)
-    if (derivedKeys && !sealed.startsWith(`${DERIVED}.`) && !resealing.has(sealed)) {
-      resealing.add(sealed)
-      storage
-        .resealToken(botId, sealed, tokens.seal(botId, token))
-        .catch((error: unknown) =>
-          log(`Bot ${botId}'s token was not sealed again under the token key: ${String(error)}`),
-        )
+    if (derivedKeys) {
+      reseal(sealed, `Bot ${botId}'s token`, () =>
+        storage.resealToken(botId, sealed, tokens.seal(botId, token)),
+      )
     }
     return token
   }

@@ -216,7 +216,8 @@ const parseOutcome = (body: string | undefined, stderr: () => string): ScriptOut
   } catch {
     return {
       outcome: 'crashed',
-      message: `The script ended without a result: ${body.slice(0, 200)}\n${stderr()}`.trim(),
+      // Whole: the record redacts it before cutting it to size.
+      message: `The script ended without a result: ${body}\n${stderr()}`.trim(),
     }
   }
   return reportedOutcome(parsed)
