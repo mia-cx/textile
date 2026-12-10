@@ -216,6 +216,28 @@ export const SCHEDULE_EVENT = 'schedule'
 const GUILD_ITSELF = new Set(['GUILD_CREATE', 'GUILD_UPDATE', 'GUILD_DELETE'])
 const guildOf = ({ t, d }: GatewayEvent) => (GUILD_ITSELF.has(t) ? d.id : d.guild_id) ?? undefined
 
+/** Component and modal submit interactions, which act on state each other's clicks change. */
+const ORDERED_INTERACTIONS = new Set([3, 5])
+
+/**
+ * The queue a workflow runs a dispatch in. A guild's events, and a direct message channel's, run
+ * in order. Clicks and modal submits run in order apart from them, per guild, or per user outside
+ * guilds, so they never wait on ordinary events. Commands and autocomplete run at once.
+ */
+const queueOf = (dispatch: GatewayEvent) => {
+  const { t, d } = dispatch
+  if (t !== 'INTERACTION_CREATE') {
+    return String(
+      guildOf(dispatch) ??
+        (d.channel_id == null ? 'application' : `direct:${String(d.channel_id)}`),
+    )
+  }
+  if (!ORDERED_INTERACTIONS.has(d.type as number)) return `interaction:${String(d.id)}`
+  if (d.guild_id != null) return `interactions:${String(d.guild_id)}`
+  // Outside guilds, Discord names the user who acted in `user`.
+  return `interactions:user:${String((d.user as { id?: unknown } | undefined)?.id)}`
+}
+
 /**
  * Who acted, for the dispatches where a workflow answering the bot's own action could loop: its
  * messages, typing, presence, audit log entries, and messages AutoMod blocked.
@@ -375,7 +397,10 @@ export interface WorkflowHost {
     botId: string,
     query: { readonly name?: string; readonly failed?: boolean; readonly limit: number },
   ) => Promise<ReadonlyArray<RecordedWorkflowRun>>
-  /** Run every enabled workflow that listens for this event. Events of one guild run in order. */
+  /**
+   * Run every enabled workflow that listens for this event. Events of one guild run in order, and
+   * so do its clicks and modal submits, apart from them.
+   */
   readonly dispatch: (event: WorkflowEvent) => void
   /**
    * Answer a request to an enabled workflow's route with its fetch handler, abandoning it once
@@ -685,7 +710,10 @@ export const makeWorkflowHost = ({
   const now = clock.date
   /** Each bot's enabled revisions, compiled once and dropped whenever they change. */
   const enabled = new Map<string, Promise<ReadonlyArray<Enabled>>>()
-  /** Routing for one bot runs in event order, so its guilds' queues fill in event order. */
+  /**
+   * Routing for one bot runs in event order, so its queues fill in event order. Interactions route
+   * apart, so none waits for an ordinary event's workflows to compile.
+   */
   const routing = new Map<string, Promise<void>>()
   /** Refreshes for one bot run in order, so the last change decides what the bot host holds. */
   const refreshing = new Map<string, Promise<void>>()
@@ -888,8 +916,8 @@ export const makeWorkflowHost = ({
         )
 
   /**
-   * Queue one workflow's run of one Gateway event or schedule tick. Enqueues before returning, so
-   * callers keep order.
+   * Queue one workflow's run of one Gateway event or schedule tick, received at `receivedAt`.
+   * Enqueues before returning, so callers keep order.
    */
   const run = (
     botId: string,
@@ -898,6 +926,7 @@ export const makeWorkflowHost = ({
     workflow: Enabled,
     botUser: unknown,
     modules: ReadonlyArray<ScriptModule>,
+    receivedAt = now(),
   ) => {
     const { client, release } = rest(botId, Redacted.make(token))
     const dispatch = 'event' in trigger ? trigger.event : undefined
@@ -911,31 +940,23 @@ export const makeWorkflowHost = ({
       token,
       ...(isInteraction && typeof d.token === 'string' && d.token !== '' ? [d.token] : []),
     ])
-    const record = recorder(workflow.revision, cause, new Date(now()), redact)
+    const record = recorder(workflow.revision, cause, new Date(receivedAt), redact)
     return isolates
       .run({
-        // Each workflow sees a guild's events, and a direct message channel's, in order, and never
-        // waits on another workflow. Interactions skip the queue: Discord needs an answer within
-        // three seconds, whatever else the guild is doing. Ticks queue apart from events.
+        // A workflow never waits on another workflow. Ticks queue apart from events.
         botId,
-        queue: `${botId}:${name}:${
-          dispatch === undefined
-            ? SCHEDULE_EVENT
-            : isInteraction
-              ? `interaction:${String(d.id)}`
-              : String(
-                  guildOf(dispatch) ??
-                    (d.channel_id == null ? 'application' : `direct:${String(d.channel_id)}`),
-                )
-        }`,
+        queue: `${botId}:${name}:${dispatch === undefined ? SCHEDULE_EVENT : queueOf(dispatch)}`,
         botUser,
         modules,
         timeoutMs: EVENT_TIMEOUT_MS,
         input: trigger,
         signal: workflow.stop.signal,
         urgent: isInteraction,
-        // Discord drops an interaction not answered within three seconds of the event.
-        ...(isInteraction ? { admitWithinMs: INTERACTION_ADMISSION_MS } : {}),
+        // Discord drops an interaction not answered within three seconds of the event, so the
+        // wait to start counts from its receipt.
+        ...(isInteraction
+          ? { admitWithinMs: Math.max(0, INTERACTION_ADMISSION_MS - (now() - receivedAt)) }
+          : {}),
         broker: brokerFor(
           workflow.revision,
           client,
@@ -1045,7 +1066,7 @@ export const makeWorkflowHost = ({
     return refuse(502, 'workflow_failed')
   }
 
-  const route = async (event: WorkflowEvent) => {
+  const route = async (event: WorkflowEvent, receivedAt: number) => {
     const { t, d } = event.dispatch
     const kind = DISPATCHES.get(t)
     if (kind === undefined || ACTOR_OF.get(t)?.(d) === event.botId) return
@@ -1065,7 +1086,15 @@ export const makeWorkflowHost = ({
     matching.forEach(({ workflow, dispatch }, index) => {
       const compiled = modules[index]
       if (compiled === undefined) return
-      void run(event.botId, event.token, { event: dispatch }, workflow, botUser, compiled)
+      void run(
+        event.botId,
+        event.token,
+        { event: dispatch },
+        workflow,
+        botUser,
+        compiled,
+        receivedAt,
+      )
     })
   }
 
@@ -1269,12 +1298,14 @@ export const makeWorkflowHost = ({
       storage.workflowRuns(botId, { ...query, since: new Date(now() - RUN_RETENTION_MS) }),
 
     dispatch: (event) => {
-      const next = (routing.get(event.botId) ?? Promise.resolve())
-        .then(() => route(event))
+      const receivedAt = now()
+      const line = `${event.botId}:${event.dispatch.t === 'INTERACTION_CREATE' ? 'interactions' : 'events'}`
+      const next = (routing.get(line) ?? Promise.resolve())
+        .then(() => route(event, receivedAt))
         .catch((error: unknown) =>
           log(`Bot ${event.botId}'s ${event.dispatch.t} reached no workflow: ${String(error)}`),
         )
-      routing.set(event.botId, next)
+      routing.set(line, next)
     },
 
     serve: async (botId, name, request, signal) => {

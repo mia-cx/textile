@@ -106,7 +106,8 @@ const SUBJECTS = {
 const seed = (client, { t, d: data }) => {
   const guildId = GUILD_ITSELF.has(t) ? data.id : data.guild_id
   if (guildId == null) {
-    if (data.channel_id != null) seedDirectMessage(client, data)
+    // An interaction brings its whole channel, which may be a group DM, and discord.js caches it.
+    if (data.channel_id != null && data.channel === undefined) seedDirectMessage(client, data)
     return
   }
   const guild = client.guilds._add({ id: guildId, unavailable: true })

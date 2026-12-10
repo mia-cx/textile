@@ -73,11 +73,12 @@ const setup = async (isolates: IsolateHost = recordingIsolates().host) => {
     tokenOf: vi.fn((): string | undefined => 'private-bot-token'),
     holds: vi.fn(() => false),
   }
+  const clock = manualClock()
   const host = makeWorkflowHost({
     storage,
     isolates,
     bots,
-    clock: manualClock(),
+    clock,
     operations: catalog.all,
     rest: () => ({
       client: { raw: undefined as never, request: () => Effect.succeed(BOT) },
@@ -102,7 +103,7 @@ const setup = async (isolates: IsolateHost = recordingIsolates().host) => {
     })
     await host.enable(caller, name, undefined, ALL_FLAGS)
   }
-  return { storage, bots, host, enable }
+  return { storage, bots, clock, host, enable }
 }
 
 const event = (t: string, d: Record<string, unknown>): WorkflowEvent => ({
@@ -341,25 +342,106 @@ describe('the workflow dispatcher', () => {
     expect(runs.map(({ execution }) => execution.botUser)).toEqual([{ id: BOT.id }, BOT, renamed])
   })
 
-  it("runs each workflow's guild events in order, never waiting on another workflow or for interactions", async () => {
+  it("runs each workflow's guild events in order, never waiting on another workflow", async () => {
     const { runs, host: isolates } = recordingIsolates()
     const { host, enable } = await setup(isolates)
-    const events = ['messageCreate', 'interactionCreate']
-    await enable('a', GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT, events)
-    await enable('b', GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT, events)
+    await enable('a', GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT)
+    await enable('b', GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT)
 
     host.dispatch(message('first'))
     host.dispatch(message('second'))
-    host.dispatch(
-      event('INTERACTION_CREATE', { id: '7', application_id: BOT.id, token: 't', guild_id: GUILD }),
-    )
+
+    await vi.waitFor(() => expect(runs).toHaveLength(4))
+    expect(handed(runs)).toEqual(['first', 'first', 'second', 'second'])
+    // Both workflows are on the first message.
+    await vi.waitFor(() => expect(runs.map((r) => r.started)).toEqual([true, true, false, false]))
+  })
+
+  /** An interaction of `type`: 2 a command, 3 a component, 5 a modal submit. */
+  const interaction = (id: string, type: number, where: Record<string, unknown> = {}) =>
+    event('INTERACTION_CREATE', {
+      id,
+      type,
+      application_id: BOT.id,
+      token: `token-${id}`,
+      ...where,
+    })
+  const inGuild = { guild_id: GUILD, member: { user: { id: HUMAN } } }
+  type Run = ReturnType<typeof recordingIsolates>['runs'][number]
+  /** An interaction run's ID, or `message` for a message's run. */
+  const idOf = (run: Run) => {
+    const { t, d } = (run.execution.input as { event: { t: string; d: { id: string } } }).event
+    return t === 'MESSAGE_CREATE' ? 'message' : d.id
+  }
+
+  it("runs a guild's clicks and modal submits one after the other, never behind its events, and commands at once", async () => {
+    const { runs, host: isolates } = recordingIsolates()
+    const { host, enable } = await setup(isolates)
+    await enable('shop', GUILDS | GUILD_MESSAGES, ['messageCreate', 'interactionCreate'])
+
+    host.dispatch(message('slow'))
+    host.dispatch(interaction('1', 3, inGuild))
+    // A double click on the same button.
+    host.dispatch(interaction('2', 3, inGuild))
+    host.dispatch(interaction('3', 5, inGuild))
+    host.dispatch(interaction('4', 2, inGuild))
+    // A user install's click in a DM queues by its user, apart from the guild's.
+    host.dispatch(interaction('5', 3, { user: { id: HUMAN } }))
 
     await vi.waitFor(() => expect(runs).toHaveLength(6))
-    expect(handed(runs)).toEqual(['first', 'first', 'second', 'second', undefined, undefined])
-    // Both workflows are still on the first message; both have started the slash command.
+    const started = () => Object.fromEntries(runs.map((run) => [idOf(run), run.started]))
+    const finish = (id: string) => runs.find((run) => idOf(run) === id)?.finish()
     await vi.waitFor(() =>
-      expect(runs.map((r) => r.started)).toEqual([true, true, false, false, true, true]),
+      expect(started()).toEqual({
+        message: true,
+        '1': true,
+        '2': false,
+        '3': false,
+        '4': true,
+        '5': true,
+      }),
     )
+    // Every interaction takes a slot set aside for them.
+    expect(runs.map((run) => [idOf(run), run.execution.urgent])).toEqual(
+      expect.arrayContaining([
+        ['message', false],
+        ...['1', '2', '3', '4', '5'].map((id) => [id, true]),
+      ]),
+    )
+
+    finish('1')
+    await vi.waitFor(() => expect(started()).toMatchObject({ '2': true, '3': false }))
+    finish('2')
+    await vi.waitFor(() => expect(started()).toMatchObject({ '3': true }))
+    // The message is still running throughout.
+    expect(started()).toMatchObject({ message: true })
+  })
+
+  it("routes an interaction without waiting for an ordinary event's workflow to compile, and counts its admission from receipt", async () => {
+    const { runs, host: isolates } = recordingIsolates()
+    const { storage, clock, host, enable } = await setup(isolates)
+    const load = storage.loadWorkflowRevision
+    let compiled = () => {}
+    const shopCompiled = new Promise<void>((resolve) => {
+      compiled = resolve
+    })
+    // Enabling reads a revision without a number; compiling reads it by number.
+    vi.spyOn(storage, 'loadWorkflowRevision').mockImplementation(async (botId, name, revision) => {
+      if (revision !== undefined && name === 'slow') return new Promise<never>(() => {})
+      if (revision !== undefined && name === 'shop') await shopCompiled
+      return load(botId, name, revision)
+    })
+    await enable('slow', GUILDS | GUILD_MESSAGES)
+    await enable('shop', GUILDS, ['interactionCreate'])
+
+    host.dispatch(message('compiling'))
+    host.dispatch(interaction('1', 3, inGuild))
+    clock.advance(1_500)
+    compiled()
+
+    await vi.waitFor(() => expect(runs.map(idOf)).toEqual(['1']))
+    // Of Discord's three seconds, the wait to compile has used 1.5 of the two it may wait.
+    expect(runs[0]?.execution.admitWithinMs).toBe(500)
   })
 
   it('stops the queued and running events of a workflow once it is disabled', async () => {

@@ -155,19 +155,10 @@ bot joining or leaving a thread.
 
 Each event runs each listening workflow in its own fresh workerd process for at most 30 seconds,
 so nothing in memory lasts between events, and listeners may receive partial objects. A guild's
-events run in order; interactions run at once. The bot's own messages, typing, presence, audit
-log entries, and messages AutoMod blocked are not delivered, since answering them could loop.
-Grants work as for scripts. A workflow may also set the bot's presence, and answer the
-interaction it is handling (`reply`, `deferReply`, `editReply`, `followUp`) with the
-`interaction` and `webhook` families:
-
-```ts
-client.on(Events.InteractionCreate, async (interaction) => {
-  if (!interaction.isChatInputCommand() || interaction.commandName !== 'hello') return
-  await interaction.deferReply()
-  await interaction.editReply(`hello ${interaction.options.getString('who')}`)
-})
-```
+events run in order; [interactions](#interactions) have an order of their own. The bot's own
+messages, typing, presence, audit log entries, and messages AutoMod blocked are not delivered,
+since answering them could loop. Grants work as for scripts, and a workflow may also set the
+bot's presence.
 
 `voiceStateUpdate` passes the state before and the state after. The state before is always
 empty: no event knows the one before it, so a workflow that times voice sessions keeps each
@@ -225,6 +216,115 @@ Workflows can't listen for these discord.js events:
 - `webhookUpdate`: a deprecated name for `webhooksUpdate`.
 - `raw` and `cacheSweep`: a run gets each dispatch as its discord.js events, and its sweepers are
   off.
+
+### Interactions
+
+`interactionCreate` delivers slash commands, autocomplete, buttons, every kind of select menu,
+and modal submits. A workflow answers the interaction it is handling with the `interaction` and
+`webhook` families: `reply`, `deferReply`, `editReply`, `followUp`, `update`, `deferUpdate`,
+`showModal`, and autocomplete's `respond`. Route components and modals by `customId` from one
+listener. Collectors and `awaitModalSubmit` wait for later events, which a run never sees.
+
+```ts
+import {
+  ButtonStyle,
+  Client,
+  ContainerBuilder,
+  Events,
+  MessageFlags,
+  ModalBuilder,
+  TextInputStyle,
+} from 'discord.js'
+
+const client = new Client({ intents: [] })
+
+const shop = () =>
+  new ContainerBuilder()
+    .addTextDisplayComponents((text) => text.setContent('# Shop'))
+    .addSectionComponents((section) =>
+      section
+        .addTextDisplayComponents((text) => text.setContent('Sword: 10 coins'))
+        .setButtonAccessory((button) =>
+          button.setCustomId('buy:sword').setLabel('Buy').setStyle(ButtonStyle.Primary),
+        ),
+    )
+
+client.on(Events.InteractionCreate, async (interaction) => {
+  if (interaction.isChatInputCommand() && interaction.commandName === 'shop') {
+    // Components v2: the container is the whole message, so it carries no content or embeds.
+    await interaction.reply({ flags: MessageFlags.IsComponentsV2, components: [shop()] })
+  } else if (interaction.isChatInputCommand() && interaction.commandName === 'redeem') {
+    await interaction.showModal(
+      new ModalBuilder()
+        .setCustomId('redeem')
+        .setTitle('Redeem a code')
+        .addLabelComponents((label) =>
+          label
+            .setLabel('Code')
+            .setTextInputComponent((input) =>
+              input.setCustomId('code').setStyle(TextInputStyle.Short),
+            ),
+        ),
+    )
+  } else if (interaction.isButton() && interaction.customId === 'buy:sword') {
+    await interaction.deferUpdate()
+    // ...charge the user, then
+    await interaction.followUp({ content: 'Bought a sword.', flags: MessageFlags.Ephemeral })
+  } else if (interaction.isModalSubmit() && interaction.customId === 'redeem') {
+    await interaction.reply(`Redeemed ${interaction.fields.getTextInputValue('code')}.`)
+  }
+})
+```
+
+`update` and `deferUpdate` edit the message the component is on; `reply` and `deferReply`
+send a new one. To change a Components v2 message, `update` it with new components, keeping
+`MessageFlags.IsComponentsV2`.
+
+Discord drops an interaction that gets no first response within three seconds, so
+interactions never wait behind a guild's other events:
+
+- Slash commands and autocomplete run at once.
+- Clicks and modal submits run one after another, per workflow: each guild's in order with
+  each other, and outside guilds, each user's. A double click on a "buy" button runs the
+  second click once the first has finished, so it reads the balance the first one wrote.
+- An interaction that can't start within two seconds of arriving, because a click before it
+  is still running or every process is busy, is skipped, and Discord shows the user that it
+  failed. Answer a click quickly, with `deferUpdate` or `deferReply` first when the work is
+  slow.
+
+Clicks don't run in order with the guild's messages or other events, or with other workflows,
+so state those also write can interleave with them.
+
+#### Commands users install
+
+A command installed to a user works wherever that user is: in DMs with the bot, in group DMs
+and DMs with other people, and in guilds the bot never joined. Turn on **User Install** under
+**Installation** in the Developer Portal, then register the command with `integration_types`
+and `contexts`. This script registers `/shop` for both kinds of install, everywhere, granted
+`create_application_command`:
+
+```ts
+import { ApplicationIntegrationType, InteractionContextType, SlashCommandBuilder } from 'discord.js'
+
+export default async ({ client }) => {
+  await client.application.commands.create(
+    new SlashCommandBuilder()
+      .setName('shop')
+      .setDescription('Open the shop')
+      .setIntegrationTypes(ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall)
+      .setContexts(
+        InteractionContextType.Guild,
+        InteractionContextType.BotDM,
+        InteractionContextType.PrivateChannel,
+      ),
+  )
+}
+```
+
+The workflow answers these as any other interaction. Outside the bot's guilds, its answer is
+the only thing it can send: calls that need the bot in the guild, like fetching a channel or a
+member, fail there. `interaction.context` says where it ran, and
+`interaction.authorizingIntegrationOwners` who installed the command.
 
 ### Schedules
 
@@ -298,9 +398,10 @@ await kv.set('count', count)
 Values are anything JSON can hold. State belongs to the workflow, not a revision: it lasts
 across runs, revisions, and restarts, and goes when the workflow is deleted. A workflow's
 keys and values take at most 1 MiB together, and a key at most 512 bytes; a `set` past
-either throws and stores nothing. Only one guild's non-interaction events run in order:
-interactions, route requests, direct messages from different channels, and other guilds'
-events run at the same time, so their writes to one key can interleave, and the last one wins.
+either throws and stores nothing. Only one guild's events run in order with each other, and
+its clicks and modal submits with each other. Slash commands, route requests, direct messages
+from different channels, other guilds' events, and a guild's clicks beside its events run at
+the same time, so their writes to one key can interleave, and the last one wins.
 
 ### Logs and changes
 

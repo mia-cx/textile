@@ -271,6 +271,22 @@ describe('the isolate host', () => {
     expect(await host.run(late)).toMatchObject({ outcome: 'completed' })
   })
 
+  it('counts the wait behind its own queue toward the admission deadline', async () => {
+    const host = makeIsolateHost(4)
+    const busy = await held('1')
+    // A second click on the same guild's button, queued behind a slow first click.
+    const second = await execution('1', 'export default () => 0', UNHURRIED_MS)
+
+    const running = host.run({ ...busy.run, urgent: true })
+    const queued = host.run({ ...second, urgent: true, admitWithinMs: 300 })
+    await vi.waitFor(() => expect(busy.started()).toBe(true))
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    busy.release()
+
+    await expect(queued).rejects.toThrow('could not start within 300 ms')
+    expect((await running).outcome).toBe('completed')
+  })
+
   it('stops waiting for a slot as soon as the execution is abandoned', async () => {
     const host = makeIsolateHost(1)
     const busy = await held('1')
