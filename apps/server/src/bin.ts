@@ -25,6 +25,7 @@ import {
   makeIsolateHost,
   makeWorkflowHost,
   remoteBundler,
+  remoteDispatch,
   type WorkflowEvent,
   type WorkflowHost,
 } from '@textile/isolate'
@@ -137,6 +138,28 @@ const configuredBundler = Effect.gen(function* () {
 })
 
 /**
+ * The dispatch Worker at WORKFLOW_DISPATCH_URL, which runs workflows' Gateway events as user
+ * Workers and fires their schedules; without it, this process runs both in workerd. Access, where
+ * it guards the dispatch Worker, admits the storage Worker's service token.
+ */
+const configuredDispatch = Effect.gen(function* () {
+  const url = yield* Config.string('WORKFLOW_DISPATCH_URL').pipe(Config.withDefault(''))
+  if (url === '') return undefined
+  const secret = Redacted.value(yield* Config.redacted('DISPATCH_SECRET'))
+  const clientId = yield* Config.string('STORAGE_ACCESS_CLIENT_ID').pipe(Config.withDefault(''))
+  const clientSecret = Redacted.value(
+    yield* Config.redacted('STORAGE_ACCESS_CLIENT_SECRET').pipe(
+      Config.withDefault(Redacted.make('')),
+    ),
+  )
+  return remoteDispatch({
+    url,
+    secret,
+    ...(clientId !== '' && { access: { clientId, clientSecret } }),
+  })
+})
+
+/**
  * Bot hosting keeps bots online, stores their tokens and Gateway sessions, and runs their
  * workflows. It starts only with the storage Worker and an allowlist naming who may use it; otherwise the
  * process stays a plain relay.
@@ -173,6 +196,7 @@ const startBotHosting = (
     )
     const storage = yield* connectStorageWorker(url)
     const bundler = yield* configuredBundler
+    const dispatch = yield* configuredDispatch
     const context = yield* Effect.context<never>()
     const log = (message: string) => Effect.runForkWith(context)(Effect.log(message))
     if (vaultDerivedKeys) {
@@ -227,6 +251,7 @@ const startBotHosting = (
           clock: systemClock,
           operations: catalog.all,
           ...(bundler && { bundler }),
+          ...(dispatch && { dispatch }),
           rest: limiters.lend,
           secrets: createSecretVault(vaultKey, storage, { derivedKeys: vaultDerivedKeys, log }),
           log,

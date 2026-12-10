@@ -1,6 +1,14 @@
 // What a run reports and what its record keeps. Workers-safe, for the dispatch Worker too.
 import type { ScriptOutcome } from './isolate-host.ts'
 
+/**
+ * How long after its shard received it an interaction may still start and be answered in time.
+ * Bot hosts stop forwarding one past it too.
+ */
+export const INTERACTION_ADMISSION_MS = 2_000
+/** How long one workflow may take over one event or schedule tick. */
+export const EVENT_TIMEOUT_MS = 30_000
+
 /** How many records each workflow keeps at most. */
 export const RUNS_KEPT = 1000
 /** A run's console output, and its error, are each stored up to this many characters. */

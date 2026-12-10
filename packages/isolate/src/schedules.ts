@@ -33,7 +33,7 @@ const MINUTE_MS = 60_000
  * Earlier firings in the same window were missed while no process fired the bot's schedules, or
  * the bot was offline, and are skipped, so a schedule catches up once however long it was down.
  */
-const dueTicks = (
+export const dueTicks = (
   schedules: ReadonlyArray<string>,
   from: Date,
   to: Date,

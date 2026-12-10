@@ -113,6 +113,10 @@ export default {
     if (url.pathname === '/api/v10/users/@me') {
       return Response.json({ id: '${bot.id}', username: '${bot.username}', discriminator: '0', avatar: null, bot: true })
     }
+    // An interaction's answer, which carries its own token and never the bot's.
+    if (/^\\/api\\/v10\\/interactions\\/\\d+\\/[^/]+\\/callback$/.test(url.pathname)) {
+      return new Response(null, { status: 204 })
+    }
     const message = url.pathname.match(/^\\/api\\/v10\\/channels\\/(\\d+)\\/messages$/)
     if (message !== null && request.method === 'POST') {
       return Response.json({ id: '900000000000000001', channel_id: message[1], content: JSON.parse(body).content })

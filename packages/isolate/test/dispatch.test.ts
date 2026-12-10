@@ -1,0 +1,167 @@
+import { OperationCatalog } from '@mia-cx/discord-catalog'
+import { createSecretVault } from '@textile/bot-host'
+import { manualClock } from '@textile/bot-host/testing'
+import { inMemoryStorage } from '@textile/storage/testing'
+import { Effect } from 'effect'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Dispatch, DispatchedRun } from '../src/dispatch.ts'
+import type { IsolateHost } from '../src/isolate-host.ts'
+import { makeWorkflowHost, type WorkflowEvent } from '../src/workflows.ts'
+
+const BOT = { id: '345678901234567890', username: 'textile', discriminator: '0', bot: true }
+const HUMAN = '234567890123456789'
+const GUILD = '223456789012345678'
+const caller = { botId: BOT.id, botUser: BOT, actorId: HUMAN }
+const GUILD_MESSAGES = 1 << 9
+const MESSAGE_CONTENT = 1 << 15
+const MINUTE = 60_000
+/** Every application flag that allows a privileged intent. */
+const ALL_FLAGS = 0xff000
+
+const catalog = await Effect.runPromise(Effect.provide(OperationCatalog, OperationCatalog.layer))
+const cleanup: Array<() => unknown> = []
+afterEach(async () => {
+  for (const step of cleanup.splice(0).reverse()) await step()
+})
+
+/** Nothing runs here once runs go to the dispatch Worker. */
+const noIsolates: IsolateHost = {
+  run: () => Promise.reject(new Error('A run reached this host’s workerd.')),
+}
+
+/** The dispatch Worker, as a bot host sees it: each post waits until the test finishes it. */
+const recordingDispatch = () => {
+  const posted: Array<{ run: DispatchedRun; finish: () => void; fail: (e: Error) => void }> = []
+  const dispatch: Dispatch = (run) =>
+    new Promise<void>((finish, fail) => {
+      posted.push({ run, finish, fail })
+    })
+  return { dispatch, posted }
+}
+
+const setup = async () => {
+  const storage = await inMemoryStorage()
+  cleanup.push(() => storage.close())
+  const { dispatch, posted } = recordingDispatch()
+  const clock = manualClock(0.5, Date.parse('2026-11-02T09:00:30Z'))
+  const host = makeWorkflowHost({
+    storage,
+    isolates: noIsolates,
+    bots: {
+      hold: vi.fn(async () => {}),
+      updatePresence: vi.fn(),
+      tokenOf: () => 'private-bot-token',
+      holds: () => false,
+    },
+    clock,
+    operations: catalog.all,
+    rest: () => ({
+      client: { raw: undefined as never, request: () => Effect.succeed(BOT) },
+      release: () => {},
+    }),
+    secrets: createSecretVault(Buffer.alloc(32, 1), storage),
+    dispatch,
+    log: () => {},
+  })
+  cleanup.push(() => host.close())
+  await storage.publishWorkflow({
+    botId: BOT.id,
+    name: 'listener',
+    source: '',
+    bundle: '',
+    packages: [],
+    grants: { operations: [], families: ['message'], hosts: [] },
+    events: ['messageCreate', 'interactionCreate', 'schedule'],
+    intents: GUILD_MESSAGES | MESSAGE_CONTENT,
+    schedules: ['* * * * *'],
+    actorId: HUMAN,
+  })
+  const revision = await host.enable(caller, 'listener', undefined, ALL_FLAGS)
+  return { storage, clock, host, posted, revision }
+}
+
+const event = (t: string, d: Record<string, unknown>, receivedAt?: number): WorkflowEvent => ({
+  botId: BOT.id,
+  token: 'private-bot-token',
+  dispatch: { t, d },
+  ...(receivedAt === undefined ? {} : { receivedAt }),
+})
+const message = (content: string) =>
+  event('MESSAGE_CREATE', {
+    id: '900000000000000001',
+    channel_id: '123456789012345678',
+    guild_id: GUILD,
+    author: { id: HUMAN },
+    content,
+    mentions: [],
+  })
+const slashCommand = (receivedAt?: number) =>
+  event(
+    'INTERACTION_CREATE',
+    { id: '900000000000000002', type: 2, guild_id: GUILD, token: 'interaction-token' },
+    receivedAt,
+  )
+
+/** What each post carried: the message's content, or the dispatch's name. */
+const carried = (posted: ReturnType<typeof recordingDispatch>['posted']) =>
+  posted.map(({ run }) => {
+    if (!('event' in run.input)) return `tick ${run.input.tick.cron}`
+    const { t, d } = run.input.event
+    return t === 'MESSAGE_CREATE' ? String(d.content) : t
+  })
+
+describe('a bot host with the dispatch Worker', () => {
+  it("posts a guild's events one at a time, in order, and its interactions without waiting", async () => {
+    const { host, posted, revision } = await setup()
+
+    host.dispatch(message('first'))
+    host.dispatch(message('second'))
+    host.dispatch(slashCommand())
+
+    // The second waits for the first; the command doesn't.
+    await vi.waitFor(() => expect(carried(posted)).toEqual(['first', 'INTERACTION_CREATE']))
+    expect(posted[0]?.run).toMatchObject({
+      botId: BOT.id,
+      workflowId: revision.workflowId,
+      revision: revision.revision,
+      user: BOT,
+    })
+    posted[0]?.finish()
+    await vi.waitFor(() =>
+      expect(carried(posted)).toEqual(['first', 'INTERACTION_CREATE', 'second']),
+    )
+  })
+
+  it('records only a run it never sent, since the dispatch Worker records the rest', async () => {
+    const { storage, clock, host, posted } = await setup()
+
+    host.dispatch(message('sent'))
+    await vi.waitFor(() => expect(posted).toHaveLength(1))
+    posted[0]?.fail(new Error('The dispatch Worker answered 502.'))
+    // Discord gives up on an interaction this host can't start within two seconds of receipt.
+    host.dispatch(slashCommand(clock.date() - 5_000))
+
+    await vi.waitFor(async () =>
+      expect(
+        (await storage.workflowRuns(BOT.id, { since: new Date(0), limit: 10 })).map(
+          ({ event, outcome }) => ({ event, outcome }),
+        ),
+      ).toEqual([{ event: 'INTERACTION_CREATE', outcome: 'skipped' }]),
+    )
+    expect(carried(posted)).toEqual(['sent'])
+  })
+
+  it('fires no schedules, which the dispatch Worker’s cron trigger fires instead', async () => {
+    const { clock, host, posted } = await setup()
+
+    await host.restore()
+    // A scheduler arms its next minute only once its last sync finished, so give it each chance.
+    for (const _ of [1, 2, 3]) {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      clock.advance(MINUTE)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200))
+
+    expect(carried(posted)).toEqual([])
+  })
+})

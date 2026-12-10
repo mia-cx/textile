@@ -1,12 +1,13 @@
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
-  // The dispatch Worker: it runs workflow revisions as user Workers in the dispatch namespace, and serves their inbound
-  // routes. See apps/docs/research/workers-for-platforms.md. It deploys with no route: the owner points
-  // `<host>/workflows/*` at it to switch a deployment over (ops/production.md).
+  // The dispatch Worker: it runs workflow revisions as user Workers in the dispatch namespace. It serves their inbound
+  // routes, takes the Gateway events bot hosts post to `/runs`, and fires their schedules from its cron trigger. See
+  // apps/docs/research/workers-for-platforms.md. Routes switch over when the owner points `<host>/workflows/*` at it,
+  // events when bot hosts get WORKFLOW_DISPATCH_URL, and schedules when FIRE_SCHEDULES is `on` (ops/production.md).
   "name": "textile-dispatch",
   // Not later than the workerd bundled with the pinned wrangler, as apps/web's.
   "compatibility_date": "2026-10-01",
-  // Buffer and node:crypto, which route handling and the storage client use.
+  // Buffer and node:crypto, which route handling, the storage client, and the bot hosts' secret check use.
   "compatibility_flags": ["nodejs_compat"],
   "main": "src/index.ts",
   "workers_dev": false,
@@ -15,14 +16,18 @@
   "observability": { "enabled": true, "redact_query_string": true },
   // The runtime every user Worker carries, which a Worker can't build itself. Wrangler imports `.txt` files as text.
   "build": { "command": "node scripts/runtime.ts" },
+  // Schedules fall due on the minute; each tick fires at most once, whatever fires it (`advanceScheduleCursor`).
+  "triggers": { "crons": ["* * * * *"] },
   "durable_objects": {
     "bindings": [{ "name": "BOT", "class_name": "Bot", "script_name": "textile-broker" }]
   },
   "services": [{ "binding": "STORAGE", "service": "textile-storage" }],
   "vars": {
     "CLOUDFLARE_ACCOUNT_ID": "492214885e7a580ccc1d141dfdb4dc5f",
-    "DISPATCH_NAMESPACE": "textile-staging"
+    "DISPATCH_NAMESPACE": "textile-staging",
+    "FIRE_SCHEDULES": "off"
   },
+  // DISPATCH_SECRET too, once bot hosts post events here; until it is set, `/runs` answers 401.
   "secrets": { "required": ["STORAGE_SECRET", "CLOUDFLARE_NAMESPACE_TOKEN"] },
   "env": {
     // CI deploys it on every push to `main`, once the repository variable WORKFLOW_DISPATCH is `on`.
@@ -30,6 +35,10 @@
       "workers_dev": false,
       "preview_urls": false,
       "observability": { "enabled": true, "redact_query_string": true },
+      "triggers": { "crons": ["* * * * *"] },
+      // Where bot hosts post events, behind Cloudflare Access with their storage service token. Its DNS record and
+      // Access application are made by hand (ops/production.md).
+      "routes": [{ "pattern": "staging-dispatch.textile.cx/*", "zone_name": "textile.cx" }],
       // Environments don't inherit bindings.
       "dispatch_namespaces": [
         {
@@ -46,7 +55,9 @@
       "services": [{ "binding": "STORAGE", "service": "textile-storage-staging" }],
       "vars": {
         "CLOUDFLARE_ACCOUNT_ID": "492214885e7a580ccc1d141dfdb4dc5f",
-        "DISPATCH_NAMESPACE": "textile-staging"
+        "DISPATCH_NAMESPACE": "textile-staging",
+        // `on` in the same change that gives bot hosts WORKFLOW_DISPATCH_URL, which stops them firing schedules.
+        "FIRE_SCHEDULES": "off"
       },
       "secrets": { "required": ["STORAGE_SECRET", "CLOUDFLARE_NAMESPACE_TOKEN"] }
     }

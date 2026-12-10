@@ -391,6 +391,51 @@ const slots = (size: number) => {
   }
 }
 
+/** How a run waits its turn: `ScriptExecution`'s queue, bot, urgency, and admission. */
+export type Queued = Pick<
+  ScriptExecution,
+  'botId' | 'queue' | 'urgent' | 'admitWithinMs' | 'signal'
+>
+
+/**
+ * Runs work one at a time per queue, with at most `concurrency` ordinary runs and as many urgent
+ * ones at once, shared fairly between bots. `run` enqueues before it returns, so callers keep
+ * order, and rejects without running `work` when it can't start within `admitWithinMs`.
+ */
+export const makeRunQueue = (concurrency: number) => {
+  const queues = new Map<string, Promise<unknown>>()
+  const ordinary = slots(concurrency)
+  const urgent = slots(concurrency)
+  return {
+    run: <A>(queued: Queued, work: () => Promise<A>): Promise<A> => {
+      const previous = queues.get(queued.queue) ?? Promise.resolve()
+      const pool = queued.urgent ? urgent : ordinary
+      const { admitWithinMs } = queued
+      const deadline = admitWithinMs === undefined ? undefined : Date.now() + admitWithinMs
+      const current = previous.then(async () => {
+        queued.signal?.throwIfAborted()
+        const left = deadline === undefined ? undefined : deadline - Date.now()
+        if (left !== undefined && left <= 0) {
+          throw new Error(`It could not start within ${admitWithinMs} ms.`)
+        }
+        await pool.acquire(queued.botId, left, queued.signal)
+        try {
+          queued.signal?.throwIfAborted()
+          return await work()
+        } finally {
+          pool.release(queued.botId)
+        }
+      })
+      const settled = current.catch(() => undefined)
+      queues.set(queued.queue, settled)
+      void settled.then(() => {
+        if (queues.get(queued.queue) === settled) queues.delete(queued.queue)
+      })
+      return current
+    },
+  }
+}
+
 /**
  * Runs executions one at a time per queue, each in its own workerd process, with at most
  * `concurrency` ordinary processes and as many urgent ones at once.
@@ -398,35 +443,6 @@ const slots = (size: number) => {
 export const makeIsolateHost = (
   concurrency = Math.max(MIN_CONCURRENCY, availableParallelism()),
 ): IsolateHost => {
-  const queues = new Map<string, Promise<unknown>>()
-  const ordinary = slots(concurrency)
-  const urgent = slots(concurrency)
-  return {
-    run: (execution) => {
-      const previous = queues.get(execution.queue) ?? Promise.resolve()
-      const pool = execution.urgent ? urgent : ordinary
-      const { admitWithinMs } = execution
-      const deadline = admitWithinMs === undefined ? undefined : Date.now() + admitWithinMs
-      const current = previous.then(async () => {
-        execution.signal?.throwIfAborted()
-        const left = deadline === undefined ? undefined : deadline - Date.now()
-        if (left !== undefined && left <= 0) {
-          throw new Error(`It could not start within ${admitWithinMs} ms.`)
-        }
-        await pool.acquire(execution.botId, left, execution.signal)
-        try {
-          execution.signal?.throwIfAborted()
-          return await execute(execution)
-        } finally {
-          pool.release(execution.botId)
-        }
-      })
-      const settled = current.catch(() => undefined)
-      queues.set(execution.queue, settled)
-      void settled.then(() => {
-        if (queues.get(execution.queue) === settled) queues.delete(execution.queue)
-      })
-      return current
-    },
-  }
+  const queue = makeRunQueue(concurrency)
+  return { run: (execution) => queue.run(execution, () => execute(execution)) }
 }
