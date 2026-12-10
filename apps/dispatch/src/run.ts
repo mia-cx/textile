@@ -192,6 +192,9 @@ export const run = async (
       {},
       { outbound, limits: { cpuMs: timeoutMs } },
     )
+    // A rebuild or upload can outlast the run's deadline, or the caller can hang up meanwhile.
+    // Starting the user Worker then would run its side effects after the run was given up on.
+    stopped.throwIfAborted()
     // The deadline stops the wait, not the run: it ends with this request, within its CPU limit.
     const response = await until(
       worker.fetch(
