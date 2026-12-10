@@ -5,9 +5,10 @@
   "description": "The auth server: Textile's OAuth server, Discord sign-in, allowlist, and waitlist join, on Cloudflare Workers; with bot hosts, central's MCP and voice front too",
   "type": "module",
   "scripts": {
-    "dev": "tsc --build ../../packages/login ../../packages/storage && wrangler dev"
+    "dev": "tsc --build . && wrangler dev"
   },
   "dependencies": {
+    "@textile/isolate": "workspace:*",
     "@textile/login": "workspace:*",
     "@textile/storage": "workspace:*",
     "effect": "4.0.0-beta.101"

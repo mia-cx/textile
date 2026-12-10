@@ -81,6 +81,13 @@ export default {
       })
       return new Response(null, { status: 101, webSocket: client })
     }
+    if (url.pathname.startsWith('/workflows/')) {
+      const { method, url: called, headers, body } = await request.json()
+      return Response.json(
+        { ...seen, method, called, headers, body: atob(body) },
+        { status: 201, headers: { 'set-cookie': 'session=host' } },
+      )
+    }
     return Response.json({ ...seen, body: await request.text() }, { status: 202 })
   },
 }
@@ -316,5 +323,30 @@ describe('central on the auth Worker', () => {
     expect((await voice(REJECTING.token)).status).toBe(502)
     const plainGet = await central.fetch(new Request(`${ORIGIN}/voice`))
     expect(plainGet.status).toBe(426)
+  })
+
+  it("forwards an anonymous workflow route to its bot's owner, with its caller's own credentials", async () => {
+    const response = await central.fetch(
+      new Request(`${ORIGIN}/workflows/${SERVING.id}/hook/deep?x=1`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer caller-own-secret', 'content-type': 'text/plain' },
+        body: 'payload',
+      }),
+    )
+    expect(response.status).toBe(201)
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(response.headers.get('content-security-policy')).toBe('sandbox')
+    const seen = await response.json()
+    expect(seen).toMatchObject({
+      host: 'bot-host-0.test',
+      path: `/workflows/${SERVING.id}/hook`,
+      access: ACCESS.clientId,
+      method: 'POST',
+      called: `${ORIGIN}/workflows/${SERVING.id}/hook/deep?x=1`,
+      body: 'payload',
+    })
+    expect(seen.headers).toContainEqual(['authorization', 'Bearer caller-own-secret'])
+    const down = await central.fetch(new Request(`${ORIGIN}/workflows/${DOWN.id}/hook`))
+    expect(down.status).toBe(503)
   })
 })

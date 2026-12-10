@@ -133,16 +133,17 @@ hosts on GKE will deploy from `deploy.yml` after the Workers.
 ## Staging
 
 Staging runs `main` at `https://staging.textile.cx`, behind Cloudflare Access, as
-[the operating guide](../apps/docs/content/operating.md#central-and-bot-hosts-on-gke-behind-cloudflare)
+[the operating guide](../apps/docs/content/operating.md#bot-hosts-on-gke-central-on-cloudflare)
 describes.
 
 | What | Value |
 | --- | --- |
 | GKE cluster | `textile`, Autopilot, project `textile-515510`, region `us-east1`, namespace `textile-staging` |
-| Manifests | `deploy/staging/`: central, two bot hosts, and cloudflared |
+| Manifests | `deploy/staging/`: two bot hosts and cloudflared |
 | Pod service account | `textile-bot-host`, as `textile-staging-bot-host@textile-515510.iam.gserviceaccount.com` |
 | Secrets | Secret Manager, `projects/textile-515510/secrets/textile-staging-*` |
-| Tunnel | `textile-staging`, remotely managed, to `http://textile-central.textile-staging.svc.cluster.local:3000` |
+| Central | `textile-auth-staging` (`apps/auth`, `env.staging`), on routes for central's paths |
+| Tunnel | `textile-staging`, remotely managed, to each bot host at its own hostname ([Central on Cloudflare](#central-on-cloudflare)) |
 | Site Worker | `textile-web-staging` (`apps/web`, `env.staging`) on route `staging.textile.cx/*` |
 | Storage Worker | `textile-storage-staging` (`packages/storage`, `env.staging`) at `https://staging-storage.textile.cx`, D1 `textile-storage-staging` |
 | CI deployer | `textile-staging-deployer@textile-515510.iam.gserviceaccount.com`, through Workload Identity Federation provider `projects/248969293116/locations/global/workloadIdentityPools/github/providers/textile` |
@@ -154,14 +155,16 @@ commit's server image digest and waits for the rollouts. The deployer can only b
 `ci.yml` on `main`, and edits only `textile-staging`.
 
 Central's paths, `/mcp`, `/voice*`, `/register`, `/authorize*`, `/token`, `/auth/discord/*`,
-`/.well-known/*`, `/workflows/*` and `/health/*`, have Worker routes with no Worker, so they go to
-the tunnel. Route patterns match the query string too, so `/voice` and `/authorize`, which carry
-one, end in `*`. Everything else goes to the site, which signs people in through central's OAuth on the
+`/.well-known/*`, `/workflows/*` and `/health/*`, have Worker routes to `textile-auth-staging`,
+pointed there by hand. Route patterns match the query string too, so `/voice` and `/authorize`,
+which carry one, end in `*`. Everything else goes to the site, which signs people in through central's OAuth on the
 same hostname: its calls to `/register` and `/token` go out to `staging.textile.cx` with the Access
 service token. Access admits the owner by login and MCP clients by service token, and bypasses
 `/workflows/*`.
 
-The Secret Manager secrets, each mounted as the file its variable is named after:
+The Secret Manager secrets. Bot hosts and cloudflared mount each as the file its variable is named
+after; central's Worker holds copies as Worker secrets, put by hand
+([Central on Cloudflare](#central-on-cloudflare)), so a new version reaches it only when put again:
 
 | Secret | Variable | Read by |
 | --- | --- | --- |
@@ -177,9 +180,11 @@ The Secret Manager secrets, each mounted as the file its variable is named after
 | `textile-staging-community-bot-token` | `DISCORD_COMMUNITY_BOT_TOKEN` | central |
 | `textile-staging-community-guild-id` | `DISCORD_COMMUNITY_GUILD_ID` | central |
 | `textile-staging-community-waitlist-role-id` | `DISCORD_COMMUNITY_WAITLIST_ROLE_ID` | central |
+| `textile-staging-central-access-client-id` | `BOT_HOST_ACCESS_CLIENT_ID` | central |
+| `textile-staging-central-access-client-secret` | `BOT_HOST_ACCESS_CLIENT_SECRET` | central |
 
 A secret's new version reaches a pod when it restarts:
-`kubectl -n textile-staging rollout restart deployment/textile-central statefulset/textile-bot-host`.
+`kubectl -n textile-staging rollout restart statefulset/textile-bot-host`.
 
 ### Moving staging from olympus
 
@@ -463,10 +468,10 @@ Platforms.
 
 ### Central on Cloudflare
 
-Central moves from the `textile-central` Deployment to the auth server Worker, as
-[the design](../apps/docs/research/central-on-workers.md) describes. On staging it is
-`textile-auth-staging` (`apps/auth`, `env.staging`): it serves `/mcp`, `/voice`, sign-in, and
-`/health/*`, and reaches each bot host through the Tunnel at a hostname of its own:
+Central is the auth server Worker, as [the design](../apps/docs/research/central-on-workers.md)
+describes. On staging it is `textile-auth-staging` (`apps/auth`, `env.staging`): it serves
+sign-in, `/mcp`, `/voice`, `/workflows/*`, and `/health/*` on `staging.textile.cx`, and reaches
+each bot host through the Tunnel at a hostname of its own:
 
 | Bot host | Tunnel hostname | Service |
 | --- | --- | --- |
@@ -474,8 +479,9 @@ Central moves from the `textile-central` Deployment to the auth server Worker, a
 | `textile-bot-host-1` | `staging-bot-host-1.textile.cx` | `http://textile-bot-host-1.textile-bot-host.textile-staging.svc.cluster.local:3000` |
 
 `staging-central` in `ci.yml` deploys it on every push to `main` while the repository variable
-`CENTRAL_WORKER` is `on`. It has no routes until the cutover, so `staging.textile.cx` keeps
-reaching the Deployment. Do these once, in order:
+`CENTRAL_WORKER` is `on`. Its routes on `staging.textile.cx` are pointed at it by hand, as the
+dispatch Worker's are, so a deploy never moves them. Moving staging from the `textile-central`
+Deployment onto it takes these steps, once, in order:
 
 1. In Cloudflare Access, create a service token for central, and an application covering both
    Tunnel hostnames above that admits only it. Save its ID and secret in Secret Manager as
@@ -507,6 +513,30 @@ reaching the Deployment. Do these once, in order:
 4. Deploy it once by hand, `pnpm exec wrangler deploy --env staging`, then set the repository
    variable `CENTRAL_WORKER` to `on` (Settings, Secrets and variables, Actions, Variables), so CI
    keeps it on `main`.
+5. Switch: in the `textile.cx` zone's Workers Routes, point each of central's routes on
+   `staging.textile.cx` at `textile-auth-staging` instead of no Worker: `/mcp`, `/voice*`,
+   `/register`, `/authorize*`, `/token`, `/auth/discord/*`, `/.well-known/*`, `/health/*`, and
+   `/workflows/*`, unless [the dispatch switch](#workflow-routes-on-workers-for-platforms) already
+   points that one at `textile-dispatch-staging`. Then check each path the Deployment served:
+   ```sh
+   curl -s -H "CF-Access-Client-Id: $TEXTILE_ACCESS_CLIENT_ID" \
+     -H "CF-Access-Client-Secret: $TEXTILE_ACCESS_CLIENT_SECRET" \
+     https://staging.textile.cx/health/ready   # {"ok":true}
+   node scripts/login.mjs https://staging.textile.cx/mcp
+   ```
+   Call a tool with a test bot's token, join a voice channel with `discord_voice_join` and open its
+   socket, sign in to the site at `https://staging.textile.cx/access`, and call an enabled
+   workflow's route. To switch back, point the routes at no Worker again; the Deployment still
+   serves them until step 6.
+6. Retire the Deployment. `deploy/staging/` no longer lists it, but `kubectl apply` doesn't delete
+   what an earlier apply made:
+   ```sh
+   kubectl -n textile-staging delete deployment/textile-central service/textile-central \
+     networkpolicy/textile-central secretproviderclass/textile-central
+   ```
+   Then remove the public hostname `staging.textile.cx` from tunnel `textile-staging`. The routes
+   need the hostname proxied, so first replace its DNS record, which names the tunnel, with a
+   proxied `AAAA` record to `100::`.
 
 ## The old relay on olympus
 

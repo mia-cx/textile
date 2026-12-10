@@ -157,6 +157,7 @@ const centralFor = (env: Env, login: ReturnType<typeof loginFor>) => {
     secret: env.BOT_HOST_SECRET,
     ...(clientId !== '' && { access: { clientId, clientSecret } }),
     allowedOrigins: [...csv(env.ALLOWED_ORIGINS ?? ''), new URL(env.PUBLIC_BASE_URL).origin],
+    publicBaseUrl: env.PUBLIC_BASE_URL,
     authorize: login.authorize,
     ...(env.STORAGE !== undefined &&
       env.STORAGE_SECRET && {

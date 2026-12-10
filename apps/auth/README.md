@@ -6,11 +6,12 @@ serves client registration (`/register`), the redirect to Discord (`GET /authori
 everyone who signs in on the waitlist in the Textile Discord server. It also saves each of them in the `WAITLIST`
 database with the email Discord gives, so Textile can email them once when they get access. Everything else answers 404.
 
-With `BOT_HOSTS` set, it is central too: it serves `/mcp`, its protected-resource metadata, `/voice`, and
-`/health/*`. Each `/mcp` request and voice socket is checked as central checks it (the relay token, the allowlist,
-`Origin`, and the bot token's shape), recorded in storage so bot hosts bring the bot online, and forwarded through the
-Cloudflare Tunnel to the bot host that owns the bot. A voice socket's upgrade is answered by that host, and its
-WebSocket is joined to the agent's as it is. The Worker holds no bot tokens.
+With `BOT_HOSTS` set, it is central too: it serves `/mcp`, its protected-resource metadata, `/voice`,
+`/workflows/*`, and `/health/*`. Each `/mcp` request and voice socket is checked as central checks it (the relay
+token, the allowlist, `Origin`, and the bot token's shape), recorded in storage so bot hosts bring the bot online, and
+forwarded through the Cloudflare Tunnel to the bot host that owns the bot. A voice socket's upgrade is answered by that
+host, and its WebSocket is joined to the agent's as it is. A workflow route needs no login: it is read and bounded
+here, then sent to the owner, until the dispatch Worker takes the route. The Worker holds no bot tokens.
 [Central on Workers](../docs/research/central-on-workers.md) has the design.
 
 The sign-in itself is `packages/login`, the same code central serves on staging. Its tests run there.
@@ -51,7 +52,7 @@ Central's settings, all optional; `BOT_HOSTS` turns central on:
 cp apps/auth/.dev.vars.example apps/auth/.dev.vars   # then fill it in
 cd apps/auth
 pnpm exec wrangler d1 migrations apply textile-waitlist --local  # the local WAITLIST database, under .wrangler
-pnpm dev                                             # builds packages/login, then wrangler dev at http://localhost:8788
+pnpm dev                                             # builds the packages it imports, then wrangler dev at http://localhost:8788
 ```
 
 Point the site at it with `AUTH_URL=http://localhost:8788` in `apps/web/.dev.vars`, and add

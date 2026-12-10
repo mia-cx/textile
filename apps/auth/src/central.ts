@@ -1,10 +1,12 @@
 /**
- * Central on Cloudflare: the `/mcp` and `/voice` front the Node server's central tier served on
- * GKE. It checks each request's relay token and the bot token's shape, records the agent call in
- * storage so bot hosts bring the bot online, and forwards the request, or the voice socket, to the
- * bot host that owns the bot, through the Cloudflare Tunnel. It holds no bot tokens.
- * apps/docs/research/central-on-workers.md has the design.
+ * Central on Cloudflare: the `/mcp`, `/voice`, and `/workflows/*` front the Node server's central
+ * tier served on GKE. It checks each agent request's relay token and the bot token's shape,
+ * records the agent call in storage so bot hosts bring the bot online, and forwards the request,
+ * the voice socket, or the workflow route to the bot host that owns the bot, through the
+ * Cloudflare Tunnel. It holds no bot tokens. apps/docs/research/central-on-workers.md has the
+ * design.
  */
+import { handleRoute, ROUTE_PREFIX, routePath, type ServeRoute } from '@textile/isolate/cloud'
 import type { createDiscordLogin } from '@textile/login'
 import type { Storage } from '@textile/storage'
 import { botIdFromToken, handoffSealer, ownerOf, tokenMark } from './hosts.ts'
@@ -54,11 +56,11 @@ export interface CentralSettings {
   readonly access?: { readonly clientId: string; readonly clientSecret: string } | undefined
   /** Browser origins besides this one that may call `/mcp` and `/voice`. */
   readonly allowedOrigins: ReadonlyArray<string>
+  /** The public origin, which a workflow route's handler sees its caller's URL under. */
+  readonly publicBaseUrl: string
   readonly authorize: Login['authorize']
   /** Records an agent call, so the bot comes online whether or not its owner answers. */
   readonly record?: ((botId: string, token: string) => Promise<void>) | undefined
-  /** The network bot hosts are reached over. */
-  readonly network?: (request: Request) => Promise<Response>
 }
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -116,9 +118,9 @@ export const createCentral = ({
   secret,
   access,
   allowedOrigins,
+  publicBaseUrl,
   authorize,
   record,
-  network = (request) => fetch(request),
 }: CentralSettings) => {
   const names = Object.keys(hosts)
 
@@ -176,14 +178,12 @@ export const createCentral = ({
     if (owner === undefined) return moving('bot_host_unavailable')
     let response: Response
     try {
-      response = await network(
-        new Request(`${owner}${MCP_PATH}`, {
-          method: request.method,
-          headers: toHost(request.headers, admitted.actorId),
-          body: request.body,
-          redirect: 'manual',
-        }),
-      )
+      response = await fetch(`${owner}${MCP_PATH}`, {
+        method: request.method,
+        headers: toHost(request.headers, admitted.actorId),
+        body: request.body,
+        redirect: 'manual',
+      })
     } catch {
       return moving('bot_host_unavailable')
     }
@@ -213,9 +213,7 @@ export const createCentral = ({
     headers.set('upgrade', 'websocket')
     let response: Response
     try {
-      response = await network(
-        new Request(`${owner}${VOICE_PATH}${new URL(request.url).search}`, { headers }),
-      )
+      response = await fetch(`${owner}${VOICE_PATH}${new URL(request.url).search}`, { headers })
     } catch {
       return moving('bot_host_unavailable')
     }
@@ -233,11 +231,35 @@ export const createCentral = ({
     return new Response(response.body, { status: response.status, headers: passed })
   }
 
+  /**
+   * A workflow route, already read and bounded, goes to the bot's owner as JSON, so its caller's
+   * own `Authorization` header and the public URL reach the workflow beside central's secret.
+   */
+  const route: ServeRoute = async (botId, name, inbound, signal) => {
+    const owner = await ownerUrl(botId)
+    if (owner === undefined) return moving('bot_host_unavailable')
+    try {
+      return await fetch(`${owner}${routePath(botId, name)}`, {
+        method: 'POST',
+        headers: toHost(new Headers({ 'content-type': 'application/json' }), undefined),
+        body: JSON.stringify(inbound),
+        // A workflow may answer with a redirect status, which reaches its caller unfollowed.
+        redirect: 'manual',
+        signal,
+      })
+    } catch (error) {
+      if (signal.aborted) throw error
+      return moving('bot_host_unavailable')
+    }
+  }
+
   return {
     /** Answers central's own paths; undefined for any other, which the auth server serves. */
     fetch: async (request: Request, waitUntil: WaitUntil): Promise<Response | undefined> => {
       const { pathname } = new URL(request.url)
       if (HEALTH_PATHS.includes(pathname)) return json(200, { ok: true })
+      // Anyone may call a route; each workflow authenticates its own callers.
+      if (pathname.startsWith(ROUTE_PREFIX)) return handleRoute(request, publicBaseUrl, route)
       if (pathname !== MCP_PATH && pathname !== VOICE_PATH) return undefined
       if (!allowedOrigin(request, allowedOrigins)) return json(403, { error: 'invalid_origin' })
       if (pathname === VOICE_PATH) return voice(request)
