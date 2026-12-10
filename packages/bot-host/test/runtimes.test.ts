@@ -829,19 +829,28 @@ it('keeps a bot online through a pass between disabling its last workflow and re
   const clock = manualClock()
   await createTokenVault(KEY, storage).store(BOT_ID, 'private-token-a')
   const bots = startHost(storage, clock, gateway.discordFetch(), { leaseTtlMs: 1000 * HOUR })
-  await enableWorkflow(storage, 'replies', 0)
-  await bots.hold(BOT_ID, 0)
+  await enableWorkflow(storage, 'replies', 512)
+  await bots.hold(BOT_ID, 512)
   await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/1']))
   // Held for two days without an agent call.
   clock.advance(2 * IDLE_TIMEOUT_MS)
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  await vi.waitFor(async () =>
+    expect((await storage.loadBot(BOT_ID))?.online?.until).toBeGreaterThan(clock.date()),
+  )
 
-  // Storage announces the change, and this host's pass runs before the workflow host releases.
+  // A pass reads the disabled workflow before the workflow host releases the bot: its shard
+  // drops Message events and reconnects, rather than going offline.
   await storage.setEnabledRevision(BOT_ID, 'replies', null, ACTOR_ID, new Date())
   clock.advance(RECONCILE_MS)
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(4000))
+  clock.advance(TURN_MS)
+  await vi.waitFor(() =>
+    expect(gateway.connections[1]?.received[0]).toMatchObject({
+      op: 2,
+      d: { intents: VOICE_INTENTS },
+    }),
+  )
   await bots.hold(BOT_ID, undefined)
-  expect(gateway.connections[0]?.closeCode).toBeUndefined()
 
   await bots.close()
   await gateway.close()
