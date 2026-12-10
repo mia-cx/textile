@@ -46,7 +46,24 @@ export interface BrokerOptions {
   readonly updatePresence?: (presence: Presence) => Promise<void>
   /** The workflow's own key-value store. Without it, KV calls are refused. */
   readonly kv?: KvStore
+  /** The workflow's scheduled work. Without it, `schedule()` and `unschedule()` are refused. */
+  readonly schedules?: ScheduleStore
   readonly onDenied: (denial: Denial) => void
+}
+
+/** A workflow's scheduled work, as its runs add and cancel it (`storedSchedules`). */
+export interface ScheduleStore {
+  /**
+   * Schedule a call of export `handler` with `payload`, JSON text, at `when`, as `schedule()`
+   * sent it. Resolves its ID, or why it was refused.
+   */
+  readonly add: (
+    when: unknown,
+    handler: string,
+    payload: string,
+  ) => Promise<{ readonly id: string } | { readonly refusal: string }>
+  /** False when the workflow has nothing pending by that ID. */
+  readonly cancel: (id: string) => Promise<boolean>
 }
 
 /** A workflow's key-value store. Values are JSON text. */
@@ -105,6 +122,11 @@ const decodeSegment = (segment: string) => {
 const GATEWAY_HOST = 'gateway.textile.internal'
 /** Where the `textile` module sends KV calls, naming the key in the `key` query parameter. */
 const KV_HOST = 'kv.textile.internal'
+/**
+ * Where the `textile` module sends `schedule()`, as a POST of `{ when, handler, payload }`, and
+ * `unschedule()`, as a DELETE naming the schedule in the `id` query parameter.
+ */
+const SCHEDULES_HOST = 'schedules.textile.internal'
 const PRESENCE_UPDATE = 3
 const STATUSES = new Set(['online', 'idle', 'dnd', 'invisible'])
 /** Playing, Streaming, Listening, Watching, Custom, Competing. */
@@ -404,9 +426,38 @@ export const makeBroker = (options: BrokerOptions): Broker => {
     }
   }
 
+  const schedules = async (request: Request, url: URL, store: ScheduleStore) => {
+    try {
+      switch (request.method) {
+        case 'POST': {
+          const body = await readBody(request)
+          if ('refusal' in body) return discordError(400, body.refusal)
+          const { when, handler, payload = null } = (body.body ?? {}) as Record<string, unknown>
+          if (typeof handler !== 'string') return discordError(400, 'A schedule names its handler.')
+          const added = await store.add(when, handler, JSON.stringify(payload))
+          return 'refusal' in added
+            ? discordError(400, added.refusal)
+            : Response.json(added, { status: 201 })
+        }
+        case 'DELETE':
+          return Response.json({ cancelled: await store.cancel(url.searchParams.get('id') ?? '') })
+        default:
+          return discordError(405, `Schedules take POST and DELETE, not ${request.method}.`)
+      }
+    } catch {
+      // The store reports its own failures to the operator.
+      return discordError(503, "The workflow's schedules are unavailable. Try again later.")
+    }
+  }
+
   return async (request) => {
     const url = new URL(request.url)
     if (url.hostname === GATEWAY_HOST) return gateway(request)
+    if (url.hostname === SCHEDULES_HOST) {
+      return options.schedules === undefined
+        ? refuse(request, 'schedule() is available to workflows only.')
+        : schedules(request, url, options.schedules)
+    }
     if (url.hostname === KV_HOST) {
       return options.kv === undefined
         ? refuse(request, 'KV is available to workflows only.')

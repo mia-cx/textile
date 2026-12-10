@@ -1,8 +1,8 @@
 // The isolate's main module. One request runs the agent's code once and reports what happened:
-// a script's default export, a workflow's listeners for one Gateway event or schedule tick, its
-// fetch handler for one HTTP request, or a probe of which events, intents, and schedules a
-// workflow's clients declare and whether it has a fetch handler. A GET serves a Discord
-// Activity's file instead.
+// a script's default export, a workflow's listeners for one Gateway event or schedule tick, the
+// export one of its schedules calls, its fetch handler for one HTTP request, or a probe of which
+// events, intents, and schedules a workflow's clients declare and whether it has a fetch handler.
+// A GET serves a Discord Activity's file instead.
 // `discord.js` and `script.js` are CommonJS modules beside this one; importing them yields
 // `module.exports`.
 import { format } from 'node:util'
@@ -10,7 +10,7 @@ import discord from 'discord.js'
 import textileModule from 'textile'
 
 const { ChannelType, Client, ClientApplication, ClientUser, User, textile } = discord
-const { loadedSecrets, useDatabase } = textileModule
+const { loadedSecrets, useDatabase, useExports } = textileModule
 
 const LOG_LIMIT_CHARS = 64 * 1024
 const LEVELS = ['debug', 'info', 'log', 'warn', 'error']
@@ -110,6 +110,61 @@ for (const level of LEVELS) {
     if (run.chars <= LOG_LIMIT_CHARS) run.lines.push(line)
     else if (run.lines.at(-1) !== '[logs truncated]') run.lines.push('[logs truncated]')
   }
+}
+
+/**
+ * Each timer agent code sets belongs to the run that set it, until it fires, is cleared, or the
+ * run ends. A run that ends with some still waiting gets a warning: they never fire for it, since
+ * the run is over. A run's entries go as it ends, so an isolate serving many requests, as a user
+ * Worker does, keeps none of a finished run.
+ */
+const timerOwners = new Map()
+const tracked = (start, stop, once) => {
+  const forget = (timer) => {
+    timerOwners.get(timer)?.timers.delete(timer)
+    timerOwners.delete(timer)
+  }
+  const set = (callback, ...rest) => {
+    const run = textile.current
+    const timer = start(
+      typeof callback === 'function' && once
+        ? (...args) => {
+            forget(timer)
+            return callback(...args)
+          }
+        : callback,
+      ...rest,
+    )
+    // A run that already ended keeps no timers: its work goes on only until the isolate stops it.
+    if (run !== undefined && !run.ended) {
+      run.timers.add(timer)
+      timerOwners.set(timer, run)
+    }
+    return timer
+  }
+  const clear = (timer) => {
+    forget(timer)
+    return stop(timer)
+  }
+  return [set, clear]
+}
+;[globalThis.setTimeout, globalThis.clearTimeout] = tracked(setTimeout, clearTimeout, true)
+;[globalThis.setInterval, globalThis.clearInterval] = tracked(setInterval, clearInterval, false)
+
+/**
+ * End the run's hold on its timers, warning in its logs about those it left waiting, pointing to
+ * schedule().
+ */
+const releaseTimers = (run) => {
+  run.ended = true
+  if (run.timers.size === 0) return
+  const count = run.timers.size === 1 ? '1 timer' : `${run.timers.size} timers`
+  // biome-ignore lint/suspicious/noConsole: the run's console keeps the line in its own logs.
+  console.warn(
+    `The run ended with ${count} still waiting, which won't fire for it: a run ends with its listeners. To run code later, use schedule() from 'textile'.`,
+  )
+  for (const timer of run.timers) timerOwners.delete(timer)
+  run.timers.clear()
 }
 
 const describe = (error) =>
@@ -347,6 +402,19 @@ const fire = async ({ cron, scheduledAt }, user) => {
   await settle()
 }
 
+/** Call the export a schedule names with its payload, as `schedule()` asked. */
+const call = async (exported, { id, handler, payload, scheduledAt }, user) => {
+  for (const client of textile.clients) signIn(client, user)
+  const target = exported?.[handler]
+  if (typeof target !== 'function') {
+    throw new TypeError(
+      `Schedule ${id} calls ${handler}, which the workflow no longer exports. Export it again, or cancel the schedule with unschedule('${id}').`,
+    )
+  }
+  await target(payload, { id, scheduledAt: new Date(scheduledAt) })
+  await settle()
+}
+
 /** A client's own schedules, which only its own `schedule` listeners hear. */
 const schedulesOf = (client) => {
   const schedules = client.options.schedules ?? []
@@ -387,14 +455,21 @@ const probe = (script) => {
   }
 }
 
-/** Run what `input` asks for and report it, with `logs`, the run's own console lines. */
-const execute = async ({ user, event, slice, tick, probe: probing, request: inbound }, logs) => {
+/** Run what `input` asks for and report it, with the run's own console lines. */
+const execute = async (
+  { user, event, slice, tick, scheduled, probe: probing, request: inbound },
+  run,
+) => {
+  const { lines: logs } = run
   try {
     // Loaded here, not at the top, so a failing import is the agent's error, not workerd's.
-    const script = (await import('./script.js')).default.default
+    const exported = (await import('./script.js')).default
+    useExports(exported)
+    const script = exported.default
     let result
     if (event !== undefined) result = await deliver(event, slice, user)
     else if (tick !== undefined) result = await fire(tick, user)
+    else if (scheduled !== undefined) result = await call(exported, scheduled, user)
     else if (inbound !== undefined) result = await respond(script, inbound, user)
     else if (probing) result = probe(script)
     else {
@@ -408,9 +483,11 @@ const execute = async ({ user, event, slice, tick, probe: probing, request: inbo
       result = await script({ client })
       await settle()
     }
+    releaseTimers(run)
     // Stringified here so an unserializable result is the agent's error, not a crash.
     return new Response(JSON.stringify({ outcome: 'completed', result: result ?? null, logs }))
   } catch (error) {
+    releaseTimers(run)
     return Response.json({ outcome: 'threw', error: describe(error), logs })
   }
 }
@@ -431,7 +508,7 @@ export default {
     useDatabase(env.DB)
     const input = await request.json()
     // Each request is its own run, even while another runs in this isolate.
-    const run = { pending: [], lines: [], chars: 0 }
-    return textile.run(run, () => execute(input, run.lines))
+    const run = { pending: [], lines: [], chars: 0, timers: new Set() }
+    return textile.run(run, () => execute(input, run))
   },
 }

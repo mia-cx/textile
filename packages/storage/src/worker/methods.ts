@@ -3,6 +3,7 @@ import type {
   BotOnline,
   BotRanAs,
   BotRequest,
+  DueSchedule,
   EnabledRevision,
   Fence,
   Lease,
@@ -20,6 +21,7 @@ import type {
   WorkflowRevision,
   WorkflowRun,
   WorkflowRunQuery,
+  WorkflowSchedule,
   WorkflowSummary,
 } from '../index.ts'
 import { decode, encode } from '../wire.ts'
@@ -151,6 +153,32 @@ const parts = (text: string): ReadonlyArray<string> => {
 }
 
 const bytes = (text: string) => new TextEncoder().encode(text).length
+
+interface ScheduleRow {
+  id: string
+  workflow_id: string
+  handler: string
+  payload: string
+  cron: string | null
+  due_at: number
+}
+
+/**
+ * Enabled workflows' schedules due by `?1`, of the bots in `?2`, a JSON array, or of every bot
+ * when it is null.
+ */
+const DUE = `FROM workflow_schedules s JOIN workflows w ON w.id = s.workflow_id
+  WHERE s.due_at <= ?1 AND w.enabled_revision IS NOT NULL
+  AND (?2 IS NULL OR w.bot_id IN (SELECT value FROM json_each(?2)))`
+
+const schedule = (row: ScheduleRow): WorkflowSchedule => ({
+  id: row.id,
+  workflowId: row.workflow_id,
+  handler: row.handler,
+  payload: row.payload,
+  cron: row.cron,
+  dueAt: new Date(row.due_at),
+})
 
 /**
  * Every storage operation the Worker serves, by name. D1 holds bots, workflows, and opt-outs;
@@ -647,6 +675,109 @@ export const methods = (env: Env) => {
           .bind(to.getTime(), botId, name, revision, from.getTime())
           .run(),
       ),
+    addSchedule: async (
+      { workflowId, handler, payload, cron, dueAt }: Omit<WorkflowSchedule, 'id'>,
+      maxPending: number,
+    ) => {
+      const id = crypto.randomUUID()
+      // One statement, so concurrent schedules of one bot can't pass its limit together.
+      const added = await changed(
+        db
+          .prepare(
+            `INSERT INTO workflow_schedules (id, workflow_id, handler, payload, cron, due_at, created_at)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE (
+               SELECT count(*) FROM workflow_schedules s JOIN workflows w ON w.id = s.workflow_id
+               WHERE w.bot_id = (SELECT bot_id FROM workflows WHERE id = ?2)
+             ) < ?8`,
+          )
+          .bind(id, workflowId, handler, payload, cron, dueAt.getTime(), Date.now(), maxPending)
+          .run(),
+      ).catch((error: unknown) => {
+        if (String(error).includes('FOREIGN KEY'))
+          throw new Error(`Workflow ${workflowId} no longer exists.`)
+        throw error
+      })
+      return added ? id : undefined
+    },
+    cancelSchedule: (workflowId: string, id: string) =>
+      changed(
+        db
+          .prepare('DELETE FROM workflow_schedules WHERE id = ? AND workflow_id = ?')
+          .bind(id, workflowId)
+          .run(),
+      ),
+    dueScheduleBots: async (now: Date): Promise<ReadonlyArray<string>> => {
+      const { results } = await db
+        .prepare(`SELECT DISTINCT w.bot_id ${DUE}`)
+        .bind(now.getTime(), null)
+        .all<{ bot_id: string }>()
+      return results.map((row) => row.bot_id)
+    },
+    dueSchedules: async (
+      now: Date,
+      limit: number,
+      // Left out by a caller, or null as JSON carries it.
+      botIds?: ReadonlyArray<string> | null,
+    ): Promise<ReadonlyArray<DueSchedule>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT s.*, w.bot_id, w.name, w.enabled_revision ${DUE} ORDER BY s.due_at LIMIT ?3`,
+        )
+        .bind(now.getTime(), botIds == null ? null : JSON.stringify(botIds), limit)
+        .all<ScheduleRow & { bot_id: string; name: string; enabled_revision: number }>()
+      return results.map((row) => ({
+        ...schedule(row),
+        botId: row.bot_id,
+        name: row.name,
+        revision: row.enabled_revision,
+      }))
+    },
+    claimSchedule: (
+      { id, dueAt, revision }: Pick<DueSchedule, 'id' | 'dueAt' | 'revision'>,
+      next: Date | null,
+    ) => {
+      // Only while its workflow still runs the revision it was read with, so a disable between
+      // the read and the claim leaves it pending.
+      const claimable = `id = ?1 AND due_at = ?2 AND EXISTS (
+        SELECT 1 FROM workflows w WHERE w.id = workflow_id AND w.enabled_revision = ?3)`
+      return changed(
+        (next === null
+          ? db.prepare(`DELETE FROM workflow_schedules WHERE ${claimable}`)
+          : db.prepare(`UPDATE workflow_schedules SET due_at = ?4 WHERE ${claimable}`)
+        )
+          .bind(id, dueAt.getTime(), revision, ...(next === null ? [] : [next.getTime()]))
+          .run(),
+      )
+    },
+    pendingSchedules: async (botId: string, limit: number) => {
+      const from = `FROM workflow_schedules s JOIN workflows w ON w.id = s.workflow_id
+        WHERE w.bot_id = ?`
+      const [counted, listed] = await db.batch<
+        { total: number } & Omit<ScheduleRow, 'payload' | 'workflow_id'> & {
+            name: string
+            payload_bytes: number
+          }
+      >([
+        db.prepare(`SELECT count(*) AS total ${from}`).bind(botId),
+        db
+          .prepare(
+            `SELECT s.id, s.handler, s.cron, s.due_at, length(CAST(s.payload AS BLOB)) AS payload_bytes,
+             w.name ${from} ORDER BY s.due_at LIMIT ?`,
+          )
+          .bind(botId, limit),
+      ])
+      return {
+        total: counted?.results[0]?.total ?? 0,
+        soonest: (listed?.results ?? []).map((row) => ({
+          id: row.id,
+          workflowName: row.name,
+          handler: row.handler,
+          cron: row.cron,
+          dueAt: new Date(row.due_at),
+          payloadBytes: row.payload_bytes,
+        })),
+      }
+    },
 
     loadWorkflowValue: async (workflowId: string, key: string) => {
       const row = await db

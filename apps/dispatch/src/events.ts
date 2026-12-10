@@ -4,14 +4,18 @@
  */
 import { createHash, timingSafeEqual } from 'node:crypto'
 import {
+  causeOf,
+  claimDue,
   type DispatchedRevision,
   type DispatchedRun,
+  DUE_PER_SYNC,
   dueTicks,
   EVENT_TIMEOUT_MS,
   type ForwardedInteraction,
   INTERACTION_ADMISSION_MS,
+  scheduledCall,
 } from '@textile/isolate/cloud'
-import type { EnabledRevision, ScheduledWorkflow, Storage } from '@textile/storage'
+import type { DueSchedule, EnabledRevision, ScheduledWorkflow, Storage } from '@textile/storage'
 import { scriptName, uploadedUnderRuntime } from './deploy.ts'
 import {
   botOf,
@@ -67,7 +71,7 @@ export const dispatched = async (
   const runId = crypto.randomUUID()
   const record = recorder(ctx, storage, botOf(env, posted.botId), revision, {
     runId,
-    event: 'event' in posted.input ? posted.input.event.t : `schedule ${posted.input.tick.cron}`,
+    event: causeOf(posted.input),
     receivedAt: new Date(posted.receivedAt),
     hidden: interaction === undefined ? [] : [interaction.token],
   })
@@ -160,31 +164,63 @@ const fireWorkflow = async (
   }
 }
 
+/** Fire one due call `schedule` makes, if this call claims it, as a run of `revision`. */
+const fireScheduled = async (
+  env: Env,
+  ctx: ExecutionContext,
+  storage: Storage,
+  schedule: DueSchedule,
+  revision: EnabledRevision,
+  now: Date,
+) => {
+  // A compare-and-set, as the cursor's: only one caller takes a firing, so it runs at most once.
+  if (!(await claimDue(storage, schedule, now))) return
+  await dispatched(env, ctx, {
+    botId: revision.botId,
+    workflowId: revision.workflowId,
+    revision: revision.revision,
+    user: await botOf(env, schedule.botId).user(schedule.botId),
+    input: { scheduled: scheduledCall(schedule) },
+    receivedAt: now.getTime(),
+  })
+}
+
 /**
- * Fire every bot's due schedule ticks, once a minute from the cron trigger, while
- * `FIRE_SCHEDULES` is `on`. A tick that fell due while nothing fired catches up once, late, as on
- * bot hosts. Ticks run whether or not the bot's Gateway connection is up, since they never need
- * it.
+ * Fire every bot's due schedule ticks and scheduled calls, once a minute from the cron trigger,
+ * while `FIRE_SCHEDULES` is `on`. A tick that fell due while nothing fired catches up once, late,
+ * as on bot hosts. They run whether or not the bot's Gateway connection is up, since they never
+ * need it.
  */
 export const fireSchedules = async (env: Env, ctx: ExecutionContext, now = new Date()) => {
   if (env.FIRE_SCHEDULES !== 'on') return
   const storage = await storageOf(env)
-  const scheduled = await storage.scheduledWorkflows()
-  const revisions = new Map(
-    (await storage.enabledRevisions()).map((revision) => [
-      `${revision.botId}:${revision.name}:${revision.revision}`,
-      revision,
-    ]),
-  )
-  await Promise.all(
-    scheduled.map(async (workflow) => {
-      const revision = revisions.get(`${workflow.botId}:${workflow.name}:${workflow.revision}`)
+  const [scheduled, due, enabled] = await Promise.all([
+    storage.scheduledWorkflows(),
+    storage.dueSchedules(now, DUE_PER_SYNC),
+    storage.enabledRevisions(),
+  ])
+  const key = ({ botId, name, revision }: Pick<EnabledRevision, 'botId' | 'name' | 'revision'>) =>
+    `${botId}:${name}:${revision}`
+  const revisions = new Map(enabled.map((revision) => [key(revision), revision]))
+  const firing = <A extends Pick<EnabledRevision, 'botId' | 'name' | 'revision'>>(
+    items: ReadonlyArray<A>,
+    fire: (item: A, revision: EnabledRevision) => Promise<void>,
+  ) =>
+    items.map(async (item) => {
+      const revision = revisions.get(key(item))
       if (revision === undefined) return
       try {
-        await fireWorkflow(env, ctx, storage, workflow, revision, now)
+        await fire(item, revision)
       } catch (error) {
         log(`${labelOf(revision)} missed its schedule: ${String(error)}`)
       }
-    }),
-  )
+    })
+  await Promise.all([
+    ...firing(scheduled, (workflow, revision) =>
+      fireWorkflow(env, ctx, storage, workflow, revision, now),
+    ),
+    ...firing(due, (schedule, revision) =>
+      fireScheduled(env, ctx, storage, schedule, revision, now),
+    ),
+  ])
 }

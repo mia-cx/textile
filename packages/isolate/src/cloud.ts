@@ -16,6 +16,7 @@ export {
   type KvStore,
   makeBroker,
   type Presence,
+  type ScheduleStore,
   storedKv,
 } from './broker.ts'
 export type { ScriptModule } from './bundle.ts'
@@ -45,8 +46,10 @@ export type {
   GatewayEvent,
   GatewaySlice,
   RouteRequest,
+  ScheduledCall,
   ScheduleTick,
   ScriptOutcome,
+  WorkflowTrigger,
 } from './isolate-host.ts'
 export {
   answer,
@@ -60,6 +63,7 @@ export {
   type ServeRoute,
 } from './routes.ts'
 export {
+  causeOf,
   clippedError,
   EVENT_TIMEOUT_MS,
   failure,
@@ -70,5 +74,11 @@ export {
   storable,
   storedLogs,
 } from './runs.ts'
-export { dueTicks } from './schedules.ts'
+export {
+  claimDue,
+  DUE_PER_SYNC,
+  dueTicks,
+  scheduledCall,
+  storedSchedules,
+} from './schedules.ts'
 export { withSecrets } from './secrets.ts'
