@@ -22,8 +22,7 @@ export const GET: RequestHandler = async ({ url, cookies, locals }) => {
   })
   if (flow === undefined) redirect(303, FAILED)
   cookies.set(FLOW_COOKIE, await seal(sessionKey, FLOW_COOKIE, flow, FLOW_SECONDS), {
-    ...cookieOptions(url),
-    path: '/auth',
+    ...cookieOptions,
     maxAge: FLOW_SECONDS,
   })
   redirect(303, await authorizeUrl(issuer, url.origin, flow))

@@ -6,7 +6,7 @@ import { error } from '@sveltejs/kit'
 // list. On textile.cx the auth server is apps/auth; on staging, central serves the same routes.
 
 /** Holds the sign-in's state, PKCE verifier, and client registration between leaving for the auth server and coming back. */
-export const FLOW_COOKIE = 'textile_oauth'
+export const FLOW_COOKIE = '__Host-textile_oauth'
 export const FLOW_SECONDS = 600
 
 /** What the flow cookie holds, sealed under `SESSION_KEY`. */
