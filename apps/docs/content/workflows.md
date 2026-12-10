@@ -141,9 +141,10 @@ pass a `package-lock.json` as `lockfile` to pin every version. npm installs them
 public registry with install scripts off, through a proxy that reaches only the registry.
 Each revision records every package version it was built with. Publishing fails, before any
 revision is stored, on a package that can't be bundled or loaded in workerd, such as a native
-addon, and on code that can't work when each event runs in a fresh isolate: collectors and
-`awaitMessages`. These checks read the workflow's own syntax, so a call built at runtime, or
-made inside a dependency, gets past them. Installs are capped at 256 MB
+addon, and on code that can't work when each event runs in a fresh isolate: collectors,
+`awaitMessages`, and a direct `schedule()` call given a handler that isn't a top-level export
+(see [Later work](#later-work)). These checks read the workflow's own syntax, so a call built at
+runtime, or made inside a dependency, gets past them. Installs are capped at 256 MB
 and two at a time per bot host. discord.js and `textile` always come from the platform, even
 for a package that installs its own.
 
@@ -420,6 +421,88 @@ schedule runs its most recent missed tick, late, and skips the earlier ones, and
 says when it was due. A host that stops while a tick starts, or a bot that goes offline just
 then, can lose that tick, so schedules don't suit work that must never be skipped.
 
+### Later work
+
+Each run ends with its work, so a timer can't do something later: a run that ends with a
+`setTimeout` or `setInterval` still waiting logs a warning. Schedule the work instead, with
+`schedule(when, handler, payload)` from `textile`. When it falls due, a fresh run calls
+`handler(payload, { id, scheduledAt })`.
+
+A temporary ban that lifts itself:
+
+```ts
+import { Client, Events, GatewayIntentBits } from 'discord.js'
+import { schedule, unschedule } from 'textile'
+
+const client = new Client({ intents: [GatewayIntentBits.Guilds] })
+
+export async function unban({ guildId, userId }: { guildId: string; userId: string }) {
+  const guild = await client.guilds.fetch(guildId)
+  await guild.members.unban(userId, 'Temporary ban ended')
+}
+
+client.on(Events.InteractionCreate, async (interaction) => {
+  if (!interaction.isChatInputCommand() || interaction.commandName !== 'tempban') return
+  const user = interaction.options.getUser('user', true)
+  const hours = interaction.options.getInteger('hours', true)
+  // Scheduled first: if schedule() refuses, no ban is left without its end.
+  const id = await schedule(`${hours}h`, unban, { guildId: interaction.guildId, userId: user.id })
+  try {
+    await interaction.guild?.members.ban(user, { reason: `Banned for ${hours} hours` })
+  } catch (error) {
+    await unschedule(id)
+    throw error
+  }
+  await interaction.reply({ content: `Banned ${user} for ${hours} hours.`, ephemeral: true })
+})
+```
+
+A reminder, which its author can cancel:
+
+```ts
+import { Client } from 'discord.js'
+import { schedule, unschedule } from 'textile'
+
+const client = new Client({ intents: [] })
+
+export async function remind({ channelId, text }: { channelId: string; text: string }) {
+  const channel = await client.channels.fetch(channelId)
+  if (channel?.isSendable()) await channel.send(text)
+}
+
+// In a listener. Keep the ID to cancel the reminder later.
+const id = await schedule(new Date('2026-12-24T18:00:00Z'), remind, {
+  channelId: message.channelId,
+  text: `${message.author}, your reminder`,
+})
+
+// In a later run, when its author cancels it.
+await unschedule(id)
+```
+
+- `when` is a duration, in milliseconds or as text like `90s`, `10m`, `2h`, or `7d`; a `Date`;
+  or a five-field cron expression, in UTC, which repeats until cancelled, at most every five
+  minutes. Either way, it first fires within 366 days.
+- `handler` must be a top-level export, since a later run calls it by its export name.
+  `schedule()` checks the handler on every call: one that isn't an export throws, in the run
+  that called it, and stores nothing. Publishing also fails, naming the handler, where it can
+  prove the mistake: a direct call (`schedule` imported, or destructured from
+  `require('textile')` into a `const`) given an inline function, or a function named nowhere
+  but its declaration and that call.
+- `payload` is plain data, as JSON keeps it, at most 8 KiB. Store anything larger with `kv`
+  and schedule its key.
+- `unschedule(id)` cancels a schedule, resolving whether it was still pending.
+
+Schedules fire to the minute: each one fires once, in the minute after it falls due, however
+many bot hosts there are. It runs the workflow's enabled revision, so a revision that no longer
+exports the handler fails that run, and the run's error says how to cancel the schedule. A
+disabled workflow's schedules wait until it is enabled again, and deleting the workflow cancels
+them. One that falls due while the bot is offline fires late, once, when it is back online; a
+repeating one then moves on to its next firing. As with ticks, a host that stops just as a
+schedule fires can lose that firing. A bot has at most 1,000 schedules pending, and
+`discord_workflow_list` counts them and shows the soonest 20, each with its payload's size but
+not the payload, which can carry a secret.
+
 ### Webhooks
 
 A workflow answers webhooks when it default-exports a fetch handler. It needs no Gateway
@@ -585,7 +668,8 @@ removes one. A value a run reads is redacted from its logs and errors.
 ### Logs and changes
 
 `discord_workflow_logs` shows the bot's recent runs, newest first: each run's event
-(`schedule <cron>` for a tick, `HTTP` and the method for a route request), outcome, error, and
+(`schedule <cron>` for a tick, `schedule <handler>` for work it scheduled, `HTTP` and the method
+for a route request), outcome, error, and
 console output, filtered by workflow or to failures only. A run keeps up to 16,384 characters of
 output; one that timed out or crashed keeps none. Bot and interaction tokens, and the secrets a
 run read, read `[redacted]` in logs and errors. Runs stay readable for 7 days, up to the newest 1,000 per workflow. Bot hosts

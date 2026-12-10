@@ -60,6 +60,70 @@ exports.db = {
   withSession: (constraint) => bound().withSession(constraint),
 }
 
+const SCHEDULES_URL = 'https://schedules.textile.internal/'
+
+/** The workflow's own exports, which the entry module hands over once it loaded the workflow. */
+let workflowExports = {}
+Object.defineProperty(exports, 'useExports', {
+  value: (exported) => {
+    workflowExports = exported ?? {}
+  },
+})
+
+/**
+ * The name `handler` is exported under, found by identity among the workflow's top-level exports:
+ * only an export can be called again in a later run. Otherwise it throws before anything is stored,
+ * as publishing refuses the calls it can see (`unexportedHandlers` in packages/workflow-bundle),
+ * in the same words.
+ */
+const exportNameOf = (handler) => {
+  const name =
+    typeof handler === 'function'
+      ? Object.keys(workflowExports).find((key) => workflowExports[key] === handler)
+      : undefined
+  if (name !== undefined) return name
+  const shown =
+    typeof handler === 'function' ? handler.name || 'an anonymous function' : 'not a function'
+  throw new TypeError(
+    `schedule() is given ${shown} as its handler, which is not a top-level export. Each run ends with its work, so a later run can only call a top-level export. Export the handler, as in \`export async function lift(payload) { ... }\`, and pass it to schedule() by name.`,
+  )
+}
+
+const scheduleCall = async (query, init) => {
+  const response = await fetch(`${SCHEDULES_URL}${query}`, init)
+  if (!response.ok) throw new Error((await response.json()).message)
+  return response.json()
+}
+
+/**
+ * Call `handler`, a top-level export, in a fresh run at `when` with `payload`: a five-field cron
+ * string in UTC repeats; a duration (milliseconds, or text like '90s', '10m', '2h', '7d') or a
+ * Date runs once. The payload is plain data, as JSON keeps it. Resolves the schedule's ID.
+ */
+exports.schedule = async (when, handler, payload = null) => {
+  const name = exportNameOf(handler)
+  if (when instanceof Date && Number.isNaN(when.getTime())) {
+    throw new TypeError("schedule()'s `when` is an invalid Date.")
+  }
+  const { id } = await scheduleCall('', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      when: when instanceof Date ? { at: when.getTime() } : when,
+      handler: name,
+      payload,
+    }),
+  })
+  return id
+}
+
+/** Cancel schedule `id`. Resolves whether it was still pending. */
+exports.unschedule = async (id) => {
+  if (typeof id !== 'string') throw new TypeError('unschedule() takes the ID schedule() resolved.')
+  const { cancelled } = await scheduleCall(`?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
+  return cancelled
+}
+
 const SECRETS_URL = 'https://secrets.textile.internal/'
 
 /**

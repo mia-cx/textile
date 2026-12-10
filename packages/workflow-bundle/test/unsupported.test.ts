@@ -1,9 +1,149 @@
 import * as esbuild from 'esbuild'
 import { describe, expect, it } from 'vitest'
-import { unsupportedUses as find, hardCodedIds as findIds } from '../src/unsupported.ts'
+import {
+  unsupportedUses as find,
+  unexportedHandlers as findHandlers,
+  hardCodedIds as findIds,
+} from '../src/unsupported.ts'
 
 const unsupportedUses = (source: string) => find(source, esbuild)
 const hardCodedIds = (source: string) => findIds(source, esbuild)
+const unexportedHandlers = (source: string) => findHandlers(source, esbuild)
+
+describe("finding schedule() handlers that aren't top-level exports", () => {
+  const IMPORT = "import { schedule } from 'textile'\n"
+  it.each([
+    ['an exported function', `${IMPORT}export async function lift() {}\nschedule('1h', lift)`, []],
+    ['an exported const', `${IMPORT}export const lift = () => {}\nschedule('1h', lift)`, []],
+    [
+      'an export by another name',
+      `${IMPORT}const a = () => {}\nexport { a as lift }\nschedule('1h', a)`,
+      [],
+    ],
+    ['a default export', `${IMPORT}export default function lift() {}\nschedule('1h', lift)`, []],
+    [
+      'a function exported as the default by name',
+      `${IMPORT}function lift() {}\nexport default lift\nschedule('1h', lift)`,
+      [],
+    ],
+    [
+      'a closure, with schedule required',
+      "const { schedule } = require('textile')\nschedule('1h', () => unban(id))",
+      ['() => unban(id)'],
+    ],
+    [
+      'a function it keeps to itself, with schedule required by another name',
+      "const { schedule: later } = require('textile')\nfunction lift() {}\nlater('1h', lift)",
+      ['lift'],
+    ],
+    [
+      'a closure, scheduled straight from require',
+      "require('textile').schedule('1h', (x) => x)",
+      ['(x) => x'],
+    ],
+    [
+      'a CommonJS export',
+      "const { schedule } = require('textile')\nfunction lift() {}\nexports.lift = lift\nschedule('1h', lift)",
+      [],
+    ],
+    [
+      'a CommonJS export in an object',
+      "const { schedule } = require('textile')\nfunction lift() {}\nmodule.exports = { lift }\nschedule('1h', lift)",
+      [],
+    ],
+    [
+      'a CommonJS export passed as itself',
+      "const { schedule } = require('textile')\nexports.lift = () => {}\nschedule('1h', exports.lift)",
+      [],
+    ],
+    [
+      'a function it keeps to itself',
+      `${IMPORT}function lift() {}\nschedule('1h', lift)`,
+      ['lift'],
+    ],
+    ['a closure', `${IMPORT}schedule('1h', () => unban(id))`, ['() => unban(id)']],
+    [
+      'a renamed import',
+      "import { schedule as later } from 'textile'\nfunction lift() {}\nlater('1h', lift)",
+      ['lift'],
+    ],
+    [
+      'the module as a namespace',
+      "import * as textile from 'textile'\nfunction lift() {}\ntextile.schedule('1h', lift)",
+      ['lift'],
+    ],
+    [
+      'a closure, with schedule taken from the required module',
+      "const schedule = require('textile').schedule\nschedule('1h', () => 1)",
+      ['() => 1'],
+    ],
+    // A function's own `schedule` is not Textile's, wherever Textile's is bound.
+    [
+      "a sibling's closure, given to its own schedule parameter",
+      `exports.remind = () => 'reminder'
+       exports.register = () => {
+         const { schedule } = require('textile')
+         return schedule('1h', exports.remind)
+       }
+       exports.queue = (schedule) => schedule('local task', () => 'ran locally')`,
+      [],
+    ],
+    [
+      "a closure given to a local schedule that shadows Textile's in the same function",
+      `exports.lift = () => {}
+       exports.run = () => {
+         const { schedule } = require('textile')
+         schedule('1h', exports.lift)
+         {
+           const schedule = (when, task) => task()
+           schedule('now', () => 1)
+         }
+       }`,
+      [],
+    ],
+    [
+      'a closure given to a parameter named schedule, beside the import',
+      `${IMPORT}export function lift() {}\nschedule('1h', lift)\nfunction queue(schedule) { schedule('now', () => 1) }`,
+      [],
+    ],
+    // What isn't certainly Textile's `schedule`, or certainly not an export, is left to
+    // `schedule()` itself, which refuses a handler that isn't an export as it is called.
+    [
+      'a closure given to a reassigned alias of schedule',
+      `${IMPORT}export function remind() { return 'reminder' }
+       export function run(defer) {
+         let enqueue = schedule
+         if (!defer) {
+           enqueue = (_when, task) => task()
+           return enqueue(0, () => 'ran locally')
+         }
+         return enqueue('1h', remind)
+       }`,
+      [],
+    ],
+    [
+      'a closure given to a let alias of schedule',
+      `${IMPORT}let later = schedule\nlater('1h', () => 1)`,
+      [],
+    ],
+    [
+      'a closure, with the module required whole',
+      "const textile = require('textile')\ntextile.schedule('1h', () => 1)",
+      [],
+    ],
+    ['a method', `${IMPORT}schedule('1h', handlers.lift)`, []],
+    [
+      'a function named somewhere besides the call',
+      `${IMPORT}function lift() {}\nconst handlers = { lift }\nschedule('1h', lift)`,
+      [],
+    ],
+    // Another module's `schedule`, such as a cron library's, is none of Textile's business.
+    ['a schedule from elsewhere', "import { schedule } from 'cron'\nschedule('1h', () => {})", []],
+    ['source that does not compile', `${IMPORT}schedule('1h', (`, []],
+  ])('%s', async (_, source, handlers) => {
+    expect(await unexportedHandlers(source)).toEqual(handlers)
+  })
+})
 
 const ROLE = '523456789012345678'
 const CHANNEL = '12345678901234567890'

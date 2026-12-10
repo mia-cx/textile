@@ -19,6 +19,7 @@ import {
   redactor,
   type ScriptGrants,
   storedKv,
+  storedSchedules,
   withSecrets,
 } from '@textile/isolate/cloud'
 import { connectStorage } from '@textile/storage'
@@ -268,7 +269,8 @@ export class Bot extends DurableObject<Env> {
       discord: (call, signal) =>
         discord(call, deadline === undefined ? signal : AbortSignal.any([signal, deadline])),
       ...(run.interaction === undefined ? {} : { interaction: run.interaction }),
-      // A script, as on a bot host, has no KV and sets no presence, which belong to workflows.
+      // A script, as on a bot host, has no KV or schedules and sets no presence, which belong to
+      // workflows.
       ...(script
         ? {}
         : {
@@ -278,6 +280,7 @@ export class Bot extends DurableObject<Env> {
               }
             },
             kv: storedKv(storage, run.workflowId),
+            schedules: storedSchedules(storage, run.workflowId),
           }),
       egress: egress(this.env.PLATFORM_ZONE, deadline),
       onDenied: (denial) => {

@@ -3,7 +3,7 @@
 // shapes. See apps/docs/research/workers-for-platforms.md.
 import type { Denial } from './broker.ts'
 import type { ScriptGrants } from './grants.ts'
-import type { EventInput, ScheduleTick, ScriptOutcome } from './isolate-host.ts'
+import type { ScriptOutcome, WorkflowTrigger } from './isolate-host.ts'
 import { EVENT_TIMEOUT_MS } from './runs.ts'
 
 /** Where bot hosts post runs on the dispatch Worker. */
@@ -133,12 +133,12 @@ export interface DispatchedRevision {
   readonly revision: number
 }
 
-/** One run of one workflow revision, for one Gateway event or schedule tick. */
+/** One run of one workflow revision, for one Gateway event, schedule tick, or scheduled call. */
 export interface DispatchedRun extends DispatchedRevision {
   /** The bot's own user, which the run's client reports as `client.user`. */
   readonly user: unknown
-  readonly input: EventInput | { readonly tick: ScheduleTick }
-  /** When a shard received the event, or the tick fell due here, in epoch milliseconds. */
+  readonly input: WorkflowTrigger
+  /** When a shard received the event, or the schedule fell due here, in epoch milliseconds. */
   readonly receivedAt: number
 }
 

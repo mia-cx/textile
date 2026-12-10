@@ -85,6 +85,23 @@ export interface ScheduleTick {
   readonly scheduledAt: string
 }
 
+/** One firing of work a workflow scheduled with `schedule()`: a call of one of its exports. */
+export interface ScheduledCall {
+  readonly id: string
+  /** The name of the top-level export it calls. */
+  readonly handler: string
+  /** What the export is called with, as JSON parses it. */
+  readonly payload: unknown
+  /** When it was due, as an ISO 8601 string. */
+  readonly scheduledAt: string
+}
+
+/** What a workflow runs for: a Gateway event, a cron tick, or work it scheduled. */
+export type WorkflowTrigger =
+  | EventInput
+  | { readonly tick: ScheduleTick }
+  | { readonly scheduled: ScheduledCall }
+
 export type ScriptOutcome =
   | {
       readonly outcome: 'completed'
@@ -113,15 +130,12 @@ export interface ScriptExecution {
   readonly modules: ReadonlyArray<ScriptModule>
   /**
    * What to run. Omitted, the script's default export; `event`, a workflow's listeners for one
-   * Gateway dispatch, seeded with its `slice`; `tick`, its `schedule` listeners for one firing of a cron schedule;
-   * `request`, its fetch handler, answering with a `RouteResult`; `probe`, a report of the events,
-   * intents, and schedules a workflow's clients declare and whether it has a fetch handler.
+   * Gateway dispatch, seeded with its `slice`; `tick`, its `schedule` listeners for one firing of
+   * a cron schedule; `scheduled`, the export one of its schedules calls; `request`, its fetch
+   * handler, answering with a `RouteResult`; `probe`, a report of the events, intents, and
+   * schedules a workflow's clients declare and whether it has a fetch handler.
    */
-  readonly input?:
-    | EventInput
-    | { readonly tick: ScheduleTick }
-    | { readonly request: RouteRequest }
-    | { readonly probe: true }
+  readonly input?: WorkflowTrigger | { readonly request: RouteRequest } | { readonly probe: true }
   /**
    * Takes a slot set aside for interactions, which Discord expects answered within three seconds,
    * so it never waits behind ordinary runs.

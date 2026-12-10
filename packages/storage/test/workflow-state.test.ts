@@ -163,3 +163,46 @@ describe('workflow runs', () => {
     expect(await names(storage, BOT, { name: 'quiet' })).toHaveLength(1)
   })
 })
+
+describe('scheduled work', () => {
+  it("stops at the bot's limit across its workflows, and frees a place as one is cancelled", async () => {
+    const { storage, publish } = await setup()
+    const [reminders, bans, elsewhere] = await Promise.all([
+      publish('reminders'),
+      publish('bans'),
+      publish('reminders', OTHER_BOT),
+    ])
+    const add = (workflowId: string) =>
+      storage.addSchedule(
+        { workflowId, handler: 'lift', payload: '{}', cron: null, dueAt: new Date(DAY) },
+        2,
+      )
+
+    const first = await add(reminders)
+    expect(await add(bans)).toEqual(expect.any(String))
+    expect(await add(bans)).toBeUndefined()
+    // Another bot's limit is its own.
+    expect(await add(elsewhere)).toEqual(expect.any(String))
+
+    expect(await storage.cancelSchedule(reminders, first ?? '')).toBe(true)
+    expect(await add(bans)).toEqual(expect.any(String))
+  })
+
+  it('stays pending when its workflow is disabled between reading and claiming it', async () => {
+    const { storage, publish } = await setup()
+    const workflowId = await publish('bans')
+    await storage.setEnabledRevision(BOT, 'bans', 1, HUMAN, new Date(0))
+    await storage.addSchedule(
+      { workflowId, handler: 'lift', payload: '{}', cron: null, dueAt: new Date(DAY) },
+      KEEP,
+    )
+    const [due] = await storage.dueSchedules(new Date(DAY), KEEP)
+    if (due === undefined) throw new Error('Nothing was due.')
+
+    await storage.setEnabledRevision(BOT, 'bans', null, HUMAN, new Date(DAY))
+    expect(await storage.claimSchedule(due, null)).toBe(false)
+
+    await storage.setEnabledRevision(BOT, 'bans', 1, HUMAN, new Date(DAY))
+    expect(await storage.dueSchedules(new Date(DAY), KEEP)).toEqual([due])
+  })
+})
