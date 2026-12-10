@@ -523,9 +523,10 @@ through the Worker, by the site's `AUTH` binding.
 Staging's central runs on the Worker alone. Central's routes on `staging.textile.cx` point at
 `textile-auth-staging`, the hostname is a proxied `AAAA` record to `100::` that only Workers serve,
 tunnel `textile-staging` carries only the bot hosts' hostnames, and bot hosts admit only
-`cloudflared` and each other. Moving an environment's MCP clients, voice, and workflow routes from
-a `textile-central` Deployment onto its Worker takes two steps, once, in order; staging's
-commands below apply to production with its own names:
+`cloudflared` and each other. Staging moved its MCP clients, voice, and workflow routes from the
+`textile-central` Deployment onto the Worker in the two steps below. They fit only an environment
+laid out as staging is, with bot hosts on GKE behind a Tunnel and a Worker configured with
+`BOT_HOSTS`; production's public relay runs elsewhere, and its Worker has no bot hosts configured:
 
 1. Switch: in the `textile.cx` zone's Workers Routes, point each of central's routes on
    `staging.textile.cx` at `textile-auth-staging` instead of no Worker: `/mcp`, `/voice*`,
