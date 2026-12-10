@@ -521,12 +521,20 @@ jobs:
     env:
       CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
     steps:
-      # Empty when the broker job left main's head to its own run, and then this job deploys nothing.
+      # Only while it is still main's head: once main moved on, the newer run deploys the broker and
+      # this Worker together, so a late retry of this run never rolls staging back.
       - name: Take the broker's commit
         id: head
         env:
+          GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.staging-broker.outputs.sha }}
-        run: echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+        run: |
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          if [ "$head" != "$SHA" ]; then
+            echo "::notice::main moved on to $head after the broker deployed $SHA, so that run deploys this Worker."
+            exit 0
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
       - name: Check out repository
         if: steps.head.outputs.sha != ''
@@ -583,12 +591,20 @@ jobs:
     env:
       CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
     steps:
-      # Empty when the broker job left main's head to its own run, and then this job deploys nothing.
+      # Only while it is still main's head: once main moved on, the newer run deploys the broker and
+      # this Worker together, so a late retry of this run never rolls staging back.
       - name: Take the broker's commit
         id: head
         env:
+          GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.staging-broker.outputs.sha }}
-        run: echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+        run: |
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          if [ "$head" != "$SHA" ]; then
+            echo "::notice::main moved on to $head after the broker deployed $SHA, so that run deploys this Worker."
+            exit 0
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
       - name: Check out repository
         if: steps.head.outputs.sha != ''
