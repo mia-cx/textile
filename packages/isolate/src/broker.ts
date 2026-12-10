@@ -1,5 +1,5 @@
 import type { OperationEntry } from '@mia-cx/discord-catalog'
-import type { DiscordRequest, DiscordRestError } from '@textile/discord-api/relay'
+import type { DiscordRequest, DiscordRestError, DiscordUpload } from '@textile/discord-api/relay'
 import { Effect } from 'effect'
 import { EgressBlockedError, fetchPublic } from './egress.ts'
 import {
@@ -162,30 +162,80 @@ const failureFor = (error: DiscordRestError) => {
   }
 }
 
-/** Discord bodies are small JSON; the broker buffers one in relay memory, so it is capped. */
+/** JSON bodies are small; the broker buffers one in relay memory, so it is capped. */
 const BODY_LIMIT_BYTES = 1024 * 1024
+/**
+ * Textile's cap on one upload request, its files and fields together, since the broker buffers
+ * it in relay memory. It matches Discord's 10 MiB file limit in servers without boosts.
+ */
+export const UPLOAD_LIMIT_BYTES = 10 * 1024 * 1024
+const MULTIPART = 'multipart/form-data'
 
 type Refusal = { readonly refusal: string }
+/** A request body as the broker replays it: JSON, or an upload. */
+type Payload = { readonly body?: unknown; readonly upload?: DiscordUpload }
 
-const readBody = async (request: Request): Promise<{ readonly body?: unknown } | Refusal> => {
-  if (request.body === null) return {}
+/** The body's bytes, or undefined once they pass `limit`. */
+const readBytes = async (request: Request, limit: number) => {
   const chunks: Uint8Array[] = []
   let size = 0
-  for await (const chunk of request.body) {
+  for await (const chunk of request.body ?? []) {
     size += chunk.byteLength
-    if (size > BODY_LIMIT_BYTES) return { refusal: `The body exceeds ${BODY_LIMIT_BYTES} bytes.` }
+    if (size > limit) return undefined
     chunks.push(chunk)
   }
-  const text = Buffer.concat(chunks).toString('utf8')
+  return Buffer.concat(chunks)
+}
+
+const contentType = (request: Request) => request.headers.get('content-type') ?? ''
+
+const readBody = async (request: Request): Promise<Payload | Refusal> => {
+  const bytes = await readBytes(request, BODY_LIMIT_BYTES)
+  if (bytes === undefined) return { refusal: `The body exceeds ${BODY_LIMIT_BYTES} bytes.` }
+  const text = bytes.toString('utf8')
   if (text === '') return {}
-  if (!(request.headers.get('content-type') ?? '').startsWith('application/json')) {
-    return { refusal: 'Scripts send JSON bodies only; file uploads are not supported.' }
+  if (!contentType(request).startsWith('application/json')) {
+    return { refusal: 'Bodies are JSON, or multipart for operations that upload files.' }
   }
   try {
     return { body: JSON.parse(text) as unknown }
   } catch {
     return { refusal: 'The body is not valid JSON.' }
   }
+}
+
+/**
+ * A multipart Discord upload, replayed part for part: its files, and text fields such as
+ * `payload_json`, or a sticker's `name` and `tags`, which Discord checks itself.
+ */
+const readUpload = async (request: Request): Promise<Payload | Refusal> => {
+  const bytes = await readBytes(request, UPLOAD_LIMIT_BYTES)
+  if (bytes === undefined) {
+    return {
+      refusal: `The upload exceeds Textile's ${UPLOAD_LIMIT_BYTES / 1024 / 1024} MiB request limit.`,
+    }
+  }
+  const form = await new Response(bytes, { headers: { 'content-type': contentType(request) } })
+    .formData()
+    .catch(() => undefined)
+  if (form === undefined) return { refusal: 'The multipart body is malformed.' }
+  const files: DiscordUpload['files'][number][] = []
+  const fields: Record<string, string> = {}
+  for (const [key, value] of form) {
+    if (typeof value === 'string') {
+      fields[key] = value
+      continue
+    }
+    files.push({
+      key,
+      name: value.name,
+      data: Buffer.from(await value.arrayBuffer()),
+      ...(value.type === '' ? {} : { contentType: value.type }),
+    })
+  }
+  // Without a file, @discordjs/rest would send the fields as JSON.
+  if (files.length === 0) return { refusal: 'A multipart body carries at least one file.' }
+  return { upload: { files, fields } }
 }
 
 const auditLogReason = (request: Request): { readonly reason?: string } | Refusal => {
@@ -225,7 +275,11 @@ export const makeBroker = (options: BrokerOptions): Broker => {
 
     const reason = auditLogReason(request)
     if ('refusal' in reason) return refuse(request, reason.refusal)
-    const body = await readBody(request)
+    const upload = contentType(request).startsWith(MULTIPART)
+    if (upload && operation.requestBody?.multipart !== true) {
+      return refuse(request, `${operation.operationId} takes no files.`)
+    }
+    const body = upload ? await readUpload(request) : await readBody(request)
     if ('refusal' in body) return refuse(request, body.refusal)
     return Effect.runPromise(
       options
@@ -237,6 +291,7 @@ export const makeBroker = (options: BrokerOptions): Broker => {
             ...(ownCredential ? { auth: false } : {}),
             ...(url.search === '' ? {} : { query: url.searchParams }),
             ...(body.body === undefined ? {} : { body: body.body }),
+            ...(body.upload === undefined ? {} : { upload: body.upload }),
             ...(reason.reason === undefined ? {} : { auditLogReason: reason.reason }),
           },
           request.signal,

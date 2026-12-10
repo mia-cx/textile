@@ -25,6 +25,84 @@ const sendToGateway = async (packet) => {
   if (!response.ok) throw new Error((await response.json()).message)
 }
 
+const HTTP_URL = /^https?:\/\//
+
+/** Textile's upload limit, which the broker enforces as `UPLOAD_LIMIT_BYTES`. */
+const UPLOAD_LIMIT_BYTES = 10 * 1024 * 1024
+/** Enough for the broker's refusal; a longer error page yields only its status. */
+const ERROR_LIMIT_BYTES = 4 * 1024
+
+/** A response's body, or undefined once it passes `limit` bytes, which cancels the rest. */
+const readUpTo = async (response, limit) => {
+  const chunks = []
+  let size = 0
+  for await (const chunk of response.body ?? []) {
+    size += chunk.byteLength
+    if (size > limit) return undefined
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+
+/** Why a fetched attachment failed: the broker's refusal, or the host's status. */
+const failure = async (response) => {
+  try {
+    const { message } = JSON.parse(await readUpTo(response, ERROR_LIMIT_BYTES))
+    if (typeof message === 'string') return message
+  } catch {}
+  return `HTTP ${response.status}`
+}
+
+/**
+ * A URL attachment, fetched through the broker, which checks its host, and read no further than
+ * the upload limit. Errors show the URL without its query or fragment, which may sign it.
+ */
+const download = async (url) => {
+  const shown = url.origin + url.pathname
+  const response = await fetch(url)
+  if (!response.ok) {
+    throw new Error(`Couldn't fetch the attachment ${shown}: ${await failure(response)}`)
+  }
+  const data = await readUpTo(response, UPLOAD_LIMIT_BYTES)
+  if (data === undefined) {
+    throw new Error(
+      `The attachment ${shown} exceeds Textile's ${UPLOAD_LIMIT_BYTES / 1024 / 1024} MiB upload limit.`,
+    )
+  }
+  return { data, contentType: response.headers.get('content-type') }
+}
+
+/**
+ * discord.js reads a Buffer, a stream, a URL, or a file path. Here a Uint8Array or Blob becomes a
+ * Buffer, a URL is fetched through the broker, and a path is refused, since an isolate has no
+ * files. Unpatched, discord.js would upload a refused fetch's error as the file.
+ */
+const resolveFile = real.MessagePayload.resolveFile
+real.MessagePayload.resolveFile = async function (fileLike) {
+  const named = fileLike?.attachment !== undefined
+  const attachment = named ? fileLike.attachment : fileLike
+  const name = named ? fileLike.name : attachment?.name
+  if (typeof attachment === 'string') {
+    if (!HTTP_URL.test(attachment)) {
+      throw new Error(
+        `Workflows have no files, so ${attachment} can't be attached. Attach a Buffer, Uint8Array, Blob, or an http(s) URL on a granted host.`,
+      )
+    }
+    const url = new URL(attachment)
+    // Named by the path's last segment, never its query.
+    return { ...(await download(url)), name: name ?? (url.pathname.split('/').pop() || 'file') }
+  }
+  if (attachment instanceof Blob) {
+    const data = Buffer.from(await attachment.arrayBuffer())
+    return resolveFile.call(this, { attachment: data, name })
+  }
+  if (attachment instanceof Uint8Array && !Buffer.isBuffer(attachment)) {
+    const data = Buffer.from(attachment.buffer, attachment.byteOffset, attachment.byteLength)
+    return resolveFile.call(this, { attachment: data, name })
+  }
+  return resolveFile.call(this, fileLike)
+}
+
 /** Every partial discord.js has: the numeric values of its enum, not their reverse names. */
 const PARTIALS = Object.values(real.Partials).filter((value) => typeof value === 'number')
 

@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { REST, RESTEvents, type RequestData, type RouteLike } from '@discordjs/rest'
+import { type RawFile, REST, RESTEvents, type RequestData, type RouteLike } from '@discordjs/rest'
 import { countIfAvailable, type RateGuardTrippedError, requestSignal } from '@textile/core'
 import { Config, Context, Effect, Layer, Redacted } from 'effect'
 import { type MappedDiscordError, mapDiscordError } from './errors.ts'
@@ -11,11 +11,19 @@ import { isCountedRejection, RateGuard, rateGuardScope } from './rate-guard.ts'
  */
 export type DiscordRestError = MappedDiscordError | RateGuardTrippedError
 
+/** A multipart upload: at least one file, and text fields such as `payload_json`, sent as given. */
+export interface DiscordUpload {
+  readonly files: ReadonlyArray<RawFile>
+  readonly fields: Readonly<Record<string, string>>
+}
+
 export interface DiscordRequest {
   readonly method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   readonly route: RouteLike
   readonly query?: URLSearchParams
+  /** A JSON body. An upload replaces it. */
   readonly body?: unknown
+  readonly upload?: DiscordUpload
   /** Discord surfaces this in the guild audit log. Header-encoded, so it must stay short. */
   readonly auditLogReason?: string
   /** Groups rate-guard accounting. Derived from the catalog once phase 2 lands. */
@@ -185,6 +193,13 @@ const perform = (
           const options: RequestData = {
             ...(req.query === undefined ? {} : { query: req.query }),
             ...(req.body === undefined ? {} : { body: req.body }),
+            ...(req.upload === undefined
+              ? {}
+              : {
+                  files: [...req.upload.files],
+                  body: req.upload.fields,
+                  appendToFormData: true,
+                }),
             ...(req.auditLogReason === undefined ? {} : { reason: req.auditLogReason }),
             signal:
               callerSignal === undefined

@@ -6,6 +6,7 @@ export {
   type DiscordRequest,
   DiscordRest,
   type DiscordRestError,
+  type DiscordUpload,
   type RateLimiter,
   type RestConfig,
 } from './rest.ts'

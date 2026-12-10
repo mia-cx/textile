@@ -253,15 +253,6 @@ describe('publishing a workflow with npm dependencies', () => {
       /addon\.node/,
     ],
     [
-      'a URL attachment',
-      {},
-      `import { Client } from 'discord.js'
-       const client = new Client({ intents: [${INTENTS}] })
-       client.on('messageCreate', (m) => m.reply({ files: ['https://example.com/cat.png'] }))`,
-      "The workflow uses discord.js features workflows can't run.",
-      /URL attachment/,
-    ],
-    [
       'a collector',
       {},
       `import { Client } from 'discord.js'
