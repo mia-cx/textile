@@ -88,6 +88,46 @@ client.on('${name}', ${listener})
     expect(outcome).toEqual({ outcome: 'completed', result: null, logs: [logged] })
   })
 
+  it("compares a member with the bot's own member, as moderation getters do", async () => {
+    const OWNER = '567890123456789012'
+    const MEMBERS = '623456789012345678'
+    const cache = createGatewayCache()
+    cache.apply(BOT.id, 0, 'GUILD_CREATE', {
+      id: GUILD,
+      name: 'Textile',
+      owner_id: OWNER,
+      roles: [
+        { id: GUILD, name: '@everyone', permissions: '0', position: 0 },
+        { id: MEMBERS, name: 'Members', permissions: '0', position: 1 },
+        { id: MODS, name: 'Mods', permissions: String(1 << 1), position: 2 },
+      ],
+      channels: [{ id: CHANNEL, type: 0, name: 'general' }],
+      // Discord lists the bot's own member in every guild it joins.
+      members: [{ user: BOT, roles: [MODS], joined_at: '2026-01-01T00:00:00.000Z' }],
+    })
+
+    const outcome = await runSeeded(
+      `
+import { Client } from 'discord.js'
+const client = new Client({ intents: [] })
+client.on('messageCreate', (message) => console.log(
+  message.guild.members.me.roles.highest.name,
+  message.member.kickable,
+))
+`,
+      {
+        t: 'MESSAGE_CREATE',
+        d: {
+          ...messageData('hi'),
+          member: { roles: [MEMBERS], joined_at: '2026-01-01T00:00:00.000Z' },
+        },
+      },
+      cache,
+    )
+
+    expect(outcome).toEqual({ outcome: 'completed', result: null, logs: ['Mods true'] })
+  })
+
   it("reads a member's permissions and the guild's roles in the event's guild", async () => {
     const outcome = await runSeeded(
       `

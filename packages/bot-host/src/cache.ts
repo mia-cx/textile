@@ -20,6 +20,8 @@ export interface GatewaySlice {
   readonly parent?: Raw
   /** The member who acted, or whom the event is about, with their roles. */
   readonly member?: Raw
+  /** The bot's own member in the event's guild, when someone else acted. */
+  readonly me?: Raw
   /** The message an update or delete changes, as it was. */
   readonly message?: Raw
 }
@@ -98,9 +100,14 @@ interface CachedGuild {
   bytes: number
 }
 
-interface CachedMessage extends Sized {
-  readonly channelId: string
+/** A member or message, with the guild and the shard it came from, so either's reset drops it. */
+interface Owned extends Sized {
   readonly guildId: string | undefined
+  readonly shardId: number
+}
+
+interface CachedMessage extends Owned {
+  readonly channelId: string
 }
 
 /** One bot's cache. Each map runs from least to most recently used. */
@@ -108,7 +115,7 @@ interface Store {
   bytes: number
   readonly guilds: Map<string, CachedGuild>
   /** By `guildId:userId`. */
-  readonly members: Map<string, Sized>
+  readonly members: Map<string, Owned>
   /** By `channelId:messageId`. */
   readonly messages: Map<string, CachedMessage>
   /** Each channel's message keys, least recent first. */
@@ -124,7 +131,10 @@ interface Applied {
   readonly guild: CachedGuild | undefined
 }
 
-const sized = (value: Raw): Sized => ({ value, bytes: JSON.stringify(value).length })
+const sized = (value: Raw): Sized => ({
+  value,
+  bytes: Buffer.byteLength(JSON.stringify(value)),
+})
 const idOf = (value: unknown) => (typeof value === 'string' ? value : undefined)
 const objectOf = (value: unknown) =>
   typeof value === 'object' && value !== null ? (value as Raw) : undefined
@@ -205,15 +215,25 @@ export const createGatewayCache = ({
     for (const channel of [...listOf(d.channels), ...listOf(d.threads)]) {
       putItem(s, guild, guild.channels, { ...channel, guild_id: id })
     }
-    for (const member of listOf(d.members)) putMember(s, id, member)
+    for (const member of listOf(d.members)) putMember(s, shardId, id, member)
   }
 
-  const putMember = (s: Store, guildId: string, member: Raw, user = objectOf(member.user)) => {
+  const putMember = (
+    s: Store,
+    shardId: number,
+    guildId: string,
+    member: Raw,
+    user = objectOf(member.user),
+  ) => {
     const userId = idOf(user?.id)
     if (userId === undefined) return
     const key = `${guildId}:${userId}`
     const before = s.members.get(key)
-    const next = sized({ ...before?.value, ...pick(member, MEMBER_FIELDS), user })
+    const next = {
+      ...sized({ ...before?.value, ...pick(member, MEMBER_FIELDS), user }),
+      guildId,
+      shardId,
+    }
     touch(s.members, key, next)
     s.bytes += next.bytes - (before?.bytes ?? 0)
   }
@@ -234,7 +254,7 @@ export const createGatewayCache = ({
     if (order?.size === 0) s.byChannel.delete(gone.channelId)
   }
   /** Keep a message, merged over what was kept of it, within its channel's cap. */
-  const putMessage = (s: Store, d: Raw) => {
+  const putMessage = (s: Store, shardId: number, d: Raw) => {
     const channelId = idOf(d.channel_id)
     const id = idOf(d.id)
     if (channelId === undefined || id === undefined) return
@@ -246,6 +266,7 @@ export const createGatewayCache = ({
       ...sized({ ...before?.value, ...message }),
       channelId,
       guildId: idOf(d.guild_id),
+      shardId,
     }
     touch(s.messages, key, next)
     s.bytes += next.bytes - (before?.bytes ?? 0)
@@ -256,16 +277,16 @@ export const createGatewayCache = ({
     while (order.size > messagesPerChannel) deleteMessage(s, oldest(order))
   }
 
-  /** Forget guilds, with their members and messages, in one pass over each. */
-  const forgetGuilds = (s: Store, ids: ReadonlySet<string>) => {
-    if (ids.size === 0) return
+  /**
+   * Forget guilds, with their members and messages, and with `shardId` every member and message
+   * that shard brought, DMs included, in one pass over each.
+   */
+  const forget = (s: Store, ids: ReadonlySet<string>, shardId?: number) => {
     for (const id of ids) dropGuild(s, id)
-    for (const key of [...s.members.keys()]) {
-      if (ids.has(key.slice(0, key.indexOf(':')))) deleteMember(s, key)
-    }
-    for (const [key, message] of [...s.messages]) {
-      if (message.guildId !== undefined && ids.has(message.guildId)) deleteMessage(s, key)
-    }
+    const gone = ({ guildId, shardId: from }: Owned) =>
+      from === shardId || (guildId !== undefined && ids.has(guildId))
+    for (const [key, member] of [...s.members]) if (gone(member)) deleteMember(s, key)
+    for (const [key, message] of [...s.messages]) if (gone(message)) deleteMessage(s, key)
   }
 
   /** Evict until the bot fits: messages first, then members, then guilds, least recent first. */
@@ -278,7 +299,7 @@ export const createGatewayCache = ({
     }
   }
 
-  const sliceOf = (s: Store, t: string, d: Raw): GatewaySlice | undefined => {
+  const sliceOf = (s: Store, botId: string, t: string, d: Raw): GatewaySlice | undefined => {
     const guildId = idOf(GUILD_ITSELF.has(t) ? d.id : d.guild_id)
     const channelId = idOf(CHANNEL_ITSELF.has(t) ? d.id : d.channel_id)
     const message =
@@ -287,15 +308,17 @@ export const createGatewayCache = ({
         : undefined
     const guild = guildId === undefined ? undefined : s.guilds.get(guildId)
     const channel = channelId === undefined ? undefined : guild?.channels.get(channelId)?.value
-    const parentId = THREAD_TYPES.has(channel?.type as number)
-      ? idOf(channel?.parent_id)
-      : undefined
+    // A new thread isn't cached yet, but its payload names its parent.
+    const thread = t === 'THREAD_CREATE' ? d : channel
+    const parentId = THREAD_TYPES.has(thread?.type as number) ? idOf(thread?.parent_id) : undefined
     const parent = parentId === undefined ? undefined : guild?.channels.get(parentId)?.value
-    const userId = userOf(d) ?? idOf(objectOf(message?.author)?.id)
-    const member =
+    const memberOf = (userId: string | undefined) =>
       guildId === undefined || userId === undefined
         ? undefined
         : s.members.get(`${guildId}:${userId}`)?.value
+    const userId = userOf(d) ?? idOf(objectOf(message?.author)?.id)
+    const member = memberOf(userId)
+    const me = userId === botId ? undefined : memberOf(botId)
     const slice: GatewaySlice = {
       ...(guild && {
         guild: { ...guild.core.value, roles: [...guild.roles.values()].map(({ value }) => value) },
@@ -303,6 +326,7 @@ export const createGatewayCache = ({
       ...(channel && { channel }),
       ...(parent && { parent }),
       ...(member && { member }),
+      ...(me && { me }),
       ...(message && { message }),
     }
     return Object.keys(slice).length === 0 ? undefined : slice
@@ -327,27 +351,35 @@ export const createGatewayCache = ({
     const { member: _, newly_created: __, ...channel } = d
     if (guild) putItem(s, guild, guild.channels, channel)
   }
+  /** Set fields of a cached channel that its messages and pins change. */
+  const patchChannel = ({ s, guild, d }: Applied, fields: Raw) => {
+    const channel = guild?.channels.get(String(d.channel_id))?.value
+    if (guild && channel) putItem(s, guild, guild.channels, { ...channel, ...fields })
+  }
   const deleteChannel = ({ s, guild, d }: Applied) => {
     const id = String(d.id)
     if (guild) deleteItem(s, guild, guild.channels, id)
     for (const key of [...(s.byChannel.get(id) ?? [])]) deleteMessage(s, key)
   }
-  const putMessageOf = ({ s, guildId, d }: Applied) => {
-    putMessage(s, d)
+  const putMessageOf = ({ s, shardId, guildId, d }: Applied) => {
+    putMessage(s, shardId, d)
     const member = objectOf(d.member)
-    if (guildId && member) putMember(s, guildId, member, objectOf(d.author))
+    if (guildId && member) putMember(s, shardId, guildId, member, objectOf(d.author))
+  }
+  const putMemberOf = ({ s, shardId, guildId, d }: Applied) => {
+    if (guildId) putMember(s, shardId, guildId, d)
   }
   /** Interactions, reactions, typing, and voice states show who acted. */
-  const putActor = ({ s, guildId, d }: Applied) => {
+  const putActor = ({ s, shardId, guildId, d }: Applied) => {
     const member = objectOf(d.member)
-    if (guildId && member?.user) putMember(s, guildId, member)
+    if (guildId && member?.user) putMember(s, shardId, guildId, member)
   }
 
   /** How each dispatch changes the cache; any other puts the member it shows. */
   const UPDATES: Readonly<Record<string, (applied: Applied) => void>> = {
     GUILD_CREATE: ({ s, shardId, d }) => putGuild(s, shardId, d),
     GUILD_UPDATE: updateGuild,
-    GUILD_DELETE: ({ s, d }) => forgetGuilds(s, new Set([String(d.id)])),
+    GUILD_DELETE: ({ s, d }) => forget(s, new Set([String(d.id)])),
     GUILD_ROLE_CREATE: putRole,
     GUILD_ROLE_UPDATE: putRole,
     GUILD_ROLE_DELETE: ({ s, guild, d }) => {
@@ -365,16 +397,17 @@ export const createGatewayCache = ({
     THREAD_LIST_SYNC: ({ s, guild, d }) => {
       if (guild) for (const thread of listOf(d.threads)) putItem(s, guild, guild.channels, thread)
     },
-    GUILD_MEMBER_ADD: ({ s, guildId, d }) => {
-      if (guildId) putMember(s, guildId, d)
-    },
-    GUILD_MEMBER_UPDATE: ({ s, guildId, d }) => {
-      if (guildId) putMember(s, guildId, d)
-    },
+    CHANNEL_PINS_UPDATE: (applied) =>
+      patchChannel(applied, { last_pin_timestamp: applied.d.last_pin_timestamp ?? null }),
+    GUILD_MEMBER_ADD: putMemberOf,
+    GUILD_MEMBER_UPDATE: putMemberOf,
     GUILD_MEMBER_REMOVE: ({ s, guildId, d }) => {
       if (guildId) deleteMember(s, `${guildId}:${String(objectOf(d.user)?.id)}`)
     },
-    MESSAGE_CREATE: putMessageOf,
+    MESSAGE_CREATE: (applied) => {
+      putMessageOf(applied)
+      patchChannel(applied, { last_message_id: applied.d.id })
+    },
     MESSAGE_UPDATE: (applied) => {
       const { s, d } = applied
       // Discord sends the whole message, but one seen nowhere else is kept only if it says who
@@ -395,8 +428,8 @@ export const createGatewayCache = ({
     if (s === undefined) return
     const ids = new Set<string>()
     for (const [id, guild] of s.guilds) if (guild.shardId === shardId) ids.add(id)
-    forgetGuilds(s, ids)
-    if (s.guilds.size === 0) bots.delete(botId)
+    forget(s, ids, shardId)
+    if (s.guilds.size + s.members.size + s.messages.size === 0) bots.delete(botId)
   }
 
   return {
@@ -416,7 +449,7 @@ export const createGatewayCache = ({
         }
         bots.set(botId, s)
       }
-      const slice = sliceOf(s, t, d)
+      const slice = sliceOf(s, botId, t, d)
       const guildId = idOf(d.guild_id)
       const guild = guildId === undefined ? undefined : s.guilds.get(guildId)
       ;(UPDATES[t] ?? putActor)({ s, shardId, d, guildId, guild })

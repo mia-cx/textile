@@ -3,6 +3,7 @@
  * Cloudflare's API. See "Publishing a revision as a user Worker" in
  * apps/docs/research/workers-for-platforms.md.
  */
+import { createHash } from 'node:crypto'
 import type { ScriptModule } from '@textile/isolate/cloud'
 import type { EnabledRevision } from '@textile/storage'
 import runtimeJson from '../.runtime/modules.txt'
@@ -32,15 +33,26 @@ export interface DeployEnv {
   readonly CLOUDFLARE_NAMESPACE_TOKEN: string
 }
 
+/** How many hex digits of the runtime's hash a user Worker's name carries. */
+const RUNTIME_VERSION_DIGITS = 10
 /**
- * A revision's user Worker. Revisions are immutable, so the name never gets new code, and
- * enabling another revision only moves storage's pointer.
+ * Names the runtime this dispatch Worker uploads. A release that changes it names every user
+ * Worker afresh, so each enabled revision is uploaded again, with it, on its next run.
+ */
+export const RUNTIME_VERSION = createHash('sha256')
+  .update(runtimeJson)
+  .digest('hex')
+  .slice(0, RUNTIME_VERSION_DIGITS)
+
+/**
+ * A revision's user Worker under this runtime. Revisions are immutable, so the name never gets
+ * new code, and enabling another revision only moves storage's pointer.
  */
 export const scriptName = ({
   workflowId,
   revision,
 }: Pick<EnabledRevision, 'workflowId' | 'revision'>) =>
-  `wf-${workflowId.replaceAll('-', '')}-${revision}`
+  `wf-${workflowId.replaceAll('-', '')}-${revision}-${RUNTIME_VERSION}`
 
 /** The multipart body Cloudflare's script upload takes: metadata, then each module by name. */
 export const uploadForm = (

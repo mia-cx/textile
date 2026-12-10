@@ -613,18 +613,34 @@ const visibleTo = (revision: EnabledRevision, kind: GatewayDispatch, event: Work
   }
 }
 
+/** The parts of a slice the bot host's guild cache fills, which discord.js caches under Guilds. */
+const GUILD_STATE: ReadonlyArray<keyof GatewaySlice> = ['guild', 'channel', 'parent', 'me']
+
 /**
- * What a revision may see of an event's cache slice, under the rules `visibleTo` applies: in a
- * guild, the old message's content only with MessageContent. The cache keeps no presences.
+ * What a revision may see of an event's cache slice: what discord.js would have cached with its
+ * intents. Guilds, their roles and channels, and the bot's own member need Guilds; another cached
+ * member needs GuildMembers. The old message comes with the event itself, so its intent already
+ * holds; in a guild, its content follows `visibleMessage` without MessageContent. The cache keeps
+ * no presences. The packet's own fields are untouched.
  */
 const visibleSlice = (
   revision: EnabledRevision,
   { botId, dispatch, slice }: WorkflowEvent,
 ): GatewaySlice | undefined => {
-  const message = slice?.message
-  if (message === undefined || guildOf(dispatch) === undefined) return slice
-  if ((revision.intents & INTENT.MessageContent) !== 0) return slice
-  return { ...slice, message: visibleMessage(message, botId) }
+  if (slice === undefined) return undefined
+  const has = (intent: number) => (revision.intents & intent) !== 0
+  const hidesContent = guildOf(dispatch) !== undefined && !has(INTENT.MessageContent)
+  const keys = [
+    ...(has(INTENT.Guilds) ? GUILD_STATE : []),
+    ...(has(INTENT.GuildMembers) ? (['member'] as const) : []),
+  ]
+  const visible: GatewaySlice = {
+    ...Object.fromEntries(keys.flatMap((key) => (slice[key] ? [[key, slice[key]]] : []))),
+    ...(slice.message && {
+      message: hidesContent ? visibleMessage(slice.message, botId) : slice.message,
+    }),
+  }
+  return Object.keys(visible).length === 0 ? undefined : visible
 }
 
 type Message = Record<string, unknown>

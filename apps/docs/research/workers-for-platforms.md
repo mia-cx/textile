@@ -40,8 +40,11 @@ no user code.
 
 ## Publishing a revision as a user Worker
 
-**Name.** `wf-<workflow ID without dashes>-<revision>`, such as
-`wf-3f2a…c9-7`, at most 42 characters. Revisions are immutable, so a user Worker is never
+**Name.** `wf-<workflow ID without dashes>-<revision>-<runtime version>`, such as
+`wf-3f2a…c9-7-1a2b3c4d5e`, at most 53 characters. The runtime version is the first ten hex
+digits of the SHA-256 of the runtime modules the dispatch Worker uploads, so a release that
+changes the runtime uploads each enabled revision afresh on its next run, and the user Worker
+under the earlier runtime stays behind. Revisions are immutable, so a user Worker is never
 overwritten. Enabling another revision moves the pointer in storage, and the old Worker is
 deleted afterwards. User Workers have no gradual deployments: "every change goes live to all
 traffic at once" ([Limits](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/reference/limits/)).

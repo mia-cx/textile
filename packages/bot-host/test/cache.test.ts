@@ -66,4 +66,66 @@ describe("a bot's Gateway cache", () => {
     expect(deleted(cache, 1)).toBeUndefined()
     expect(cache.bytes(BOT)).toBe(0)
   })
+
+  it('counts its bound in UTF-8 bytes, so text outside ASCII evicts as it should', async () => {
+    const maxBytes = 2_000
+    const cache = createGatewayCache({ maxBytes })
+
+    // About 1,100 characters, but over 3,000 bytes.
+    cache.apply(BOT, 0, 'MESSAGE_CREATE', message(1, '日'.repeat(1_000)))
+
+    expect(deleted(cache, 1)).toBeUndefined()
+    expect(cache.bytes(BOT)).toBeLessThanOrEqual(maxBytes)
+  })
+
+  it('forgets the messages a shard brought outside cached guilds, such as DMs, when it starts a new session', async () => {
+    const cache = createGatewayCache()
+    // Another shard's guild stays cached.
+    cache.apply(BOT, 1, 'GUILD_CREATE', guildCreate)
+    const dm = { id: messageId(1), channel_id: '723456789012345678', author: USER, content: 'hi' }
+    cache.apply(BOT, 0, 'MESSAGE_CREATE', dm)
+
+    cache.apply(BOT, 0, 'READY', { guilds: [] })
+
+    expect(
+      cache.apply(BOT, 0, 'MESSAGE_DELETE', { id: dm.id, channel_id: dm.channel_id }),
+    ).toBeUndefined()
+  })
+
+  it("keeps a channel's last message and last pin, as its messages and pins change them", async () => {
+    const cache = createGatewayCache()
+    cache.apply(BOT, 0, 'GUILD_CREATE', guildCreate)
+    cache.apply(BOT, 0, 'MESSAGE_CREATE', message(1, 'latest'))
+    cache.apply(BOT, 0, 'CHANNEL_PINS_UPDATE', {
+      guild_id: GUILD,
+      channel_id: CHANNEL,
+      last_pin_timestamp: '2026-12-10T00:00:00.000Z',
+    })
+
+    const typing = cache.apply(BOT, 0, 'TYPING_START', {
+      guild_id: GUILD,
+      channel_id: CHANNEL,
+      user_id: USER.id,
+    })
+
+    expect(typing?.channel).toMatchObject({
+      last_message_id: messageId(1),
+      last_pin_timestamp: '2026-12-10T00:00:00.000Z',
+    })
+  })
+
+  it("brings a new thread's parent channel", async () => {
+    const cache = createGatewayCache()
+    cache.apply(BOT, 0, 'GUILD_CREATE', guildCreate)
+
+    const created = cache.apply(BOT, 0, 'THREAD_CREATE', {
+      id: '823456789012345678',
+      type: 11,
+      parent_id: CHANNEL,
+      guild_id: GUILD,
+      name: 'plans',
+    })
+
+    expect(created?.parent?.name).toBe('general')
+  })
 })

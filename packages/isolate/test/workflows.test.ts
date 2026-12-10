@@ -1,5 +1,5 @@
 import { OperationCatalog } from '@mia-cx/discord-catalog'
-import { createSecretVault } from '@textile/bot-host'
+import { createGatewayCache, createSecretVault } from '@textile/bot-host'
 import { manualClock } from '@textile/bot-host/testing'
 import { inMemoryStorage } from '@textile/storage/testing'
 import { Effect } from 'effect'
@@ -183,6 +183,46 @@ describe('the workflow dispatcher', () => {
     const quoted = (name: string) =>
       (dataOf(runs, name)[1]?.referenced_message as { content: string } | undefined)?.content
     expect([quoted('content'), quoted('no-content')]).toEqual(['quoted', ''])
+  })
+
+  it('hands each workflow only the cached guild state and members its own intents would cache', async () => {
+    const { runs, host: isolates } = recordingIsolates()
+    const { host, enable } = await setup(isolates)
+    const reactions = 1 << 10
+    await enable('reactions', reactions, ['messageReactionRemove'])
+    await enable('guilds', GUILDS | reactions, ['messageReactionRemove'])
+    await enable('members', GUILDS | GUILD_MEMBERS | reactions, ['messageReactionRemove'])
+    const channel = '123456789012345678'
+    const cache = createGatewayCache()
+    cache.apply(BOT.id, 0, 'GUILD_CREATE', {
+      id: GUILD,
+      name: 'Textile',
+      roles: [{ id: GUILD, name: '@everyone', permissions: '0' }],
+      channels: [{ id: channel, type: 0, name: 'general' }],
+      members: [{ user: BOT, roles: [] }],
+    })
+    cache.apply(BOT.id, 0, 'GUILD_MEMBER_ADD', { guild_id: GUILD, user: { id: HUMAN }, roles: [] })
+    const removed = {
+      guild_id: GUILD,
+      channel_id: channel,
+      message_id: '900000000000000001',
+      user_id: HUMAN,
+      emoji: { id: null, name: '👍' },
+    }
+    const slice = cache.apply(BOT.id, 0, 'MESSAGE_REACTION_REMOVE', removed)
+
+    host.dispatch({ ...event('MESSAGE_REACTION_REMOVE', removed), ...(slice && { slice }) })
+
+    await vi.waitFor(() => expect(runs).toHaveLength(3))
+    const parts = (name: string) =>
+      runsOf(runs, name).map(({ execution }) =>
+        Object.keys((execution.input as { slice?: object }).slice ?? {}).sort(),
+      )
+    expect([parts('reactions'), parts('guilds'), parts('members')]).toEqual([
+      [[]],
+      [['channel', 'guild', 'me']],
+      [['channel', 'guild', 'me', 'member']],
+    ])
   })
 
   it("hands a deleted message's cached content only to workflows with MessageContent", async () => {

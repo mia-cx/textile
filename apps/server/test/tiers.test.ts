@@ -523,6 +523,43 @@ describe('workflow events across bot hosts', () => {
     for (const server of servers) server.close()
   })
 
+  it('sends an owner from before slices the dispatch alone, never its slice', async () => {
+    const ports = [await reservedPort(), await reservedPort()]
+    const hosts = ports.map((port) => `http://127.0.0.1:${port}`)
+    const [owner = '', other = ''] = hosts
+    const botId = botOwnedBy(hosts, owner)
+    const received: unknown[] = []
+    // As the owner's version before slices: `/dispatch` hands its whole body to workflows, and
+    // every other path is not found.
+    const legacy = await serve(
+      {
+        fetch: async (request) => {
+          if (new URL(request.url).pathname !== '/dispatch')
+            return new Response(null, { status: 404 })
+          received.push(await request.json())
+          return new Response(null, { status: 204 })
+        },
+      },
+      ports[0] ?? 0,
+    )
+    const route = routeDispatches(
+      { hosts, secret: SECRET, self: other },
+      { bots: { own: async () => true }, workflows: { dispatch: vi.fn() } },
+      vi.fn(),
+    )
+    const deleted = { id: '900000000000000001', channel_id: '1', guild_id: GUILD_ID }
+
+    route({
+      botId,
+      token: botToken(botId),
+      dispatch: { t: 'MESSAGE_DELETE', d: deleted },
+      slice: { message: { ...deleted, content: 'deleted words' } },
+    })
+
+    await vi.waitFor(() => expect(received).toEqual([{ t: 'MESSAGE_DELETE', d: deleted }]))
+    legacy.close()
+  })
+
   it('waits to run its own shards’ events until the bot’s previous owner lets it go', async () => {
     const self = 'http://127.0.0.1:1'
     const botId = '345678901234567890'

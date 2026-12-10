@@ -194,12 +194,15 @@ bot's presence.
 ### What a run has cached
 
 A run starts with empty caches, so each event brings what the bot host's own Gateway cache held
-for it, as it stood before the event, and discord.js starts from that:
+for it, as it stood before the event, and discord.js starts from that. A workflow gets only what
+discord.js would have cached with its own intents:
 
-- the event's guild, with its name, owner, and roles, so `guild.roles.cache`, `member.permissions`,
-  and `channel.permissionsFor()` work in that guild;
-- the event's channel or thread, and a thread's parent;
-- the member who acted, or whom the event is about, with their roles;
+- with `Guilds`: the event's guild, with its name, owner, and roles, so `guild.roles.cache`,
+  `member.permissions`, and `channel.permissionsFor()` work in that guild; the event's channel or
+  thread, and a thread's parent; and the bot's own member, so `guild.members.me`,
+  `roles.highest`, `kickable`, and `manageable` work;
+- with `GuildMembers`: the member who acted, or whom the event is about, with their roles. An
+  event that carries its member, as a message does, brings it whatever the intents;
 - for `messageUpdate` and `messageDelete`, the message as it was, so a deleted message's content
   is readable. Without `MessageContent`, its content follows the rule for new messages.
 

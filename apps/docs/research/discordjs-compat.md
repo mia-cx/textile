@@ -68,7 +68,7 @@ repository.
 | Event channels (`message.channel`, `reaction.message.channel`) | replaced | discord.js resolves the channel from cache. Without the slice, the stand-in defaults to `TextChannel`, even for a message in a thread (#96); thread events get a thread stand-in. | The gateway host sends the cached channel, and a thread's parent, with the event, so it is the right class with its name and overwrites. An uncached channel still stands in. |
 | `guild.members.fetch()` with no options, `query`, or a user array | replaced | Sends Gateway opcode 8 through `guild.shard` and waits on chunks (`src/managers/GuildMemberManager.js:212-300`). | No options becomes paginated `GET /guilds/{id}/members` (`list`, `:346`); `query` becomes `search` (`:326`); a user array becomes one `GET` per user. |
 | `guild.members.fetch({ withPresences: true })` | refused | Presences arrive only over the Gateway (`src/managers/GuildMemberManager.js:277`). | Type: `withPresences` is `Refused`. Runtime: "Presences come only over the Gateway; subscribe to `presenceUpdate`." |
-| `guild.members.me` | replaced | With partials on, returns a role-less partial member (`src/managers/GuildMemberManager.js:150-157`). | Seeded with the bot's member in the event's guild. |
+| `guild.members.me` | replaced | With partials on, returns a role-less partial member (`src/managers/GuildMemberManager.js:150-157`). | Seeded with the bot's cached member in the event's guild, for a workflow with `Guilds`, so `roles.highest`, `kickable`, and `manageable` compare against it (`packages/isolate/test/cache-slice.test.ts`). Without the slice, it is still the partial. |
 | `client.guilds.fetchSoundboardSounds()` | replaced | Sends opcode 31 over a shard and waits on a timer (`src/managers/GuildManager.js:305-350`). | One `GET /guilds/{id}/soundboard-sounds` per guild. |
 | `client.guilds.create()` | replaced | After the REST call, waits up to 10 s for a `GUILD_CREATE` that never reaches the isolate (`src/managers/GuildManager.js:225-245`). | Resolves with the REST response at once. |
 | `makeCache`, `Options.cacheWithLimits`, `LimitedCollection` | works | In-memory structures (`src/util/LimitedCollection.js`). | Limits apply within one run. |
@@ -188,7 +188,10 @@ names that listener.
 - **Seeded caches.** The gateway host keeps each bot's guilds, roles, channels, emoji, the
   members events show, and recent messages, within a memory bound per bot (`GATEWAY_CACHE_BYTES`,
   4 MiB by default; `0` turns it off), evicting the least recent messages, then members, then
-  guilds. It sends the event's slice with each event, and never keeps presences. Workflows must
+  guilds. It sends the event's slice with each event, and never keeps presences. Each workflow
+  gets only what discord.js would cache with its intents: guild state and the bot's own member
+  under `Guilds`, another cached member under `GuildMembers`, and an old message's content as
+  `MessageContent` allows. Bot hosts from before slices never receive one. Workflows must
   handle a missing slice either way: the seeded guild can be absent, and then the manager's
   `fetch()` gets it over REST.
 - **Cache per bot.** Discord assigns a guild to shard `(guild_id >> 22) % shard_count`, which

@@ -210,7 +210,8 @@ const seedMessage = (client, message) => {
  * discord.js drops an event for a guild, channel, or other object it has not cached, and an
  * isolate starts each run with empty caches. So each event brings the slice of the bot host's
  * cache its listeners need, as it stood before the event: its guild with roles, its channel and a
- * thread's parent, the member who acted, and the message it updates or deletes. What the slice
+ * thread's parent, the member who acted, the bot's own member, and the message it updates or
+ * deletes. What the slice
  * lacks stands in by ID: the guild, the channel, and what the event updates or deletes.
  */
 const seed = (client, { t, d: data }, slice = {}) => {
@@ -225,7 +226,10 @@ const seed = (client, { t, d: data }, slice = {}) => {
   for (const channel of [slice.parent, slice.channel]) {
     if (channel !== undefined) client.channels._add({ ...channel, guild_id: guildId }, guild)
   }
-  if (slice.member !== undefined) guild.members._add(slice.member)
+  // The bot's own member makes `guild.members.me` and the getters that compare with it right.
+  for (const member of [slice.member, slice.me]) {
+    if (member !== undefined) guild.members._add(member)
+  }
   SUBJECTS[t]?.(client, guild, data)
   if (!UNSEEDED_CHANNEL.has(t)) {
     const standIn =

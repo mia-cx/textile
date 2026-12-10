@@ -199,6 +199,12 @@ const DISPATCH_DEADLINE_MS = 60_000
 const DISPATCH_RETRY_MS = 1_000
 /** How long one offer to another host may take. */
 const DISPATCH_TIMEOUT_MS = 5_000
+/** Where bot hosts post another host's events: the dispatch alone. */
+const DISPATCH_PATH = '/dispatch'
+/** Where they post an event with its cache slice, which hosts from before slices don't serve. */
+const SLICED_DISPATCH_PATH = '/dispatch/sliced'
+const NOT_FOUND = 404
+const FORWARD_PATHS: ReadonlySet<string> = new Set([DISPATCH_PATH, SLICED_DISPATCH_PATH])
 /** When the forwarding host's shard received the event, in epoch milliseconds. */
 const RECEIVED_AT_HEADER = 'x-textile-received-at'
 
@@ -233,19 +239,32 @@ export const routeDispatches = (
       local.workflows.dispatch(event)
       return undefined
     }
-    const response = await fetch(`${owner}/dispatch`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${secret}`,
-        'x-discord-bot-token': event.token,
-        [RECEIVED_AT_HEADER]: String(event.receivedAt),
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ ...event.dispatch, ...(event.slice && { slice: event.slice }) }),
-      redirect: 'error',
-      signal: AbortSignal.timeout(Math.min(DISPATCH_TIMEOUT_MS, deadline - Date.now())),
-    })
-    await response.body?.cancel()
+    const post = async (path: string, body: unknown) => {
+      const response = await fetch(`${owner}${path}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${secret}`,
+          'x-discord-bot-token': event.token,
+          [RECEIVED_AT_HEADER]: String(event.receivedAt),
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(body),
+        redirect: 'error',
+        signal: AbortSignal.timeout(Math.min(DISPATCH_TIMEOUT_MS, deadline - Date.now())),
+      })
+      await response.body?.cancel()
+      return response
+    }
+    // A host from before slices answers 404 on their path, and would hand a slice on its own path
+    // to workflows unfiltered, so it gets the dispatch alone.
+    const sliced =
+      event.slice === undefined
+        ? undefined
+        : await post(SLICED_DISPATCH_PATH, { ...event.dispatch, slice: event.slice })
+    const response =
+      sliced === undefined || sliced.status === NOT_FOUND
+        ? await post(DISPATCH_PATH, event.dispatch)
+        : sliced
     if (response.ok) return undefined
     // Only a moving owner is worth waiting for.
     return { failure: `answered ${response.status}`, retry: response.status === 503 }
@@ -361,7 +380,7 @@ export const createBotHost = (
         const inbound = (await request.json()) as RouteRequest
         return serveRoute(route.botId, route.name, inbound, request.signal)
       }
-      if (url.pathname !== '/mcp' && url.pathname !== '/dispatch') {
+      if (url.pathname !== '/mcp' && !FORWARD_PATHS.has(url.pathname)) {
         return json(404, { error: 'not_found' })
       }
       const admitted = await admit(request.headers)
@@ -371,7 +390,7 @@ export const createBotHost = (
         return execute(request, credential, botId, request.headers.get(ACTOR_HEADER) ?? undefined)
       }
       if (workflows === undefined) return json(404, { error: 'not_found' })
-      const event = await forwardedEvent(request, botId, credential)
+      const event = await forwardedEvent(request, url.pathname, botId, credential)
       if (event === undefined) return json(400, { error: 'invalid_dispatch' })
       workflows.dispatch(event)
       return new Response(null, { status: 204 })
@@ -412,15 +431,20 @@ const isForwardedEvent = (value: unknown): value is ForwardedEvent =>
   typeof value.t === 'string' &&
   (value.slice === undefined || isObject(value.slice))
 
-/** The workflow event another bot host posted to `/dispatch`, or undefined when it's malformed. */
+/**
+ * The workflow event another bot host posted to `path`, or undefined when it's malformed. Only
+ * the sliced path carries a slice.
+ */
 const forwardedEvent = async (
   request: Request,
+  path: string,
   botId: string,
   token: string,
 ): Promise<WorkflowEvent | undefined> => {
   const forwarded: unknown = await request.json().catch(() => undefined)
   if (!isForwardedEvent(forwarded)) return undefined
-  const { t, d, slice } = forwarded
+  const { t, d } = forwarded
+  const slice = path === SLICED_DISPATCH_PATH ? forwarded.slice : undefined
   const receivedAt = Number(request.headers.get(RECEIVED_AT_HEADER) ?? Number.NaN)
   return {
     botId,

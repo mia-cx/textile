@@ -387,7 +387,7 @@ describe('inbound routes on the dispatch Worker', () => {
     const uploads = (await (await worker('cloudflare')).fetch('https://api.test/__uploads')).json()
     expect(await uploads).toEqual([
       {
-        name: expect.stringMatching(/^wf-[0-9a-f]{32}-1$/),
+        name: expect.stringMatching(/^wf-[0-9a-f]{32}-1-[0-9a-f]{10}$/),
         metadata: expect.objectContaining({
           main_module: 'entry.js',
           compatibility_flags: ['nodejs_compat'],
@@ -700,8 +700,8 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
     expect(await callbacksSince(before)).toHaveLength(1)
   })
 
-  it("seeds the user Worker with the event's cache slice, so a delete reads the message it removed", async () => {
-    await enable(
+  it("seeds a revision enabled under an earlier runtime with the event's cache slice, so a delete reads the message it removed", async () => {
+    const enabled = await enable(
       'deletes',
       `
 import { Client } from 'discord.js'
@@ -710,6 +710,37 @@ client.on('messageDelete', (message) => console.log('deleted', message.content, 
 `,
       LISTENER_GRANTS,
     )
+    // Its user Worker was uploaded before this runtime, which knew nothing of slices.
+    const before = `wf-${enabled.workflowId.replaceAll('-', '')}-${enabled.revision}`
+    const stale = new FormData()
+    stale.set(
+      'metadata',
+      JSON.stringify({
+        main_module: 'entry.js',
+        compatibility_date: '2026-10-01',
+        compatibility_flags: [],
+      }),
+    )
+    const staleEntry = `export default { fetch: () => Response.json({ outcome: 'completed', result: null, logs: ['earlier runtime'] }) }`
+    stale.set(
+      'entry.js',
+      new Blob([staleEntry], { type: 'application/javascript+module' }),
+      'entry.js',
+    )
+    // Encoded here: a FormData body loses its boundary crossing into Miniflare.
+    const encoded = new Response(stale)
+    const uploaded = await (await worker('cloudflare')).fetch(
+      `https://api.test/client/v4/accounts/account/workers/dispatch/namespaces/textile-test/scripts/${before}`,
+      {
+        method: 'PUT',
+        headers: {
+          authorization: `Bearer ${NAMESPACE_TOKEN}`,
+          'content-type': encoded.headers.get('content-type') ?? '',
+        },
+        body: await encoded.arrayBuffer(),
+      },
+    )
+    expect(uploaded.status).toBe(200)
     const { d: cached } = message('gone now')
 
     const response = await post(
