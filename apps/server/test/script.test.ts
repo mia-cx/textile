@@ -1,9 +1,11 @@
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { tokenMark } from '@textile/bot-host'
 import { DiscordRest } from '@textile/discord-api'
+import type { DispatchedScript, ScriptResult } from '@textile/isolate/cloud'
 import { Effect, Layer, Redacted } from 'effect'
 import { describe, expect, it } from 'vitest'
-import { createRelay } from '../src/relay.ts'
+import { createRelay, type ExecutorOptions } from '../src/relay.ts'
 import { botToken, config, discordOAuth, executor, login } from './login-fixture.ts'
 
 const GUILD = '223456789012345678'
@@ -11,8 +13,11 @@ const CHANNEL = '123456789012345678'
 const BOT = { id: '345678901234567890', username: 'textile', discriminator: '0', bot: true }
 const TOKEN = botToken(BOT.id, 'private-token-a')
 
-/** Fakes Discord behind the relay's REST seam, recording which token each call carried. */
-const relayWithFakeDiscord = () => {
+/**
+ * Fakes Discord behind the relay's REST seam, recording which token each call carried. `options`
+ * add to the relay's executor's.
+ */
+const relayWithFakeDiscord = (options: Partial<ExecutorOptions> = {}) => {
   const calls: Array<{ token: string; method: string; route: string; body?: unknown }> = []
   let messages = 0
   const oauth = discordOAuth()
@@ -52,7 +57,7 @@ const relayWithFakeDiscord = () => {
               }
             }),
         }),
-      { scripts: true },
+      { scripts: true, ...options },
     ),
     oauth.fetch,
   )
@@ -172,5 +177,77 @@ describe('discord_script_run', () => {
     } finally {
       inside.close()
     }
+  })
+
+  it('runs the script on the dispatch Worker, not in workerd, once this host has one', async () => {
+    const posted: DispatchedScript[] = []
+    const { relay, calls } = relayWithFakeDiscord({
+      isolates: { run: () => Promise.reject(new Error('The script reached this host’s workerd.')) },
+      scriptDispatch: {
+        script: async (script): Promise<ScriptResult> => {
+          posted.push(script)
+          return {
+            outcome: { outcome: 'completed', result: 'ran there', logs: ['hello'] },
+            denied: [{ method: 'DELETE', url: 'https://discord.com/api/v10/x', reason: 'refused' }],
+          }
+        },
+      },
+    })
+
+    const run = await runScript(relay, {
+      source: `export default async () => 'ran here'`,
+      grants: { families: ['message'] },
+      timeoutSeconds: 5,
+    })
+
+    expect(run).toEqual({
+      outcome: 'completed',
+      result: 'ran there',
+      logs: ['hello'],
+      denied: [expect.objectContaining({ reason: 'refused' })],
+    })
+    expect(posted).toEqual([
+      {
+        kind: 'script',
+        botId: BOT.id,
+        user: BOT,
+        script: expect.stringContaining('ran here'),
+        grants: expect.objectContaining({ families: ['message'] }),
+        timeoutMs: 5_000,
+        tokenMark: tokenMark(TOKEN),
+      },
+    ])
+    // Only the bot's own profile, which checks the token and names the bot, was read here.
+    expect(new Set(calls.map(({ route }) => route))).toEqual(new Set(['/users/@me']))
+  })
+
+  it("sends a script there only once its call's token is stored, named by its mark", async () => {
+    const STORE_MS = 1_500
+    const stored: string[] = []
+    const sent: Array<{ storedBefore: ReadonlyArray<string>; tokenMark?: string }> = []
+    const { relay } = relayWithFakeDiscord({
+      // Storing a token takes a while, longer here than the script takes to reach dispatch.
+      bots: {
+        use: async (_botId, token) => {
+          await new Promise((resolve) => setTimeout(resolve, STORE_MS))
+          stored.push(token)
+        },
+        voice: () => undefined,
+      },
+      scriptDispatch: {
+        script: async (script): Promise<ScriptResult> => {
+          sent.push({
+            storedBefore: [...stored],
+            ...(script.tokenMark === undefined ? {} : { tokenMark: script.tokenMark }),
+          })
+          return { outcome: { outcome: 'completed', result: null, logs: [] }, denied: [] }
+        },
+      },
+    })
+
+    // The bot's first run: nothing was stored for it until this call.
+    await runScript(relay, { source: 'export default async () => {}', grants: {} })
+
+    expect(sent).toEqual([{ storedBefore: [TOKEN], tokenMark: tokenMark(TOKEN) }])
   })
 })

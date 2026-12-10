@@ -22,6 +22,7 @@ import {
   type RestConfig,
 } from '@textile/discord-api/relay'
 import {
+  dispatchedScripts,
   makeIsolateHost,
   makeWorkflowHost,
   remoteBundler,
@@ -269,7 +270,14 @@ const startBotHosting = (
     // Brings the bots with enabled workflows online, wherever their shards run. After the
     // release above is in place, so a restore that fails partway still closes what it started.
     yield* Effect.promise(() => workflows.restore(placement.owns))
-    return { bots, workflows, limiters, isolates }
+    // With the dispatch Worker, scripts run there too, so this host runs no agent code.
+    return {
+      bots,
+      workflows,
+      limiters,
+      isolates,
+      ...(dispatch && { scriptDispatch: dispatchedScripts(dispatch) }),
+    }
   })
 
 /** Undefined allows any human. */

@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { createSecretVault, createTokenVault, deriveVaultKeys } from '@textile/bot-host'
+import { createSecretVault, createTokenVault, deriveVaultKeys, tokenMark } from '@textile/bot-host'
 import { prepareScript } from '@textile/isolate'
 import { INTERACTION_ADMISSION_MS, makeBroker, withSecrets } from '@textile/isolate/cloud'
 import type { Storage, WorkflowGrants } from '@textile/storage'
@@ -717,5 +717,179 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
     await expect
       .poll(async () => (await recorded('legacy'))[0])
       .toEqual({ outcome: 'completed', error: null, logs: ['heard old'] })
+  })
+})
+
+describe('scripts and publish probes on the dispatch Worker', () => {
+  /** A script that posts as the bot, then tries what a script may not. */
+  const SCRIPT = `
+import { kv } from 'textile'
+
+export default async ({ client }) => {
+  await client.rest.post('/channels/${CHANNEL}/messages', { body: { content: 'from a script' } })
+  console.log('posted as', client.user.username)
+  const refused = []
+  await client.rest.delete('/channels/${CHANNEL}').catch(() => refused.push('delete_channel'))
+  await kv.set('count', 1).catch(() => refused.push('kv'))
+  return refused
+}
+`
+  const scriptBody = async (kind: 'script' | 'probe', source: string) => ({
+    kind,
+    botId: BOT.id,
+    user: { id: BOT.id, username: BOT.username, discriminator: '0', avatar: null, bot: true },
+    script: await scriptOf(source),
+    grants: { operations: ['create_message'], families: [], hosts: [] },
+    timeoutMs: 10_000,
+  })
+  /** The short-lived user Workers still in the namespace. */
+  const ephemeral = async () =>
+    (
+      (await (await (await worker('cloudflare')).fetch('https://api.test/__uploads')).json()) as {
+        name: string
+      }[]
+    )
+      .map(({ name }) => name)
+      .filter((name) => /^(script|probe)-/.test(name))
+
+  it('runs a script once in a user Worker of its own, under its grants, and deletes it', async () => {
+    const before = (await discordCalls()).length
+
+    const response = await post(await scriptBody('script', SCRIPT), DISPATCH_SECRET, '/scripts')
+
+    expect(response.status).toBe(200)
+    const { outcome, denied } = (await response.json()) as {
+      outcome: { outcome: string; result?: unknown; logs?: string[] }
+      denied: { method: string; reason: string }[]
+    }
+    expect(outcome).toEqual({
+      outcome: 'completed',
+      result: ['delete_channel', 'kv'],
+      logs: [`posted as ${BOT.username}`],
+    })
+    // Discord only heard the granted call, with the bot's stored token.
+    expect((await discordCalls()).slice(before)).toEqual([
+      expect.objectContaining({ method: 'POST', authorization: `Bot ${TOKEN}` }),
+    ])
+    // Its agent hears which calls were refused, as on a bot host: KV belongs to workflows.
+    expect(denied).toEqual([
+      expect.objectContaining({
+        method: 'DELETE',
+        reason: expect.stringContaining('delete_channel'),
+      }),
+      expect.objectContaining({ method: 'PUT', reason: 'KV is available to workflows only.' }),
+    ])
+    await expect.poll(ephemeral).toEqual([])
+  })
+
+  it('probes a workflow as publishing does, calling nothing, and deletes the probe', async () => {
+    const before = (await discordCalls()).length
+
+    const response = await post(await scriptBody('probe', LISTENER), DISPATCH_SECRET, '/scripts')
+
+    const { outcome } = (await response.json()) as {
+      outcome: { outcome: string; result?: Record<string, unknown> }
+    }
+    expect(outcome).toMatchObject({
+      outcome: 'completed',
+      result: {
+        events: expect.arrayContaining(['messageCreate', 'interactionCreate', 'schedule']),
+        schedules: ['0 0 1 1 *'],
+        route: false,
+      },
+    })
+    expect((await discordCalls()).slice(before)).toEqual([])
+    await expect.poll(ephemeral).toEqual([])
+  })
+
+  it('keeps a timed-out script from calling Discord while its user Worker is still up', async () => {
+    const LATE = `
+export default async ({ client }) => {
+  await new Promise((resolve) => setTimeout(resolve, 1_500))
+  await client.rest.post('/channels/${CHANNEL}/messages', { body: { content: 'too late' } })
+}
+`
+    // Its deletion is slow, so its user Worker is still up when it tries.
+    await (await worker('cloudflare')).fetch('https://api.test/__delay?delete=4000', {
+      method: 'PUT',
+    })
+    const before = (await discordCalls()).length
+    try {
+      const response = await post(
+        { ...(await scriptBody('script', LATE)), timeoutMs: 1_000 },
+        DISPATCH_SECRET,
+        '/scripts',
+      )
+      expect(((await response.json()) as { outcome: { outcome: string } }).outcome).toEqual({
+        outcome: 'timed_out',
+        timeoutMs: 1_000,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 2_000))
+    } finally {
+      await (await worker('cloudflare')).fetch('https://api.test/__delay?delete=0', {
+        method: 'PUT',
+      })
+    }
+
+    expect((await discordCalls()).slice(before)).toEqual([])
+  })
+
+  it('drops a write still queued behind the rate limit when the script times out', async () => {
+    const QUEUED = `
+export default async ({ client }) => {
+  for (const content of ['first', 'second', 'queued']) {
+    await client.rest.post('/channels/${CHANNEL}/messages', { body: { content } })
+  }
+}
+`
+    const [cloudflare, discord] = [await worker('cloudflare'), await worker('discord')]
+    // Each message exhausts its bucket for 3s. \`@discordjs/rest\` learns the bucket from the
+    // first, so the second goes out and the third waits past the 1s deadline, while the slow
+    // deletion keeps its user Worker up.
+    await discord.fetch('https://calls.test/limit?seconds=3', { method: 'PUT' })
+    await cloudflare.fetch('https://api.test/__delay?delete=5000', { method: 'PUT' })
+    const before = (await discordCalls()).length
+    try {
+      const response = await post(
+        { ...(await scriptBody('script', QUEUED)), timeoutMs: 1_000 },
+        DISPATCH_SECRET,
+        '/scripts',
+      )
+      expect(((await response.json()) as { outcome: { outcome: string } }).outcome).toEqual({
+        outcome: 'timed_out',
+        timeoutMs: 1_000,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 3_500))
+    } finally {
+      await discord.fetch('https://calls.test/limit?seconds=0', { method: 'PUT' })
+      await cloudflare.fetch('https://api.test/__delay?delete=0', { method: 'PUT' })
+    }
+
+    expect(
+      (await discordCalls()).slice(before).map(({ body }) => JSON.parse(body).content),
+    ).toEqual(['first', 'second'])
+  })
+
+  // Last: it leaves the bot with a new token.
+  it('acts with the token its agent call stored, even after the broker cached an older one', async () => {
+    const rotated = 'rotated-bot-token'
+    // The broker has acted with the old token, so it holds it.
+    await post(await scriptBody('script', SCRIPT), DISPATCH_SECRET, '/scripts')
+    // The agent's call with a reset token stores it before the script is sent, as the relay does.
+    await createTokenVault(VAULT_KEY, storage, { derivedKeys: true }).store(BOT.id, rotated)
+    const before = (await discordCalls()).length
+
+    const response = await post(
+      { ...(await scriptBody('script', SCRIPT)), tokenMark: tokenMark(rotated) },
+      DISPATCH_SECRET,
+      '/scripts',
+    )
+
+    expect(((await response.json()) as { outcome: { outcome: string } }).outcome).toMatchObject({
+      outcome: 'completed',
+    })
+    expect((await discordCalls()).slice(before)).toEqual([
+      expect.objectContaining({ method: 'POST', authorization: `Bot ${rotated}` }),
+    ])
   })
 })

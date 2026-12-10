@@ -20,8 +20,9 @@ import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers'
 
 const scripts = new Map()
 const UPLOAD = /^\\/client\\/v4\\/accounts\\/[^/]+\\/workers\\/dispatch\\/namespaces\\/[^/]+\\/scripts\\/([^/]+)$/
-/** How long each upload takes, which \`PUT /__delay?ms=\` sets. */
+/** How long each upload takes, which \`PUT /__delay?ms=\` sets, and each deletion, \`?delete=\`. */
 let uploadMs = 0
+let deleteMs = 0
 
 export default {
   async fetch(request) {
@@ -30,10 +31,16 @@ export default {
       return Response.json([...scripts.values()].map(({ name, metadata }) => ({ name, metadata })))
     }
     if (url.pathname === '/__delay') {
-      uploadMs = Number(url.searchParams.get('ms'))
+      uploadMs = Number(url.searchParams.get('ms') ?? uploadMs)
+      deleteMs = Number(url.searchParams.get('delete') ?? deleteMs)
       return new Response(null, { status: 204 })
     }
     const match = url.pathname.match(UPLOAD)
+    if (match !== null && request.method === 'DELETE') {
+      await new Promise((resolve) => setTimeout(resolve, deleteMs))
+      scripts.delete(match[1])
+      return Response.json({ success: true, errors: [], result: null })
+    }
     if (match === null || request.method !== 'PUT') {
       return Response.json({ success: false, errors: [{ message: 'No such route' }] }, { status: 404 })
     }
@@ -84,7 +91,8 @@ export class Namespace extends WorkerEntrypoint {
     const script = scripts.get(name)
     if (script === undefined) throw new Error('Worker not found: ' + name)
     // One isolate per user Worker and its runs' grants, reused across requests, as Cloudflare may.
-    const { runId, ...grants } = options.outbound.run
+    // Each run's own ID and deadline don't make it another isolate.
+    const { runId, deadline, ...grants } = options.outbound.run
     const isolate = name + ':' + JSON.stringify(grants)
     current.set(isolate, options.outbound.run)
     const worker = this.env.LOADER.get(isolate, () => ({
@@ -101,14 +109,21 @@ export class Namespace extends WorkerEntrypoint {
 
 /**
  * Discord's REST API, as the broker's outbound service. It answers the bot's user and message
- * creation, and `GET https://calls.test/` lists every request it received.
+ * creation, and `GET https://calls.test/` lists every request it received. After
+ * `PUT https://calls.test/limit?seconds=<n>`, each message it creates exhausts its rate-limit
+ * bucket for that long; `seconds=0` stops it.
  */
 export const fakeDiscord = (bot: { readonly id: string; readonly username: string }) => `
 const calls = []
+let limitSeconds = 0
 
 export default {
   async fetch(request) {
     const url = new URL(request.url)
+    if (url.hostname === 'calls.test' && url.pathname === '/limit') {
+      limitSeconds = Number(url.searchParams.get('seconds'))
+      return new Response(null, { status: 204 })
+    }
     if (url.hostname === 'calls.test') return Response.json(calls)
     const body = await request.text()
     calls.push({
@@ -126,7 +141,17 @@ export default {
     }
     const message = url.pathname.match(/^\\/api\\/v10\\/channels\\/(\\d+)\\/messages$/)
     if (message !== null && request.method === 'POST') {
-      return Response.json({ id: '900000000000000001', channel_id: message[1], content: JSON.parse(body).content })
+      const exhausted = limitSeconds === 0 ? {} : {
+        'x-ratelimit-bucket': 'messages',
+        'x-ratelimit-limit': '1',
+        'x-ratelimit-remaining': '0',
+        'x-ratelimit-reset-after': String(limitSeconds),
+        'x-ratelimit-reset': String(Date.now() / 1000 + limitSeconds),
+      }
+      return Response.json(
+        { id: '900000000000000001', channel_id: message[1], content: JSON.parse(body).content },
+        { headers: exhausted },
+      )
     }
     return Response.json({ code: 0, message: '404: Not Found' }, { status: 404 })
   },

@@ -5,6 +5,7 @@
  */
 import {
   clippedError,
+  type Denial,
   type ForwardedInteraction,
   failure,
   RUNS_KEPT,
@@ -35,17 +36,34 @@ export interface BotBroker {
     names: ReadonlyArray<string>,
     texts: ReadonlyArray<string>,
   ): ReadonlyArray<string>
+  denials(botId: string, runId: string): ReadonlyArray<Denial>
 }
 
+/** A run nobody waits on but its answer: it outlives the request that started it only there. */
+export const UNCANCELLED: AbortSignal = new AbortController().signal
+
 /** What a run may do, which the broker reads as its outbound parameter `run`. */
-interface Run {
+export interface Run {
   readonly runId: string
   readonly botId: string
+  /** The workflow whose KV the run keeps; empty for a script or a probe, which have none. */
   readonly workflowId: string
   readonly grants: ScriptGrants
   readonly secrets: ReadonlyArray<string>
   /** The interaction the run handles, whose token answers it. */
   readonly interaction?: ForwardedInteraction
+  /**
+   * A one-off `script`, which has no KV, presence, or secrets, or a publish `probe`, which may
+   * call nothing. A workflow's run when absent.
+   */
+  readonly mode?: 'script' | 'probe'
+  /** The mark of the token a script's agent call verified, for the broker to act with. */
+  readonly tokenMark?: string
+  /**
+   * When the run's time is up, in epoch milliseconds. Past it the broker refuses its calls, since
+   * a user Worker can go on after its caller stopped waiting.
+   */
+  readonly deadline?: number
 }
 
 export interface Env extends DeployEnv {
@@ -165,16 +183,15 @@ export interface RunOptions {
  * Run `revision`'s user Worker once, deploying it first when the namespace lacks it. Rejects when
  * `signal` aborts, and with `TooLate`, having run nothing, past `startBy`.
  */
-export const run = async (
+export const run = (
   env: Env,
   storage: Storage,
   revision: EnabledRevision,
   { runId, input, interaction, timeoutMs, signal, startBy }: RunOptions,
-): Promise<ScriptOutcome> => {
-  const deadline = AbortSignal.timeout(timeoutMs)
-  const stopped = AbortSignal.any([signal, deadline])
-  const outbound: { run: Run } = {
-    run: {
+): Promise<ScriptOutcome> =>
+  invoke(env, {
+    name: scriptName(revision),
+    outbound: {
       runId,
       botId: revision.botId,
       workflowId: revision.workflowId,
@@ -182,16 +199,39 @@ export const run = async (
       secrets: revision.secrets,
       ...(interaction === undefined ? {} : { interaction }),
     },
-  }
-  const invoke = async () => {
+    input,
+    timeoutMs,
+    signal,
+    ...(startBy === undefined ? {} : { startBy }),
+    redeploy: () => deployFromStorage(env, storage, revision),
+  })
+
+export interface Invocation extends Pick<RunOptions, 'input' | 'timeoutMs' | 'signal' | 'startBy'> {
+  /** The user Worker's name in the namespace. */
+  readonly name: string
+  /** What the broker reads as the run's outbound parameter `run`. */
+  readonly outbound: Run
+  /** Uploads the user Worker when the namespace lacks it; without it, a missing one crashes the run. */
+  readonly redeploy?: () => Promise<void>
+}
+
+/**
+ * Run user Worker `name` once on `input`. Rejects when `signal` aborts, and with `TooLate`, having
+ * run nothing, past `startBy`.
+ */
+export const invoke = async (
+  env: Env,
+  { name, outbound: params, input, timeoutMs, signal, startBy, redeploy }: Invocation,
+): Promise<ScriptOutcome> => {
+  const deadline = AbortSignal.timeout(timeoutMs)
+  const stopped = AbortSignal.any([signal, deadline])
+  // The deadline below stops the wait; this one stops the run acting once the wait is over.
+  const outbound: { run: Run } = { run: { ...params, deadline: Date.now() + timeoutMs } }
+  const attempt = async () => {
     if (startBy !== undefined && Date.now() > startBy) {
       throw new TooLate(`It could not start by its deadline, ${new Date(startBy).toISOString()}.`)
     }
-    const worker = await env.DISPATCHER.get(
-      scriptName(revision),
-      {},
-      { outbound, limits: { cpuMs: timeoutMs } },
-    )
+    const worker = await env.DISPATCHER.get(name, {}, { outbound, limits: { cpuMs: timeoutMs } })
     // A rebuild or upload can outlast the run's deadline, or the caller can hang up meanwhile.
     // Starting the user Worker then would run its side effects after the run was given up on.
     stopped.throwIfAborted()
@@ -206,10 +246,10 @@ export const run = async (
   }
   let text: string
   try {
-    text = await invoke().catch(async (error: unknown) => {
-      if (!String(error).includes(NOT_FOUND)) throw error
-      await deployFromStorage(env, storage, revision)
-      return invoke()
+    text = await attempt().catch(async (error: unknown) => {
+      if (redeploy === undefined || !String(error).includes(NOT_FOUND)) throw error
+      await redeploy()
+      return attempt()
     })
   } catch (error) {
     if (signal.aborted || error instanceof TooLate) throw error

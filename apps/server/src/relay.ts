@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server'
-import type { BotRuntimes, BotVoice } from '@textile/bot-host'
+import { type BotRuntimes, type BotVoice, tokenMark } from '@textile/bot-host'
 import {
   authorizeWithPrincipal,
   type Principal,
@@ -26,6 +26,7 @@ import {
   type IsolateHost,
   makeIsolateHost,
   ROUTE_PREFIX,
+  ScriptDispatch,
   ScriptRunner,
   scriptRun,
   type WorkflowHost,
@@ -61,6 +62,7 @@ export const relayRuntime = (
   rest: Layer.Layer<DiscordRest>,
   isolates: IsolateHost,
   workflows?: Workflows['Service'],
+  scriptDispatch?: ScriptDispatch['Service'],
 ) =>
   ManagedRuntime.make(
     Layer.mergeAll(
@@ -68,6 +70,7 @@ export const relayRuntime = (
       OperationCatalog.layer,
       Layer.succeed(ScriptRunner)(isolates),
       workflows === undefined ? Layer.empty : Layer.succeed(Workflows)(workflows),
+      scriptDispatch === undefined ? Layer.empty : Layer.succeed(ScriptDispatch)(scriptDispatch),
     ),
   )
 
@@ -292,6 +295,8 @@ export interface ExecutorOptions {
    * scripts and workflows together stay within one host's concurrency and per-bot fairness.
    */
   readonly isolates?: IsolateHost
+  /** The dispatch Worker, which runs scripts as user Workers in place of `isolates` when set. */
+  readonly scriptDispatch?: ScriptDispatch['Service']
   /** The Discord REST seam used by offline integration tests. */
   readonly restLayer?: (
     token: Redacted.Redacted<string>,
@@ -314,6 +319,7 @@ export const createExecutor = ({
   limiters = createBotLimiters(rest, discordFetch),
   restLayer = DiscordRest.shared,
   isolates = makeIsolateHost(),
+  scriptDispatch,
 }: ExecutorOptions): Execute => {
   const { acquire, release } = limiters
 
@@ -391,8 +397,9 @@ export const createExecutor = ({
       }
       // A token whose first segment names another bot was routed by a lie.
       if (!isBot(verified.value) || verified.value.id !== botId) return invalidBot()
-      // Hosting never delays or fails the agent's call; `use` logs its own failures.
-      void bots?.use(botId, credential)
+      // Hosting never delays or fails the agent's call; `use` logs its own failures, and never
+      // rejects. Only a script run on the dispatch Worker waits for it, below.
+      const recorded = bots?.use(botId, credential)
       lane ??= acquire(botId)
       const limiter = limiterFor(lane, fingerprint)
       if (lane.accepted?.fingerprint !== fingerprint) {
@@ -403,7 +410,17 @@ export const createExecutor = ({
         scripts && workflows !== undefined && actorId !== undefined
           ? { host: workflows, actorId }
           : undefined
-      return await run(request, relayRuntime(restLayer(token, limiter), isolates, access), {
+      // The broker there acts with the token storage holds. So a script waits until this call's
+      // token is stored, and names it by its mark, so a broker that cached an older one reads it
+      // again rather than act with a token Discord reset.
+      const dispatched = scriptDispatch && {
+        script: async (...[script, signal]: Parameters<typeof scriptDispatch.script>) => {
+          await recorded
+          return scriptDispatch.script({ ...script, tokenMark: tokenMark(credential) }, signal)
+        },
+      }
+      const runtime = relayRuntime(restLayer(token, limiter), isolates, access, dispatched)
+      return await run(request, runtime, {
         scripts,
         workflows: access !== undefined,
         voice: bots === undefined ? undefined : () => bots.voice(botId),
