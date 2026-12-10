@@ -21,7 +21,10 @@ export interface SecretVault {
 export const SECRET_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/
 export const SECRET_VALUE_LIMIT_BYTES = 8 * 1024
 
-/** Where the `textile` module asks for a secret, naming it in the `name` query parameter. */
+/**
+ * Where the `textile` module asks for a secret, naming it in the `name` query parameter. The value
+ * comes back as a JSON string.
+ */
 const SECRETS_HOST = 'secrets.textile.internal'
 
 const failure = (status: number, message: string) => Response.json({ code: 0, message }, { status })
@@ -68,7 +71,7 @@ export const withSecrets = (
       const value = (await unsealed()).get(name)
       return value === undefined
         ? failure(404, `Secret ${name} is not set. Set it with discord_secret_set.`)
-        : new Response(value)
+        : Response.json(value)
     } catch (error) {
       onFailure(error)
       return failure(503, "The bot's secrets are unavailable. Try again later.")

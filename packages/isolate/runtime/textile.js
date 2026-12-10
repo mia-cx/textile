@@ -42,6 +42,7 @@ exports.secrets = {
     }
     const response = await fetch(`${SECRETS_URL}?name=${encodeURIComponent(name)}`)
     if (!response.ok) throw new Error((await response.json()).message)
-    return response.text()
+    // A JSON string, since text() would strip a leading byte-order mark from the value.
+    return response.json()
   },
 }
