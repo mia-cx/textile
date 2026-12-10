@@ -164,9 +164,10 @@ recovery decision. `PLAN.md` describes that historical design.
   storage layer of Textile's own.
 - Staging runs as production does, on its own dispatch namespace in the same Workers for
   Platforms subscription, with a D1 per bot, so it tests the path production runs. Its bot hosts
-  stay on olympus. Cloudflare Access locks the staging hostname to the owner, since staging runs `main`
-  before release and holds real bot tokens: people sign in through Access, MCP clients and bot
-  hosts send an Access service token, and only workflow routes bypass it, as their handlers
+  run on GKE in a staging environment of their own, so staging leaves olympus entirely.
+  Cloudflare Access locks the staging hostname to the owner, since staging runs `main` before
+  release and holds real bot tokens: people sign in through Access, MCP clients and bot hosts
+  send an Access service token, and only workflow routes bypass it, as their handlers
   authenticate their own callers. Discord sign-in and the allowlist still apply behind it.
 - The website at `textile.cx`: one SvelteKit app on Cloudflare Workers for marketing, docs, and
   later the dashboard, where humans manage their bots and workflows beside the agents that do so
