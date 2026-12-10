@@ -1,4 +1,3 @@
-import { createCipheriv, randomBytes } from 'node:crypto'
 import { inMemoryStorage } from '@textile/storage/testing'
 import { expect, it } from 'vitest'
 import { createSecretVault, createTokenVault, tokenMark } from '../src/vault.ts'
@@ -48,32 +47,61 @@ it('keeps the sealed token out of a failed write', async () => {
   const failure = await vault.store(BOT_ID, 'private-bot-token').catch((e) => e)
 
   expect(failure).toBeInstanceOf(Error)
-  expect(failure.message).not.toContain('v2.')
+  expect(failure.message).not.toContain('v1.')
 })
 
-/** A token as the vault sealed it before tokens had a key of their own: under the vault key. */
-const sealedUnderVaultKey = (key: Buffer, botId: string, token: string) => {
-  const iv = randomBytes(12)
-  const cipher = createCipheriv('aes-256-gcm', key, iv).setAAD(Buffer.from(botId))
-  const ciphertext = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()])
-  return ['v1', iv, cipher.getAuthTag(), ciphertext]
-    .map((part) => (typeof part === 'string' ? part : part.toString('base64url')))
-    .join('.')
-}
+const KEY = Buffer.alloc(32, 1)
 
-it('seals a token stored under the vault key again under the token key once it reads it', async () => {
+it('seals as hosts before it did until derived keys are on, so a rolling upgrade reads both ways', async () => {
   const storage = await inMemoryStorage()
-  const key = Buffer.alloc(32, 1)
-  await storage.storeSealedToken(BOT_ID, sealedUnderVaultKey(key, BOT_ID, 'old-bot-token'))
-  const vault = createTokenVault(key, storage)
+  const upgraded = createTokenVault(KEY, storage, { derivedKeys: true })
+  const before = createTokenVault(KEY, storage)
+
+  await before.store(BOT_ID, 'old-bot-token')
+  expect((await storage.loadBot(BOT_ID))?.sealedToken).toMatch(/^v1\./)
+  expect((await upgraded.load(BOT_ID))?.token).toBe('old-bot-token')
+
+  await upgraded.store(BOT_ID, 'new-bot-token')
+  expect((await storage.loadBot(BOT_ID))?.sealedToken).toMatch(/^v2\./)
+  expect((await before.load(BOT_ID))?.token).toBe('new-bot-token')
+  await storage.close()
+})
+
+it('seals a token found under the vault key again under the token key, in the background', async () => {
+  const storage = await inMemoryStorage()
+  await createTokenVault(KEY, storage).store(BOT_ID, 'old-bot-token')
+  const vault = createTokenVault(KEY, storage, { derivedKeys: true })
   await vault.setOnline(BOT_ID, 'old-bot-token', ONLINE)
 
   expect((await vault.loadOnline())[0]?.token).toBe('old-bot-token')
 
-  const resealed = (await storage.loadBot(BOT_ID))?.sealedToken ?? ''
-  expect(resealed).toMatch(/^v2\./)
-  // Still online, with its token unchanged: resealing is not storing a new token.
+  await expect.poll(async () => (await storage.loadBot(BOT_ID))?.sealedToken).toMatch(/^v2\./)
+  // Still online, with its token unchanged: sealing again is not storing a new token.
   expect(await vault.loadOnline()).toMatchObject([{ botId: BOT_ID, token: 'old-bot-token' }])
+  await storage.close()
+})
+
+it('reads a token while a storage Worker older than resealToken refuses to seal it again', async () => {
+  const storage = await inMemoryStorage()
+  await createTokenVault(KEY, storage).store(BOT_ID, 'old-bot-token')
+  await createTokenVault(KEY, storage).setOnline(BOT_ID, 'old-bot-token', ONLINE)
+  const logged: string[] = []
+  const vault = createTokenVault(
+    KEY,
+    {
+      ...storage,
+      resealToken: () => Promise.reject(new Error('Storage resealToken failed: 404 No method')),
+    },
+    { derivedKeys: true, log: (message) => logged.push(message) },
+  )
+
+  expect((await vault.loadOnline())[0]?.token).toBe('old-bot-token')
+  expect((await vault.loadOnline())[0]?.token).toBe('old-bot-token')
+
+  // Tried once per process, and reported, never thrown at the read.
+  await expect.poll(() => logged).toHaveLength(1)
+  expect(logged[0]).not.toContain('old-bot-token')
+  expect((await storage.loadBot(BOT_ID))?.sealedToken).toMatch(/^v1\./)
   await storage.close()
 })
 

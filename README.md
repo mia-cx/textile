@@ -217,6 +217,7 @@ Keep the environment file private. Rotating the encryption key invalidates all l
 | `STORAGE_URL` | Optional URL of the [storage Worker](./apps/docs/content/operating.md#bot-host-storage-on-cloudflare). Turns on [bot hosting](#bot-hosting) when the allowlist names users. |
 | `STORAGE_SECRET` | Required with `STORAGE_URL`. The secret the storage Worker lets bot hosts in with. |
 | `TOKEN_VAULT_KEY` | Required for bot hosting. Stable random 32-byte base64 key that encrypts stored bot tokens and Gateway sessions. |
+| `TOKEN_VAULT_DERIVED_KEYS` | Optional, `false` by default. `true` seals tokens and sessions under separate keys derived from `TOKEN_VAULT_KEY`, as the broker on Cloudflare needs. Set it only once every bot host runs a version that reads them. |
 | `DISCORD_TOKEN` | Stdio only. Ignored by the HTTP relay. |
 | `DISCORD_MCP_TIER` | `all` runs both tiers in one process; `central` or `bot-host` runs one. See [Tiers](#tiers). |
 | `BOT_HOSTS` | Split tiers only. Comma-separated base URL of every bot host. |

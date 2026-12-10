@@ -48,7 +48,7 @@ export const NOT_FORWARDED = [
 ]
 
 /** How long a route's caller may take to send its body and get an answer: the run, plus a slot. */
-const ROUTE_DEADLINE_MS = ROUTE_TIMEOUT_MS + 5_000
+export const ROUTE_DEADLINE_MS = ROUTE_TIMEOUT_MS + 5_000
 
 /** The bot and workflow a path names: `/workflows/<bot ID>/<name>`, or any path below it. */
 export const routeOf = (pathname: string) => {

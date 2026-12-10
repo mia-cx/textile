@@ -19,6 +19,7 @@ import {
 } from '@textile/isolate/cloud'
 import { connectStorage } from '@textile/storage'
 import { Effect, Redacted } from 'effect'
+import { routeSlots } from './slots.ts'
 import { importTokenKey, openToken } from './token.ts'
 
 /** What a run may do, which the dispatch Worker reads from storage and passes as `env.run`. */
@@ -129,7 +130,7 @@ export class Bot extends DurableObject<Env> {
       ),
     ),
   )
-  #routes = 0
+  readonly #routes = routeSlots()
   readonly #limiter = createRateLimiter(REST)
 
   /** Each object serves the bot it is named for, which every call names too. */
@@ -209,15 +210,17 @@ export class Bot extends DurableObject<Env> {
     return this.#user.get()
   }
 
-  /** Take one of the bot's route slots: false when `limit` requests already wait or run. */
-  admit(limit: number): boolean {
-    if (this.#routes >= limit) return false
-    this.#routes += 1
-    return true
+  /**
+   * A lease on one of the bot's route slots for `ttlMs`, the request's deadline, or undefined
+   * while `limit` requests already wait or run. It ends at `release` or at its expiry, so a
+   * request cancelled before it releases still gives its slot back.
+   */
+  admit(limit: number, ttlMs: number): string | undefined {
+    return this.#routes.admit(limit, ttlMs)
   }
 
-  release(): void {
-    this.#routes = Math.max(0, this.#routes - 1)
+  release(lease: string): void {
+    this.#routes.release(lease)
   }
 }
 

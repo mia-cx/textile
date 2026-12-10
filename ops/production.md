@@ -287,17 +287,11 @@ Worker (step 6), route requests still reach bot hosts through the Tunnel. Do the
 1. Create an account API token (Manage Account, Account API Tokens) with the role **Workers
    Namespace Editor**, scoped to Specified Namespaces: `textile-staging`. It uploads and deletes
    user Workers in that namespace and nothing else.
-2. Deploy both Workers once by hand, from a checkout of `main` after `pnpm install && pnpm build`,
-   since `wrangler secret put` needs the Worker to exist. The broker goes first, since the
-   dispatch Worker's bindings name it:
-   ```sh
-   (cd apps/broker && pnpm exec wrangler deploy --env staging)
-   (cd apps/dispatch && pnpm exec wrangler deploy --env staging)
-   ```
-   If either fails for permissions, the token in `CLOUDFLARE_API_TOKEN` also needs to deploy a
-   Worker with a dispatch namespace binding and a Durable Object.
-3. Put the secrets. `BOT_TOKEN_KEY` is derived from the vault key, so the broker can open bot
-   tokens but never Gateway sessions:
+2. Put the secrets, from a checkout of `main` after `pnpm install && pnpm build`. Both Workers
+   declare them in `secrets.required`, and Wrangler refuses a first deploy without them, so they
+   go first: `wrangler secret put` creates each Worker as an empty draft that holds them.
+   `BOT_TOKEN_KEY` is derived from the vault key, so the broker can open bot tokens but never
+   Gateway sessions:
    ```sh
    gcloud secrets versions access latest --secret textile-staging-token-vault-key --project textile-515510 \
      | node packages/bot-host/scripts/broker-token-key.ts \
@@ -309,10 +303,22 @@ Worker (step 6), route requests still reach bot hosts through the Tunnel. Do the
    (cd apps/dispatch && pnpm exec wrangler secret put CLOUDFLARE_NAMESPACE_TOKEN --env staging)
    ```
    The last one asks for the token from step 1.
+3. Deploy both Workers once by hand, the broker first, since the dispatch Worker's bindings name
+   it:
+   ```sh
+   (cd apps/broker && pnpm exec wrangler deploy --env staging)
+   (cd apps/dispatch && pnpm exec wrangler deploy --env staging)
+   ```
+   If either fails for permissions, the token in `CLOUDFLARE_API_TOKEN` also needs to deploy a
+   Worker with a dispatch namespace binding and a Durable Object.
 4. Set the repository variable `WORKFLOW_DISPATCH` to `on` (Settings, Secrets and variables,
    Actions, Variables), so CI keeps both Workers on `main`.
-5. Let bot hosts seal each token again under the token key. A bot host running this commit does
-   it as it reads each online bot; a bot that was offline gets it when it next comes online.
+5. Seal bot tokens under the token key, which the broker opens. Bot hosts read both kinds of
+   envelope but keep sealing the old kind until told otherwise, so a rolling upgrade's older
+   hosts can read everything. Once every bot host runs this commit, set `TOKEN_VAULT_DERIVED_KEYS`
+   to `true` in `deploy/staging/bot-host.yaml` and merge it. Bot hosts then seal under the derived
+   keys, and seal each online bot's stored token again as they read it; a bot that was offline gets
+   it when it next comes online.
 6. Switch: in the `textile.cx` zone's Workers Routes, point `staging.textile.cx/workflows/*` at
    `textile-dispatch-staging` instead of no Worker. Access keeps bypassing the path. Call an
    enabled workflow's route, then check its run with `discord_workflow_logs`. The first request

@@ -65,6 +65,45 @@ export default {
 }
 `
 
+/** How long the `slow` request's listener runs, past which the `fast` one would have waited. */
+const LISTENER_MS = 2_000
+
+/**
+ * A workflow whose requests overlap in one isolate. `slow` starts a listener that outlasts it and
+ * logs on both sides of `fast`; each answers with how many requests the isolate was serving.
+ */
+const OVERLAP = `
+import { Client } from 'discord.js'
+
+const client = new Client({ intents: [] })
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+let serving = 0
+
+client.on('slow', async () => {
+  await sleep(${LISTENER_MS})
+  console.log('slow listener done')
+})
+
+export default {
+  async fetch(request) {
+    const { name } = await request.json()
+    serving += 1
+    const alongside = serving
+    try {
+      console.log('start', name)
+      if (name === 'slow') {
+        client.emit('slow')
+        await sleep(${LISTENER_MS / 4})
+      }
+      console.log('end', name)
+      return new Response(name + ' ' + alongside)
+    } finally {
+      serving -= 1
+    }
+  },
+}
+`
+
 let server: Awaited<ReturnType<typeof storageServer>>
 let storage: Storage
 let mf: Miniflare
@@ -106,7 +145,7 @@ beforeAll(async () => {
   const [dispatch, broker] = await Promise.all([bundle('dispatch'), bundle('broker')])
   server = await storageServer()
   storage = await server.connect()
-  await createTokenVault(VAULT_KEY, storage).store(BOT.id, TOKEN)
+  await createTokenVault(VAULT_KEY, storage, { derivedKeys: true }).store(BOT.id, TOKEN)
   const storageBinding = {
     external: { address: new URL(server.connection.url).host, http: {} },
   }
@@ -245,5 +284,33 @@ describe('inbound routes on the dispatch Worker', () => {
 
     expect(response.status).toBe(404)
     expect(await response.json()).toEqual({ error: 'not_found' })
+  })
+
+  it('keeps overlapping requests in one isolate apart: what they log and what they wait for', async () => {
+    await enable('overlap', OVERLAP, { operations: [], families: [], hosts: [] })
+    const path = `/workflows/${BOT.id}/overlap`
+    // Uploads the user Worker and starts its isolate, so the two below share it.
+    expect(await (await request(path, { name: 'warm' })).text()).toBe('warm 1')
+
+    const slow = request(path, { name: 'slow' })
+    await new Promise((resolve) => setTimeout(resolve, LISTENER_MS / 8))
+    const started = Date.now()
+    const fast = await request(path, { name: 'fast' })
+
+    // It ran beside `slow`, and didn't wait for `slow`'s listener.
+    expect(await fast.text()).toBe('fast 2')
+    expect(Date.now() - started).toBeLessThan(LISTENER_MS / 2)
+    expect(await (await slow).text()).toBe('slow 1')
+    await expect
+      .poll(async () =>
+        (await storage.workflowRuns(BOT.id, { name: 'overlap', since: new Date(0), limit: 10 }))
+          .map(({ logs }) => logs)
+          .sort(),
+      )
+      .toEqual([
+        ['start fast', 'end fast'],
+        ['start slow', 'end slow', 'slow listener done'],
+        ['start warm', 'end warm'],
+      ])
   })
 })

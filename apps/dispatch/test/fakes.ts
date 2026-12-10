@@ -10,7 +10,8 @@ export const NAMESPACE_TOKEN = 'namespace-token'
 /**
  * Cloudflare, as far as the dispatch Worker sees it: the script upload API (its outbound
  * service), and the dispatch namespace (its `DISPATCHER`). Uploaded Workers load with workerd's
- * Worker Loader, and each run's `globalOutbound` is `Outbound`, which hands every request to the
+ * Worker Loader, one isolate serving overlapping requests, and each run's `globalOutbound` is
+ * `Outbound`, which hands every request to the
  * bot's `Bot` object with the run's parameters, as the broker's own outbound handler does.
  * `GET /__uploads` lists what was uploaded.
  */
@@ -68,7 +69,8 @@ export class Namespace extends WorkerEntrypoint {
   get(name, _args, options) {
     const script = scripts.get(name)
     if (script === undefined) throw new Error('Worker not found: ' + name)
-    const worker = this.env.LOADER.get(name + ':' + crypto.randomUUID(), () => ({
+    // One isolate per user Worker and run parameters, reused across requests, as Cloudflare may.
+    const worker = this.env.LOADER.get(name + ':' + JSON.stringify(options.outbound.run), () => ({
       compatibilityDate: script.metadata.compatibility_date,
       compatibilityFlags: script.metadata.compatibility_flags,
       mainModule: script.metadata.main_module,

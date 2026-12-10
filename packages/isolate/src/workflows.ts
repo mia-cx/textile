@@ -36,7 +36,7 @@ import {
   routePath,
   WORKFLOW_NAME,
 } from './routes.ts'
-import { RUNS_KEPT } from './runs.ts'
+import { clippedError, failure, RUNS_KEPT, storable, storedLogs } from './runs.ts'
 import { makeScheduler, type SchedulerClock } from './schedules.ts'
 import { SECRET_NAME, SECRET_VALUE_LIMIT_BYTES, type SecretVault, withSecrets } from './secrets.ts'
 import { unsupportedUses } from './unsupported.ts'
@@ -297,8 +297,6 @@ const ROUTE_ADMISSION_MS = 2_000
 const HOUR_MS = 60 * 60 * 1000
 /** How long a run's record stays readable. */
 export const RUN_RETENTION_MS = 7 * 24 * HOUR_MS
-/** A run's console output, and its error, are each stored up to this many characters. */
-const RUN_LOG_LIMIT_CHARS = 16 * 1024
 /** How often expired run records are deleted, at most. */
 const PRUNE_INTERVAL_MS = HOUR_MS
 const REDACTED = '[redacted]'
@@ -454,17 +452,6 @@ export interface WorkflowHost {
 const invalid = (message: string, ...issues: ReadonlyArray<string>) =>
   new ValidationError({ message, issues })
 
-const failure = (outcome: Exclude<ScriptOutcome, { outcome: 'completed' }>) => {
-  switch (outcome.outcome) {
-    case 'threw':
-      return `${outcome.error.name}: ${outcome.error.message}`
-    case 'timed_out':
-      return `it ran past ${outcome.timeoutMs} ms`
-    case 'crashed':
-      return outcome.message
-  }
-}
-
 /**
  * Replaces each of `hidden` in `text`, as it stands when called, so values a run unseals later
  * are redacted too. A workflow can log the interaction it handles, token included, and Discord's
@@ -482,27 +469,6 @@ const redactor =
       .flatMap((value) => [value, JSON.stringify(value).slice(1, -1)])
       .sort((a, b) => b.length - a.length)
       .reduce((redacted, value) => redacted.replaceAll(value, REDACTED), text)
-
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
-
-/** `text` as Postgres can store it: it refuses NUL and lone surrogates, which JavaScript allows. */
-const storable = (text: string) => text.replaceAll('\0', '�').replace(LONE_SURROGATE, '�')
-
-/** A run's error, cut to what a record keeps. Its listener can throw any message. */
-const clippedError = (text: string) =>
-  text.length > RUN_LOG_LIMIT_CHARS ? `${text.slice(0, RUN_LOG_LIMIT_CHARS)} [truncated]` : text
-
-/** A run's console lines, cut to what a record keeps. */
-const storedLogs = (lines: ReadonlyArray<string>) => {
-  const kept: string[] = []
-  let chars = 0
-  for (const line of lines) {
-    chars += line.length
-    if (chars > RUN_LOG_LIMIT_CHARS) return [...kept, '[logs truncated]']
-    kept.push(line)
-  }
-  return kept
-}
 
 /** Workflows call Discord from their listeners only, never while loading. */
 const refuseAll = async () =>

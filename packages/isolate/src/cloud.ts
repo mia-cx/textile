@@ -17,6 +17,7 @@ export type { RouteRequest, ScriptOutcome } from './isolate-host.ts'
 export {
   answer,
   handleRoute,
+  ROUTE_DEADLINE_MS,
   ROUTE_REQUESTS_PER_BOT,
   ROUTE_TIMEOUT_MS,
   refuseRoute,

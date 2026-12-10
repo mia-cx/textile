@@ -8,7 +8,10 @@ const VAULT_KEY = Buffer.alloc(32, 3)
 
 it('opens, with only the token key, the token a bot host sealed', async () => {
   const storage = await inMemoryStorage()
-  await createTokenVault(VAULT_KEY, storage).store(BOT_ID, 'private-bot-token')
+  await createTokenVault(VAULT_KEY, storage, { derivedKeys: true }).store(
+    BOT_ID,
+    'private-bot-token',
+  )
   const sealed = (await storage.loadBot(BOT_ID))?.sealedToken ?? ''
   const tokenKey = await importTokenKey(deriveVaultKeys(VAULT_KEY).token.toString('base64'))
 

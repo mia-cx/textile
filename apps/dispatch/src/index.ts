@@ -8,6 +8,7 @@ import {
   clippedError,
   failure,
   handleRoute,
+  ROUTE_DEADLINE_MS,
   ROUTE_REQUESTS_PER_BOT,
   ROUTE_TIMEOUT_MS,
   type RouteRequest,
@@ -30,8 +31,8 @@ import { type DeployEnv, deploy, scriptName } from './deploy.ts'
 
 /** The broker's `Bot` object, as the dispatch Worker uses it (apps/broker). */
 interface BotBroker {
-  admit(limit: number): boolean
-  release(): void
+  admit(limit: number, ttlMs: number): string | undefined
+  release(lease: string): void
   user(botId: string): unknown
 }
 
@@ -208,9 +209,9 @@ const serveRoute =
     )
     if (revision === undefined) return refuseRoute(404, 'not_found')
     const bot = env.BOT.get(env.BOT.idFromName(botId), { locationHint: LOCATION })
-    if (!(await bot.admit(ROUTE_REQUESTS_PER_BOT))) {
-      return refuseRoute(503, 'unavailable', { 'retry-after': '1' })
-    }
+    // The slot lasts no longer than the request may, even if its release never arrives.
+    const lease = await bot.admit(ROUTE_REQUESTS_PER_BOT, ROUTE_DEADLINE_MS)
+    if (lease === undefined) return refuseRoute(503, 'unavailable', { 'retry-after': '1' })
     try {
       const event = `HTTP ${request.method}`
       const label = `Workflow ${name} (revision ${revision.revision}) of bot ${botId}`
@@ -239,7 +240,8 @@ const serveRoute =
       record('crashed', malformed, outcome.logs)
       return refuseRoute(502, 'workflow_failed')
     } finally {
-      await bot.release()
+      // Kept alive past the response, so a caller hanging up doesn't cancel it.
+      ctx.waitUntil(bot.release(lease))
     }
   }
 
