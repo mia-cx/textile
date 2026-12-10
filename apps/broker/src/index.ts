@@ -11,6 +11,8 @@ import { DiscordApiError, McpRequestContext, type Principal } from '@textile/cor
 import { createRateLimiter, DiscordRest } from '@textile/discord-api/rest'
 import {
   type BrokerOptions,
+  DENIALS_REPORTED,
+  type Denial,
   EgressBlockedError,
   type ForwardedInteraction,
   makeBroker,
@@ -36,6 +38,18 @@ export interface Run {
   readonly secrets: ReadonlyArray<string>
   /** The interaction the run handles, whose token answers it. */
   readonly interaction?: ForwardedInteraction
+  /**
+   * A one-off `script`, which has no KV, presence, or secrets, or a publish `probe`, which may
+   * call nothing. A workflow's run when absent.
+   */
+  readonly mode?: 'script' | 'probe'
+  /**
+   * The mark of the token a script's agent call verified, which storage holds by then. A cached
+   * token with another mark is read again first, so a reset token is never used after its reset.
+   */
+  readonly tokenMark?: string
+  /** When the run's time is up, in epoch milliseconds: its calls after it are refused. */
+  readonly deadline?: number
 }
 
 export interface Env {
@@ -112,7 +126,7 @@ const isIpLiteral = (hostname: string) =>
  * only IP literals and Textile's own zone are refused here. Redirects come back unfollowed, so a
  * `Location` arrives here as a new request and is checked again.
  */
-const egress = (zone: string) => (request: Request) => {
+const egress = (zone: string, deadline: AbortSignal | undefined) => (request: Request) => {
   const { hostname } = new URL(request.url)
   if (isIpLiteral(hostname)) {
     return Promise.reject(new EgressBlockedError(`${hostname} is an IP address, not a host name.`))
@@ -120,7 +134,9 @@ const egress = (zone: string) => (request: Request) => {
   if (hostname === zone || hostname.endsWith(`.${zone}`)) {
     return Promise.reject(new EgressBlockedError(`${hostname} is part of Textile itself.`))
   }
-  return fetch(new Request(request, { redirect: 'manual' }))
+  const signal =
+    deadline === undefined ? request.signal : AbortSignal.any([request.signal, deadline])
+  return fetch(new Request(request, { redirect: 'manual', signal }))
 }
 
 /**
@@ -131,11 +147,20 @@ const egress = (zone: string) => (request: Request) => {
 export class Bot extends DurableObject<Env> {
   readonly #storage = retained(() => storageOf(this.env))
   #botId = ''
+  /** The mark of the token `#token` holds, as storage gave it, once it has read one. */
+  #tokenMark: string | null | undefined
   readonly #token = retained(async () => {
     const bot = await (await this.#storage.get()).loadBot(this.#botId)
     if (bot === undefined) throw new Error(`Bot ${this.#botId} has no stored token.`)
     const key = await importKey(this.env.BOT_TOKEN_KEY)
-    return openEnvelope(key, this.#botId, bot.sealedToken, `Bot ${this.#botId}'s token`)
+    const token = await openEnvelope(
+      key,
+      this.#botId,
+      bot.sealedToken,
+      `Bot ${this.#botId}'s token`,
+    )
+    this.#tokenMark = bot.tokenMark
+    return token
   })
   readonly #user = retained(() =>
     Effect.runPromise(
@@ -147,6 +172,7 @@ export class Bot extends DurableObject<Env> {
   )
   readonly #routes = routeSlots()
   readonly #served = servedValues()
+  readonly #denied = servedValues<Denial>()
   readonly #limiter = createRateLimiter(REST)
 
   /** Each object serves the bot it is named for, which every call names too. */
@@ -201,22 +227,62 @@ export class Bot extends DurableObject<Env> {
     if (run === undefined) {
       return Response.json({ code: 0, message: 'Refused: no run.' }, { status: 403 })
     }
+    // Its caller stopped waiting, and reported it timed out: the run must not act on after that.
+    if (run.deadline !== undefined && Date.now() > run.deadline) {
+      return Response.json(
+        { code: 0, message: 'Refused: the run is past its deadline.' },
+        { status: 403 },
+      )
+    }
+    // A script's agent call was verified with this token, now stored; a cached other one is stale.
+    if (run.tokenMark !== undefined && this.#tokenMark !== run.tokenMark) {
+      this.#token.forget()
+      this.#tokenMark = undefined
+    }
+    // As on a bot host, a workflow calls nothing while it loads.
+    if (run.mode === 'probe') {
+      return Response.json(
+        { code: 0, message: 'A workflow calls Discord only from its listeners.' },
+        { status: 403 },
+      )
+    }
     this.#serving(run.botId)
-    const label = `Workflow ${run.workflowId} of bot ${run.botId}`
+    const script = run.mode === 'script'
+    const label = script
+      ? `A script of bot ${run.botId}`
+      : `Workflow ${run.workflowId} of bot ${run.botId}`
     const storage = await this.#storage.get()
+    // A call that passed the check above can still wait, as in the bot's rate-limit queue. This
+    // aborts it at the deadline wherever it waits, so it is never sent after the run timed out:
+    // `@discordjs/rest` drops a queued request whose signal fired, and checks again as it sends.
+    const deadline =
+      run.deadline === undefined
+        ? undefined
+        : AbortSignal.timeout(Math.max(0, run.deadline - Date.now()))
+    const discord = this.#discord(label)
     const broker = makeBroker({
       operations,
       grants: run.grants,
-      discord: this.#discord(label),
+      discord: (call, signal) =>
+        discord(call, deadline === undefined ? signal : AbortSignal.any([signal, deadline])),
       ...(run.interaction === undefined ? {} : { interaction: run.interaction }),
-      updatePresence: async (presence) => {
-        if (!(await storage.setBotPresence(run.botId, JSON.stringify(presence)))) {
-          throw new Error('The bot is offline, so it has no presence to set.')
-        }
+      // A script, as on a bot host, has no KV and sets no presence, which belong to workflows.
+      ...(script
+        ? {}
+        : {
+            updatePresence: async (presence) => {
+              if (!(await storage.setBotPresence(run.botId, JSON.stringify(presence)))) {
+                throw new Error('The bot is offline, so it has no presence to set.')
+              }
+            },
+            kv: storedKv(storage, run.workflowId),
+          }),
+      egress: egress(this.env.PLATFORM_ZONE, deadline),
+      onDenied: (denial) => {
+        log(`${label}: refused ${denial.method}: ${denial.reason}`)
+        // Its agent is told, as on a bot host, so it can grant what the script needs.
+        if (script) this.#denied.of(run.runId, SERVED_TTL_MS).push(denial)
       },
-      kv: storedKv(storage, run.workflowId),
-      egress: egress(this.env.PLATFORM_ZONE),
-      onDenied: ({ method, reason }) => log(`${label}: refused ${method}: ${reason}`),
     })
     // Each read loads afresh, so a secret set since the last one is read as it now is. What the
     // run read is kept, by run, for `redact` to take when the run's record is written.
@@ -258,6 +324,12 @@ export class Bot extends DurableObject<Env> {
    * secrets among `names`, as a bot host redacts a run's error and logs before recording them. The
    * values never leave this object, and the run's are forgotten here.
    */
+  /** The calls script run `runId` was refused, at most `DENIALS_REPORTED`, forgotten as handed over. */
+  denials(botId: string, runId: string): ReadonlyArray<Denial> {
+    this.#serving(botId)
+    return this.#denied.take(runId).slice(0, DENIALS_REPORTED)
+  }
+
   async redact(
     botId: string,
     runId: string,

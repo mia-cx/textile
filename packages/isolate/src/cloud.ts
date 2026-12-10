@@ -5,6 +5,7 @@
 export {
   type Broker,
   type BrokerOptions,
+  type Denial,
   EgressBlockedError,
   type KvStore,
   makeBroker,
@@ -13,10 +14,15 @@ export {
 } from './broker.ts'
 export type { ScriptModule } from './bundle.ts'
 export {
+  DENIALS_REPORTED,
   DEPLOY_PATH,
   type DispatchedRevision,
   type DispatchedRun,
+  type DispatchedScript,
   RUNS_PATH,
+  SCRIPT_TIMEOUT_LIMIT_MS,
+  SCRIPTS_PATH,
+  type ScriptResult,
 } from './dispatch.ts'
 export { checkHost, type ForwardedInteraction, type ScriptGrants } from './grants.ts'
 export type {

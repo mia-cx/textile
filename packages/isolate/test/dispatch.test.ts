@@ -4,7 +4,12 @@ import { manualClock } from '@textile/bot-host/testing'
 import { inMemoryStorage } from '@textile/storage/testing'
 import { Effect } from 'effect'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Dispatch, DispatchedRevision, DispatchedRun } from '../src/dispatch.ts'
+import type {
+  Dispatch,
+  DispatchedRevision,
+  DispatchedRun,
+  DispatchedScript,
+} from '../src/dispatch.ts'
 import type { IsolateHost } from '../src/isolate-host.ts'
 import { makeWorkflowHost, type WorkflowEvent } from '../src/workflows.ts'
 
@@ -33,6 +38,7 @@ const noIsolates: IsolateHost = {
 const recordingDispatch = () => {
   const posted: Array<{ run: DispatchedRun; finish: () => void; fail: (e: Error) => void }> = []
   const deployed: DispatchedRevision[] = []
+  const scripts: DispatchedScript[] = []
   const dispatch: Dispatch = {
     run: (run) =>
       new Promise<void>((finish, fail) => {
@@ -41,14 +47,25 @@ const recordingDispatch = () => {
     deploy: async (revision) => {
       deployed.push(revision)
     },
+    // Every probe there finds a listener for messages.
+    script: async (script) => {
+      scripts.push(script)
+      const result = {
+        events: ['messageCreate'],
+        intents: GUILD_MESSAGES,
+        route: false,
+        schedules: [],
+      }
+      return { outcome: { outcome: 'completed', result, logs: [] }, denied: [] }
+    },
   }
-  return { dispatch, posted, deployed }
+  return { dispatch, posted, deployed, scripts }
 }
 
 const setup = async () => {
   const storage = await inMemoryStorage()
   cleanup.push(() => storage.close())
-  const { dispatch, posted, deployed } = recordingDispatch()
+  const { dispatch, posted, deployed, scripts } = recordingDispatch()
   const clock = manualClock(0.5, Date.parse('2026-11-02T09:00:30Z'))
   const host = makeWorkflowHost({
     storage,
@@ -83,7 +100,7 @@ const setup = async () => {
     actorId: HUMAN,
   })
   const revision = await host.enable(caller, 'listener', undefined, ALL_FLAGS)
-  return { storage, clock, host, posted, deployed, revision }
+  return { storage, clock, host, posted, deployed, scripts, revision }
 }
 
 const event = (t: string, d: Record<string, unknown>, receivedAt?: number): WorkflowEvent => ({
@@ -117,6 +134,33 @@ const carried = (posted: ReturnType<typeof recordingDispatch>['posted']) =>
   })
 
 describe('a bot host with the dispatch Worker', () => {
+  it('probes a published workflow on the dispatch Worker, never in workerd here', async () => {
+    const { host, scripts } = await setup()
+    const source = `
+      import { Client, Events } from 'discord.js'
+      const client = new Client({ intents: [] })
+      client.on(Events.MessageCreate, () => {})
+    `
+
+    const published = await host.publish(caller, {
+      name: 'probed',
+      source,
+      grants: { operations: [], families: [], hosts: [] },
+    })
+
+    expect(published.events).toEqual(['messageCreate'])
+    expect(scripts).toEqual([
+      {
+        kind: 'probe',
+        botId: BOT.id,
+        user: BOT,
+        script: published.bundle,
+        grants: { operations: [], families: [], hosts: [] },
+        timeoutMs: expect.any(Number),
+      },
+    ])
+  })
+
   it('has a revision uploaded as it enables it, ahead of its first event', async () => {
     const { deployed, revision } = await setup()
 

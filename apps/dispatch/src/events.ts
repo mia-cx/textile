@@ -23,6 +23,7 @@ import {
   run,
   storageOf,
   TooLate,
+  UNCANCELLED,
 } from './run.ts'
 
 const digest = (text: string) => createHash('sha256').update(text).digest()
@@ -32,9 +33,6 @@ export const fromBotHost = (request: Request, { DISPATCH_SECRET: secret }: Env) 
   secret !== undefined &&
   secret !== '' &&
   timingSafeEqual(digest(request.headers.get('Authorization') ?? ''), digest(`Bearer ${secret}`))
-
-/** A run nobody waits on but its record: it outlives the request that started it only there. */
-const UNCANCELLED = new AbortController().signal
 
 /** The interaction an event carries, whose token answers it, or undefined for other events. */
 const interactionOf = (run: DispatchedRun): ForwardedInteraction | undefined => {

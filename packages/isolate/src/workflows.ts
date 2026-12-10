@@ -311,6 +311,10 @@ const PROBE_TIMEOUT_MS = 10_000
 const DISPATCHED_AT_ONCE = 256
 /** A run on the dispatch Worker loads nothing here: its user Worker carries its modules. */
 const NO_MODULES: ReadonlyArray<ScriptModule> = []
+/** What a publish probe may call: nothing, wherever it loads. */
+const NO_GRANTS = { operations: [], families: [], hosts: [] }
+/** A wait nobody cancels: a publish waits for its probe, which has a deadline of its own. */
+const NEVER = new AbortController().signal
 /** How long a route request may wait for a process slot before it is turned away. */
 const ROUTE_ADMISSION_MS = 2_000
 
@@ -1198,16 +1202,38 @@ export const makeWorkflowHost = ({
       ),
   })
 
-  const probe = async (caller: WorkflowCaller, modules: ReadonlyArray<ScriptModule>) => {
-    const outcome = await isolates.run({
-      botId: caller.botId,
-      queue: `${caller.botId}:publish`,
-      botUser: caller.botUser,
-      modules,
-      timeoutMs: PROBE_TIMEOUT_MS,
-      input: { probe: true },
-      broker: refuseAll,
+  /** Load the revision once, on the dispatch Worker when there is one, calling nothing. */
+  const loaded = (caller: WorkflowCaller, modules: ReadonlyArray<ScriptModule>) => {
+    const queued = { botId: caller.botId, queue: `${caller.botId}:publish` }
+    if (dispatch === undefined || dispatched === undefined) {
+      return isolates.run({
+        ...queued,
+        botUser: caller.botUser,
+        modules,
+        timeoutMs: PROBE_TIMEOUT_MS,
+        input: { probe: true },
+        broker: refuseAll,
+      })
+    }
+    const script = modules.find((module) => module.name === 'script.js')?.source ?? ''
+    return dispatched.run(queued, async () => {
+      const { outcome } = await dispatch.script(
+        {
+          kind: 'probe',
+          botId: caller.botId,
+          user: caller.botUser,
+          script,
+          grants: NO_GRANTS,
+          timeoutMs: PROBE_TIMEOUT_MS,
+        },
+        NEVER,
+      )
+      return outcome
     })
+  }
+
+  const probe = async (caller: WorkflowCaller, modules: ReadonlyArray<ScriptModule>) => {
+    const outcome = await loaded(caller, modules)
     if (outcome.outcome !== 'completed') {
       throw invalid(`The workflow did not load: ${failure(outcome)}`)
     }
