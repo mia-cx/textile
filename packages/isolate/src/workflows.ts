@@ -33,7 +33,6 @@ import {
 import { fetchPublic } from './egress.ts'
 import type { ForwardedInteraction } from './grants.ts'
 import {
-  type EventInput,
   type GatewayEvent,
   type GatewaySlice,
   type IsolateHost,

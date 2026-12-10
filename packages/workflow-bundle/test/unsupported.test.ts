@@ -79,6 +79,40 @@ describe("finding schedule() handlers that aren't top-level exports", () => {
       "import * as textile from 'textile'\nfunction lift() {}\ntextile.schedule('1h', lift)",
       ['lift'],
     ],
+    [
+      'a closure, with schedule taken from the required module',
+      "const schedule = require('textile').schedule\nschedule('1h', () => 1)",
+      ['() => 1'],
+    ],
+    // A function's own `schedule` is not Textile's, wherever Textile's is bound.
+    [
+      "a sibling's closure, given to its own schedule parameter",
+      `exports.remind = () => 'reminder'
+       exports.register = () => {
+         const { schedule } = require('textile')
+         return schedule('1h', exports.remind)
+       }
+       exports.queue = (schedule) => schedule('local task', () => 'ran locally')`,
+      [],
+    ],
+    [
+      "a closure given to a local schedule that shadows Textile's in the same function",
+      `exports.lift = () => {}
+       exports.run = () => {
+         const { schedule } = require('textile')
+         schedule('1h', exports.lift)
+         {
+           const schedule = (when, task) => task()
+           schedule('now', () => 1)
+         }
+       }`,
+      [],
+    ],
+    [
+      'a closure given to a parameter named schedule, beside the import',
+      `${IMPORT}export function lift() {}\nschedule('1h', lift)\nfunction queue(schedule) { schedule('now', () => 1) }`,
+      [],
+    ],
     // Another module's `schedule`, such as a cron library's, is none of Textile's business.
     ['a schedule from elsewhere', "import { schedule } from 'cron'\nschedule('1h', () => {})", []],
     ['source that does not compile', `${IMPORT}schedule('1h', (`, []],
