@@ -202,26 +202,34 @@ describe('the workflow dispatcher', () => {
       members: [{ user: BOT, roles: [] }],
     })
     cache.apply(BOT.id, 0, 'GUILD_MEMBER_ADD', { guild_id: GUILD, user: { id: HUMAN }, roles: [] })
-    const removed = {
-      guild_id: GUILD,
-      channel_id: channel,
-      message_id: '900000000000000001',
-      user_id: HUMAN,
-      emoji: { id: null, name: '👍' },
+    // A human removes their reaction, then the bot its own.
+    for (const userId of [HUMAN, BOT.id]) {
+      const removed = {
+        guild_id: GUILD,
+        channel_id: channel,
+        message_id: '900000000000000001',
+        user_id: userId,
+        emoji: { id: null, name: '👍' },
+      }
+      const slice = cache.apply(BOT.id, 0, 'MESSAGE_REACTION_REMOVE', removed)
+      host.dispatch({ ...event('MESSAGE_REACTION_REMOVE', removed), ...(slice && { slice }) })
     }
-    const slice = cache.apply(BOT.id, 0, 'MESSAGE_REACTION_REMOVE', removed)
 
-    host.dispatch({ ...event('MESSAGE_REACTION_REMOVE', removed), ...(slice && { slice }) })
-
-    await vi.waitFor(() => expect(runs).toHaveLength(3))
+    await vi.waitFor(() => expect(runs).toHaveLength(6))
     const parts = (name: string) =>
       runsOf(runs, name).map(({ execution }) =>
         Object.keys((execution.input as { slice?: object }).slice ?? {}).sort(),
       )
     expect([parts('reactions'), parts('guilds'), parts('members')]).toEqual([
-      [[]],
-      [['channel', 'guild', 'me']],
-      [['channel', 'guild', 'me', 'member']],
+      [[], []],
+      [
+        ['channel', 'guild', 'me'],
+        ['channel', 'guild', 'me'],
+      ],
+      [
+        ['channel', 'guild', 'me', 'member'],
+        ['channel', 'guild', 'me', 'member'],
+      ],
     ])
   })
 

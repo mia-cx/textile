@@ -20,7 +20,7 @@ export interface GatewaySlice {
   readonly parent?: Raw
   /** The member who acted, or whom the event is about, with their roles. */
   readonly member?: Raw
-  /** The bot's own member in the event's guild, when someone else acted. */
+  /** The bot's own member in the event's guild. */
   readonly me?: Raw
   /** The message an update or delete changes, as it was. */
   readonly message?: Raw
@@ -318,7 +318,8 @@ export const createGatewayCache = ({
         : s.members.get(`${guildId}:${userId}`)?.value
     const userId = userOf(d) ?? idOf(objectOf(message?.author)?.id)
     const member = memberOf(userId)
-    const me = userId === botId ? undefined : memberOf(botId)
+    // Even when the bot acted: a workflow may see its own member where it can't see other members.
+    const me = memberOf(botId)
     const slice: GatewaySlice = {
       ...(guild && {
         guild: { ...guild.core.value, roles: [...guild.roles.values()].map(({ value }) => value) },

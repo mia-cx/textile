@@ -48,7 +48,7 @@ export interface GatewaySlice {
   readonly parent?: Record<string, unknown>
   /** The member who acted, or whom the event is about, with their roles. */
   readonly member?: Record<string, unknown>
-  /** The bot's own member in the event's guild, when someone else acted. */
+  /** The bot's own member in the event's guild. */
   readonly me?: Record<string, unknown>
   /** The message an update or delete changes, as it was. */
   readonly message?: Record<string, unknown>
