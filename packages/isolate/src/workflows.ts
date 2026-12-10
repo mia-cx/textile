@@ -495,20 +495,25 @@ export const makeWorkflowHost = ({
 
   const enabledFor = (botId: string) => enabled.get(botId) ?? load(botId)
 
-  /**
-   * Point the bot host and the dispatcher at the bot's enabled revisions after a change, and stop
-   * every run of a revision that no longer runs.
-   */
+  const intentsOf = (revisions: ReadonlyArray<{ readonly intents: number }>) =>
+    revisions.length === 0 ? undefined : revisions.reduce((all, { intents }) => all | intents, 0)
+
   /**
    * Point the dispatcher at the bot's enabled revisions after a change, stopping every run of a
-   * revision that no longer runs, and tell `point` which intents hold the bot now.
+   * revision that no longer runs, and tell `point` which intents hold the bot now. With
+   * `onlyLoaded`, a bot with nothing loaded here stays unloaded until its first event, so a bot
+   * host never downloads the bundles of a bot it doesn't serve.
    */
   const repoint = (
     botId: string,
     point: (botId: string, intents: number | undefined) => Promise<void> | void,
+    onlyLoaded = false,
   ) => {
     const done = (refreshing.get(botId) ?? Promise.resolve()).then(async () => {
-      const previous = (await enabled.get(botId)?.catch(() => undefined)) ?? []
+      const loaded = enabled.get(botId)
+      if (loaded === undefined && onlyLoaded)
+        return point(botId, intentsOf(await storage.enabledRevisions(botId)))
+      const previous = (await loaded?.catch(() => undefined)) ?? []
       const revisions = await load(botId, previous).catch((error: unknown) => {
         // The change is stored, but which revisions still run is unknown: stop them all, and let
         // the next event start the ones that are enabled afresh.
@@ -516,12 +521,7 @@ export const makeWorkflowHost = ({
         throw error
       })
       for (const entry of previous) if (!revisions.includes(entry)) entry.stop.abort()
-      await point(
-        botId,
-        revisions.length === 0
-          ? undefined
-          : revisions.reduce((all, { revision }) => all | revision.intents, 0),
-      )
+      await point(botId, intentsOf(revisions.map(({ revision }) => revision)))
     })
     refreshing.set(
       botId,
@@ -538,11 +538,11 @@ export const makeWorkflowHost = ({
    * nothing. With no bot, every bot with enabled workflows or a cached list is read again.
    */
   const reload = async (botId?: string) => {
-    if (botId !== undefined) return repoint(botId, bots.follow)
+    if (botId !== undefined) return repoint(botId, bots.follow, true)
     const stored = (await storage.enabledRevisions()).map((revision) => revision.botId)
     await Promise.all(
       [...new Set([...stored, ...enabled.keys()])].map((id) =>
-        repoint(id, bots.follow).catch((error: unknown) =>
+        repoint(id, bots.follow, true).catch((error: unknown) =>
           log(`Bot ${id}'s workflows were not read again: ${String(error)}`),
         ),
       ),

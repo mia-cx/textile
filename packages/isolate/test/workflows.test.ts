@@ -646,6 +646,31 @@ describe('the workflow dispatcher', () => {
     expect(bots.follow).toHaveBeenLastCalledWith(BOT.id, undefined)
   })
 
+  it("follows a change to a bot it hasn't run without downloading its bundles", async () => {
+    const { storage, bots, host } = await setup()
+    // Another server enables a workflow, in storage alone, for a bot this host never ran.
+    await storage.publishWorkflow({
+      botId: BOT.id,
+      name: 'elsewhere',
+      source: '',
+      bundle: '',
+      packages: [],
+      grants,
+      events: ['messageCreate'],
+      intents: GUILDS,
+      schedules: [],
+      actorId: HUMAN,
+    })
+    await storage.setEnabledRevision(BOT.id, 'elsewhere', 1, HUMAN, new Date())
+    const bundles = vi.spyOn(storage, 'loadWorkflowRevision')
+
+    await host.reload(BOT.id)
+    await host.reload()
+
+    expect(bots.follow).toHaveBeenLastCalledWith(BOT.id, GUILDS)
+    expect(bundles).not.toHaveBeenCalled()
+  })
+
   it('stops every queued run when the read after a change fails', async () => {
     const { runs, host: isolates } = recordingIsolates()
     const { storage, host, enable } = await setup(isolates)
