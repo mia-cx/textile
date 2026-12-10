@@ -497,7 +497,7 @@ const renderings = (value: string) =>
     .map((char) => {
       if (char === '\\') return '\\\\{1,2}'
       if (char === "'" || char === '"' || char === '`') return `\\\\?${char}`
-      if (!escaped(char)) return char.replace(/[\^$.*+?()[\]{}|/-]/g, '\\$&')
+      if (!escaped(char)) return char.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')
       const code = char.charCodeAt(0)
       const named = NAMED_ESCAPES[char]
       const forms = [

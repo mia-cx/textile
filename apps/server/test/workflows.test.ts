@@ -735,11 +735,11 @@ describe('workflow secrets', () => {
   it('verify a webhook with a secret set over MCP, which no tool, log, or error shows', async () => {
     const { agent, log, relay } = await platform()
     const asA = await agent(HUMAN_A)
-    // Multiline and quoted, as a PEM key can be: a console formats it escaped, split at each break.
+    // The console escapes quotes and backslashes and splits the long string at line breaks.
     const SECRET_LINES = [
       '-----BEGIN TEST KEY-----',
       'whsec-7f3a9c2e1b8d4f60a5c7e9b1d3f5a7c9',
-      "it's-0e1d2c3b4a5f6e7d8c9b0a1f2e3d4c5b",
+      "it's-0e1d2c3b4a5f6e7d8c9b0a1f2e3d4c5b\\[test].*",
       '-----END TEST KEY-----',
     ]
     const SECRET = SECRET_LINES.join('\n')
