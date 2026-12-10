@@ -78,6 +78,17 @@ const moving = (error: string) => json(503, { error }, { 'retry-after': '1' })
 /** The host refused central's secret, not the caller's login. Passed on, a 401 would send every client to log in again. */
 const rejectedCentral = () => json(502, { error: 'bot_host_rejected_central' })
 
+/**
+ * Whether Cloudflare answered for the hop rather than the bot host: `cloudflared` reached no pod
+ * (502) or the Tunnel has no connection (530). Bot hosts answer every error in JSON, so a 5xx in
+ * anything else is the hop's, and worth a retry.
+ */
+const hopFailed = (response: Response) =>
+  response.status >= 500 &&
+  !(response.headers.get('content-type') ?? '').startsWith('application/json')
+
+const isRedirect = (status: number) => status >= 300 && status < 400
+
 const allowedOrigin = (request: Request, origins: ReadonlyArray<string>) => {
   const origin = request.headers.get('origin')
   return origin === null || origin === new URL(request.url).origin || origins.includes(origin)
@@ -191,6 +202,10 @@ export const createCentral = ({
       await response.body?.cancel()
       return rejectedCentral()
     }
+    if (hopFailed(response)) {
+      await response.body?.cancel()
+      return moving('bot_host_unavailable')
+    }
     return new Response(response.body, {
       status: response.status,
       headers: forwardable(response.headers),
@@ -213,7 +228,11 @@ export const createCentral = ({
     headers.set('upgrade', 'websocket')
     let response: Response
     try {
-      response = await fetch(`${owner}${VOICE_PATH}${new URL(request.url).search}`, { headers })
+      // Never followed: a redirect would carry the bot token and the Access token elsewhere.
+      response = await fetch(`${owner}${VOICE_PATH}${new URL(request.url).search}`, {
+        headers,
+        redirect: 'manual',
+      })
     } catch {
       return moving('bot_host_unavailable')
     }
@@ -222,6 +241,14 @@ export const createCentral = ({
     if (response.status === 401) {
       await response.body?.cancel()
       return rejectedCentral()
+    }
+    if (isRedirect(response.status)) {
+      await response.body?.cancel()
+      return json(502, { error: 'bot_host_redirected' })
+    }
+    if (hopFailed(response)) {
+      await response.body?.cancel()
+      return moving('bot_host_unavailable')
     }
     const passed = new Headers({ 'cache-control': 'no-store' })
     for (const name of ['content-type', 'retry-after']) {
@@ -238,8 +265,9 @@ export const createCentral = ({
   const route: ServeRoute = async (botId, name, inbound, signal) => {
     const owner = await ownerUrl(botId)
     if (owner === undefined) return moving('bot_host_unavailable')
+    let response: Response
     try {
-      return await fetch(`${owner}${routePath(botId, name)}`, {
+      response = await fetch(`${owner}${routePath(botId, name)}`, {
         method: 'POST',
         headers: toHost(new Headers({ 'content-type': 'application/json' }), undefined),
         body: JSON.stringify(inbound),
@@ -251,6 +279,9 @@ export const createCentral = ({
       if (signal.aborted) throw error
       return moving('bot_host_unavailable')
     }
+    if (!hopFailed(response)) return response
+    await response.body?.cancel()
+    return moving('bot_host_unavailable')
   }
 
   return {
