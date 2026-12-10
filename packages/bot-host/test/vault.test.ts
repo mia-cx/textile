@@ -1,6 +1,12 @@
+import type { Storage } from '@textile/storage'
 import { inMemoryStorage } from '@textile/storage/testing'
 import { expect, it } from 'vitest'
-import { createSecretVault, createTokenVault, tokenMark } from '../src/vault.ts'
+import {
+  createSecretVault,
+  createTokenVault,
+  resealStoredEnvelopes,
+  tokenMark,
+} from '../src/vault.ts'
 
 const BOT_ID = '111111111111111111'
 const ONLINE = { shardCount: 1, gatewayUrl: 'wss://gateway.discord.test', until: 1_000 }
@@ -102,6 +108,76 @@ it('reads a token while a storage Worker older than resealToken refuses to seal 
   await expect.poll(() => logged).toHaveLength(1)
   expect(logged[0]).not.toContain('old-bot-token')
   expect((await storage.loadBot(BOT_ID))?.sealedToken).toMatch(/^v1\./)
+  await storage.close()
+})
+
+const sealedSecret = async (storage: Storage) =>
+  (await storage.loadSealedSecrets(BOT_ID, ['API_KEY']))[0]?.sealedValue
+
+it('seals a secret found under the vault key again under the secret key, in the background', async () => {
+  const storage = await inMemoryStorage()
+  await createSecretVault(KEY, storage).set(BOT_ID, 'API_KEY', 'private-api-key')
+  expect(await sealedSecret(storage)).toMatch(/^v1\./)
+  const [before] = await storage.listSecrets(BOT_ID)
+
+  const vault = createSecretVault(KEY, storage, { derivedKeys: true })
+  expect(await vault.load(BOT_ID, ['API_KEY'])).toEqual(new Map([['API_KEY', 'private-api-key']]))
+
+  await expect.poll(() => sealedSecret(storage)).toMatch(/^v2\./)
+  // Still the same secret, set when it was: sealing again is not setting it.
+  expect(await vault.load(BOT_ID, ['API_KEY'])).toEqual(new Map([['API_KEY', 'private-api-key']]))
+  expect(await storage.listSecrets(BOT_ID)).toEqual([before])
+  // Hosts from before the derived keys still read what the switched-on ones set.
+  await vault.set(BOT_ID, 'API_KEY', 'rotated-api-key')
+  expect(await createSecretVault(KEY, storage).load(BOT_ID, ['API_KEY'])).toEqual(
+    new Map([['API_KEY', 'rotated-api-key']]),
+  )
+  await storage.close()
+})
+
+it('seals every stored token and secret under the vault key again, unread, and nothing else', async () => {
+  const storage = await inMemoryStorage()
+  const OTHER_BOT = '222222222222222222'
+  await createTokenVault(KEY, storage).store(BOT_ID, 'old-bot-token')
+  await createSecretVault(KEY, storage).set(BOT_ID, 'API_KEY', 'private-api-key')
+  await createSecretVault(KEY, storage, { derivedKeys: true }).set(OTHER_BOT, 'NEW', 'new-value')
+  const logged: string[] = []
+
+  expect(await resealStoredEnvelopes(KEY, storage, (message) => logged.push(message))).toBe(2)
+
+  expect(await storage.envelopesSealedAs('v1.')).toEqual({ tokens: [], secrets: [] })
+  expect(await createTokenVault(KEY, storage).load(BOT_ID)).toMatchObject({
+    token: 'old-bot-token',
+  })
+  expect(await createSecretVault(KEY, storage).load(BOT_ID, ['API_KEY'])).toEqual(
+    new Map([['API_KEY', 'private-api-key']]),
+  )
+  expect(logged).toEqual([])
+  // Run again, as every bot host does when it starts, it finds nothing left to do.
+  expect(await resealStoredEnvelopes(KEY, storage, () => {})).toBe(0)
+  await storage.close()
+})
+
+it('reads a secret while a storage Worker older than resealSecret refuses to seal it again', async () => {
+  const storage = await inMemoryStorage()
+  await createSecretVault(KEY, storage).set(BOT_ID, 'API_KEY', 'private-api-key')
+  const logged: string[] = []
+  const vault = createSecretVault(
+    KEY,
+    {
+      ...storage,
+      resealSecret: () => Promise.reject(new Error('Storage resealSecret failed: 404 No method')),
+    },
+    { derivedKeys: true, log: (message) => logged.push(message) },
+  )
+
+  for (const _ of [1, 2]) {
+    expect(await vault.load(BOT_ID, ['API_KEY'])).toEqual(new Map([['API_KEY', 'private-api-key']]))
+  }
+
+  await expect.poll(() => logged).toHaveLength(1)
+  expect(logged[0]).not.toContain('private-api-key')
+  expect(await sealedSecret(storage)).toMatch(/^v1\./)
   await storage.close()
 })
 

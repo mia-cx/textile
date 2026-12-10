@@ -9,6 +9,7 @@ import type {
   PublishWorkflow,
   RecordedWorkflowRun,
   ScheduledWorkflow,
+  SealedEnvelopes,
   SealedSecret,
   SecretSummary,
   StoredBot,
@@ -756,6 +757,38 @@ export const methods = (env: Env) => {
         .bind(botId)
         .all<{ name: string; set_at: number }>()
       return results.map((row) => ({ name: row.name, setAt: new Date(row.set_at) }))
+    },
+    resealSecret: async (botId: string, name: string, from: string, to: string) => {
+      await db
+        .prepare(
+          'UPDATE workflow_secrets SET sealed_value = ? WHERE bot_id = ? AND name = ? AND sealed_value = ?',
+        )
+        .bind(to, botId, name, from)
+        .run()
+    },
+    envelopesSealedAs: async (prefix: string): Promise<SealedEnvelopes> => {
+      // substr, not LIKE, so no character of the prefix is a wildcard.
+      const [tokens, secrets] = await db.batch<Record<string, string>>([
+        db
+          .prepare('SELECT id, sealed_token FROM bots WHERE substr(sealed_token, 1, ?) = ?')
+          .bind(prefix.length, prefix),
+        db
+          .prepare(
+            'SELECT bot_id, name, sealed_value FROM workflow_secrets WHERE substr(sealed_value, 1, ?) = ?',
+          )
+          .bind(prefix.length, prefix),
+      ])
+      return {
+        tokens: (tokens?.results ?? []).map((row) => ({
+          botId: String(row.id),
+          sealedToken: String(row.sealed_token),
+        })),
+        secrets: (secrets?.results ?? []).map((row) => ({
+          botId: String(row.bot_id),
+          name: String(row.name),
+          sealedValue: String(row.sealed_value),
+        })),
+      }
     },
     loadSealedSecrets: async (
       botId: string,

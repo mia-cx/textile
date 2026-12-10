@@ -4,10 +4,12 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { createTokenVault, deriveVaultKeys } from '@textile/bot-host'
+import { createSecretVault, createTokenVault, deriveVaultKeys } from '@textile/bot-host'
 import { prepareScript } from '@textile/isolate'
+import { makeBroker, withSecrets } from '@textile/isolate/cloud'
 import type { Storage, WorkflowGrants } from '@textile/storage'
 import { storageServer } from '@textile/storage/testing'
+import { Effect } from 'effect'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { fakeCloudflare, fakeDiscord, NAMESPACE_TOKEN } from './fakes.ts'
@@ -104,6 +106,23 @@ export default {
 }
 `
 
+const NO_GRANTS: WorkflowGrants = { operations: [], families: [], hosts: [] }
+const SECRET = 'whsec_fixture-value'
+
+/** A workflow that answers with its declared secret, logs it, and with `?leak` throws it. */
+const SECRET_READER = `
+import { secrets } from 'textile'
+
+export default {
+  async fetch(request) {
+    const value = await secrets.get('API_KEY')
+    console.log('read', value)
+    if (new URL(request.url).searchParams.has('leak')) throw new Error('leaked ' + value)
+    return new Response(value)
+  },
+}
+`
+
 let server: Awaited<ReturnType<typeof storageServer>>
 let storage: Storage
 let mf: Miniflare
@@ -116,7 +135,12 @@ const discordCalls = async () =>
   >
 
 /** Publish and enable `source` as workflow `name`, as a bot host would. */
-const enable = async (name: string, source: string, grants: WorkflowGrants) => {
+const enable = async (
+  name: string,
+  source: string,
+  grants: WorkflowGrants,
+  secrets: ReadonlyArray<string> = [],
+) => {
   const script = (await prepareScript(source)).find((module) => module.name === 'script.js')
   if (script === undefined) throw new Error('No script module')
   const { revision } = await storage.publishWorkflow({
@@ -130,6 +154,7 @@ const enable = async (name: string, source: string, grants: WorkflowGrants) => {
     intents: 0,
     route: true,
     schedules: [],
+    secrets,
     actorId: HUMAN,
   })
   await storage.setEnabledRevision(BOT.id, name, revision, HUMAN, new Date())
@@ -181,6 +206,7 @@ beforeAll(async () => {
           bindings: {
             STORAGE_SECRET: server.connection.secret,
             BOT_TOKEN_KEY: deriveVaultKeys(VAULT_KEY).token.toString('base64'),
+            WORKFLOW_SECRET_KEY: deriveVaultKeys(VAULT_KEY).secret.toString('base64'),
             PLATFORM_ZONE: 'textile.test',
           },
           serviceBindings: { STORAGE: storageBinding },
@@ -311,6 +337,55 @@ describe('inbound routes on the dispatch Worker', () => {
         ['start fast', 'end fast'],
         ['start slow', 'end slow', 'slow listener done'],
         ['start warm', 'end warm'],
+      ])
+  })
+
+  it('serves a declared secret through both brokers, and keeps its value out of run records', async () => {
+    // Set before the derived keys were on, as staging's are: under the vault key itself.
+    await createSecretVault(VAULT_KEY, storage).set(BOT.id, 'API_KEY', SECRET)
+    await enable('secret-reader', SECRET_READER, NO_GRANTS, ['API_KEY'])
+
+    // A bot host's broker reads it, and with the derived keys on seals it again as it does.
+    const vault = createSecretVault(VAULT_KEY, storage, { derivedKeys: true })
+    const host = withSecrets(
+      makeBroker({
+        operations: [],
+        grants: NO_GRANTS,
+        discord: () => Effect.die('No Discord call here'),
+        onDenied: () => {},
+      }),
+      ['API_KEY'],
+      () => vault.load(BOT.id, ['API_KEY']),
+      [],
+      (error) => {
+        throw error
+      },
+    )
+    const read = await host(new Request('https://secrets.textile.internal/?name=API_KEY'))
+    expect(await read.json()).toBe(SECRET)
+    await expect
+      .poll(async () => (await storage.loadSealedSecrets(BOT.id, ['API_KEY']))[0]?.sealedValue)
+      .toMatch(/^v2\./)
+
+    // The dispatch Worker's broker reads the same secret.
+    const response = await request(`/workflows/${BOT.id}/secret-reader`)
+    expect(await response.text()).toBe(SECRET)
+
+    // A run that leaks it is recorded without it.
+    expect((await request(`/workflows/${BOT.id}/secret-reader?leak`)).status).toBe(502)
+    await expect
+      .poll(async () =>
+        (
+          await storage.workflowRuns(BOT.id, {
+            name: 'secret-reader',
+            since: new Date(0),
+            limit: 10,
+          })
+        ).map(({ outcome, error, logs }) => ({ outcome, error, logs })),
+      )
+      .toEqual([
+        { outcome: 'threw', error: 'Error: leaked [redacted]', logs: ['read [redacted]'] },
+        { outcome: 'completed', error: null, logs: ['read [redacted]'] },
       ])
   })
 })

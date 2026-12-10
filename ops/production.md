@@ -290,19 +290,22 @@ Worker (step 6), route requests still reach bot hosts through the Tunnel. Do the
 2. Put the secrets, from a checkout of `main` after `pnpm install && pnpm build`. Both Workers
    declare them in `secrets.required`, and Wrangler refuses a first deploy without them, so they
    go first: `wrangler secret put` creates each Worker as an empty draft that holds them.
-   `BOT_TOKEN_KEY` is derived from the vault key, so the broker can open bot tokens but never
-   Gateway sessions:
+   `BOT_TOKEN_KEY` and `WORKFLOW_SECRET_KEY` are derived from the vault key, so the broker can open
+   bot tokens and workflow secrets but never Gateway sessions:
    ```sh
-   gcloud secrets versions access latest --secret textile-staging-token-vault-key --project textile-515510 \
-     | node packages/bot-host/scripts/broker-token-key.ts \
-     | (cd apps/broker && pnpm exec wrangler secret put BOT_TOKEN_KEY --env staging)
+   for key in BOT_TOKEN_KEY WORKFLOW_SECRET_KEY; do
+     gcloud secrets versions access latest --secret textile-staging-token-vault-key --project textile-515510 \
+       | node packages/bot-host/scripts/broker-key.ts "$key" \
+       | (cd apps/broker && pnpm exec wrangler secret put "$key" --env staging)
+   done
    for app in broker dispatch; do
      gcloud secrets versions access latest --secret textile-staging-storage-secret --project textile-515510 \
        | (cd "apps/$app" && pnpm exec wrangler secret put STORAGE_SECRET --env staging)
    done
    (cd apps/dispatch && pnpm exec wrangler secret put CLOUDFLARE_NAMESPACE_TOKEN --env staging)
    ```
-   The last one asks for the token from step 1.
+   The last one asks for the token from step 1. A broker deployed before `WORKFLOW_SECRET_KEY`
+   existed needs only that one put, before CI deploys a broker that requires it.
 3. Deploy both Workers once by hand, the broker first, since the dispatch Worker's bindings name
    it:
    ```sh
@@ -313,16 +316,14 @@ Worker (step 6), route requests still reach bot hosts through the Tunnel. Do the
    Worker with a dispatch namespace binding and a Durable Object.
 4. Set the repository variable `WORKFLOW_DISPATCH` to `on` (Settings, Secrets and variables,
    Actions, Variables), so CI keeps both Workers on `main`.
-5. Seal bot tokens under the token key, which the broker opens. Bot hosts read both kinds of
-   envelope but keep sealing the old kind until told otherwise, so a rolling upgrade's older
+5. Seal bot tokens and workflow secrets under the keys the broker opens. Bot hosts read both kinds
+   of envelope but keep sealing the old kind until told otherwise, so a rolling upgrade's older
    hosts can read everything. Once every bot host runs this commit, set `TOKEN_VAULT_DERIVED_KEYS`
    to `true` in `deploy/staging/bot-host.yaml` and merge it. Bot hosts then seal under the derived
-   keys, and seal each online bot's stored token again as they read it; a bot that was offline gets
-   it when it next comes online.
-6. Switch, only once the dispatch broker serves workflow secrets (#174). Until then, a route whose
-   workflow calls `secrets.get()` gets 403 there, though it works through the bot hosts, so keep
-   every route on the Tunnel. Then, in the `textile.cx` zone's Workers Routes, point
-   `staging.textile.cx/workflows/*` at
+   keys, and as each one starts it seals every stored token and secret again in the background. Its
+   log says `Sealed <n> stored tokens and secrets again under their derived keys.` Wait for that
+   line before step 6.
+6. Switch: in the `textile.cx` zone's Workers Routes, point `staging.textile.cx/workflows/*` at
    `textile-dispatch-staging` instead of no Worker. Access keeps bypassing the path. Call an
    enabled workflow's route, then check its run with `discord_workflow_logs`. The first request
    to each revision uploads its user Worker, so it takes a second or two longer. To switch back,

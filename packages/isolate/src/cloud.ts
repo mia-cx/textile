@@ -27,7 +27,9 @@ export {
   clippedError,
   failure,
   RUNS_KEPT,
+  redactor,
   reportedOutcome,
   storable,
   storedLogs,
 } from './runs.ts'
+export { withSecrets } from './secrets.ts'

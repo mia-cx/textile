@@ -36,7 +36,7 @@ import {
   routePath,
   WORKFLOW_NAME,
 } from './routes.ts'
-import { clippedError, failure, RUNS_KEPT, storable, storedLogs } from './runs.ts'
+import { clippedError, failure, RUNS_KEPT, redactor, storable, storedLogs } from './runs.ts'
 import { makeScheduler, type SchedulerClock } from './schedules.ts'
 import { SECRET_NAME, SECRET_VALUE_LIMIT_BYTES, type SecretVault, withSecrets } from './secrets.ts'
 import { unsupportedUses } from './unsupported.ts'
@@ -299,7 +299,6 @@ const HOUR_MS = 60 * 60 * 1000
 export const RUN_RETENTION_MS = 7 * 24 * HOUR_MS
 /** How often expired run records are deleted, at most. */
 const PRUNE_INTERVAL_MS = HOUR_MS
-const REDACTED = '[redacted]'
 
 /** A Gateway event for an online bot, with the token a run acts with. */
 export interface WorkflowEvent {
@@ -451,24 +450,6 @@ export interface WorkflowHost {
 
 const invalid = (message: string, ...issues: ReadonlyArray<string>) =>
   new ValidationError({ message, issues })
-
-/**
- * Replaces each of `hidden` in `text`, as it stands when called, so values a run unseals later
- * are redacted too. A workflow can log the interaction it handles, token included, and Discord's
- * errors can quote a request's path. Errors and KV failures carry a value verbatim, and the
- * isolate redacts its console output before formatting it, so a literal search suffices: one
- * linear replaceAll per value, a run's tokens and at most `MAX_SECRETS` secrets. Each value is
- * searched as written and JSON-escaped, since a thrown error or a KV failure can carry it inside
- * JSON diagnostic context, as the isolate's own console redaction does.
- */
-const redactor =
-  (hidden: ReadonlyArray<string>) =>
-  (text: string): string =>
-    // Longest first, so a value inside another never leaves the rest of the longer one showing.
-    [...hidden]
-      .flatMap((value) => [value, JSON.stringify(value).slice(1, -1)])
-      .sort((a, b) => b.length - a.length)
-      .reduce((redacted, value) => redacted.replaceAll(value, REDACTED), text)
 
 /** Workflows call Discord from their listeners only, never while loading. */
 const refuseAll = async () =>
