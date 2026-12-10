@@ -30,7 +30,7 @@ and `/llms-full.txt` holds them all.
 
 People sign in through the auth server, Textile's OAuth server at `AUTH_URL`, as `scripts/login.mjs` does
 (`src/lib/server/auth.ts`). On `textile.cx` that's the auth server Worker (`apps/auth`), on the same origin; on
-staging, central serves the same routes. `/login` registers a client for this origin's `/auth/callback` and sends the
+staging, it's the same Worker as central. `/login` registers a client for this origin's `/auth/callback` and sends the
 browser to the auth server's `/authorize` with S256 PKCE and the `mcp` scope and resource. The auth server signs the
 person in with Discord, puts them on the waitlist, and checks its allowlist. `/auth/callback` redeems the code at
 `/token` and keeps the access token in an AES-GCM encrypted, HttpOnly cookie, for seven days or until the token
@@ -60,10 +60,10 @@ and `robots.txt` disallows everything.
 `env.production`; `workers.dev` and preview URLs are off. Deploy the auth server first, by
 [the steps in the operating guide](../docs/content/operating.md#the-auth-server-and-the-site-on-cloudflare).
 
-`staging.textile.cx` is `env.staging`, a route that shares its hostname with central behind Cloudflare Access. It has
-no `AUTH` binding: it reaches central's `/register` and `/token` on its own hostname, which routes them to central's
-tunnel, sending the Access service token from its `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET` secrets. CI deploys it
-on every push to `main`.
+`staging.textile.cx` is `env.staging`, a route that shares its hostname with central behind Cloudflare Access. Its
+`AUTH` binding reaches central's Worker, `textile-auth-staging`, directly: a fetch to its own hostname would skip Worker
+routes for the zone's origin. It still sends the Access service token from its `ACCESS_CLIENT_ID` and
+`ACCESS_CLIENT_SECRET` secrets. CI deploys it on every push to `main`.
 
 The same build also runs in self-hosted workerd: `docker/web.Dockerfile` bundles the Worker with
 `wrangler deploy --dry-run --env production` and serves it with `workerd/site.capnp` on port 8080, as a non-root user

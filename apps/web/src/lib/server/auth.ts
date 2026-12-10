@@ -3,7 +3,7 @@ import { error } from '@sveltejs/kit'
 // Sign-in goes through the auth server, Textile's OAuth server, exactly as `scripts/login.mjs` does: dynamic client
 // registration, the authorization code flow with S256 PKCE, and the `mcp` scope and resource. The auth server signs
 // the person in with Discord and checks its allowlist, so the site needs neither a Discord application nor an access
-// list. On textile.cx the auth server is apps/auth; on staging, central serves the same routes.
+// list. On textile.cx and on staging the auth server is apps/auth, which on staging is central too.
 
 /** Holds the sign-in's state, PKCE verifier, and client registration between leaving for the auth server and coming back. */
 export const FLOW_COOKIE = '__Host-textile_oauth'
@@ -30,8 +30,8 @@ export function signInConfig(env: Env) {
 
 /**
  * A request to the auth server, through the `AUTH` binding when there is one: a service binding to the auth Worker on
- * Cloudflare, or central inside the cluster when self-hosted. Without it, as on staging or in a local preview, the
- * request goes out to `AUTH_URL`, with the Access service token when one is set.
+ * Cloudflare, or central inside the cluster when self-hosted. Without it, as in a local preview, the request goes out
+ * to `AUTH_URL`. Either way it carries the Access service token when one is set.
  */
 const toAuth = (env: Env, url: string, init: RequestInit) => {
   const headers = new Headers(init.headers)

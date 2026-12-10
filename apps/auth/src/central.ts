@@ -57,8 +57,6 @@ export interface CentralSettings {
   readonly authorize: Login['authorize']
   /** Records an agent call, so the bot comes online whether or not its owner answers. */
   readonly record?: ((botId: string, token: string) => Promise<void>) | undefined
-  /** The network bot hosts are reached over. */
-  readonly network?: (request: Request) => Promise<Response>
 }
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -75,6 +73,17 @@ const moving = (error: string) => json(503, { error }, { 'retry-after': '1' })
 
 /** The host refused central's secret, not the caller's login. Passed on, a 401 would send every client to log in again. */
 const rejectedCentral = () => json(502, { error: 'bot_host_rejected_central' })
+
+/**
+ * Whether Cloudflare answered for the hop rather than the bot host: `cloudflared` reached no pod
+ * (502) or the Tunnel has no connection (530). Bot hosts answer every error in JSON, so a 5xx in
+ * anything else is the hop's, and worth a retry.
+ */
+const hopFailed = (response: Response) =>
+  response.status >= 500 &&
+  !(response.headers.get('content-type') ?? '').startsWith('application/json')
+
+const isRedirect = (status: number) => status >= 300 && status < 400
 
 const allowedOrigin = (request: Request, origins: ReadonlyArray<string>) => {
   const origin = request.headers.get('origin')
@@ -118,7 +127,6 @@ export const createCentral = ({
   allowedOrigins,
   authorize,
   record,
-  network = (request) => fetch(request),
 }: CentralSettings) => {
   const names = Object.keys(hosts)
 
@@ -176,20 +184,22 @@ export const createCentral = ({
     if (owner === undefined) return moving('bot_host_unavailable')
     let response: Response
     try {
-      response = await network(
-        new Request(`${owner}${MCP_PATH}`, {
-          method: request.method,
-          headers: toHost(request.headers, admitted.actorId),
-          body: request.body,
-          redirect: 'manual',
-        }),
-      )
+      response = await fetch(`${owner}${MCP_PATH}`, {
+        method: request.method,
+        headers: toHost(request.headers, admitted.actorId),
+        body: request.body,
+        redirect: 'manual',
+      })
     } catch {
       return moving('bot_host_unavailable')
     }
     if (response.status === 401) {
       await response.body?.cancel()
       return rejectedCentral()
+    }
+    if (hopFailed(response)) {
+      await response.body?.cancel()
+      return moving('bot_host_unavailable')
     }
     return new Response(response.body, {
       status: response.status,
@@ -213,9 +223,11 @@ export const createCentral = ({
     headers.set('upgrade', 'websocket')
     let response: Response
     try {
-      response = await network(
-        new Request(`${owner}${VOICE_PATH}${new URL(request.url).search}`, { headers }),
-      )
+      // Never followed: a redirect would carry the bot token and the Access token elsewhere.
+      response = await fetch(`${owner}${VOICE_PATH}${new URL(request.url).search}`, {
+        headers,
+        redirect: 'manual',
+      })
     } catch {
       return moving('bot_host_unavailable')
     }
@@ -224,6 +236,14 @@ export const createCentral = ({
     if (response.status === 401) {
       await response.body?.cancel()
       return rejectedCentral()
+    }
+    if (isRedirect(response.status)) {
+      await response.body?.cancel()
+      return json(502, { error: 'bot_host_redirected' })
+    }
+    if (hopFailed(response)) {
+      await response.body?.cancel()
+      return moving('bot_host_unavailable')
     }
     const passed = new Headers({ 'cache-control': 'no-store' })
     for (const name of ['content-type', 'retry-after']) {

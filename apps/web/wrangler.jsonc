@@ -38,14 +38,17 @@
       // Environments don't inherit secrets, so they repeat here.
       "secrets": { "required": ["SESSION_KEY"] }
     },
-    // staging.textile.cx, behind Cloudflare Access. Central serves its own paths there through the Cloudflare Tunnel,
-    // with routes of their own; this route takes the rest. The site reaches /register and /token on its own hostname,
-    // which goes to the tunnel, carrying the Access service token. CI deploys it on every push to `main`.
+    // staging.textile.cx, behind Cloudflare Access. Central's paths there have routes of their own; this route takes the
+    // rest. CI deploys it on every push to `main`.
     "staging": {
       "workers_dev": false,
       "preview_urls": false,
       "routes": [{ "pattern": "staging.textile.cx/*", "zone_name": "textile.cx" }],
       "vars": { "AUTH_URL": "https://staging.textile.cx" },
+      // The site's calls to /register and /token reach central's Worker directly. A fetch to its own zone would skip
+      // Worker routes and go to the zone's origin instead. `textile-auth-staging` is apps/auth's `env.staging`, which
+      // must exist before this deploys (ops/production.md).
+      "services": [{ "binding": "AUTH", "service": "textile-auth-staging" }],
       // Put by hand before CI's first deploy (ops/production.md).
       "secrets": { "required": ["SESSION_KEY", "ACCESS_CLIENT_ID", "ACCESS_CLIENT_SECRET"] }
     }

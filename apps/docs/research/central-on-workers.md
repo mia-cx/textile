@@ -89,9 +89,14 @@ bot token. When "the WebSocket handshake completed successfully, … the respons
 ([Workers WebSockets](https://developers.cloudflare.com/workers/examples/websockets/)), and the
 Worker returns that 101 response as is, without `accept()`, so the client's socket is joined to
 the host's and the Worker relays no frames in JavaScript. Any other answer is passed on with its
-status, `Content-Type`, and `Retry-After`, except the host's 401, which means it refused the
-Worker's secret, not the caller's login, and becomes 502 `bot_host_rejected_central` as today.
-Close codes pass both ways, so a bot going offline still closes the agent's socket with 1001.
+status, `Content-Type`, and `Retry-After`, with three exceptions. The host's 401 means it refused
+the Worker's secret, not the caller's login, and becomes 502 `bot_host_rejected_central` as today.
+A redirect is never followed, since it would carry the bot token and the Access token elsewhere,
+and becomes 502 `bot_host_redirected`. And a 5xx that isn't JSON came from Cloudflare, not the bot
+host, which answers every error in JSON: `cloudflared` reached no pod (502) or the Tunnel has no
+connection (530). It becomes 503 `bot_host_unavailable` with `Retry-After`, as an unreachable
+owner does; `/mcp` maps it the same way. Close codes pass both ways, so a bot going offline still
+closes the agent's socket with 1001.
 
 **Addressing.** Each bot host gets a public hostname on the Tunnel, such as
 `staging-bot-host-0.textile.cx`, pointing at its own pod
@@ -101,6 +106,17 @@ Worker holds, and the bot host still demands `BOT_HOST_SECRET`. The Worker's `BO
 host's name, exactly as the bot hosts' own `BOT_HOSTS` lists it, to the URL the Worker reaches it
 at, so both sides hash the same names and agree on the owner. A host that isn't the owner, as
 during a change to the list, answers 503 `bot_moved` and the agent retries.
+
+**Fetches to its own zone.** The bot hosts' hostnames are in the Worker's own zone, `textile.cx`.
+By default, a Worker's fetch to its own zone is "routed to the zone's origin server, ignoring any
+Workers mapped to the URL", and skips Cloudflare's security settings
+([`global_fetch_strictly_public`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#global-fetch-strictly-public)),
+so Access would never check the service token. The auth Worker turns on that flag, with which such
+requests "loop back to the 'front door' of Cloudflare" and are handled as any request from the
+internet: Access admits the service token, and the Tunnel carries the request to the pod. The same
+default is why the site reaches the auth Worker through its `AUTH` service binding: a fetch from
+the site to `staging.textile.cx/register` would skip that path's Worker route and go to the zone's
+origin, which no longer exists once central leaves GKE.
 
 **Rejected:**
 
@@ -127,8 +143,9 @@ Each step is one PR into `main`, and staging keeps working between them.
 
 1. **The Worker, unrouted.** `apps/auth` serves central's paths when `BOT_HOSTS` is set, and gains
    `env.staging`, deployed by CI while the repository variable `CENTRAL_WORKER` is `on`, with no
-   routes. Bot hosts admit `cloudflared`, so their Tunnel hostnames work once they exist. Nothing
-   reaches the Worker yet.
+   routes. Bot hosts admit `cloudflared`, so their Tunnel hostnames work once they exist. The
+   staging site's `AUTH` binding names it, so the site signs people in through it from then on;
+   the Worker must exist, with its secrets, before this merges. MCP clients don't reach it yet.
 2. **Discord API tools and scripts on the broker** (stage 2 above).
 3. **Cutover.** The Worker's staging routes take central's paths on `staging.textile.cx`, except
    `/workflows/*`, which the dispatch Worker owns. The central Deployment, its Service,
