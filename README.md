@@ -220,6 +220,7 @@ Keep the environment file private. Rotating the encryption key invalidates all l
 | `BUNDLER_SECRET` | Required with `BUNDLER_URL`. The secret the bundling Worker lets bot hosts in with. |
 | `WORKFLOW_DISPATCH_URL` | Optional URL of the dispatch Worker (`apps/dispatch`), which runs workflows' Gateway events as Workers for Platforms user Workers. With it, bot hosts post each event there in order and fire no schedules, which the dispatch Worker's cron trigger fires. Without it, bot hosts run both. |
 | `DISPATCH_SECRET` | Required with `WORKFLOW_DISPATCH_URL`. The secret the dispatch Worker lets bot hosts in with. Access, where it guards the dispatch Worker, takes `STORAGE_ACCESS_CLIENT_ID` and `STORAGE_ACCESS_CLIENT_SECRET`. |
+| `GATEWAY_CACHE_BYTES` | `4194304` (4 MiB). The most each bot's Gateway cache holds on a bot host, measured as JSON. Workflows' events carry slices of it. `0` turns it off. |
 | `TOKEN_VAULT_KEY` | Required for bot hosting. Stable random 32-byte base64 key that encrypts stored bot tokens and Gateway sessions. |
 | `TOKEN_VAULT_DERIVED_KEYS` | Optional, `false` by default. `true` seals tokens, sessions, and workflow secrets under separate keys derived from `TOKEN_VAULT_KEY`, as the broker on Cloudflare needs, and seals those already stored again when a bot host starts. Set it only once every bot host runs a version that reads them. |
 | `DISCORD_TOKEN` | Stdio only. Ignored by the HTTP relay. |
