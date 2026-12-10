@@ -263,6 +263,7 @@ echo "$*" >> "$GH_LOG"
 case "$*" in
   "pr list"*) [ -n "$RELEASE_PR_OPEN" ] || exit 1; printf '%s\\n' "$RELEASE_PR_OPEN" ;;
   api*changeset-release*) [ -n "$RELEASE_BASE" ] || exit 1; printf '%s\\n' "$RELEASE_BASE" ;;
+  api*check-runs*) printf '%s\\n' "$HEAD_CHECKED" ;;
   api*) printf '%s\\n' "$MAIN_HEAD" ;;
 esac
 `,
@@ -645,40 +646,60 @@ test("staging's storage Worker deploys main's head after its checks, migrations 
     /\n {4}if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'\n/,
   )
   assert.match(storage, /concurrency:\n\s+group: staging-storage\n\s+cancel-in-progress: false/)
+  assert.match(storage, /permissions:\n\s+contents: read\n\s+checks: read\n/)
 
   const directory = mkdtempSync(join(tmpdir(), 'textile-staging-storage-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   fakeGh(directory)
   const head = 'b'.repeat(40)
-  const check = (sha) =>
-    runStep(step(storage, "Check main's head"), directory, {
+  const old = 'a'.repeat(40)
+  const resolve = (sha, headChecked) =>
+    runStep(step(storage, "Resolve main's checked head"), directory, {
       GH_LOG: join(directory, 'gh-log'),
       MAIN_HEAD: head,
       GITHUB_SHA: sha,
+      HEAD_CHECKED: headChecked,
     })
-  const current = check(head)
+  // The head's own run deploys it; its `needs: check` already proved it.
+  const current = resolve(head, 'false')
   assert.equal(current.status, 0, current.stderr)
-  assert.equal(current.output, 'current=true\n')
-  // A run main moved past skips, so it can't put an older Worker over the head's.
-  const stale = check('a'.repeat(40))
+  assert.equal(current.output, `sha=${head}\n`)
+  // A run main moved past, holding the lock, deploys the head in place of the head's own job,
+  // which it may have displaced from GitHub's single pending slot.
+  const stale = resolve(old, 'true')
   assert.equal(stale.status, 0, stale.stderr)
-  assert.equal(stale.output, '')
+  assert.equal(stale.output, `sha=${head}\n`)
+  // A head still being checked, or failed, is left to its own run.
+  const unchecked = resolve(old, 'false')
+  assert.equal(unchecked.status, 0, unchecked.stderr)
+  assert.equal(unchecked.output, '')
 
   const wrangler = ['Apply storage database migrations', 'Deploy the storage Worker']
-  const positions = ["Check main's head", ...wrangler].map((name) =>
-    storage.indexOf(`- name: ${name}\n`),
-  )
+  const order = [
+    "Resolve main's checked head",
+    'Check out repository',
+    'Set up pnpm',
+    'Set up Node.js',
+    'Install dependencies',
+    ...wrangler,
+  ]
+  const positions = order.map((name) => storage.indexOf(`- name: ${name}\n`))
   assert.ok(
     positions.every((position, i) => position >= 0 && (i === 0 || position > positions[i - 1])),
     `staging storage steps out of order: ${positions}`,
   )
-  for (const name of wrangler)
-    assert.match(step(storage, name), /if: steps.head.outputs.current == 'true'\n/, name)
+  // Every step after the resolve works on the head it resolved, or doesn't run.
+  for (const name of order.slice(1))
+    assert.match(step(storage, name), /if: steps.head.outputs.sha != ''\n/, name)
+  assert.match(step(storage, 'Check out repository'), /ref: \$\{\{ steps.head.outputs.sha \}\}\n/)
   assert.match(
     step(storage, wrangler[0]),
     /wrangler d1 migrations apply textile-storage-staging --remote --env staging/,
   )
-  assert.match(step(storage, wrangler[1]), /wrangler deploy --env staging/)
+  assert.match(
+    step(storage, wrangler[1]),
+    /wrangler deploy --env staging --message "main \$HEAD_SHA"/,
+  )
   // Only Wrangler sees the token.
   const tokenSteps = storage
     .split('\n      - name: ')
