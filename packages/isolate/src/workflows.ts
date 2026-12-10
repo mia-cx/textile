@@ -471,13 +471,16 @@ const failure = (outcome: Exclude<ScriptOutcome, { outcome: 'completed' }>) => {
  * are redacted too. A workflow can log the interaction it handles, token included, and Discord's
  * errors can quote a request's path. Errors and KV failures carry a value verbatim, and the
  * isolate redacts its console output before formatting it, so a literal search suffices: one
- * linear replaceAll per value, a run's tokens and at most `MAX_SECRETS` secrets.
+ * linear replaceAll per value, a run's tokens and at most `MAX_SECRETS` secrets. Each value is
+ * searched as written and JSON-escaped, since a thrown error or a KV failure can carry it inside
+ * JSON diagnostic context, as the isolate's own console redaction does.
  */
 const redactor =
   (hidden: ReadonlyArray<string>) =>
   (text: string): string =>
     // Longest first, so a value inside another never leaves the rest of the longer one showing.
     [...hidden]
+      .flatMap((value) => [value, JSON.stringify(value).slice(1, -1)])
       .sort((a, b) => b.length - a.length)
       .reduce((redacted, value) => redacted.replaceAll(value, REDACTED), text)
 

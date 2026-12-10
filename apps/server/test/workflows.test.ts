@@ -725,7 +725,8 @@ export default {
     const signature = request.headers.get('x-signature') ?? ''
     const valid = /^[0-9a-f]{64}$/.test(signature) &&
       await crypto.subtle.verify('HMAC', key, Uint8Array.fromHex(signature), await request.arrayBuffer())
-    if (!valid) throw new Error('bad signature, expected one under ' + secret)
+    // JSON diagnostic context escapes the secret's line breaks and quotes.
+    if (!valid) throw new Error('bad signature, expected one under ' + JSON.stringify({ secret }))
     return Response.json({ verified: true, undeclared })
   },
 }
@@ -802,7 +803,7 @@ describe('workflow secrets', () => {
       expect(runs).toEqual([
         expect.objectContaining({
           outcome: 'threw',
-          error: 'Error: bad signature, expected one under [redacted]',
+          error: 'Error: bad signature, expected one under {"secret":"[redacted]"}',
           logs,
         }),
         expect.objectContaining({ outcome: 'completed', logs }),
