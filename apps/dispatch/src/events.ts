@@ -12,6 +12,7 @@ import {
   INTERACTION_ADMISSION_MS,
 } from '@textile/isolate/cloud'
 import type { EnabledRevision, ScheduledWorkflow, Storage } from '@textile/storage'
+import { scriptName, uploadedUnderRuntime } from './deploy.ts'
 import {
   botOf,
   deployFromStorage,
@@ -103,6 +104,32 @@ export const deployed = async (env: Env, posted: DispatchedRevision): Promise<Re
   if (revision === undefined) return NOT_ENABLED()
   await deployFromStorage(env, storage, revision)
   return new Response(null, { status: 204 })
+}
+
+/** The most revisions one cron run uploads, within a Worker's subrequests; the next runs go on. */
+const UPLOADS_PER_ROLLOUT = 25
+
+/**
+ * Upload each enabled revision that has no user Worker under this runtime, from the cron trigger,
+ * so the first run after a release that changes the runtime, an interaction's above all, doesn't
+ * wait for its upload. It also catches up a revision whose upload at enable failed.
+ */
+export const rollOutRuntime = async (env: Env) => {
+  const storage = await storageOf(env)
+  const [enabled, uploaded] = await Promise.all([
+    storage.enabledRevisions(),
+    uploadedUnderRuntime(env),
+  ])
+  const missing = enabled.filter((revision) => !uploaded.has(scriptName(revision)))
+  await Promise.all(
+    missing
+      .slice(0, UPLOADS_PER_ROLLOUT)
+      .map((revision) =>
+        deployFromStorage(env, storage, revision).catch((error: unknown) =>
+          log(`${labelOf(revision)} was not uploaded under this runtime: ${String(error)}`),
+        ),
+      ),
+  )
 }
 
 /** Fire `workflow`'s ticks between its cursor and `now`, in order, if this call wins them. */

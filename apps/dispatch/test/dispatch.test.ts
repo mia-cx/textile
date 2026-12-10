@@ -407,7 +407,11 @@ describe('inbound routes on the dispatch Worker', () => {
         metadata: expect.objectContaining({
           main_module: 'entry.js',
           compatibility_flags: ['nodejs_compat'],
-          tags: [`bot-${BOT.id}`, expect.stringMatching(/^workflow-/)],
+          tags: [
+            `bot-${BOT.id}`,
+            expect.stringMatching(/^workflow-/),
+            expect.stringMatching(/^runtime-[0-9a-f]{10}$/),
+          ],
           bindings: [],
         }),
       },
@@ -794,6 +798,33 @@ client.on('messageDelete', (message) => console.log('deleted', message.content, 
     await expect
       .poll(async () => (await recorded('legacy'))[0])
       .toEqual({ outcome: 'completed', error: null, logs: ['heard old'] })
+  })
+
+  it('uploads an enabled revision with no user Worker under this runtime from its cron trigger, ahead of its first run', async () => {
+    // Enabled in storage alone, as a revision enabled before a release that changes the runtime.
+    const enabled = await enable('rolled-out', LISTENER, LISTENER_GRANTS)
+    const uploadsOfIt = async () =>
+      (
+        (await (await (await worker('cloudflare')).fetch('https://api.test/__uploads')).json()) as {
+          name: string
+          metadata: { tags?: string[] }
+        }[]
+      ).filter(({ metadata }) => metadata.tags?.includes(`workflow-${enabled.workflowId}`))
+    expect(await uploadsOfIt()).toEqual([])
+
+    await (await worker('dispatch')).scheduled({ cron: '* * * * *' })
+
+    await expect
+      .poll(async () => (await uploadsOfIt()).map(({ name }) => name))
+      .toEqual([expect.stringMatching(/^wf-[0-9a-f]{32}-1-[0-9a-f]{10}$/)])
+    // Already uploaded, so its first interaction starts at once, however long an upload takes.
+    await uploadsTake(INTERACTION_ADMISSION_MS + 500)
+    try {
+      const response = await post(await runOf('rolled-out', { event: slashCommand }))
+      expect(await response.json()).toEqual({ outcome: 'completed' })
+    } finally {
+      await uploadsTake(0)
+    }
   })
 })
 
