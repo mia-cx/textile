@@ -212,6 +212,39 @@ describe('the workflow dispatcher', () => {
     expect(runs.map((r) => r.execution.signal?.aborted)).toEqual([true, true])
   })
 
+  it("never runs a re-created workflow's code under the grants listed for the one it replaced", async () => {
+    const { runs, host: isolates } = recordingIsolates()
+    const { storage, host, enable } = await setup(isolates)
+    const load = storage.loadWorkflowRevision
+    const read = vi.spyOn(storage, 'loadWorkflowRevision')
+    // Enabling reads the revision once before the dispatcher lists it and reads its bundle.
+    read.mockImplementationOnce(load).mockImplementationOnce(async (...args) => {
+      // Deleted and published again under the same name, between the listing and this read.
+      await storage.deleteWorkflow(BOT.id, 'swap', HUMAN)
+      await storage.publishWorkflow({
+        botId: BOT.id,
+        name: 'swap',
+        source: '',
+        bundle: '',
+        packages: [],
+        grants: { operations: [], families: ['guild'], hosts: [] },
+        events: ['messageCreate'],
+        intents: GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT,
+        schedules: [],
+        actorId: HUMAN,
+      })
+      await storage.setEnabledRevision(BOT.id, 'swap', 1, HUMAN, new Date())
+      return load(...args)
+    })
+    await enable('swap', GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT)
+
+    host.dispatch(message('first'))
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    await read.mock.results[1]?.value
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(runs).toHaveLength(0)
+  })
+
   it('holds only the bots this host owns at startup, when bot hosts share a database', async () => {
     const { storage, bots, host } = await setup()
     const other = '456789012345678901'
