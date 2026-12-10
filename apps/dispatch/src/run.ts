@@ -244,8 +244,46 @@ export interface Invocation extends Pick<RunOptions, 'input' | 'timeoutMs' | 'si
   readonly name: string
   /** What the broker reads as the run's outbound parameter `run`. */
   readonly outbound: Run
-  /** Uploads the user Worker when the namespace lacks it; without it, a missing one crashes the run. */
+  /**
+   * Uploads the user Worker when the namespace lacks it. Without it, the run waits briefly for an
+   * upload that just happened to arrive, then crashes.
+   */
   readonly redeploy?: () => Promise<void>
+}
+
+/**
+ * A user Worker just uploaded takes a moment to reach the namespace, which meanwhile answers that
+ * it has none. So many waits for it, the first this long and each twice the last: about 3 s.
+ */
+const UPLOAD_ARRIVAL_RETRIES = 5
+const UPLOAD_ARRIVAL_FIRST_WAIT_MS = 100
+
+/**
+ * `attempt`'s result, uploading the user Worker with `redeploy` when the namespace lacks it, and
+ * waiting for an upload to arrive while it still does. Any other failure, and a Worker that never
+ * arrives, reject. A missing Worker never started, so trying again runs nothing twice.
+ */
+const reachUploaded = async <A>(
+  attempt: () => Promise<A>,
+  redeploy: (() => Promise<void>) | undefined,
+  stopped: AbortSignal,
+): Promise<A> => {
+  let uploaded = redeploy === undefined
+  for (let wait = 0; ; ) {
+    try {
+      return await attempt()
+    } catch (error) {
+      if (!missingWorker(error) || wait === UPLOAD_ARRIVAL_RETRIES) throw error
+      if (!uploaded) {
+        await redeploy?.()
+        uploaded = true
+        continue
+      }
+      const ms = UPLOAD_ARRIVAL_FIRST_WAIT_MS * 2 ** wait
+      wait += 1
+      await until(new Promise((resolve) => setTimeout(resolve, ms)), stopped)
+    }
+  }
 }
 
 /**
@@ -279,11 +317,7 @@ export const invoke = async (
   }
   let text: string
   try {
-    text = await attempt().catch(async (error: unknown) => {
-      if (redeploy === undefined || !missingWorker(error)) throw error
-      await redeploy()
-      return attempt()
-    })
+    text = await reachUploaded(attempt, redeploy, stopped)
   } catch (error) {
     if (signal.aborted || error instanceof TooLate) throw error
     if (deadline.aborted) return { outcome: 'timed_out', timeoutMs }

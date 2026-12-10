@@ -55,9 +55,13 @@ const assets = async (request, url) => {
   sessions.set(complete, sessions.get(jwt))
   return Response.json({ success: true, errors: [], result: { jwt: complete } }, { status: 201 })
 }
-/** How long each upload takes, which \`PUT /__delay?ms=\` sets, and each deletion, \`?delete=\`. */
+/**
+ * How long each upload takes, which \`PUT /__delay?ms=\` sets, each deletion, \`?delete=\`, and how
+ * long an uploaded Worker takes to reach the namespace, \`?arrival=\`, as Cloudflare's can.
+ */
 let uploadMs = 0
 let deleteMs = 0
+let arrivalMs = 0
 
 const D1 = /^\\/client\\/v4\\/accounts\\/[^/]+\\/d1\\/database(?:\\/([^/]+)\\/query)?$/
 const POOL = ${JSON.stringify(D1_POOL)}
@@ -106,6 +110,7 @@ export default {
     if (url.pathname === '/__delay') {
       uploadMs = Number(url.searchParams.get('ms') ?? uploadMs)
       deleteMs = Number(url.searchParams.get('delete') ?? deleteMs)
+      arrivalMs = Number(url.searchParams.get('arrival') ?? arrivalMs)
       return new Response(null, { status: 204 })
     }
     // The namespace's scripts, filtered by one tag, as \`?tags=<tag>:yes\` or \`:no\`.
@@ -140,7 +145,7 @@ export default {
     // An upload names its static assets by the completion token of their upload.
     const manifest = metadata.assets === undefined ? undefined : sessions.get(metadata.assets.jwt)
     if (metadata.assets !== undefined && manifest === undefined) return failed(400, 'Unknown assets token')
-    scripts.set(match[1], { name: match[1], metadata, modules, manifest })
+    scripts.set(match[1], { name: match[1], metadata, modules, manifest, arrivesAt: Date.now() + arrivalMs })
     return Response.json({ success: true, errors: [], result: {} })
   },
 }
@@ -201,7 +206,7 @@ class UserWorker extends RpcTarget {
 export class Namespace extends WorkerEntrypoint {
   get(name, _args, options) {
     const script = scripts.get(name)
-    if (script === undefined) throw new Error('Worker not found: ' + name)
+    if (script === undefined || Date.now() < script.arrivesAt) throw new Error('Worker not found: ' + name)
     // One isolate per user Worker and its runs' grants, reused across requests, as Cloudflare may.
     // Each run's own ID and deadline don't make it another isolate.
     const { runId, deadline, ...grants } = options.outbound.run
