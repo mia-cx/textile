@@ -83,6 +83,35 @@ workflows can't call these, whatever they grant:
 - Operations with a webhook or interaction token in their path, except answering the
   interaction the run received. A run holds no other token.
 
+## Files
+
+Scripts and workflows send files the way discord.js does, in `channel.send`, `message.reply`,
+`interaction.reply`, `editReply`, `followUp`, and webhook messages:
+
+```ts
+import { AttachmentBuilder } from 'discord.js'
+
+await interaction.reply({
+  files: [
+    new AttachmentBuilder(Buffer.from(csv), { name: 'export.csv' }),
+    'https://images.example.com/chart.png',
+  ],
+})
+```
+
+- **From memory.** A `Buffer`, `Uint8Array`, `Blob`, or `File`, alone or in an
+  `AttachmentBuilder`.
+- **From a URL.** The run fetches an http or https URL like any other `fetch()`, so its host
+  must be in `grants.hosts` and on a public address. An ungranted host fails the send with
+  "Couldn't fetch the attachment", naming the host to grant. The file is named after the URL's
+  last path segment, never its query.
+- **Not from a path.** A run has no files, so a path such as `./chart.png` fails the send.
+
+Textile caps one upload request, its files and message together, at 10 MiB, since the relay
+holds it in memory. A larger upload, or a URL download past 10 MiB, fails before it reaches
+Discord. Discord's own limits still apply: 10 MiB a file in servers without boosts, and 10
+files a message.
+
 ## Workflows
 
 A workflow is discord.js code that runs as the bot on Gateway events, cron schedules, and
@@ -111,9 +140,9 @@ pass a `package-lock.json` as `lockfile` to pin every version. npm installs them
 public registry with install scripts off, through a proxy that reaches only the registry.
 Each revision records every package version it was built with. Publishing fails, before any
 revision is stored, on a package that can't be bundled or loaded in workerd, such as a native
-addon, and on code that can't work when each event runs in a fresh isolate: collectors,
-`awaitMessages`, and URL attachments. These checks read the workflow's own syntax, so a call
-built at runtime, or made inside a dependency, gets past them. Installs are capped at 256 MB
+addon, and on code that can't work when each event runs in a fresh isolate: collectors and
+`awaitMessages`. These checks read the workflow's own syntax, so a call built at runtime, or
+made inside a dependency, gets past them. Installs are capped at 256 MB
 and two at a time per bot host. discord.js and `textile` always come from the platform, even
 for a package that installs its own.
 

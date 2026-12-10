@@ -2,7 +2,7 @@ import { OperationCatalog } from '@mia-cx/discord-catalog'
 import { defineTool, McpRequestContext, ValidationError } from '@textile/core'
 import { DiscordRest } from '@textile/discord-api/relay'
 import { Context, Effect, Schema } from 'effect'
-import { type Denial, makeBroker } from './broker.ts'
+import { type Denial, makeBroker, UPLOAD_LIMIT_BYTES } from './broker.ts'
 import { prepareScript, ScriptBuildError } from './bundle.ts'
 import type { ScriptGrants } from './grants.ts'
 import type { IsolateHost } from './isolate-host.ts'
@@ -80,7 +80,8 @@ export const scriptRun = defineTool({
     'Run one-off discord.js code as this bot, so many Discord calls cost one tool call.',
     '`source` is a JavaScript or TypeScript module whose default export is `async ({ client }) => result`; `client` is a discord.js Client already logged in as the bot, with REST only and no Gateway. Import only from discord.js and node:*, with no top-level await. The result must be JSON-serializable; console output comes back as logs.',
     'Every request the script makes is checked against `grants`: `operations` lists catalog operation IDs; `families` grants every read and write operation in a family, never a destructive or admin one, which must be listed in `operations`; `hosts` lists hostnames reachable with fetch(). Private, loopback, and link-local addresses are never reachable. A refused call fails in the script with a 403 and is listed under `denied`.',
-    `The script is stopped after timeoutSeconds (default ${DEFAULT_TIMEOUT_SECONDS}, at most ${MAX_TIMEOUT_SECONDS}). JSON bodies only; file uploads and Gateway-only calls such as setPresence are unsupported.`,
+    `The script is stopped after timeoutSeconds (default ${DEFAULT_TIMEOUT_SECONDS}, at most ${MAX_TIMEOUT_SECONDS}). Gateway-only calls such as setPresence are unsupported.`,
+    `To send files, attach a Buffer, Uint8Array, Blob, or an http(s) URL on a granted host, which is fetched under the same grants: \`channel.send({ files: [new AttachmentBuilder(buffer, { name: 'a.png' })] })\`. A request's files total at most ${UPLOAD_LIMIT_BYTES / 1024 / 1024} MiB. Local file paths are refused.`,
   ].join('\n\n'),
   toolset: 'api',
   risk: 'destructive',
