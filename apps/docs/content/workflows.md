@@ -484,11 +484,11 @@ await unschedule(id)
   or a five-field cron expression, in UTC, which repeats until cancelled, at most every five
   minutes. Either way, it first fires within 366 days.
 - `handler` must be a top-level export, since a later run calls it by its export name.
-  Publishing catches direct calls: when `schedule` is imported, or destructured from
-  `require('textile')` into a `const`, a call given an arrow function, or a function the module
-  never exports, fails the publish and names it. `schedule()` catches the rest as it is called,
-  such as a call through a `let` alias: it throws the same error, in the run that called it, and
-  stores nothing.
+  `schedule()` checks the handler on every call: one that isn't an export throws, in the run
+  that called it, and stores nothing. Publishing also fails, naming the handler, where it can
+  prove the mistake: a direct call (`schedule` imported, or destructured from
+  `require('textile')` into a `const`) given an inline function, or a function named nowhere
+  but its declaration and that call.
 - `payload` is plain data, as JSON keeps it, at most 8 KiB. Store anything larger with `kv`
   and schedule its key.
 - `unschedule(id)` cancels a schedule, resolving whether it was still pending.
