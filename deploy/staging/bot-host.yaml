@@ -72,6 +72,9 @@ spec:
               value: http://$(POD_NAME).textile-bot-host.textile-staging.svc.cluster.local:3000
             - name: STORAGE_URL
               value: https://staging-storage.textile.cx
+            # Publishing bundles on Cloudflare, so bot hosts never build user code.
+            - name: BUNDLER_URL
+              value: https://staging-bundler.textile.cx
           volumeMounts:
             - name: secrets
               mountPath: /secrets
