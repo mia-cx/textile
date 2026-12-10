@@ -14,7 +14,7 @@ import type {
 } from '@textile/storage'
 import type { Bundler, WorkflowSource } from '@textile/workflow-bundle'
 import { Effect, Redacted } from 'effect'
-import { type KvStore, makeBroker, type Presence } from './broker.ts'
+import { type KvStore, makeBroker, type Presence, storedKv } from './broker.ts'
 import {
   bundleWorkflow,
   localBundler,
@@ -23,6 +23,7 @@ import {
   withRuntime,
 } from './bundle.ts'
 import { checkScheduleFloor, MIN_SCHEDULE_INTERVAL_MINUTES, parseCron } from './cron.ts'
+import { fetchPublic } from './egress.ts'
 import type { ForwardedInteraction } from './grants.ts'
 import type {
   GatewayEvent,
@@ -31,8 +32,29 @@ import type {
   ScheduleTick,
   ScriptOutcome,
 } from './isolate-host.ts'
+import {
+  answer,
+  ROUTE_BODY_LIMIT_BYTES,
+  ROUTE_PREFIX,
+  ROUTE_REQUESTS_PER_BOT,
+  ROUTE_TIMEOUT_MS,
+  refuseRoute as refuse,
+  routePath,
+  WORKFLOW_NAME,
+} from './routes.ts'
+import { clippedError, failure, RUNS_KEPT, storable, storedLogs } from './runs.ts'
 import { makeScheduler, type SchedulerClock } from './schedules.ts'
 import { SECRET_NAME, SECRET_VALUE_LIMIT_BYTES, type SecretVault, withSecrets } from './secrets.ts'
+
+export { KV_KEY_LIMIT_BYTES, KV_LIMIT_BYTES } from './broker.ts'
+export {
+  ROUTE_BODY_LIMIT_BYTES,
+  ROUTE_PREFIX,
+  ROUTE_TIMEOUT_MS,
+  RUNS_KEPT,
+  routePath,
+  WORKFLOW_NAME,
+}
 
 /** Discord's Gateway intent bits, by discord.js's names. */
 const INTENT = {
@@ -265,8 +287,6 @@ const ACTOR_OF = new Map<string, (d: Record<string, unknown>) => unknown>([
   ['AUTO_MODERATION_ACTION_EXECUTION', (d) => d.user_id],
 ])
 
-/** A workflow's name, unique per bot. */
-export const WORKFLOW_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/
 const SOURCE_LIMIT_BYTES = 256 * 1024
 const PROBE_TIMEOUT_MS = 10_000
 /**
@@ -276,35 +296,12 @@ const PROBE_TIMEOUT_MS = 10_000
 export const INTERACTION_ADMISSION_MS = 2_000
 /** How long one workflow may take over one event. */
 export const EVENT_TIMEOUT_MS = 30_000
-/** How long a fetch handler may take. Webhook senders give up after about ten seconds. */
-export const ROUTE_TIMEOUT_MS = 10_000
-/** The largest request body a route accepts. Webhook payloads are small. */
-export const ROUTE_BODY_LIMIT_BYTES = 1024 * 1024
 /** How long a route request may wait for a process slot before it is turned away. */
 const ROUTE_ADMISSION_MS = 2_000
-/**
- * Route requests one bot may have waiting or running. Callers are anonymous, so more are turned
- * away rather than queued.
- */
-const ROUTE_REQUESTS_PER_BOT = 8
 
-/**
- * Inbound HTTP routes live under this prefix, which no built-in endpoint uses, so a route can
- * never shadow one.
- */
-export const ROUTE_PREFIX = '/workflows/'
-/** A workflow's route, namespaced by its bot. Any path below it reaches the same workflow. */
-export const routePath = (botId: string, name: string) => `${ROUTE_PREFIX}${botId}/${name}`
-
-/** What a workflow's KV keys and values may take together. */
-export const KV_LIMIT_BYTES = 1024 * 1024
-export const KV_KEY_LIMIT_BYTES = 512
 const HOUR_MS = 60 * 60 * 1000
-/** How long a run's record stays readable, and how many records each workflow keeps at most. */
+/** How long a run's record stays readable. */
 export const RUN_RETENTION_MS = 7 * 24 * HOUR_MS
-export const RUNS_KEPT = 1000
-/** A run's console output, and its error, are each stored up to this many characters. */
-const RUN_LOG_LIMIT_CHARS = 16 * 1024
 /** How often expired run records are deleted, at most. */
 const PRUNE_INTERVAL_MS = HOUR_MS
 const REDACTED = '[redacted]'
@@ -463,17 +460,6 @@ export interface WorkflowHost {
 const invalid = (message: string, ...issues: ReadonlyArray<string>) =>
   new ValidationError({ message, issues })
 
-const failure = (outcome: Exclude<ScriptOutcome, { outcome: 'completed' }>) => {
-  switch (outcome.outcome) {
-    case 'threw':
-      return `${outcome.error.name}: ${outcome.error.message}`
-    case 'timed_out':
-      return `it ran past ${outcome.timeoutMs} ms`
-    case 'crashed':
-      return outcome.message
-  }
-}
-
 /**
  * Replaces each of `hidden` in `text`, as it stands when called, so values a run unseals later
  * are redacted too. A workflow can log the interaction it handles, token included, and Discord's
@@ -491,27 +477,6 @@ const redactor =
       .flatMap((value) => [value, JSON.stringify(value).slice(1, -1)])
       .sort((a, b) => b.length - a.length)
       .reduce((redacted, value) => redacted.replaceAll(value, REDACTED), text)
-
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
-
-/** `text` as Postgres can store it: it refuses NUL and lone surrogates, which JavaScript allows. */
-const storable = (text: string) => text.replaceAll('\0', '�').replace(LONE_SURROGATE, '�')
-
-/** A run's error, cut to what a record keeps. Its listener can throw any message. */
-const clippedError = (text: string) =>
-  text.length > RUN_LOG_LIMIT_CHARS ? `${text.slice(0, RUN_LOG_LIMIT_CHARS)} [truncated]` : text
-
-/** A run's console lines, cut to what a record keeps. */
-const storedLogs = (lines: ReadonlyArray<string>) => {
-  const kept: string[] = []
-  let chars = 0
-  for (const line of lines) {
-    chars += line.length
-    if (chars > RUN_LOG_LIMIT_CHARS) return [...kept, '[logs truncated]']
-    kept.push(line)
-  }
-  return kept
-}
 
 /** Workflows call Discord from their listeners only, never while loading. */
 const refuseAll = async () =>
@@ -568,10 +533,6 @@ const revisionKey = ({ name, revision, publishedAt }: EnabledRevision) =>
 const labelOf = ({ botId, name, revision }: EnabledRevision) =>
   `Workflow ${name} (revision ${revision}) of bot ${botId}`
 
-/** A bare error status for a route's anonymous caller. */
-const refuse = (status: number, error: string, headers: Record<string, string> = {}) =>
-  Response.json({ error }, { status, headers })
-
 /** `promise`, or a rejection with `signal`'s reason once it aborts first. */
 const until = <A>(promise: Promise<A>, signal: AbortSignal) =>
   Promise.race([
@@ -581,24 +542,6 @@ const until = <A>(promise: Promise<A>, signal: AbortSignal) =>
       signal.addEventListener('abort', () => reject(signal.reason), { once: true })
     }),
   ])
-
-/** A fetch handler's answer, rebuilt from its untrusted result, or undefined when malformed. */
-const answer = (result: unknown) => {
-  if (typeof result !== 'object' || result === null) return undefined
-  const { status, contentType, body } = result as Record<string, unknown>
-  if (typeof status !== 'number' || typeof body !== 'string') return undefined
-  if (contentType !== null && typeof contentType !== 'string') return undefined
-  const bytes = Buffer.from(body, 'base64')
-  try {
-    // Throws on a status outside 200–599, a body on a bodyless status, or a malformed type.
-    return new Response(bytes.length === 0 ? null : new Uint8Array(bytes), {
-      status,
-      headers: contentType === null ? {} : { 'content-type': contentType },
-    })
-  } catch {
-    return undefined
-  }
-}
 
 /** Who a workflow's Discord calls run as, for the REST client's request context. */
 const WORKFLOW_PRINCIPAL: Principal = { id: 'workflow', kind: 'discord-bot', scopes: new Set() }
@@ -867,20 +810,11 @@ export const makeWorkflowHost = ({
         log(`${label}: KV failed: ${redact(String(error))}`)
         throw error
       })
+    const store = storedKv(storage, workflowId)
     return {
-      get: (key) => reported(storage.loadWorkflowValue(workflowId, key)),
-      set: async (key, value) => {
-        if (Buffer.byteLength(key) > KV_KEY_LIMIT_BYTES) {
-          return `A KV key takes at most ${KV_KEY_LIMIT_BYTES} bytes.`
-        }
-        const { stored, bytes } = await reported(
-          storage.storeWorkflowValue(workflowId, key, value, KV_LIMIT_BYTES),
-        )
-        return stored
-          ? undefined
-          : `The workflow's KV keys and values would take ${bytes} bytes, past its limit of ${KV_LIMIT_BYTES}. Delete keys to make room.`
-      },
-      delete: (key) => reported(storage.deleteWorkflowValue(workflowId, key)),
+      get: (key) => reported(store.get(key)),
+      set: (key, value) => reported(store.set(key, value)),
+      delete: (key) => reported(store.delete(key)),
     }
   }
 
@@ -927,6 +861,7 @@ export const makeWorkflowHost = ({
       ...(interaction === undefined ? {} : { interaction }),
       updatePresence: async (presence) => bots.updatePresence(revision.botId, presence),
       kv: kvFor(revision.workflowId, label, redact),
+      egress: fetchPublic,
       // The URL can hold an interaction token, so only the reason is logged.
       onDenied: ({ method, reason }) => log(`${label}: refused ${method}: ${reason}`),
     })

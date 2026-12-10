@@ -1,5 +1,6 @@
 // "discord.js" as agent code sees it: the real package, with a Client that never connects.
 // The bundler aliases `discord.js-real` to the installed package.
+import { AsyncLocalStorage } from 'node:async_hooks'
 import * as real from 'discord.js-real'
 
 export * from 'discord.js-real'
@@ -10,11 +11,30 @@ const PLACEHOLDER_TOKEN = 'textile-broker'
 const GATEWAY_URL = 'https://gateway.textile.internal/'
 
 /**
- * What the entry module reads back: every client agent code created, the events discord.js itself
- * listens for on each, and what listeners returned, so a run waits for async handlers and reports
- * their errors.
+ * The run each piece of work belongs to. One isolate can serve overlapping requests, as a user
+ * Worker on Cloudflare does, so what a run logs and waits for is kept per run, not per isolate.
  */
-export const textile = { clients: [], ownEvents: new WeakMap(), pending: [] }
+const runs = new AsyncLocalStorage()
+
+/**
+ * What the entry module reads back: every client agent code created, the events discord.js itself
+ * listens for on each, and the current run's state. `pending` holds what the current run's
+ * listeners returned, so the run waits for async handlers and reports their errors; work begun
+ * outside any run, as by a timer a finished run left behind, belongs to no run and is not awaited.
+ */
+export const textile = {
+  clients: [],
+  ownEvents: new WeakMap(),
+  /** Run `work` as one run, with `state` (its `pending` list and console lines) its own. */
+  run: (state, work) => runs.run(state, work),
+  /** The current run's state, or undefined outside any run. */
+  get current() {
+    return runs.getStore()
+  },
+  get pending() {
+    return runs.getStore()?.pending ?? []
+  },
+}
 
 const sendToGateway = async (packet) => {
   const response = await fetch(GATEWAY_URL, {

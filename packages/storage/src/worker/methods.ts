@@ -268,6 +268,12 @@ export const methods = (env: Env) => {
         .bind(tokenMark, botId, sealedToken)
         .run()
     },
+    resealToken: async (botId: string, from: string, to: string) => {
+      await db
+        .prepare('UPDATE bots SET sealed_token = ? WHERE id = ? AND sealed_token = ?')
+        .bind(to, botId, from)
+        .run()
+    },
     loadBot: async (botId: string): Promise<StoredBot | undefined> => {
       const row = await db
         .prepare(`SELECT ${BOT_COLUMNS} FROM bots WHERE id = ?`)

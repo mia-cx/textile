@@ -4,6 +4,9 @@ import { request as httpsRequest } from 'node:https'
 import { BlockList, isIP, type LookupFunction } from 'node:net'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { EgressBlockedError } from './broker.ts'
+
+export { EgressBlockedError }
 
 const NULL_BODY_STATUSES = new Set([204, 205, 304])
 
@@ -55,11 +58,6 @@ export const isPublicAddress = (address: string): boolean => {
   if (family === 4) return !nonPublic.check(address, 'ipv4')
   if (family === 6) return !nonPublic.check(address, 'ipv6') && !ipv4Mapped.check(address, 'ipv6')
   return false
-}
-
-/** The destination could not be shown to be public, so nothing was sent. */
-export class EgressBlockedError extends Error {
-  override name = 'EgressBlockedError'
 }
 
 export interface EgressOptions {

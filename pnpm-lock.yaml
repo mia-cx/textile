@@ -43,6 +43,34 @@ importers:
         specifier: 4.147.0
         version: 4.147.0(@types/node@24.10.1)
 
+  apps/broker:
+    dependencies:
+      '@mia-cx/discord-catalog':
+        specifier: workspace:*
+        version: link:../../packages/discord-catalog
+      '@textile/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@textile/discord-api':
+        specifier: workspace:*
+        version: link:../../packages/discord-api
+      '@textile/isolate':
+        specifier: workspace:*
+        version: link:../../packages/isolate
+      '@textile/storage':
+        specifier: workspace:*
+        version: link:../../packages/storage
+      effect:
+        specifier: 4.0.0-beta.101
+        version: 4.0.0-beta.101
+    devDependencies:
+      '@textile/bot-host':
+        specifier: workspace:*
+        version: link:../../packages/bot-host
+      wrangler:
+        specifier: 4.147.0
+        version: 4.147.0(@types/node@24.10.1)
+
   apps/bundler:
     dependencies:
       '@textile/workflow-bundle':
@@ -73,6 +101,28 @@ importers:
       effect:
         specifier: 4.0.0-beta.101
         version: 4.0.0-beta.101
+
+  apps/dispatch:
+    dependencies:
+      '@textile/isolate':
+        specifier: workspace:*
+        version: link:../../packages/isolate
+      '@textile/storage':
+        specifier: workspace:*
+        version: link:../../packages/storage
+    devDependencies:
+      '@textile/bot-host':
+        specifier: workspace:*
+        version: link:../../packages/bot-host
+      miniflare:
+        specifier: 5.20261001.0-alpha
+        version: 5.20261001.0-alpha(@types/node@24.10.1)
+      workerd:
+        specifier: 1.20261030.1
+        version: 1.20261030.1
+      wrangler:
+        specifier: 4.147.0
+        version: 4.147.0(@types/node@24.10.1)
 
   apps/docs:
     devDependencies:

@@ -433,6 +433,83 @@ jobs:
           HEAD_SHA: ${{ steps.head.outputs.sha }}
         run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
 
+  # Staging's workflows on Workers for Platforms: the broker, then the dispatch Worker, whose
+  # bindings name it. Off until the repository variable WORKFLOW_DISPATCH is `on`, once their
+  # secrets and the namespace token exist (ops/production.md). Follows main's head as staging's
+  # storage Worker does.
+  staging-workflows:
+    name: Deploy staging workflows
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.WORKFLOW_DISPATCH == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: staging-workflows
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      checks: read
+    env:
+      CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
+    steps:
+      - name: Resolve main's checked head
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            passed="$(gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=Check" --jq 'any(.check_runs[]; .conclusion == "success")')"
+            if [ "$passed" != true ]; then
+              echo "::notice::main is at $head, which hasn't passed its checks, so its own CI run deploys staging's workflows."
+              exit 0
+            fi
+          fi
+          echo "sha=$head" >> "$GITHUB_OUTPUT"
+
+      - name: Check out repository
+        if: steps.head.outputs.sha != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.head.outputs.sha }}
+          persist-credentials: false
+
+      - name: Set up pnpm
+        if: steps.head.outputs.sha != ''
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        if: steps.head.outputs.sha != ''
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        if: steps.head.outputs.sha != ''
+        run: pnpm install --frozen-lockfile
+
+      # Both Workers bundle workspace packages, and the dispatch Worker the user Worker runtime.
+      - name: Build the workspace
+        if: steps.head.outputs.sha != ''
+        run: pnpm build
+
+      - name: Deploy the broker
+        if: steps.head.outputs.sha != ''
+        working-directory: apps/broker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          HEAD_SHA: ${{ steps.head.outputs.sha }}
+        run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
+
+      - name: Deploy the dispatch Worker
+        if: steps.head.outputs.sha != ''
+        working-directory: apps/dispatch
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          HEAD_SHA: ${{ steps.head.outputs.sha }}
+        run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
+
   # Staging's central, bot hosts, and tunnel run on GKE from deploy/staging. Deploys take turns, and
   # each one, when its turn comes, applies main's head with that commit's server image. A stale run
   # that displaced the head's own job deploys the head in its place, so staging never moves back or

@@ -9,6 +9,7 @@ import { pipeline } from 'node:stream/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Broker } from './broker.ts'
 import type { ScriptModule } from './bundle.ts'
+import { reportedOutcome } from './runs.ts'
 
 interface Workerd {
   /** The platform binary's path. */
@@ -218,19 +219,7 @@ const parseOutcome = (body: string | undefined, stderr: () => string): ScriptOut
       message: `The script ended without a result: ${body.slice(0, 200)}\n${stderr()}`.trim(),
     }
   }
-  // Agent code shares the isolate with the entry module, so it can bend what the entry reports,
-  // as by giving arrays a toJSON. Only a well-formed outcome is believed.
-  const { outcome, logs, error } = (parsed ?? {}) as Record<string, unknown>
-  const { name, message } = (error ?? {}) as Record<string, unknown>
-  const wellFormedLogs = Array.isArray(logs) && logs.every((line) => typeof line === 'string')
-  if (
-    wellFormedLogs &&
-    (outcome === 'completed' ||
-      (outcome === 'threw' && typeof name === 'string' && typeof message === 'string'))
-  ) {
-    return parsed as ScriptOutcome
-  }
-  return { outcome: 'crashed', message: 'The script reported a malformed result.' }
+  return reportedOutcome(parsed)
 }
 
 /**

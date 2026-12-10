@@ -1,0 +1,19 @@
+{
+  "name": "@textile/broker",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The broker: the outbound Worker of the workflows' dispatch namespace, and a Durable Object per bot that holds its token and rate limiter and checks grants",
+  "type": "module",
+  "dependencies": {
+    "@mia-cx/discord-catalog": "workspace:*",
+    "@textile/core": "workspace:*",
+    "@textile/discord-api": "workspace:*",
+    "@textile/isolate": "workspace:*",
+    "@textile/storage": "workspace:*",
+    "effect": "4.0.0-beta.101"
+  },
+  "devDependencies": {
+    "@textile/bot-host": "workspace:*",
+    "wrangler": "4.147.0"
+  }
+}

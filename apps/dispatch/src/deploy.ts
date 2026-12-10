@@ -1,0 +1,91 @@
+/**
+ * Uploads a workflow revision to the dispatch namespace as its own user Worker, through
+ * Cloudflare's API. See "Publishing a revision as a user Worker" in
+ * apps/docs/research/workers-for-platforms.md.
+ */
+import type { ScriptModule } from '@textile/isolate/cloud'
+import type { EnabledRevision } from '@textile/storage'
+import runtimeJson from '../.runtime/modules.txt'
+
+const API = 'https://api.cloudflare.com/client/v4'
+/**
+ * The date user Workers run at. The runtime is tested in the workerd that the pinned wrangler
+ * bundles, so it is not later than that.
+ */
+export const USER_WORKER_COMPATIBILITY_DATE = '2026-10-01'
+/** The runtime's entry imports `node:util`, and discord.js Node's built-ins. */
+export const USER_WORKER_COMPATIBILITY_FLAGS = ['nodejs_compat']
+/** How Cloudflare's upload names each kind of module, as wrangler sends it. */
+const CONTENT_TYPES: Record<ScriptModule['type'], string> = {
+  esModule: 'application/javascript+module',
+  commonJsModule: 'application/javascript',
+}
+
+/** The runtime every user Worker carries, built by scripts/runtime.ts. */
+const runtime: ReadonlyArray<ScriptModule> = JSON.parse(runtimeJson)
+
+export interface DeployEnv {
+  readonly CLOUDFLARE_ACCOUNT_ID: string
+  /** The dispatch namespace's name, such as `textile-staging`. */
+  readonly DISPATCH_NAMESPACE: string
+  /** A Workers Namespace Editor token scoped to that namespace. */
+  readonly CLOUDFLARE_NAMESPACE_TOKEN: string
+}
+
+/**
+ * A revision's user Worker. Revisions are immutable, so the name never gets new code, and
+ * enabling another revision only moves storage's pointer.
+ */
+export const scriptName = ({
+  workflowId,
+  revision,
+}: Pick<EnabledRevision, 'workflowId' | 'revision'>) =>
+  `wf-${workflowId.replaceAll('-', '')}-${revision}`
+
+/** The multipart body Cloudflare's script upload takes: metadata, then each module by name. */
+export const uploadForm = (
+  modules: ReadonlyArray<ScriptModule>,
+  tags: ReadonlyArray<string>,
+): FormData => {
+  const form = new FormData()
+  form.set(
+    'metadata',
+    JSON.stringify({
+      main_module: 'entry.js',
+      compatibility_date: USER_WORKER_COMPATIBILITY_DATE,
+      compatibility_flags: USER_WORKER_COMPATIBILITY_FLAGS,
+      tags,
+      // Bindings bypass the outbound Worker, so a user Worker gets none of Textile's.
+      bindings: [],
+    }),
+  )
+  for (const { name, type, source } of modules) {
+    form.set(name, new Blob([source], { type: CONTENT_TYPES[type] }), name)
+  }
+  return form
+}
+
+/** Upload `revision` with its bundle as its user Worker. Rejects with Cloudflare's errors. */
+export const deploy = async (env: DeployEnv, revision: EnabledRevision, bundle: string) => {
+  const name = scriptName(revision)
+  const modules = [
+    ...runtime,
+    { name: 'script.js', type: 'commonJsModule', source: bundle } satisfies ScriptModule,
+  ]
+  const response = await fetch(
+    `${API}/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/dispatch/namespaces/${env.DISPATCH_NAMESPACE}/scripts/${name}`,
+    {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${env.CLOUDFLARE_NAMESPACE_TOKEN}` },
+      body: uploadForm(modules, [`bot-${revision.botId}`, `workflow-${revision.workflowId}`]),
+    },
+  )
+  const result = (await response.json().catch(() => ({}))) as {
+    readonly success?: boolean
+    readonly errors?: ReadonlyArray<{ readonly message?: string }>
+  }
+  if (!response.ok || result.success !== true) {
+    const reasons = (result.errors ?? []).map(({ message }) => message).join('; ')
+    throw new Error(`Uploading ${name} failed with HTTP ${response.status}: ${reasons}`)
+  }
+}

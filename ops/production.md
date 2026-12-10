@@ -269,6 +269,76 @@ published again. Step 4 lists what to republish, and step 8 keeps a copy of the 
    open `textile-staging` pull request there, and delete this repository's `YGG_STAGING_TOKEN`
    Actions secret.
 
+### Workflow routes on Workers for Platforms
+
+Two Workers run staging's inbound workflow routes in dispatch namespace `textile-staging`
+(`9b414247-a1f9-4129-87a6-c3e451482cc4`), as
+[the design](../apps/docs/research/workers-for-platforms.md) describes:
+
+| Worker | Source | Does |
+| --- | --- | --- |
+| `textile-broker-staging` | `apps/broker`, `env.staging` | The namespace's outbound Worker, and the `Bot` Durable Object, one per bot |
+| `textile-dispatch-staging` | `apps/dispatch`, `env.staging` | Uploads each enabled revision as user Worker `wf-<workflow ID>-<revision>`, runs it for `/workflows/*`, and records the run |
+
+`staging-workflows` in `ci.yml` deploys both on every push to `main`, but only while the
+repository variable `WORKFLOW_DISPATCH` is `on`. Until the owner points the route at the dispatch
+Worker (step 6), route requests still reach bot hosts through the Tunnel. Do these once, in order:
+
+1. Create an account API token (Manage Account, Account API Tokens) with the role **Workers
+   Namespace Editor**, scoped to Specified Namespaces: `textile-staging`. It uploads and deletes
+   user Workers in that namespace and nothing else.
+2. Put the secrets, from a checkout of `main` after `pnpm install && pnpm build`. Both Workers
+   declare them in `secrets.required`, and Wrangler refuses a first deploy without them, so they
+   go first: `wrangler secret put` creates each Worker as an empty draft that holds them.
+   `BOT_TOKEN_KEY` is derived from the vault key, so the broker can open bot tokens but never
+   Gateway sessions:
+   ```sh
+   gcloud secrets versions access latest --secret textile-staging-token-vault-key --project textile-515510 \
+     | node packages/bot-host/scripts/broker-token-key.ts \
+     | (cd apps/broker && pnpm exec wrangler secret put BOT_TOKEN_KEY --env staging)
+   for app in broker dispatch; do
+     gcloud secrets versions access latest --secret textile-staging-storage-secret --project textile-515510 \
+       | (cd "apps/$app" && pnpm exec wrangler secret put STORAGE_SECRET --env staging)
+   done
+   (cd apps/dispatch && pnpm exec wrangler secret put CLOUDFLARE_NAMESPACE_TOKEN --env staging)
+   ```
+   The last one asks for the token from step 1.
+3. Deploy both Workers once by hand, the broker first, since the dispatch Worker's bindings name
+   it:
+   ```sh
+   (cd apps/broker && pnpm exec wrangler deploy --env staging)
+   (cd apps/dispatch && pnpm exec wrangler deploy --env staging)
+   ```
+   If either fails for permissions, the token in `CLOUDFLARE_API_TOKEN` also needs to deploy a
+   Worker with a dispatch namespace binding and a Durable Object.
+4. Set the repository variable `WORKFLOW_DISPATCH` to `on` (Settings, Secrets and variables,
+   Actions, Variables), so CI keeps both Workers on `main`.
+5. Seal bot tokens under the token key, which the broker opens. Bot hosts read both kinds of
+   envelope but keep sealing the old kind until told otherwise, so a rolling upgrade's older
+   hosts can read everything. Once every bot host runs this commit, set `TOKEN_VAULT_DERIVED_KEYS`
+   to `true` in `deploy/staging/bot-host.yaml` and merge it. Bot hosts then seal under the derived
+   keys, and seal each online bot's stored token again as they read it; a bot that was offline gets
+   it when it next comes online.
+6. Switch, only once the dispatch broker serves workflow secrets (#174). Until then, a route whose
+   workflow calls `secrets.get()` gets 403 there, though it works through the bot hosts, so keep
+   every route on the Tunnel. Then, in the `textile.cx` zone's Workers Routes, point
+   `staging.textile.cx/workflows/*` at
+   `textile-dispatch-staging` instead of no Worker. Access keeps bypassing the path. Call an
+   enabled workflow's route, then check its run with `discord_workflow_logs`. The first request
+   to each revision uploads its user Worker, so it takes a second or two longer. To switch back,
+   point the route at no Worker again.
+7. Test the namespace token's reach: upload, with the token from step 1, a user Worker that
+   binds D1 `textile-storage-staging`. If Cloudflare accepts it, the token reaches data outside
+   the namespace, and production's namespace and data need an account of their own:
+   ```sh
+   printf 'export default { fetch: () => new Response("x") }' > probe.js
+   curl -sS -X PUT -H "Authorization: Bearer $NAMESPACE_TOKEN" \
+     "https://api.cloudflare.com/client/v4/accounts/492214885e7a580ccc1d141dfdb4dc5f/workers/dispatch/namespaces/textile-staging/scripts/binding-probe" \
+     -F 'metadata={"main_module":"probe.js","compatibility_date":"2026-10-01","bindings":[{"type":"d1","name":"DB","id":"5d6046e0-2a5b-440b-a81e-6afbe2c11ccb"}]};type=application/json' \
+     -F 'probe.js=@probe.js;type=application/javascript+module'
+   ```
+   Delete `binding-probe` from the namespace afterwards if it was created.
+
 ## The old relay on olympus
 
 Public routing and Athena's forwarding units live in `mia-cx/yggdrasil-spec`.

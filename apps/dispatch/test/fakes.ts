@@ -1,0 +1,113 @@
+/**
+ * Stand-ins for what the dispatch Worker and the broker reach on Cloudflare and Discord, as
+ * Workers in the same Miniflare. See "Local development and tests" in
+ * apps/docs/research/workers-for-platforms.md.
+ */
+
+/** The token the fake API accepts for uploads to the namespace. */
+export const NAMESPACE_TOKEN = 'namespace-token'
+
+/**
+ * Cloudflare, as far as the dispatch Worker sees it: the script upload API (its outbound
+ * service), and the dispatch namespace (its `DISPATCHER`). Uploaded Workers load with workerd's
+ * Worker Loader, one isolate serving overlapping requests, and each run's `globalOutbound` is
+ * `Outbound`, which hands every request to the
+ * bot's `Bot` object with the run's parameters, as the broker's own outbound handler does.
+ * `GET /__uploads` lists what was uploaded.
+ */
+export const fakeCloudflare = `
+import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers'
+
+const scripts = new Map()
+const UPLOAD = /^\\/client\\/v4\\/accounts\\/[^/]+\\/workers\\/dispatch\\/namespaces\\/[^/]+\\/scripts\\/([^/]+)$/
+
+export default {
+  async fetch(request) {
+    const url = new URL(request.url)
+    if (url.pathname === '/__uploads') {
+      return Response.json([...scripts.values()].map(({ name, metadata }) => ({ name, metadata })))
+    }
+    const match = url.pathname.match(UPLOAD)
+    if (match === null || request.method !== 'PUT') {
+      return Response.json({ success: false, errors: [{ message: 'No such route' }] }, { status: 404 })
+    }
+    if (request.headers.get('authorization') !== 'Bearer ${NAMESPACE_TOKEN}') {
+      return Response.json({ success: false, errors: [{ message: 'Authentication error' }] }, { status: 403 })
+    }
+    const form = await request.formData()
+    const metadata = JSON.parse(form.get('metadata'))
+    const modules = {}
+    for (const [name, value] of form) {
+      if (name === 'metadata') continue
+      const source = await value.text()
+      modules[name] = value.type === 'application/javascript+module' ? { js: source } : { cjs: source }
+    }
+    scripts.set(match[1], { name: match[1], metadata, modules })
+    return Response.json({ success: true, errors: [], result: {} })
+  },
+}
+
+export class Outbound extends WorkerEntrypoint {
+  fetch(request) {
+    const { run } = this.ctx.props
+    return this.env.BOT.get(this.env.BOT.idFromName(run.botId)).serve(request, run)
+  }
+}
+
+class UserWorker extends RpcTarget {
+  #entrypoint
+  constructor(entrypoint) {
+    super()
+    this.#entrypoint = entrypoint
+  }
+  fetch(request) {
+    return this.#entrypoint.fetch(request)
+  }
+}
+
+export class Namespace extends WorkerEntrypoint {
+  get(name, _args, options) {
+    const script = scripts.get(name)
+    if (script === undefined) throw new Error('Worker not found: ' + name)
+    // One isolate per user Worker and run parameters, reused across requests, as Cloudflare may.
+    const worker = this.env.LOADER.get(name + ':' + JSON.stringify(options.outbound.run), () => ({
+      compatibilityDate: script.metadata.compatibility_date,
+      compatibilityFlags: script.metadata.compatibility_flags,
+      mainModule: script.metadata.main_module,
+      modules: script.modules,
+      globalOutbound: this.ctx.exports.Outbound({ props: { run: options.outbound.run } }),
+    }))
+    return new UserWorker(worker.getEntrypoint())
+  }
+}
+`
+
+/**
+ * Discord's REST API, as the broker's outbound service. It answers the bot's user and message
+ * creation, and `GET https://calls.test/` lists every request it received.
+ */
+export const fakeDiscord = (bot: { readonly id: string; readonly username: string }) => `
+const calls = []
+
+export default {
+  async fetch(request) {
+    const url = new URL(request.url)
+    if (url.hostname === 'calls.test') return Response.json(calls)
+    const body = await request.text()
+    calls.push({
+      method: request.method,
+      url: url.href,
+      authorization: request.headers.get('authorization'),
+      body,
+    })
+    if (url.pathname === '/api/v10/users/@me') {
+      return Response.json({ id: '${bot.id}', username: '${bot.username}', discriminator: '0', avatar: null, bot: true })
+    }
+    const message = url.pathname.match(/^\\/api\\/v10\\/channels\\/(\\d+)\\/messages$/)
+    if (message !== null && request.method === 'POST') {
+      return Response.json({ id: '900000000000000001', channel_id: message[1], content: JSON.parse(body).content })
+    }
+    return Response.json({ code: 0, message: '404: Not Found' }, { status: 404 })
+  },
+}
+`

@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "include": ["src/**/*", "../../types/globals.d.ts", "../../types/workers.d.ts"],
+  "references": [
+    { "path": "../../packages/discord-catalog" },
+    { "path": "../../packages/core" },
+    { "path": "../../packages/discord-api" },
+    { "path": "../../packages/isolate" },
+    { "path": "../../packages/storage" }
+  ]
+}
