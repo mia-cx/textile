@@ -103,12 +103,14 @@ await interaction.reply({
   `AttachmentBuilder`.
 - **From a URL.** The run fetches an http or https URL like any other `fetch()`, so its host
   must be in `grants.hosts` and on a public address. An ungranted host fails the send with
-  "Couldn't fetch the attachment", naming the host to grant.
+  "Couldn't fetch the attachment", naming the host to grant. The file is named after the URL's
+  last path segment, never its query.
 - **Not from a path.** A run has no files, so a path such as `./chart.png` fails the send.
 
-One request's files and message together take at most 10 MiB, the most Discord accepts in
-every server. A larger upload fails before it reaches Discord. Discord itself refuses more
-than 10 files in one message.
+Textile caps one upload request, its files and message together, at 10 MiB, since the relay
+holds it in memory. A larger upload, or a URL download past 10 MiB, fails before it reaches
+Discord. Discord's own limits still apply: 10 MiB a file in servers without boosts, and 10
+files a message.
 
 ## Workflows
 

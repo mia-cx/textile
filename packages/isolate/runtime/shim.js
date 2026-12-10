@@ -33,10 +33,38 @@ const failure = async (response) => {
   return typeof body?.message === 'string' ? body.message : `HTTP ${response.status}`
 }
 
+/** Textile's upload limit, which the broker enforces as `UPLOAD_LIMIT_BYTES`. */
+const UPLOAD_LIMIT_BYTES = 10 * 1024 * 1024
+
+/**
+ * A URL attachment, fetched through the broker, which checks its host, and read no further than
+ * the upload limit. Errors show the URL without its query or fragment, which may sign it.
+ */
+const download = async (url) => {
+  const shown = url.origin + url.pathname
+  const response = await fetch(url)
+  if (!response.ok) {
+    throw new Error(`Couldn't fetch the attachment ${shown}: ${await failure(response)}`)
+  }
+  const chunks = []
+  let size = 0
+  // Throwing mid-read cancels the download.
+  for await (const chunk of response.body ?? []) {
+    size += chunk.byteLength
+    if (size > UPLOAD_LIMIT_BYTES) {
+      throw new Error(
+        `The attachment ${shown} exceeds Textile's ${UPLOAD_LIMIT_BYTES / 1024 / 1024} MiB upload limit.`,
+      )
+    }
+    chunks.push(chunk)
+  }
+  return { data: Buffer.concat(chunks), contentType: response.headers.get('content-type') }
+}
+
 /**
  * discord.js reads a Buffer, a stream, a URL, or a file path. Here a Uint8Array or Blob becomes a
- * Buffer, a URL is fetched through the broker, which checks its host, and a path is refused, since
- * an isolate has no files. Unpatched, discord.js would upload a refused fetch's error as the file.
+ * Buffer, a URL is fetched through the broker, and a path is refused, since an isolate has no
+ * files. Unpatched, discord.js would upload a refused fetch's error as the file.
  */
 const resolveFile = real.MessagePayload.resolveFile
 real.MessagePayload.resolveFile = async function (fileLike) {
@@ -49,16 +77,9 @@ real.MessagePayload.resolveFile = async function (fileLike) {
         `Workflows have no files, so ${attachment} can't be attached. Attach a Buffer, Uint8Array, Blob, or an http(s) URL on a granted host.`,
       )
     }
-    const response = await fetch(attachment)
-    if (!response.ok) {
-      throw new Error(`Couldn't fetch the attachment ${attachment}: ${await failure(response)}`)
-    }
-    return {
-      data: Buffer.from(await response.arrayBuffer()),
-      // discord.js names a URL's file by its last segment.
-      name: name ?? attachment.slice(attachment.lastIndexOf('/') + 1),
-      contentType: response.headers.get('content-type'),
-    }
+    const url = new URL(attachment)
+    // Named by the path's last segment, never its query.
+    return { ...(await download(url)), name: name ?? (url.pathname.split('/').pop() || 'file') }
   }
   if (attachment instanceof Blob) {
     const data = Buffer.from(await attachment.arrayBuffer())

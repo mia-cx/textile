@@ -1206,11 +1206,18 @@ client.on('interactionCreate', async (interaction) => {
         await interaction.channel.send({ files: [{ attachment: new Blob(['csv,row']), name: 'export.csv' }] })
         break
       }
+      case 'sticker':
+        const guild = await client.guilds.fetch({ guild: interaction.guildId, force: true })
+        await guild.stickers.create({ file: Buffer.from('apng'), name: 'wave', tags: 'wave' })
+        break
       case 'granted':
-        await interaction.reply({ files: ['https://images.test/cat.png'] })
+        await interaction.reply({ files: ['https://images.test/cat.png?sig=secret'] })
         break
       case 'ungranted':
-        await interaction.reply({ files: ['https://elsewhere.test/cat.png'] })
+        await interaction.reply({ files: ['https://elsewhere.test/cat.png?sig=secret'] })
+        break
+      case 'huge-url':
+        await interaction.reply({ files: ['https://images.test/huge.png?sig=secret'] })
         break
       case 'path':
         await interaction.reply({ files: ['./secrets.txt'] })
@@ -1266,9 +1273,15 @@ client.on('interactionCreate', async (interaction) => {
           )
         }
         received.push({ method: request.method, path, parts })
-        return path.endsWith('/callback')
-          ? new Response(null, { status: 204 })
-          : Response.json(sentMessage(''))
+        if (path.endsWith('/callback')) return new Response(null, { status: 204 })
+        if (request.method === 'GET') {
+          return Response.json({ id: GUILD, name: 'guild', roles: [], emojis: [], features: [] })
+        }
+        return Response.json(
+          path.endsWith('/stickers')
+            ? { id: OTHER, name: 'wave', tags: 'wave', type: 2, format_type: 1, guild_id: GUILD }
+            : sentMessage(''),
+        )
       },
     )
     const outcome = await makeIsolateHost().run({
@@ -1281,7 +1294,7 @@ client.on('interactionCreate', async (interaction) => {
       broker: makeBroker({
         operations: catalog.all,
         grants: {
-          operations: ['create_message'],
+          operations: ['create_message', 'get_guild', 'create_guild_sticker'],
           families: ['interaction', 'webhook'],
           hosts: ['images.test'],
         },
@@ -1294,7 +1307,14 @@ client.on('interactionCreate', async (interaction) => {
           Effect.flatMap(DiscordRest, (rest) => rest.request(call)).pipe(
             Effect.provide(DiscordRest.shared(Redacted.make('bot-token'), limiter)),
           ),
-        egress: async () => new Response('cat bytes', { headers: { 'content-type': 'image/png' } }),
+        egress: async (request) =>
+          new Response(
+            request.url.includes('huge')
+              ? // Streamed, with no Content-Length to check first.
+                new Blob([Buffer.alloc(UPLOAD_LIMIT_BYTES + 1)]).stream()
+              : 'cat bytes',
+            { headers: { 'content-type': 'image/png' } },
+          ),
         onDenied: ({ reason }) => denied.push(reason),
       }),
     })
@@ -1349,7 +1369,27 @@ client.on('interactionCreate', async (interaction) => {
     )
   })
 
-  it('fetches a URL attachment from a granted host and uploads its bytes', async () => {
+  it('creates a sticker with its form fields beside the file', async () => {
+    const { outcome, received, denied } = await send('sticker')
+
+    expect(denied).toEqual([])
+    expect(outcome.logs).toEqual([])
+    expect(received).toEqual([
+      { method: 'GET', path: `/api/v10/guilds/${GUILD}`, parts: [] },
+      {
+        method: 'POST',
+        path: `/api/v10/guilds/${GUILD}/stickers`,
+        parts: [
+          { name: 'file', filename: 'file.jpg', type: expect.any(String), text: 'apng' },
+          { name: 'name', text: 'wave' },
+          { name: 'tags', text: 'wave' },
+          { name: 'description', text: '' },
+        ],
+      },
+    ])
+  })
+
+  it('fetches a URL attachment from a granted host and names it without the query', async () => {
     const { outcome, received, denied } = await send('granted')
 
     expect(denied).toEqual([])
@@ -1363,10 +1403,15 @@ client.on('interactionCreate', async (interaction) => {
     [
       'an ungranted host',
       'ungranted',
-      /^Couldn't fetch the attachment https:\/\/elsewhere\.test\/cat\.png: .*Host elsewhere\.test is not granted/,
+      /^Couldn't fetch the attachment https:\/\/elsewhere\.test\/cat\.png: [^?]*Host elsewhere\.test is not granted[^?]*$/,
+    ],
+    [
+      'a URL download over the limit',
+      'huge-url',
+      /^The attachment https:\/\/images\.test\/huge\.png exceeds Textile's 10 MiB upload limit\.$/,
     ],
     ['a local path', 'path', /^Workflows have no files, so \.\/secrets\.txt can't be attached\./],
-    ['an upload over the limit', 'huge', /The upload exceeds 10 MiB/],
+    ['an upload over the limit', 'huge', /The upload exceeds Textile's 10 MiB request limit/],
   ])('refuses %s, and Discord receives nothing', async (_, what, error) => {
     const { outcome, received } = await send(what)
 

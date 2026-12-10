@@ -1,6 +1,4 @@
 /** Stateless API tools and their request-scoped Discord client, without control-plane storage. */
-
-export type { RawFile } from '@discordjs/rest'
 export { OperationCatalog } from '@mia-cx/discord-catalog'
 export { DEFAULT_WINDOW_MS, RateGuard } from './rate-guard.ts'
 export {
@@ -8,6 +6,7 @@ export {
   type DiscordRequest,
   DiscordRest,
   type DiscordRestError,
+  type DiscordUpload,
   type RateLimiter,
   type RestConfig,
 } from './rest.ts'

@@ -1,5 +1,5 @@
 import type { OperationEntry } from '@mia-cx/discord-catalog'
-import type { DiscordRequest, DiscordRestError, RawFile } from '@textile/discord-api/relay'
+import type { DiscordRequest, DiscordRestError, DiscordUpload } from '@textile/discord-api/relay'
 import { Effect } from 'effect'
 import { EgressBlockedError, fetchPublic } from './egress.ts'
 import {
@@ -165,15 +165,15 @@ const failureFor = (error: DiscordRestError) => {
 /** JSON bodies are small; the broker buffers one in relay memory, so it is capped. */
 const BODY_LIMIT_BYTES = 1024 * 1024
 /**
- * An upload's files and JSON together: 10 MiB, the most Discord accepts in every server. Boosted
- * servers take more, but the broker buffers the whole upload in relay memory.
+ * Textile's cap on one upload request, its files and fields together, since the broker buffers
+ * it in relay memory. It matches Discord's 10 MiB file limit in servers without boosts.
  */
 export const UPLOAD_LIMIT_BYTES = 10 * 1024 * 1024
 const MULTIPART = 'multipart/form-data'
 
 type Refusal = { readonly refusal: string }
-/** A request body as the broker replays it: JSON, and for an upload, its files. */
-type Payload = { readonly body?: unknown; readonly files?: ReadonlyArray<RawFile> }
+/** A request body as the broker replays it: JSON, or an upload. */
+type Payload = { readonly body?: unknown; readonly upload?: DiscordUpload }
 
 /** The body's bytes, or undefined once they pass `limit`. */
 const readBytes = async (request: Request, limit: number) => {
@@ -204,39 +204,38 @@ const readBody = async (request: Request): Promise<Payload | Refusal> => {
   }
 }
 
-/** A multipart Discord upload, as discord.js sends one: its files, and JSON in `payload_json`. */
+/**
+ * A multipart Discord upload, replayed part for part: its files, and text fields such as
+ * `payload_json`, or a sticker's `name` and `tags`, which Discord checks itself.
+ */
 const readUpload = async (request: Request): Promise<Payload | Refusal> => {
   const bytes = await readBytes(request, UPLOAD_LIMIT_BYTES)
   if (bytes === undefined) {
     return {
-      refusal: `The upload exceeds ${UPLOAD_LIMIT_BYTES / 1024 / 1024} MiB, the most Discord accepts in every server.`,
+      refusal: `The upload exceeds Textile's ${UPLOAD_LIMIT_BYTES / 1024 / 1024} MiB request limit.`,
     }
   }
   const form = await new Response(bytes, { headers: { 'content-type': contentType(request) } })
     .formData()
     .catch(() => undefined)
   if (form === undefined) return { refusal: 'The multipart body is malformed.' }
-  const files: RawFile[] = []
-  let body: unknown
+  const files: DiscordUpload['files'][number][] = []
+  const fields: Record<string, string> = {}
   for (const [key, value] of form) {
-    if (typeof value !== 'string') {
-      files.push({
-        key,
-        name: value.name,
-        data: Buffer.from(await value.arrayBuffer()),
-        ...(value.type === '' ? {} : { contentType: value.type }),
-      })
-    } else if (key === 'payload_json') {
-      try {
-        body = JSON.parse(value) as unknown
-      } catch {
-        return { refusal: 'payload_json is not valid JSON.' }
-      }
-    } else {
-      return { refusal: `Multipart field ${key} is not a file; send it in payload_json.` }
+    if (typeof value === 'string') {
+      fields[key] = value
+      continue
     }
+    files.push({
+      key,
+      name: value.name,
+      data: Buffer.from(await value.arrayBuffer()),
+      ...(value.type === '' ? {} : { contentType: value.type }),
+    })
   }
-  return { ...(body === undefined ? {} : { body }), files }
+  // Without a file, @discordjs/rest would send the fields as JSON.
+  if (files.length === 0) return { refusal: 'A multipart body carries at least one file.' }
+  return { upload: { files, fields } }
 }
 
 const auditLogReason = (request: Request): { readonly reason?: string } | Refusal => {
@@ -292,7 +291,7 @@ export const makeBroker = (options: BrokerOptions): Broker => {
             ...(ownCredential ? { auth: false } : {}),
             ...(url.search === '' ? {} : { query: url.searchParams }),
             ...(body.body === undefined ? {} : { body: body.body }),
-            ...(body.files === undefined ? {} : { files: body.files }),
+            ...(body.upload === undefined ? {} : { upload: body.upload }),
             ...(reason.reason === undefined ? {} : { auditLogReason: reason.reason }),
           },
           request.signal,

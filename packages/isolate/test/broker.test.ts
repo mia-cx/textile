@@ -59,15 +59,15 @@ const files = () => {
 it.each([
   ['an operation that takes no files', `channels/${CHANNEL}`, 'PATCH', files(), 'takes no files'],
   [
-    'a form field other than payload_json',
+    'a form without a file',
     `channels/${CHANNEL}/messages`,
     'POST',
     (() => {
-      const form = files()
-      form.append('content', 'hi')
+      const form = new FormData()
+      form.append('payload_json', '{"content":"hi"}')
       return form
     })(),
-    'Multipart field content is not a file',
+    'at least one file',
   ],
   [
     'a malformed multipart body',
