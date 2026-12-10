@@ -51,7 +51,9 @@ unset MCP_ACCESS_TOKEN
 When Cloudflare Access guards the relay, set `TEXTILE_ACCESS_CLIENT_ID` and
 `TEXTILE_ACCESS_CLIENT_SECRET` to an Access service token's Client ID and Client Secret. The login
 helper and the stdio bridge (`scripts/client.mjs`) then send them as `CF-Access-Client-Id` and
-`CF-Access-Client-Secret` on every request, the OAuth ones included. With curl, add both headers
+`CF-Access-Client-Secret` on every request, the OAuth ones included. The bridge also reads both
+from `access.env` beside `login.json`, one `NAME=value` per line, so agent configs that start it
+need no credentials. With curl, add both headers
 the same way as the others. The browser step of the login goes through Access's own sign-in.
 
 Disable shell tracing when handling credentials. Do not print the credential
