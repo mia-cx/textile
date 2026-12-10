@@ -172,6 +172,11 @@ export interface WorkflowEvent {
  */
 export interface WorkflowBots {
   readonly hold: (botId: string, intents: number | undefined) => Promise<void>
+  /**
+   * As `hold`, for a change already stored: records here whether enabled workflows hold the bot,
+   * writing nothing, so following storage never echoes back to it.
+   */
+  readonly follow: (botId: string, intents: number | undefined) => void
   /** Rejects when the bot is offline. */
   readonly updatePresence: (botId: string, presence: Presence) => Promise<void>
   /** The token of a bot this host serves, which route requests and schedules act with. */
@@ -246,6 +251,12 @@ export interface WorkflowHost extends WorkflowManager {
    * delete expired run records. Called once at startup.
    */
   readonly restore: (owns?: (botId: string) => boolean) => Promise<void>
+  /**
+   * Read a bot's enabled revisions again after a change made elsewhere, which storage pushed, so
+   * its events reach the revisions that run now; with no bot, every bot's, as after the push was
+   * lost. Writes nothing.
+   */
+  readonly reload: (botId?: string) => Promise<void>
   /** Stop firing schedules. */
   readonly close: () => Promise<void>
 }
@@ -488,7 +499,14 @@ export const makeWorkflowHost = ({
    * Point the bot host and the dispatcher at the bot's enabled revisions after a change, and stop
    * every run of a revision that no longer runs.
    */
-  const refresh = (botId: string) => {
+  /**
+   * Point the dispatcher at the bot's enabled revisions after a change, stopping every run of a
+   * revision that no longer runs, and tell `point` which intents hold the bot now.
+   */
+  const repoint = (
+    botId: string,
+    point: (botId: string, intents: number | undefined) => Promise<void> | void,
+  ) => {
     const done = (refreshing.get(botId) ?? Promise.resolve()).then(async () => {
       const previous = (await enabled.get(botId)?.catch(() => undefined)) ?? []
       const revisions = await load(botId, previous).catch((error: unknown) => {
@@ -498,7 +516,7 @@ export const makeWorkflowHost = ({
         throw error
       })
       for (const entry of previous) if (!revisions.includes(entry)) entry.stop.abort()
-      await bots.hold(
+      await point(
         botId,
         revisions.length === 0
           ? undefined
@@ -510,6 +528,25 @@ export const makeWorkflowHost = ({
       done.catch(() => {}),
     )
     return done
+  }
+
+  /** After this host's own change: the bot host holds the bot as the change says. */
+  const refresh = (botId: string) => repoint(botId, bots.hold)
+
+  /**
+   * After a change made elsewhere, such as by central, which storage pushed: read it, writing
+   * nothing. With no bot, every bot with enabled workflows or a cached list is read again.
+   */
+  const reload = async (botId?: string) => {
+    if (botId !== undefined) return repoint(botId, bots.follow)
+    const stored = (await storage.enabledRevisions()).map((revision) => revision.botId)
+    await Promise.all(
+      [...new Set([...stored, ...enabled.keys()])].map((id) =>
+        repoint(id, bots.follow).catch((error: unknown) =>
+          log(`Bot ${id}'s workflows were not read again: ${String(error)}`),
+        ),
+      ),
+    )
   }
 
   const userFor = (botId: string, token: string) => {
@@ -1069,6 +1106,8 @@ export const makeWorkflowHost = ({
       // With the dispatch Worker, its cron trigger fires every bot's schedules instead.
       if (dispatch === undefined) scheduler.start(owns)
     },
+
+    reload,
 
     close: () => scheduler.close(),
   }

@@ -230,6 +230,7 @@ const startBotHosting = (
     const isolates = makeIsolateHost()
     // The runtimes hand events to the workflow host, which needs the runtimes in turn.
     let route: ((event: WorkflowEvent) => void) | undefined
+    let reload: ((botId: string | undefined) => void) | undefined
     const { bots, workflows } = yield* Effect.acquireRelease(
       Effect.sync(() => {
         const bots: BotRuntimes = createBotRuntimes({
@@ -249,6 +250,8 @@ const startBotHosting = (
             const dispatch = { t, d: d as Record<string, unknown> }
             route({ botId, token, dispatch, ...(slice && { slice }) })
           },
+          // A workflow enabled, disabled, or deleted elsewhere, such as by central on Cloudflare.
+          onWorkflowsChanged: (botId) => reload?.(botId),
         })
         serving = bots
         const workflows = makeWorkflowHost({
@@ -269,6 +272,12 @@ const startBotHosting = (
           log,
         })
         route = placement.route({ bots, workflows })
+        reload = (botId) =>
+          void workflows
+            .reload(botId)
+            .catch((error: unknown) =>
+              log(`Workflows changed elsewhere were not read again: ${String(error)}`),
+            )
         return { bots, workflows }
       }),
       ({ bots, workflows }) =>

@@ -132,6 +132,11 @@ export interface VoiceOptOutChange {
  */
 export interface BotChange {
   readonly bot: string
+  /**
+   * Which revisions of the bot's workflows run changed too: one was enabled, disabled, or
+   * deleted, wherever, so a bot host that caches them reads them again.
+   */
+  readonly workflows?: boolean
 }
 
 /** A bot waiting for a bot host to bring it online. */

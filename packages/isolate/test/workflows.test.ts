@@ -76,6 +76,7 @@ const setup = async (
   cleanup.push(() => storage.close())
   const bots = {
     hold: vi.fn(async () => {}),
+    follow: vi.fn(),
     updatePresence: vi.fn(),
     tokenOf: vi.fn((): string | undefined => 'private-bot-token'),
     holds: vi.fn(() => false),
@@ -601,6 +602,48 @@ describe('the workflow dispatcher', () => {
     runs[0]?.finish()
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(runs[1]?.started).toBe(false)
+  })
+
+  it('follows a change made elsewhere once storage says so, holding the bot without writing', async () => {
+    const { runs, host: isolates } = recordingIsolates()
+    const { storage, bots, host, enable } = await setup(isolates)
+    await enable('first', GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT)
+    host.dispatch(message('before'))
+    await vi.waitFor(() => expect(runs).toHaveLength(1))
+
+    // Another server, such as central on Cloudflare, enables a second workflow and disables the
+    // first, in storage alone.
+    await storage.publishWorkflow({
+      botId: BOT.id,
+      name: 'second',
+      source: '',
+      bundle: '',
+      packages: [],
+      grants,
+      events: ['messageCreate'],
+      intents: GUILDS | GUILD_MESSAGES,
+      schedules: [],
+      actorId: HUMAN,
+    })
+    await storage.setEnabledRevision(BOT.id, 'second', 1, HUMAN, new Date())
+    await storage.setEnabledRevision(BOT.id, 'first', null, HUMAN, new Date())
+    bots.hold.mockClear()
+    await host.reload(BOT.id)
+
+    // The first's queued and running events stop, and new ones reach only the second.
+    expect(runs[0]?.execution.signal?.aborted).toBe(true)
+    host.dispatch(message('after'))
+    await vi.waitFor(() => expect(runs).toHaveLength(2))
+    expect(runs[1]?.execution.signal?.aborted).toBe(false)
+    // Each workflow's events queue on their own line, so another line is another workflow.
+    expect(runs[1]?.execution.queue).not.toBe(runs[0]?.execution.queue)
+    expect(bots.follow).toHaveBeenLastCalledWith(BOT.id, GUILDS | GUILD_MESSAGES)
+    expect(bots.hold).not.toHaveBeenCalled()
+
+    // With every workflow disabled elsewhere, it no longer holds the bot.
+    await storage.setEnabledRevision(BOT.id, 'second', null, HUMAN, new Date())
+    await host.reload()
+    expect(bots.follow).toHaveBeenLastCalledWith(BOT.id, undefined)
   })
 
   it('stops every queued run when the read after a change fails', async () => {

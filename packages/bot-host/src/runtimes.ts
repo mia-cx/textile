@@ -112,6 +112,11 @@ export interface BotRuntimesOptions {
    * host takes those calls' requests and brings their bots online, as `use` would.
    */
   readonly handoff?: Pick<Handoff, 'open'>
+  /**
+   * Hears that which revisions of a bot's workflows run changed, wherever the change was made, as
+   * storage pushes it; with no bot, that any may have, while the push was lost.
+   */
+  readonly onWorkflowsChanged?: (botId: string | undefined) => void
 }
 
 export interface BotRuntimes {
@@ -135,8 +140,13 @@ export interface BotRuntimes {
    * logged rather than thrown.
    */
   readonly hold: (botId: string, intents: number | undefined) => Promise<void>
-  /** Whether enabled workflows hold this bot, online or not, as `hold` last heard here. */
+  /** Whether enabled workflows hold this bot, online or not, as `hold` or `follow` last heard. */
   readonly holds: (botId: string) => boolean
+  /**
+   * As `hold`, for a change storage already holds, such as one central made: records here whether
+   * enabled workflows hold the bot, and writes nothing.
+   */
+  readonly follow: (botId: string, intents: number | undefined) => void
   /**
    * Set an online bot's presence on every shard, on every host. Rejects when the bot is offline.
    */
@@ -219,6 +229,7 @@ export const createBotRuntimes = ({
   leaseTtlMs,
   owns = () => true,
   handoff,
+  onWorkflowsChanged,
 }: BotRuntimesOptions): BotRuntimes => {
   const hostLease = `${HOST_LEASE}${self}`
   /** Shards this host runs, by lease name. */
@@ -269,12 +280,18 @@ export const createBotRuntimes = ({
   const watching = storage
     .watch({
       optOutChanged,
-      botChanged: () => void tick(),
+      botChanged: (change) => {
+        void tick()
+        if (change.workflows) onWorkflowsChanged?.(change.bot)
+      },
       live: () => {
         feedLive = true
         recheckAll()
         // The first pass, at start, already read every bot.
-        if (feedLost) void tick()
+        if (feedLost) {
+          void tick()
+          onWorkflowsChanged?.(undefined)
+        }
       },
       lost: (error) => {
         log(
@@ -1116,6 +1133,11 @@ export const createBotRuntimes = ({
       return voice
     },
     holds: (botId) => holding.has(botId),
+    follow: (botId, intents) => {
+      if (closed) return
+      if (intents === undefined) holding.delete(botId)
+      else holding.add(botId)
+    },
     close: async () => {
       closed = true
       cancelLoop()
