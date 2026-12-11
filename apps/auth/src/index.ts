@@ -5,6 +5,7 @@ import { type AgentBroker, botOf } from './broker.ts'
 import { createCentral, type LocalTools, recordAgentCalls } from './central.ts'
 import { createDashboard } from './dashboard.ts'
 import { teamRefresher } from './team.ts'
+import { tokenReplacer } from './token.ts'
 
 /** wrangler.jsonc's vars and secrets, under the names central reads them by. */
 const SETTINGS = [
@@ -250,6 +251,10 @@ const centralFor = (env: Env, login: ReturnType<typeof loginFor>) => {
     storage !== undefined && bots !== undefined
       ? teamRefresher(storage, async (botId) => botOf(bots, botId).application(botId))
       : undefined
+  const record =
+    storage === undefined
+      ? undefined
+      : recordAgentCalls(storage, env.BOT_HOST_SECRET, log, refreshTeam)
   return createCentral({
     hosts,
     secret: env.BOT_HOST_SECRET,
@@ -257,15 +262,20 @@ const centralFor = (env: Env, login: ReturnType<typeof loginFor>) => {
     allowedOrigins: [...csv(env.ALLOWED_ORIGINS ?? ''), new URL(env.PUBLIC_BASE_URL).origin],
     publicBaseUrl: env.PUBLIC_BASE_URL,
     authorize: login.authorize,
-    ...(storage !== undefined && {
-      record: recordAgentCalls(storage, env.BOT_HOST_SECRET, log, refreshTeam),
-    }),
+    ...(record !== undefined && { record }),
     ...(storage !== undefined && {
       dashboard: createDashboard({
         storage,
         ...(bots !== undefined && { user: async (botId) => botOf(bots, botId).user(botId) }),
         workflows: local?.workflows,
         refreshTeam,
+        ...(bots !== undefined &&
+          record !== undefined && {
+            replaceToken: tokenReplacer({
+              verify: async (botId, token) => botOf(bots, botId).verifyAgent(botId, token),
+              record,
+            }),
+          }),
       }),
     }),
     ...(local !== undefined && { tools: local.tools }),

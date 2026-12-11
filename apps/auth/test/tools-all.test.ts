@@ -646,4 +646,36 @@ describe("the dashboard's workflows", () => {
     const read = await change(`${team}/database/query`, { sql: 'SELECT * FROM "scores"' })
     expect(read).toMatchObject({ status: 200, body: { ran: true } })
   })
+
+  it('replaces a bot’s token once Discord says it’s the bot’s, never echoing it', async () => {
+    const token = `bots/${BOT.id}/token`
+    const another = await change(token, { token: TEAM_TOKEN })
+    expect(another).toMatchObject({
+      status: 422,
+      body: { error: expect.stringContaining('another bot') },
+    })
+    const refused = await change(token, {
+      token: `${Buffer.from(BOT.id).toString('base64')}.G1x2y3.reset-since`,
+    })
+    expect(refused).toMatchObject({
+      status: 422,
+      body: { error: expect.stringContaining('refused') },
+    })
+
+    await storage.takeBotRequests()
+    const replaced = await change(token, { token: TOKEN })
+    expect(replaced).toEqual({ status: 200, body: { done: 'replace-token' } })
+    // As an agent call with it would, it asks a bot host to bring the bot online with it.
+    await expect
+      .poll(async () => (await storage.takeBotRequests()).map(({ botId }) => botId))
+      .toContain(BOT.id)
+    expect(JSON.stringify([another, refused, replaced])).not.toContain('private-real')
+
+    // Someone the team makes Read-only can't.
+    const readOnly = await change(`bots/${TEAM_BOT}/token`, { token: TEAM_TOKEN })
+    expect(readOnly).toMatchObject({
+      status: 422,
+      body: { error: expect.stringContaining('Read-only') },
+    })
+  })
 })

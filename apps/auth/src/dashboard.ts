@@ -23,6 +23,7 @@
  *   `…/values/delete` (`{ key }`)
  * - `bots/<bot>/workflows/<name>/schedules/cancel` (`{ id }`)
  * - `bots/<bot>/secrets/set` (`{ name, value }`), `bots/<bot>/secrets/delete` (`{ name }`)
+ * - `bots/<bot>/token` (`{ token }`): replace the bot's stored token, once Discord says it's the bot's
  *
  * A refused change answers 422 with why, in the tools' words.
  */
@@ -229,6 +230,7 @@ export const createDashboard = ({
   user,
   workflows,
   refreshTeam,
+  replaceToken,
 }: {
   readonly storage: () => Promise<
     Pick<
@@ -248,6 +250,13 @@ export const createDashboard = ({
   readonly workflows?: (() => Promise<DashboardWorkflows>) | undefined
   /** Read the bot's team from Discord again if it's stale (`team.ts`). Without a broker, never. */
   readonly refreshTeam?: ((botId: string) => Promise<void>) | undefined
+  /**
+   * Check `token` with Discord as bot `botId`'s, then store it in place of its token as an agent
+   * call with it would, linked to `actorId`. Resolves to why it was refused, or undefined.
+   */
+  readonly replaceToken?:
+    | ((botId: string, token: string, actorId: string) => Promise<string | undefined>)
+    | undefined
 }): Dashboard => {
   /** `linked` as the dashboard shows them. A bot Discord can't be asked about still lists, by ID. */
   const describe = async (linked: ReadonlyArray<LinkedBot>) => {
@@ -268,14 +277,14 @@ export const createDashboard = ({
     })
   }
 
-  /** One bot: who it is, its workflows, and its secrets by name. */
-  const bot = async (manager: WorkflowManager, managed: LinkedBot) => {
+  /** One bot: who it is, its workflows and their recent changes, its secrets by name, and who is looking. */
+  const bot = async (manager: WorkflowManager, managed: LinkedBot, viewer: string) => {
     const [[shown], listing, secrets] = await Promise.all([
       describe([managed]),
       manager.list(managed.botId),
       (await storage()).listSecrets(managed.botId),
     ])
-    return json(200, { bot: shown, workflows: listing, secrets })
+    return json(200, { bot: shown, workflows: listing, secrets, viewer })
   }
 
   /**
@@ -388,6 +397,18 @@ export const createDashboard = ({
     return json(200, result.answer)
   }
 
+  /** Replace the bot's stored token with the one in the body. The token never comes back. */
+  const newToken = async (request: Request, managed: LinkedBot, userId: string) => {
+    if (managed.role === 'view') return viewOnly()
+    if (replaceToken === undefined) return notFound()
+    const token = text(await fieldsOf(request), 'token')?.trim()
+    if (token === undefined || token === '') return invalid('invalid_token')
+    const refused = await replaceToken(managed.botId, token, userId)
+    return refused === undefined
+      ? json(200, { done: 'replace-token' })
+      : json(422, { error: refused })
+  }
+
   /** A change to a managed bot, `rest` its path after `bots/<bot>/`. */
   const write = async (
     request: Request,
@@ -400,6 +421,7 @@ export const createDashboard = ({
         ? consoleQuery(request, managed, userId)
         : notFound()
     }
+    if (rest[0] === 'token' && rest.length === 1) return newToken(request, managed, userId)
     const change = changeOf(rest, await fieldsOf(request))
     if (change === undefined) return notFound()
     if (change instanceof Response) return change
@@ -420,7 +442,7 @@ export const createDashboard = ({
     if (section === 'database') return database(url, rest, id, userId)
     if (section !== 'workflows') return notFound()
     const { manager } = await workflowsOf()
-    if (name === undefined) return bot(manager, managed)
+    if (name === undefined) return bot(manager, managed, userId)
     if (more === undefined) return workflow(manager, id, name, userId)
     if (more === 'values' && rest.length === 3)
       return values(id, name, url.searchParams.get('after'))
