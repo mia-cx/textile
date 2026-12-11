@@ -2,20 +2,26 @@ import { fail } from '@sveltejs/kit'
 import { type BotAnswer, dashboardApi, dashboardChange } from '$lib/server/dashboard'
 import type { Actions, PageServerLoad } from './$types'
 
-/** One bot the signed-in person manages, its workflows, and its secrets by name. */
+/** One bot the signed-in person manages: its workflows and their recent changes, and its secrets by name. */
 export const load: PageServerLoad = async ({ locals, cookies, params, setHeaders }) => {
   setHeaders({ 'cache-control': 'private, no-store' })
-  const { bot, workflows, secrets } = await dashboardApi<BotAnswer>(
+  const { bot, workflows, secrets, viewer } = await dashboardApi<BotAnswer>(
     locals,
     cookies,
     `bots/${encodeURIComponent(params.bot)}/workflows`,
   )
-  return { bot, workflows: workflows.workflows, secrets }
+  return { bot, workflows: workflows.workflows, changes: workflows.changes, secrets, viewer }
 }
 
 const field = (form: FormData, name: string) => String(form.get(name) ?? '')
 
-/** Set or delete one of the bot's secrets. A value never comes back, not even after it's set. */
+/** Where on the page a change was made, so its answer shows there. */
+type Where = 'secrets' | 'token'
+
+/**
+ * Set or delete one of the bot's secrets, or replace its token. Neither a secret's value nor a token ever comes back,
+ * not even when it's refused.
+ */
 export const actions: Actions = {
   setSecret: async ({ locals, cookies, params, request }) => {
     const form = await request.formData()
@@ -26,7 +32,10 @@ export const actions: Actions = {
       `bots/${encodeURIComponent(params.bot)}/secrets/set`,
       { name, value: field(form, 'value') },
     )
-    return refused === undefined ? { done: `${name} is set.` } : fail(422, { refused, name })
+    const where: Where = 'secrets'
+    return refused === undefined
+      ? { where, done: `${name} is set.` }
+      : fail(422, { where, refused, name })
   },
   deleteSecret: async ({ locals, cookies, params, request }) => {
     const name = field(await request.formData(), 'name')
@@ -36,6 +45,21 @@ export const actions: Actions = {
       `bots/${encodeURIComponent(params.bot)}/secrets/delete`,
       { name },
     )
-    return refused === undefined ? { done: `${name} is deleted.` } : fail(422, { refused })
+    const where: Where = 'secrets'
+    return refused === undefined
+      ? { where, done: `${name} is deleted.` }
+      : fail(422, { where, refused })
+  },
+  replaceToken: async ({ locals, cookies, params, request }) => {
+    const refused = await dashboardChange(
+      locals,
+      cookies,
+      `bots/${encodeURIComponent(params.bot)}/token`,
+      { token: field(await request.formData(), 'token') },
+    )
+    const where: Where = 'token'
+    return refused === undefined
+      ? { where, done: 'Textile is bringing the bot online with the new token.' }
+      : fail(422, { where, refused })
   },
 }

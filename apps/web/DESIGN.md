@@ -64,6 +64,11 @@ that changes anything: no Disable, Run, Delete, Save, Cancel, Store, or Set secr
 note under each title says why, ruled grey (`data-info`), since it is neither a change's success nor its refusal. The
 database console still runs reads.
 
+A bot's page ends with its recent workflow changes, as sentences ("You enabled revision 2 of standup", or a user ID
+in place of "You"), each with its time to the right, and, for those who manage it, a Token section: a password field
+for the token reset in the Developer Portal, and Replace token. The page says what replacing does before the field,
+and the token never comes back to the page, not even when Discord refuses it.
+
 ## Type
 
 Geist for everything, Geist Mono for code and event names, both self-hosted from Fontsource. One family keeps the page

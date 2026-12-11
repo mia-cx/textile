@@ -82,11 +82,27 @@ export interface Schedule {
   readonly payloadBytes: number
 }
 
-/** `bots/<bot>/workflows`: one bot, its workflows, and its secrets by name. */
+/** A change to one of a bot's workflows, and who made it, newest first. */
+export interface Change {
+  readonly workflowName: string
+  readonly action: 'publish' | 'enable' | 'disable' | 'delete'
+  /** The revision published or enabled; null for a disable or delete. */
+  readonly revision: number | null
+  /** The Discord user ID of who made it, by agent or dashboard. */
+  readonly actorId: string
+  readonly at: string
+}
+
+/** `bots/<bot>/workflows`: one bot, its workflows and their recent changes, its secrets by name, and who is looking. */
 export interface BotAnswer {
   readonly bot: DashboardBot
-  readonly workflows: { readonly workflows: ReadonlyArray<WorkflowSummary> }
+  readonly workflows: {
+    readonly workflows: ReadonlyArray<WorkflowSummary>
+    readonly changes: ReadonlyArray<Change>
+  }
   readonly secrets: ReadonlyArray<Secret>
+  /** The signed-in person's Discord user ID. */
+  readonly viewer: string
 }
 
 /** `bots/<bot>/workflows/<name>`: one workflow's kept revisions, newest runs, and pending schedules. */
