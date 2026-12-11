@@ -408,7 +408,8 @@ export const createCentral = ({
 
   /** The bots the signed-in person manages. Only a login with a Discord user gets an answer. */
   const dashboardBots = async (request: Request, served: Dashboard) => {
-    if (request.method !== 'GET') return json(405, { error: 'method_not_allowed' }, { allow: 'GET' })
+    if (request.method !== 'GET')
+      return json(405, { error: 'method_not_allowed' }, { allow: 'GET' })
     const authenticated = await authorize(request)
     if (authenticated instanceof Response) {
       authenticated.headers.set('cache-control', 'no-store')

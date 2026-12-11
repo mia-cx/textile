@@ -31,9 +31,9 @@ export function signInConfig(env: Env) {
 /**
  * A request to the auth server, through the `AUTH` binding when there is one: a service binding to the auth Worker on
  * Cloudflare, or central inside the cluster when self-hosted. Without it, as in a local preview, the request goes out
- * to `AUTH_URL`. Either way it carries the Access service token when one is set.
+ * to `AUTH_URL`. Either way it carries the Access service token when one is set. Rejects when it can't be reached.
  */
-const toAuth = (env: Env, url: string, init: RequestInit) => {
+export const authFetch = (env: Env, url: string, init: RequestInit = {}) => {
   const headers = new Headers(init.headers)
   if (env.ACCESS_CLIENT_ID && env.ACCESS_CLIENT_SECRET) {
     headers.set('CF-Access-Client-Id', env.ACCESS_CLIENT_ID)
@@ -41,10 +41,12 @@ const toAuth = (env: Env, url: string, init: RequestInit) => {
   }
   // A redirect would carry the service token elsewhere; as a non-2xx answer, it fails the request instead.
   const request: RequestInit = { ...init, headers, redirect: 'manual' }
-  return (env.AUTH ? env.AUTH.fetch(url, request) : fetch(url, request)).catch(() =>
-    error(502, UNAVAILABLE),
-  )
+  return env.AUTH ? env.AUTH.fetch(url, request) : fetch(url, request)
 }
+
+/** A sign-in's request to the auth server, which fails the sign-in when it can't be reached. */
+const toAuth = (env: Env, url: string, init: RequestInit) =>
+  authFetch(env, url, init).catch(() => error(502, UNAVAILABLE))
 
 const UNAVAILABLE = 'Sign-in is unavailable right now. Try again in a minute.'
 

@@ -399,7 +399,8 @@ describe('central on the auth Worker', () => {
       central.fetch(new Request(`${ORIGIN}/api/dashboard/bots`, { headers }))
     const signedIn = { authorization: `Bearer ${accessToken}` }
     const mark = (token: string) => createHash('sha256').update(token).digest('base64url')
-    const listed = async () => ((await (await dashboard(signedIn)).json()) as { bots: unknown }).bots
+    const listed = async () =>
+      ((await (await dashboard(signedIn)).json()) as { bots: unknown }).bots
 
     await storage.storeSealedToken(EDGE_ERROR.id, 'sealed-a', mark(EDGE_ERROR.token))
     await mcp(EDGE_ERROR.token)
@@ -408,7 +409,9 @@ describe('central on the auth Worker', () => {
       {
         id: EDGE_ERROR.id,
         name: null,
-        avatarUrl: expect.stringMatching(/^https:\/\/cdn\.discordapp\.com\/embed\/avatars\/\d\.png$/),
+        avatarUrl: expect.stringMatching(
+          /^https:\/\/cdn\.discordapp\.com\/embed\/avatars\/\d\.png$/,
+        ),
         online: false,
         refused: false,
       },

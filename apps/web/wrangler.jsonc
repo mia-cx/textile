@@ -44,7 +44,8 @@
       "workers_dev": false,
       "preview_urls": false,
       "routes": [{ "pattern": "staging.textile.cx/*", "zone_name": "textile.cx" }],
-      "vars": { "AUTH_URL": "https://staging.textile.cx" },
+      // Central on staging serves the dashboard's API, so the site offers the dashboard.
+      "vars": { "AUTH_URL": "https://staging.textile.cx", "DASHBOARD": "on" },
       // The site's calls to /register and /token reach central's Worker directly. A fetch to its own zone would skip
       // Worker routes and go to the zone's origin instead. `textile-auth-staging` is apps/auth's `env.staging`, which
       // must exist before this deploys (ops/production.md).
