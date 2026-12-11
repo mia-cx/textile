@@ -298,15 +298,25 @@ export const dashboardWorkflowsOn = async (
         return manager.deleteSecret(caller, change.secret)
     }
   }
+  /** A refusal as the tools tell it; its issues say what still runs and what to do next. */
+  const told = (error: unknown) => {
+    if (error instanceof ValidationError) return [error.message, ...error.issues].join(' ')
+    throw error
+  }
   return {
     manager,
     change: async (botId, actorId, change) => {
       try {
         return (await make(botId, actorId, change)) ?? undefined
       } catch (error) {
-        // Its issues say what still runs and what to do next.
-        if (error instanceof ValidationError) return [error.message, ...error.issues].join(' ')
-        throw error
+        return told(error)
+      }
+    },
+    query: async (botId, actorId, query) => {
+      try {
+        return { answer: await manager.queryDatabase({ botId, botUser: null, actorId }, query) }
+      } catch (error) {
+        return { refused: told(error) }
       }
     },
   }

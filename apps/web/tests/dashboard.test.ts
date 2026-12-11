@@ -342,6 +342,112 @@ describe("a workflow's data", () => {
   })
 })
 
+describe("a bot's database", () => {
+  const database = `bots/${SOLUM.id}/database`
+  const page = `/dashboard/${SOLUM.id}/database`
+  const ran = (rows: ReadonlyArray<Record<string, unknown>>, rowsWritten = 0) => ({
+    ran: true,
+    statements: [
+      { rows, rowCount: rows.length, rowsRead: rows.length, rowsWritten, durationMs: 2 },
+    ],
+  })
+  const DATABASE = {
+    ...WORKFLOWS,
+    [database]: {
+      tables: [{ name: 'scores', sql: 'CREATE TABLE scores (player TEXT, score INTEGER)' }],
+    },
+    [`${database}/tables/scores`]: { rows: [{ player: 'mia', score: 3, note: null }], more: false },
+  }
+  const post = async (action: string, fields: Record<string, string>) =>
+    request(`${page}?/${action}`, {
+      method: 'POST',
+      headers: { ...(await signedIn()), origin: 'https://textile.cx', accept: 'text/html' },
+      body: new URLSearchParams(fields),
+    })
+
+  it('lists its tables, and a table’s schema and rows, NULL in words', async () => {
+    env.DASHBOARD = 'on'
+    authServer(BOTS, DATABASE)
+    const html = await (await request(`${page}?table=scores`, { headers: await signedIn() })).text()
+    expect(html).toMatch(/aria-current="page"[^>]*>scores/)
+    expect(html).toContain('CREATE')
+    expect(html).toMatch(/<th scope="col"[^>]*>player<\/th>/)
+    expect(html).toContain('mia')
+    expect(html).toContain('NULL')
+    // The last page offers no Next.
+    expect(html).not.toContain('>Next</a>')
+    expect(html).not.toContain('These are the first')
+  })
+
+  it('says when the database has more tables than it lists', async () => {
+    env.DASHBOARD = 'on'
+    authServer(BOTS, { ...DATABASE, [database]: { tables: [{ name: 'a', sql: '' }], more: true } })
+    const html = await (await request(page, { headers: await signedIn() })).text()
+    expect(html).toContain('These are the first 1 tables.')
+  })
+
+  it('offers Next only while more rows follow, and a way back from a page past the end', async () => {
+    env.DASHBOARD = 'on'
+    authServer(BOTS, {
+      ...DATABASE,
+      [`${database}/tables/scores`]: { rows: [{ player: 'mia', score: 3 }], more: true },
+    })
+    const more = await (await request(`${page}?table=scores`, { headers: await signedIn() })).text()
+    expect(more).toContain('offset=50')
+    authServer(BOTS, { ...DATABASE, [`${database}/tables/scores`]: { rows: [], more: false } })
+    const past = await (
+      await request(`${page}?table=scores&offset=100`, { headers: await signedIn() })
+    ).text()
+    expect(past).toContain('No rows this far.')
+    expect(past).toContain('offset=50')
+    expect(past).toContain('>Previous</a>')
+  })
+
+  it("says why, in the database's words, when it can't be read", async () => {
+    env.DASHBOARD = 'on'
+    const why = 'This bot has no database yet. A workflow published with database: true creates it.'
+    authServer(BOTS, { ...WORKFLOWS, [database]: Response.json({ error: why }, { status: 422 }) })
+    expect(await (await request(page, { headers: await signedIn() })).text()).toContain(
+      'This bot has no database yet.',
+    )
+  })
+
+  it('previews a write, and runs it only with its token', async () => {
+    env.DASHBOARD = 'on'
+    const insert = "INSERT INTO scores VALUES ('sam', 1)"
+    authServer(BOTS, {
+      ...DATABASE,
+      [`${database}/query`]: {
+        ran: false,
+        sql: insert,
+        params: [],
+        database: 'textile-bot',
+        previewToken: 'preview-1',
+        expiresAt: '2026-12-11T19:00:00.000Z',
+      },
+    })
+    const preview = await (await post('query', { sql: insert })).text()
+    expect(preview).toContain('This write changes nothing until you run it.')
+    expect(preview).toContain('textile-bot')
+    expect(preview).toContain('value="preview-1"')
+    expect(preview).toContain('Run this write')
+    await post('commit', { sql: insert, previewToken: 'preview-1' })
+    expect(changes).toEqual([
+      { path: `${database}/query`, body: { sql: insert } },
+      { path: `${database}/query`, body: { sql: insert, previewToken: 'preview-1' } },
+    ])
+  })
+
+  it('shows what a read returned', async () => {
+    env.DASHBOARD = 'on'
+    authServer(BOTS, { ...DATABASE, [`${database}/query`]: ran([{ total: 42 }]) })
+    const html = await (await post('query', { sql: 'SELECT count(*) AS total FROM scores' })).text()
+    expect(html).toMatch(/<th scope="col"[^>]*>total<\/th>/)
+    expect(html).toContain('42')
+    expect(html).toContain('read 1 · wrote 0')
+  })
+})
+
 it("isn't there where the auth server has no dashboard", async () => {
   authServer(BOTS)
   expect((await request('/dashboard', { headers: await signedIn() })).status).toBe(404)

@@ -10,6 +10,10 @@
  *   pending schedules.
  * - `GET bots/<bot>/workflows/<name>/revisions/<n>`: one revision, source included.
  * - `GET bots/<bot>/workflows/<name>/values?after=<key>`: its stored values, a page at a time.
+ * - `GET bots/<bot>/database`: `{ tables, more }`, its tables and their SQL, the first 2,000.
+ * - `GET bots/<bot>/database/tables/<table>?offset=<n>`: `{ rows, more }`, a page of its rows.
+ * - `POST bots/<bot>/database/query` (`{ sql, previewToken }`): SQL as `discord_database_query`
+ *   runs it, a read at once and a write only with the token its preview answered.
  *
  * Changes, each a `POST` with a JSON body, made by the person as the MCP tools make them:
  *
@@ -22,7 +26,7 @@
  *
  * A refused change answers 422 with why, in the tools' words.
  */
-import type { WorkflowManager } from '@textile/isolate/cloud'
+import type { DatabaseAnswer, DatabaseQuery, WorkflowManager } from '@textile/isolate/cloud'
 import type { LinkedBot, Storage } from '@textile/storage'
 
 /** Where the dashboard's API is served. */
@@ -76,6 +80,16 @@ export interface DashboardWorkflows {
     actorId: string,
     change: DashboardChange,
   ) => Promise<string | undefined>
+  /**
+   * Run SQL against bot `botId`'s database as `actorId`, as `discord_database_query` does: a read
+   * at once, a write only with the token its preview returned. Resolves to the answer, or to why
+   * it was refused, as the tool would say.
+   */
+  readonly query: (
+    botId: string,
+    actorId: string,
+    query: Omit<DatabaseQuery, 'botId'>,
+  ) => Promise<{ readonly answer: DatabaseAnswer } | { readonly refused: string }>
 }
 
 /** A bot's Discord user, as far as the dashboard reads it. */
@@ -97,6 +111,18 @@ const RUNS_SHOWN = 50
 const SCHEDULES_SHOWN = 1000
 /** How many stored values a page of them holds. */
 const VALUES_PER_PAGE = 50
+/** How many rows a page of a table holds. */
+const ROWS_PER_PAGE = 50
+/** The rows one query answers with at most (`DATABASE_ROWS_SHOWN`), so the tables are read a page at a time. */
+const CATALOG_PAGE = 100
+/** How many pages of tables are read at most: far past any bot's. */
+const CATALOG_PAGES = 20
+/** Why a table can't be browsed: its name reads as more than one statement. */
+const UNBROWSABLE = 'This table’s name holds a “;”, so it can only be read from the query console.'
+/** The database's own tables, and the SQL that made each; SQLite's and D1's internals left out. */
+const TABLES_SQL = `SELECT name, sql FROM sqlite_master
+  WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'
+  ORDER BY name`
 
 const avatarUrl = (id: string, avatar: string | null) =>
   avatar === null
@@ -269,6 +295,65 @@ export const createDashboard = ({
   const values = async (botId: string, name: string, after: string | null) =>
     json(200, await (await storage()).listWorkflowValues(botId, name, after, VALUES_PER_PAGE))
 
+  /** The bot's database queried as `userId`: 200 with the answer, or 422 with why it was refused. */
+  const query = async (botId: string, userId: string, asked: Omit<DatabaseQuery, 'botId'>) => {
+    const result = await (await workflowsOf()).query(botId, userId, asked)
+    return 'answer' in result ? json(200, result.answer) : json(422, { error: result.refused })
+  }
+
+  /** `database`: its tables and how each was made. `database/tables/<name>?offset=`: a page of rows. */
+  const database = async (url: URL, rest: ReadonlyArray<string>, botId: string, userId: string) => {
+    if (rest.length === 1) return tables(botId, userId)
+    const [, section, table] = rest
+    if (section !== 'tables' || table === undefined || rest.length !== 3) return notFound()
+    const offset = Number(url.searchParams.get('offset') ?? 0)
+    if (!Number.isSafeInteger(offset) || offset < 0) return invalid('invalid_offset')
+    return rows(botId, userId, table, offset)
+  }
+
+  /** The rows a read returned, or the response that says why there are none. */
+  const readRows = async (botId: string, userId: string, sql: string) => {
+    const result = await (await workflowsOf()).query(botId, userId, { sql })
+    if ('refused' in result) return json(422, { error: result.refused })
+    // A read the classifier takes for a write, as a name holding `;` makes it, answers a preview.
+    if (!result.answer.ran) return json(422, { error: UNBROWSABLE })
+    return result.answer.statements[0]?.rows ?? []
+  }
+
+  /**
+   * The tables, read a query's worth of rows at a time, since one answer shows at most 100, up to
+   * `CATALOG_PAGES` pages; `more` says the database has tables past those.
+   */
+  const tables = async (botId: string, userId: string) => {
+    const found: Array<{ readonly name: string; readonly sql: string }> = []
+    // One past the last page, to know whether any table lies beyond it.
+    for (let page = 0; page <= CATALOG_PAGES; page++) {
+      const listed = await readRows(
+        botId,
+        userId,
+        `${TABLES_SQL} LIMIT ${page === CATALOG_PAGES ? 1 : CATALOG_PAGE} OFFSET ${page * CATALOG_PAGE}`,
+      )
+      if (listed instanceof Response) return listed
+      if (page === CATALOG_PAGES) return json(200, { tables: found, more: listed.length > 0 })
+      found.push(...listed.map((row) => ({ name: String(row.name), sql: String(row.sql ?? '') })))
+      if (listed.length < CATALOG_PAGE) break
+    }
+    return json(200, { tables: found, more: false })
+  }
+
+  /** A page of `table`'s rows, and whether more follow, read one past the page to know. */
+  const rows = async (botId: string, userId: string, table: string, offset: number) => {
+    if (table.includes(';')) return json(422, { error: UNBROWSABLE })
+    const quoted = `"${table.replaceAll('"', '""')}"`
+    const page = await readRows(
+      botId,
+      userId,
+      `SELECT * FROM ${quoted} LIMIT ${ROWS_PER_PAGE + 1} OFFSET ${offset}`,
+    )
+    if (page instanceof Response) return page
+    return json(200, { rows: page.slice(0, ROWS_PER_PAGE), more: page.length > ROWS_PER_PAGE })
+  }
+
   /** A change to a managed bot, `rest` its path after `bots/<bot>/`. */
   const write = async (
     request: Request,
@@ -276,6 +361,14 @@ export const createDashboard = ({
     botId: string,
     userId: string,
   ) => {
+    if (rest[0] === 'database') {
+      if (rest[1] !== 'query' || rest.length !== 2) return notFound()
+      const fields = await fieldsOf(request)
+      const sql = text(fields, 'sql')
+      if (sql === undefined) return invalid('invalid_sql')
+      const previewToken = text(fields, 'previewToken')
+      return query(botId, userId, { sql, ...(previewToken === undefined ? {} : { previewToken }) })
+    }
     const change = changeOf(rest, await fieldsOf(request))
     if (change === undefined) return notFound()
     if (change instanceof Response) return change
@@ -291,9 +384,10 @@ export const createDashboard = ({
     userId: string,
   ) => {
     const [section, name, more, n] = rest
+    const id = managed.botId
+    if (section === 'database') return database(url, rest, id, userId)
     if (section !== 'workflows') return notFound()
     const { manager } = await workflowsOf()
-    const id = managed.botId
     if (name === undefined) return bot(manager, managed)
     if (more === undefined) return workflow(manager, id, name, userId)
     if (more === 'values' && rest.length === 3)
