@@ -28,6 +28,7 @@
  */
 import type { DatabaseAnswer, DatabaseQuery, WorkflowManager } from '@textile/isolate/cloud'
 import type { BotRole, LinkedBot, Storage } from '@textile/storage'
+import { TEAM_FRESH_MS, TEAM_TRUSTED_MS } from './team.ts'
 
 /** Where the dashboard's API is served. */
 export const DASHBOARD_PREFIX = '/api/dashboard/'
@@ -113,6 +114,8 @@ const RUNS_SHOWN = 50
 const SCHEDULES_SHOWN = 1000
 /** How many stored values a page of them holds. */
 const VALUES_PER_PAGE = 50
+/** How many stale teams a listing reads from Discord first, at most. */
+const TEAMS_PER_LISTING = 20
 /** How many rows a page of a table holds. */
 const ROWS_PER_PAGE = 50
 /** The rows one query answers with at most (`DATABASE_ROWS_SHOWN`), so the tables are read a page at a time. */
@@ -231,6 +234,7 @@ export const createDashboard = ({
     Pick<
       Storage,
       | 'linkedBots'
+      | 'teamsToCheck'
       | 'listWorkflowRevisions'
       | 'loadRevisionSource'
       | 'listWorkflowValues'
@@ -438,9 +442,17 @@ export const createDashboard = ({
       if (path === undefined) return notFound()
       const [root, botId, ...rest] = path
       if (root !== 'bots') return notFound()
-      // About one bot, its team is read again first when stale, so whoever left it is turned away.
-      if (botId !== undefined) await refreshTeam?.(botId)
-      const linked = await (await storage()).linkedBots(userId)
+      const stored = await storage()
+      // Teams are read again first when stale: about one bot, its own, so whoever left it is
+      // turned away; listing, the person's stale ones and some never read, so owners find theirs.
+      const now = Date.now()
+      const stale =
+        botId === undefined
+          ? await stored.teamsToCheck(userId, now - TEAM_FRESH_MS, TEAMS_PER_LISTING)
+          : [botId]
+      if (refreshTeam !== undefined) await Promise.all(stale.map(refreshTeam))
+      // A team not confirmed lately, as when Discord stops answering its token, grants nothing.
+      const linked = await stored.linkedBots(userId, now - TEAM_TRUSTED_MS)
       if (botId === undefined && !writing) return json(200, { bots: await describe(linked) })
       // Someone who doesn't manage the bot learns nothing about it, not even that it exists.
       const managed = linked.find((bot) => bot.botId === botId)

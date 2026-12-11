@@ -625,12 +625,13 @@ describe("the dashboard's workflows", () => {
   it('shows a bot its Discord team names the person on, only to look when they’re Read-only', async () => {
     // A bot host stored its token; the person never called with it.
     await createTokenVault(VAULT_KEY, storage, { derivedKeys: true }).store(TEAM_BOT, TEAM_TOKEN)
-    const team = `bots/${TEAM_BOT}`
-    const shown = await dashboard(`${team}/workflows`)
-    expect(shown).toMatchObject({ status: 200, body: { bot: { id: TEAM_BOT, role: 'view' } } })
+    // Listing finds it, though nobody has called with it or opened it: its team was never read.
     expect((await dashboard('bots')).body.bots).toContainEqual(
       expect.objectContaining({ id: TEAM_BOT, role: 'view' }),
     )
+    const team = `bots/${TEAM_BOT}`
+    const shown = await dashboard(`${team}/workflows`)
+    expect(shown).toMatchObject({ status: 200, body: { bot: { id: TEAM_BOT, role: 'view' } } })
     // Looking works; every change is refused, a database write included, preview or token.
     expect((await dashboard(`${team}/database`)).status).toBe(200)
     const readOnly = expect.stringContaining('Read-only')

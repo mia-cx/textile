@@ -17,13 +17,13 @@ it("lists a bot for whoever called with the token it has stored, until that toke
 
   // A call before the token is stored links nothing yet; storing it makes the link count.
   await storage.linkBot(MIA, BOT_ID, 'mark-a')
-  expect(await storage.linkedBots(MIA)).toEqual([])
+  expect(await storage.linkedBots(MIA, 0)).toEqual([])
   await storage.storeSealedToken(BOT_ID, 'sealed-a', 'mark-a')
-  expect(await storage.linkedBots(MIA)).toEqual([stopped])
+  expect(await storage.linkedBots(MIA, 0)).toEqual([stopped])
 
   // Someone calling with a token that isn't the stored one gets nothing.
   await storage.linkBot(SOMEONE, BOT_ID, 'mark-forged')
-  expect(await storage.linkedBots(SOMEONE)).toEqual([])
+  expect(await storage.linkedBots(SOMEONE, 0)).toEqual([])
 
   // Textile running its shards shows.
   await storage.setBotOnline(BOT_ID, 'sealed-a', {
@@ -31,25 +31,25 @@ it("lists a bot for whoever called with the token it has stored, until that toke
     gatewayUrl: 'wss://gateway.test',
     until: Date.now() + 60_000,
   })
-  expect(await storage.linkedBots(MIA)).toEqual([{ ...stopped, running: true }])
+  expect(await storage.linkedBots(MIA, 0)).toEqual([{ ...stopped, running: true }])
 
   // A new token lapses the old link, until its person calls with the new token.
   await storage.storeSealedToken(BOT_ID, 'sealed-b', 'mark-b')
-  expect(await storage.linkedBots(MIA)).toEqual([])
+  expect(await storage.linkedBots(MIA, 0)).toEqual([])
   await storage.linkBot(MIA, BOT_ID, 'mark-b')
-  expect(await storage.linkedBots(MIA)).toEqual([stopped])
+  expect(await storage.linkedBots(MIA, 0)).toEqual([stopped])
 
   // One of their agents still calling with the old token, or a bad one, leaves the link standing.
   await storage.linkBot(MIA, BOT_ID, 'mark-a')
   await storage.linkBot(MIA, BOT_ID, 'mark-forged')
-  expect(await storage.linkedBots(MIA)).toEqual([stopped])
+  expect(await storage.linkedBots(MIA, 0)).toEqual([stopped])
 
   // A replacement a bot host is still checking keeps its link through another agent's bad token,
   // so the bot lists as soon as the host stores it.
   await storage.linkBot(MIA, BOT_ID, 'mark-c')
   await storage.linkBot(MIA, BOT_ID, 'mark-also-forged')
   await storage.storeSealedToken(BOT_ID, 'sealed-c', 'mark-c')
-  expect(await storage.linkedBots(MIA)).toEqual([stopped])
+  expect(await storage.linkedBots(MIA, 0)).toEqual([stopped])
 })
 
 it('lists a bot for whoever Discord names on its team, with the strongest of their roles', async () => {
@@ -67,13 +67,34 @@ it('lists a bot for whoever Discord names on its team, with the strongest of the
     1_000,
   )
   expect(await storage.botTeamCheckedAt(BOT_ID)).toBe(1_000)
-  expect(await storage.linkedBots(SOMEONE)).toEqual([{ ...stopped, role: 'view' }])
+  expect(await storage.linkedBots(SOMEONE, 0)).toEqual([{ ...stopped, role: 'view' }])
   // A token link manages, whatever the team says.
   await storage.linkBot(MIA, BOT_ID, 'mark-a')
-  expect(await storage.linkedBots(MIA)).toEqual([stopped])
+  expect(await storage.linkedBots(MIA, 0)).toEqual([stopped])
 
   // A team read again replaces the last: whoever left it loses the bot.
   await storage.setBotTeam(BOT_ID, [{ userId: MIA, role: 'manage' }], 2_000)
-  expect(await storage.linkedBots(SOMEONE)).toEqual([])
+  expect(await storage.linkedBots(SOMEONE, 0)).toEqual([])
   expect(await storage.botTeamCheckedAt(BOT_ID)).toBe(2_000)
+
+  // A team not read since `teamSince`, as when Discord stops answering its token, grants nothing.
+  await storage.setBotTeam(BOT_ID, [{ userId: SOMEONE, role: 'manage' }], 3_000)
+  expect(await storage.linkedBots(SOMEONE, 3_000)).toEqual([stopped])
+  expect(await storage.linkedBots(SOMEONE, 3_001)).toEqual([])
+})
+
+it('names the teams to read again: the person’s stale ones, then hosted bots never read', async () => {
+  const storage = await inMemoryStorage()
+  cleanup.push(storage.close)
+  const OTHER_BOT = '345678901234567891'
+  await storage.storeSealedToken(BOT_ID, 'sealed-a', 'mark-a')
+  await storage.storeSealedToken(OTHER_BOT, 'sealed-b', 'mark-b')
+  expect(await storage.teamsToCheck(MIA, 5_000, 10)).toEqual([BOT_ID, OTHER_BOT])
+
+  await storage.setBotTeam(BOT_ID, [{ userId: MIA, role: 'view' }], 1_000)
+  await storage.setBotTeam(OTHER_BOT, [], 9_000)
+  // Mia's team on the first bot is stale; the other was read lately and names nobody.
+  expect(await storage.teamsToCheck(MIA, 5_000, 10)).toEqual([BOT_ID])
+  expect(await storage.teamsToCheck(SOMEONE, 5_000, 10)).toEqual([])
+  expect(await storage.teamsToCheck(MIA, 500, 10)).toEqual([])
 })

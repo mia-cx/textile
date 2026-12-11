@@ -281,9 +281,19 @@ export interface Storage {
   readonly linkBot: (userId: string, botId: string, tokenMark: string) => Promise<void>
   /**
    * The bots `userId` may see in the dashboard, in ID order, each with their role: those they
-   * linked with the token it still has stored, and those Discord names them owner or team member of.
+   * linked with the token it still has stored, and those Discord named them owner or team member
+   * of when their team was last read, at `teamSince` or later. A team not read since grants nothing.
    */
-  readonly linkedBots: (userId: string) => Promise<ReadonlyArray<LinkedBot>>
+  readonly linkedBots: (userId: string, teamSince: number) => Promise<ReadonlyArray<LinkedBot>>
+  /**
+   * Up to `limit` bots whose team to read from Discord: first those naming `userId` whose team was
+   * read before `before`, then hosted bots whose team was never read.
+   */
+  readonly teamsToCheck: (
+    userId: string,
+    before: number,
+    limit: number,
+  ) => Promise<ReadonlyArray<string>>
   /** Replace who Discord names as managing bot `botId`, as read at `checkedAt`. */
   readonly setBotTeam: (
     botId: string,
@@ -654,6 +664,7 @@ const REMOTE = {
   linkedBots: true,
   setBotTeam: true,
   botTeamCheckedAt: true,
+  teamsToCheck: true,
   setBotOnline: true,
   keepBotOnline: true,
   setBotPresence: true,
