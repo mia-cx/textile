@@ -352,7 +352,8 @@ export interface Storage {
   ) => Promise<ReadonlyArray<ActivityFile>>
   /**
    * Run `revision`, or nothing when null, with its schedules owing every tick after `at`, the
-   * time of the change. False when the workflow or revision does not exist. Any workflow change
+   * time of the change. False when the workflow or revision does not exist. The revision that ran
+   * until now is deleted when it is older than the newest `REVISIONS_KEPT`. Any workflow change
    * lets a bot whose intents Discord refused try again, and asks a bot host to bring an offline
    * bot it leaves held online.
    */

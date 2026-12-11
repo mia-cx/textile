@@ -155,6 +155,16 @@ const parts = (text: string): ReadonlyArray<string> => {
 
 const bytes = (text: string) => new TextEncoder().encode(text).length
 
+/**
+ * Deletes bot `?1`'s workflow `?2`'s revisions past its newest `?3`, but never its enabled one,
+ * with their bundles and Activity files, by their foreign keys. Only that workflow's rows are
+ * read: the workflow once by its unique name, then its old revisions by the primary key's range.
+ */
+export const PRUNE = `DELETE FROM workflow_revisions
+  WHERE workflow_id = (SELECT id FROM workflows WHERE bot_id = ?1 AND name = ?2)
+  AND revision <= (SELECT latest_revision - ?3 FROM workflows WHERE bot_id = ?1 AND name = ?2)
+  AND revision IS NOT (SELECT enabled_revision FROM workflows WHERE bot_id = ?1 AND name = ?2)`
+
 interface ScheduleRow {
   id: string
   workflow_id: string
@@ -232,6 +242,7 @@ export const methods = (env: Env) => {
          SELECT ?, ?, ?, ?, ?, ? WHERE changes() > 0`,
       )
       .bind(botId, workflowName, action, revision, actorId, Date.now())
+  const prune = (botId: string, name: string) => db.prepare(PRUNE).bind(botId, name, REVISIONS_KEPT)
   /**
    * A revision with its bundle put back together, or null when it has no parts. One bundle is at
    * most the 10 MiB publish limit, well under D1's 50 MB result limit, so one query reads it.
@@ -517,18 +528,7 @@ export const methods = (env: Env) => {
           ? stored('workflow_bundle_parts', published.bundle)
           : []),
         ...(activity.length > 0 ? stored('workflow_activity_parts', JSON.stringify(activity)) : []),
-        // Past the newest `REVISIONS_KEPT`, but never the enabled one. Their bundles and Activity
-        // files go with them, by their foreign keys.
-        db
-          .prepare(
-            `DELETE FROM workflow_revisions WHERE EXISTS (
-               SELECT 1 FROM workflows w WHERE w.id = workflow_revisions.workflow_id
-               AND w.bot_id = ? AND w.name = ?
-               AND workflow_revisions.revision <= w.latest_revision - ?
-               AND workflow_revisions.revision IS NOT w.enabled_revision
-             )`,
-          )
-          .bind(botId, name, REVISIONS_KEPT),
+        prune(botId, name),
       ])
       const created = upserted?.results[0]
       if (created === undefined) throw new Error(`Publishing workflow ${name} stored nothing.`)
@@ -602,6 +602,9 @@ export const methods = (env: Env) => {
           actorId,
         }),
         ...workflowsChanged(botId),
+        // Last, since the statements above read `changes()`. The revision that ran until now
+        // loses its exemption.
+        prune(botId, name),
       ])
       if ((updated?.meta.changes ?? 0) === 0) return false
       await announce(botId, true)

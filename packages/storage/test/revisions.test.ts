@@ -2,6 +2,10 @@ import { createServer } from 'node:http'
 import { connectStorage, REVISIONS_KEPT } from '@textile/storage'
 import { storageServer } from '@textile/storage/testing'
 import { afterEach, expect, it } from 'vitest'
+import { PRUNE } from '../src/worker/methods.ts'
+
+const BOT_ID = '345678901234567890'
+const HUMAN = '234567890123456789'
 
 const cleanup: Array<() => unknown> = []
 afterEach(async () => {
@@ -55,16 +59,18 @@ it('reads revisions from a storage Worker older than secrets and databases as de
   expect(published).toMatchObject({ secrets: [], database: false })
 })
 
-it(`keeps a workflow's ${REVISIONS_KEPT} newest revisions and its enabled one, deleting the rest with their bundles`, async () => {
+/**
+ * Workflow `greeter` published two past `REVISIONS_KEPT` with revision 1 enabled throughout, and
+ * which of its revisions a table holds.
+ */
+const pastTheLimit = async () => {
   const server = await storageServer()
   cleanup.push(server.close)
   const storage = await server.connect()
   cleanup.push(storage.close)
-  const botId = '345678901234567890'
-  const human = '234567890123456789'
   const publish = (revision: number) =>
     storage.publishWorkflow({
-      botId,
+      botId: BOT_ID,
       name: 'greeter',
       source: `// ${revision}`,
       bundle: `bundled ${revision}`,
@@ -75,15 +81,11 @@ it(`keeps a workflow's ${REVISIONS_KEPT} newest revisions and its enabled one, d
       intents: 0,
       route: false,
       schedules: [],
-      actorId: human,
+      actorId: HUMAN,
     })
   const { workflowId } = await publish(1)
-  await storage.setEnabledRevision(botId, 'greeter', 1, human, new Date())
-
-  // Two past the limit: revision 1 stays as the enabled one, and revision 2 goes.
+  await storage.setEnabledRevision(BOT_ID, 'greeter', 1, HUMAN, new Date())
   for (let revision = 2; revision <= REVISIONS_KEPT + 2; revision += 1) await publish(revision)
-
-  const newest = Array.from({ length: REVISIONS_KEPT }, (_, index) => index + 3)
   const stored = async (table: string) =>
     (
       await server.sql(
@@ -91,9 +93,46 @@ it(`keeps a workflow's ${REVISIONS_KEPT} newest revisions and its enabled one, d
         workflowId,
       )
     ).map(({ revision }) => revision)
-  expect(await stored('workflow_revisions')).toEqual([1, ...newest])
-  expect(await stored('workflow_bundle_parts')).toEqual([1, ...newest])
-  expect(await stored('workflow_activity_parts')).toEqual([1, ...newest])
-  expect(await storage.loadWorkflowRevision(botId, 'greeter', 2)).toBeUndefined()
-  expect((await storage.enabledRevisions(botId)).map(({ revision }) => revision)).toEqual([1])
+  return { storage, stored }
+}
+
+/** The newest `REVISIONS_KEPT` of the revisions `pastTheLimit` publishes. */
+const NEWEST = Array.from({ length: REVISIONS_KEPT }, (_, index) => index + 3)
+/** Where a revision and its files are stored. */
+const TABLES = ['workflow_revisions', 'workflow_bundle_parts', 'workflow_activity_parts']
+
+it(`keeps a workflow's ${REVISIONS_KEPT} newest revisions and its enabled one, deleting the rest with their bundles`, async () => {
+  const { storage, stored } = await pastTheLimit()
+
+  for (const table of TABLES) expect(await stored(table)).toEqual([1, ...NEWEST])
+  expect(await storage.loadWorkflowRevision(BOT_ID, 'greeter', 2)).toBeUndefined()
+  expect((await storage.enabledRevisions(BOT_ID)).map(({ revision }) => revision)).toEqual([1])
+})
+
+it.each([
+  ['enabling the newest', REVISIONS_KEPT + 2],
+  ['disabling the workflow', null],
+])(
+  `deletes an enabled revision older than the newest ${REVISIONS_KEPT} once %s replaces it`,
+  async (_, enabled) => {
+    const { storage, stored } = await pastTheLimit()
+
+    await storage.setEnabledRevision(BOT_ID, 'greeter', enabled, HUMAN, new Date())
+
+    for (const table of TABLES) expect(await stored(table)).toEqual(NEWEST)
+  },
+)
+
+it("prunes by reading only the workflow's own revisions, through their primary key's index", async () => {
+  const server = await storageServer()
+  cleanup.push(server.close)
+
+  const plan = await server.sql(`EXPLAIN QUERY PLAN ${PRUNE}`, BOT_ID, 'greeter', REVISIONS_KEPT)
+
+  // The primary key of a table with a rowid is its first automatic index.
+  const details = plan.map(({ detail }) => String(detail))
+  expect(details).toContain(
+    'SEARCH workflow_revisions USING COVERING INDEX sqlite_autoindex_workflow_revisions_1 (workflow_id=? AND revision<?)',
+  )
+  expect(details.filter((detail) => detail.startsWith('SCAN'))).toEqual([])
 })

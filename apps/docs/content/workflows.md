@@ -135,7 +135,8 @@ client.login(process.env.DISCORD_TOKEN)
 `discord_workflow_publish` bundles the source with esbuild and loads it once in workerd to
 find the events its clients listen for and the intents and schedules they declare, then stores
 the bundle as the workflow's next immutable revision. A workflow keeps its 30 most recent
-revisions and the one it runs; publishing past that deletes the oldest, with its bundle.
+revisions and the one it runs; publishing past that deletes the oldest, with its bundle. A
+revision older than those 30 goes once it stops running, so it can't be enabled again.
 
 A workflow may import npm packages listed in `dependencies`, with a version, range, or tag;
 pass a `package-lock.json` as `lockfile` to pin every version. npm installs them from the
