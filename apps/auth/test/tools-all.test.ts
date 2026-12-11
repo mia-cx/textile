@@ -561,6 +561,7 @@ describe("the dashboard's workflows", () => {
   it('reads the bot’s database, and writes only with the token its preview answered', async () => {
     expect((await dashboard(`bots/${BOT.id}/database`)).body).toEqual({
       tables: [{ name: 'scores', sql: 'CREATE TABLE scores (player TEXT, score INTEGER)' }],
+      more: false,
     })
     expect((await dashboard(`bots/${BOT.id}/database/tables/scores?offset=0`)).body).toEqual({
       rows: [{ player: 'mia', score: 3 }],

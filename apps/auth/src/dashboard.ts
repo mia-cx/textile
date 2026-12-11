@@ -10,7 +10,7 @@
  *   pending schedules.
  * - `GET bots/<bot>/workflows/<name>/revisions/<n>`: one revision, source included.
  * - `GET bots/<bot>/workflows/<name>/values?after=<key>`: its stored values, a page at a time.
- * - `GET bots/<bot>/database`: `{ tables }`, every table of the bot's database and its SQL.
+ * - `GET bots/<bot>/database`: `{ tables, more }`, its tables and their SQL, the first 2,000.
  * - `GET bots/<bot>/database/tables/<table>?offset=<n>`: `{ rows, more }`, a page of its rows.
  * - `POST bots/<bot>/database/query` (`{ sql, previewToken }`): SQL as `discord_database_query`
  *   runs it, a read at once and a write only with the token its preview answered.
@@ -320,20 +320,25 @@ export const createDashboard = ({
     return result.answer.statements[0]?.rows ?? []
   }
 
-  /** Every table, read a query's worth of rows at a time, since one answer shows at most 100. */
+  /**
+   * The tables, read a query's worth of rows at a time, since one answer shows at most 100, up to
+   * `CATALOG_PAGES` pages; `more` says the database has tables past those.
+   */
   const tables = async (botId: string, userId: string) => {
     const found: Array<{ readonly name: string; readonly sql: string }> = []
-    for (let page = 0; page < CATALOG_PAGES; page++) {
+    // One past the last page, to know whether any table lies beyond it.
+    for (let page = 0; page <= CATALOG_PAGES; page++) {
       const listed = await readRows(
         botId,
         userId,
-        `${TABLES_SQL} LIMIT ${CATALOG_PAGE} OFFSET ${page * CATALOG_PAGE}`,
+        `${TABLES_SQL} LIMIT ${page === CATALOG_PAGES ? 1 : CATALOG_PAGE} OFFSET ${page * CATALOG_PAGE}`,
       )
       if (listed instanceof Response) return listed
+      if (page === CATALOG_PAGES) return json(200, { tables: found, more: listed.length > 0 })
       found.push(...listed.map((row) => ({ name: String(row.name), sql: String(row.sql ?? '') })))
       if (listed.length < CATALOG_PAGE) break
     }
-    return json(200, { tables: found })
+    return json(200, { tables: found, more: false })
   }
 
   /** A page of `table`'s rows, and whether more follow, read one past the page to know. */

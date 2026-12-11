@@ -376,6 +376,14 @@ describe("a bot's database", () => {
     expect(html).toContain('NULL')
     // The last page offers no Next.
     expect(html).not.toContain('>Next</a>')
+    expect(html).not.toContain('These are the first')
+  })
+
+  it('says when the database has more tables than it lists', async () => {
+    env.DASHBOARD = 'on'
+    authServer(BOTS, { ...DATABASE, [database]: { tables: [{ name: 'a', sql: '' }], more: true } })
+    const html = await (await request(page, { headers: await signedIn() })).text()
+    expect(html).toContain('These are the first 1 tables.')
   })
 
   it('offers Next only while more rows follow, and a way back from a page past the end', async () => {

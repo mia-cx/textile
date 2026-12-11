@@ -46,6 +46,12 @@ const answer = $derived(form !== null && 'answer' in form ? form.answer : undefi
           {/each}
         </ul>
       </nav>
+      {#if data.moreTables}
+        <p class="empty">
+          These are the first {data.tables.length.toLocaleString('en')} tables. Query
+          <code class="prose-code">sqlite_master</code> below for the rest.
+        </p>
+      {/if}
     {/if}
 
     {#if data.table !== null}

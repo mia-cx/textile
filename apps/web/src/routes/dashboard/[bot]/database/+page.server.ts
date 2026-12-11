@@ -23,13 +23,18 @@ export const load: PageServerLoad = async ({ locals, cookies, params, url, setHe
   const bot = `bots/${encodeURIComponent(params.bot)}`
   const [{ bot: owner }, catalog] = await Promise.all([
     dashboardApi<BotAnswer>(locals, cookies, `${bot}/workflows`),
-    dashboardQuery<{ readonly tables: ReadonlyArray<Table> }>(locals, cookies, `${bot}/database`),
+    dashboardQuery<{ readonly tables: ReadonlyArray<Table>; readonly more: boolean }>(
+      locals,
+      cookies,
+      `${bot}/database`,
+    ),
   ])
   if ('refused' in catalog)
-    return { bot: owner, unavailable: catalog.refused, tables: [], table: null }
-  const { tables } = catalog.answer
+    return { bot: owner, unavailable: catalog.refused, tables: [], moreTables: false, table: null }
+  const { tables, more: moreTables } = catalog.answer
   const chosen = tables.find((table) => table.name === url.searchParams.get('table'))
-  if (chosen === undefined) return { bot: owner, unavailable: null, tables, table: null }
+  if (chosen === undefined)
+    return { bot: owner, unavailable: null, tables, moreTables, table: null }
   const offset = Math.max(0, Math.trunc(Number(url.searchParams.get('offset') ?? 0)) || 0)
   const page = await dashboardQuery<RowsPage>(
     locals,
@@ -40,6 +45,7 @@ export const load: PageServerLoad = async ({ locals, cookies, params, url, setHe
     bot: owner,
     unavailable: null,
     tables,
+    moreTables,
     table: {
       ...chosen,
       offset,
