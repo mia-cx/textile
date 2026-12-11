@@ -483,6 +483,12 @@ describe("the dashboard's workflows", () => {
       key: 'a',
       value: '{"n":[1,2]}',
     })
+    // A number JSON can't keep would come back null, so it's refused, inside an array too.
+    const huge = await change(`${notes}/values/set`, { key: 'a', value: '{"n":[1e309]}' })
+    expect(huge).toMatchObject({
+      status: 422,
+      body: { error: expect.stringContaining('too large') },
+    })
 
     // Another workflow's sooner schedules never crowd this one's out.
     const greeterId = await storage.workflowIdOf(BOT.id, 'greeter')

@@ -90,8 +90,11 @@ const DEFAULT_AVATARS = 6n
 const ID_TIMESTAMP_SHIFT = 22n
 /** How many of a workflow's runs its page shows: the newest. */
 const RUNS_SHOWN = 50
-/** How many pending schedules a workflow's page shows: the soonest. */
-const SCHEDULES_SHOWN = 100
+/**
+ * How many pending schedules a workflow's page shows: all a bot can have (`MAX_PENDING_SCHEDULES`),
+ * so every one can be cancelled.
+ */
+const SCHEDULES_SHOWN = 1000
 /** How many stored values a page of them holds. */
 const VALUES_PER_PAGE = 50
 

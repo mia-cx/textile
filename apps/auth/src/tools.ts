@@ -269,10 +269,17 @@ export const dashboardWorkflowsOn = async (
         } catch {
           return 'A stored value is JSON: a string needs quotes, as in "hello".'
         }
-        const kv = await kvOf(botId, change.workflow)
         // Stored compact, as a run's `kv.set` stores it, so the editor's indentation never counts
-        // against the workflow's limit.
-        return kv === undefined ? gone(change.workflow) : kv.set(change.key, JSON.stringify(parsed))
+        // against the workflow's limit. A number past what JSON keeps, such as 1e309, would come
+        // back as null, so it's refused instead.
+        let lost = false
+        const compact = JSON.stringify(parsed, (_, value: unknown) => {
+          if (typeof value === 'number' && !Number.isFinite(value)) lost = true
+          return value
+        })
+        if (lost) return 'A number in it is too large to keep.'
+        const kv = await kvOf(botId, change.workflow)
+        return kv === undefined ? gone(change.workflow) : kv.set(change.key, compact)
       }
       case 'delete-value': {
         const kv = await kvOf(botId, change.workflow)
