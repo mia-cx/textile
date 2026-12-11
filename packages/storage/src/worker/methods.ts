@@ -60,6 +60,8 @@ const call =
  * replacement token, while bad tokens' links don't pile up.
  */
 const UNSTORED_LINK_MS = 24 * 60 * 60 * 1000
+/** How often a repeated call refreshes its link's time, so most calls write nothing. */
+const LINK_REFRESH_MS = 60 * 60 * 1000
 
 /** A bot's enabled workflows keep it online. */
 const HELD = `EXISTS (
@@ -350,19 +352,20 @@ export const methods = (env: Env) => {
       }
     },
     linkBot: async (userId: string, botId: string, tokenMark: string) => {
-      // Most calls repeat a link they already made, which then writes nothing.
       const now = Date.now()
+      // A repeat refreshes its time once an hour, so a token still being retried keeps its grace.
       const linked = await changed(
         db
           .prepare(
-            `INSERT OR IGNORE INTO bot_links (user_id, bot_id, token_mark, linked_at)
-             VALUES (?, ?, ?, ?)`,
+            `INSERT INTO bot_links (user_id, bot_id, token_mark, linked_at) VALUES (?, ?, ?, ?)
+             ON CONFLICT (user_id, bot_id, token_mark) DO UPDATE SET linked_at = excluded.linked_at
+             WHERE linked_at < ?`,
           )
-          .bind(userId, botId, tokenMark, now)
+          .bind(userId, botId, tokenMark, now, now - LINK_REFRESH_MS)
           .run(),
       )
       if (!linked) return
-      // A new mark drops the person's marks for the bot that a day has passed without storing,
+      // A new or refreshed link drops the person's marks for the bot that went a day unstored,
       // keeping the stored token's, which their link stands on, and any a bot host may still be
       // checking, which it stores once Discord accepts it.
       await db
