@@ -52,6 +52,13 @@ with Save and Delete; Store a value adds one, and pages run 50 keys at a time. A
 when each was set, with a form to set one whose value field is a password field; no value is ever sent back to the
 page.
 
+A bot's database opens at `/dashboard/<bot>/database`: its tables as pills, the one shown ringed, with a disclosure of
+the SQL that made it and its rows in a bordered table, 50 at a time, every column in mono and NULL said in words. A
+console below runs SQL. A read answers at once with its rows and what it read, wrote, and took. A write answers with
+its preview instead, ruled red: the exact SQL that will run, the database it runs against, and a ruled red button to
+run it until the preview expires. Nothing changes until that button is pressed, and it runs the previewed SQL, not
+whatever the console holds by then.
+
 ## Type
 
 Geist for everything, Geist Mono for code and event names, both self-hosted from Fontsource. One family keeps the page

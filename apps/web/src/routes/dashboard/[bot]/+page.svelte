@@ -69,6 +69,16 @@ const triggers = ({ enabled }: WorkflowSummary) =>
     </ul>
   {/if}
 
+  <h2 class="heading">Database</h2>
+  <ul class="rows">
+    <li>
+      <a class="row" href="/dashboard/{data.bot.id}/database">
+        <span class="name">Tables and queries</span>
+        <span class="status">The database its workflows share, to browse and query, with every write previewed first</span>
+      </a>
+    </li>
+  </ul>
+
   <h2 class="heading" id="secrets">Secrets</h2>
   <p class="lede">
     Credentials the bot's workflows read, such as API keys. A workflow reads only those it declares, and nobody sees a

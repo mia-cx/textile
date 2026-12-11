@@ -143,6 +143,57 @@ export async function dashboardChange(
   return ((await response.json()) as { error: string }).error
 }
 
+/** What one statement returned, as D1 reports it. */
+export interface Statement {
+  /** Its rows, at most 100. */
+  readonly rows: ReadonlyArray<Record<string, unknown>>
+  /** How many rows it returned, shown or not. */
+  readonly rowCount: number
+  readonly rowsRead: number
+  readonly rowsWritten: number
+  readonly durationMs: number
+}
+
+/** A query's answer: what ran, or, for a write, the preview it needs confirmed with its token. */
+export type QueryAnswer =
+  | { readonly ran: true; readonly statements: ReadonlyArray<Statement> }
+  | {
+      readonly ran: false
+      readonly sql: string
+      /** The database it would run against, or null when running it creates the bot's first. */
+      readonly database: string | null
+      readonly previewToken: string
+      readonly expiresAt: string
+    }
+
+/**
+ * Query the bot's database through the dashboard API, as the signed-in person: a `GET` of `path`, or with `body`, a
+ * `POST`. Resolves to the answer, or to why it was refused, in the database's own words.
+ */
+export async function dashboardQuery(
+  locals: App.Locals,
+  cookies: Cookies,
+  path: string,
+  body?: object,
+): Promise<{ readonly answer: QueryAnswer } | { readonly refused: string }> {
+  const response = await call(
+    locals,
+    cookies,
+    path,
+    body === undefined
+      ? {}
+      : {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        },
+  )
+  if (response.status === 422)
+    return { refused: ((await response.json()) as { error: string }).error }
+  if (!response.ok) error(502, UNAVAILABLE)
+  return { answer: (await response.json()) as QueryAnswer }
+}
+
 /** One dashboard API request, as the signed-in person, sending them to sign in or 404 as `dashboardApi` says. */
 async function call(locals: App.Locals, cookies: Cookies, path: string, init: RequestInit) {
   if (locals.env.DASHBOARD !== 'on') error(404, 'Not found')
