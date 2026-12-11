@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { createHandoff, ownerOf } from '@textile/bot-host'
 import type { Storage } from '@textile/storage'
 import { storageServer } from '@textile/storage/testing'
@@ -391,5 +392,33 @@ describe('central on the auth Worker', () => {
     const redirected = await voice(SERVING.token, '?redirect')
     expect(redirected.status).toBe(502)
     expect(await redirected.json()).toEqual({ error: 'bot_host_redirected' })
+  })
+
+  it("lists a bot in its agent's person's dashboard while the token they called with is stored", async () => {
+    const dashboard = (headers: Record<string, string> = {}) =>
+      central.fetch(new Request(`${ORIGIN}/api/dashboard/bots`, { headers }))
+    const signedIn = { authorization: `Bearer ${accessToken}` }
+    const mark = (token: string) => createHash('sha256').update(token).digest('base64url')
+    const listed = async () => ((await (await dashboard(signedIn)).json()) as { bots: unknown }).bots
+
+    await storage.storeSealedToken(EDGE_ERROR.id, 'sealed-a', mark(EDGE_ERROR.token))
+    await mcp(EDGE_ERROR.token)
+    // Without a broker to ask Discord, it lists by ID, with Discord's default avatar.
+    await expect.poll(listed).toEqual([
+      {
+        id: EDGE_ERROR.id,
+        name: null,
+        avatarUrl: expect.stringMatching(/^https:\/\/cdn\.discordapp\.com\/embed\/avatars\/\d\.png$/),
+        online: false,
+        refused: false,
+      },
+    ])
+
+    // A new token, until its person's agent calls with it, lapses the link.
+    await storage.storeSealedToken(EDGE_ERROR.id, 'sealed-b', 'another-mark')
+    expect(await listed()).toEqual([])
+
+    expect((await dashboard()).status).toBe(401)
+    expect((await dashboard({ ...signedIn, origin: ORIGIN })).status).toBe(403)
   })
 })

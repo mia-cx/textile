@@ -7,6 +7,7 @@ import type {
   EnabledRevision,
   Fence,
   Lease,
+  LinkedBot,
   OnlineBot,
   PublishWorkflow,
   RecordedWorkflowRun,
@@ -85,7 +86,9 @@ interface BotRow {
   intents: number
 }
 
-const online = (row: BotRow): BotOnline | undefined =>
+const online = (
+  row: Pick<BotRow, 'shard_count' | 'gateway_url' | 'online_until'>,
+): BotOnline | undefined =>
   row.shard_count === null || row.gateway_url === null || row.online_until === null
     ? undefined
     : { shardCount: row.shard_count, gatewayUrl: row.gateway_url, until: row.online_until }
@@ -339,6 +342,35 @@ export const methods = (env: Env) => {
         online: online(row),
         tokenMark: row.token_mark,
       }
+    },
+    linkBot: async (userId: string, botId: string, tokenMark: string) => {
+      // Most calls repeat the link they made last time, which then writes nothing.
+      await db
+        .prepare(
+          `INSERT INTO bot_links (user_id, bot_id, token_mark, linked_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT (user_id, bot_id) DO UPDATE
+           SET token_mark = excluded.token_mark, linked_at = excluded.linked_at
+           WHERE token_mark IS NOT excluded.token_mark`,
+        )
+        .bind(userId, botId, tokenMark, Date.now())
+        .run()
+    },
+    linkedBots: async (userId: string): Promise<ReadonlyArray<LinkedBot>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT bots.id, shard_count, gateway_url, online_until, rejected_code FROM bots
+           JOIN bot_links ON bot_links.bot_id = bots.id AND bot_links.token_mark = bots.token_mark
+           WHERE bot_links.user_id = ? ORDER BY bots.id`,
+        )
+        .bind(userId)
+        .all<
+          Pick<BotRow, 'id' | 'shard_count' | 'gateway_url' | 'online_until' | 'rejected_code'>
+        >()
+      return results.map((row) => ({
+        botId: row.id,
+        online: online(row) !== undefined,
+        rejectedCode: row.rejected_code,
+      }))
     },
     setBotOnline: async (botId: string, sealedToken: string, bot: BotOnline) => {
       const offline = `id = ? AND sealed_token = ? AND online_until IS NULL AND rejected_code IS NULL`

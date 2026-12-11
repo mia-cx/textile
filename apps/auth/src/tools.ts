@@ -24,12 +24,7 @@ import {
   ValidationError,
 } from '@textile/core'
 import { BodyValidators, DiscordRest, relayTools } from '@textile/discord-api/relay'
-import {
-  type RemoteAnswer,
-  type RemoteCall,
-  remoteDiscordRest,
-  restErrorOf,
-} from '@textile/discord-api/remote'
+import { remoteDiscordRest, restErrorOf } from '@textile/discord-api/remote'
 import {
   buildingBotsGuideResource,
   type DispatchConnection,
@@ -49,16 +44,9 @@ import {
 } from '@textile/workflow-bundle'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import guide from '../../docs/content/building-bots.md'
+import { type AgentBroker, botOf } from './broker.ts'
 import { type Admitted, IDLE_TIMEOUT_MS, type LocalTools, toolCalled } from './central.ts'
 import { tokenMark } from './hosts.ts'
-
-/** What central calls on a bot's `Bot` object in the broker (`apps/broker`). */
-export interface AgentBroker {
-  verifyAgent(botId: string, token: string): RemoteAnswer
-  agent(botId: string, token: string, call: RemoteCall): RemoteAnswer
-  setSecret(botId: string, name: string, value: string): void
-  turn(queue: string, holdMs: number): Disposable
-}
 
 /** What scripts and workflows reach from here, with `TOOLS_ON_WORKER` set to `all`. */
 export interface AgentCode {
@@ -70,8 +58,6 @@ export interface AgentCode {
   readonly log: (message: string) => void
 }
 
-/** Where `Bot` objects live: beside storage, and Discord, as the broker places them. */
-const BOT_LOCATION = 'enam'
 /** How long a publish's probe may load a revision, as on a bot host. */
 const PROBE_TIMEOUT_MS = 10_000
 /** What a publish probe may call: nothing. */
@@ -83,9 +69,6 @@ const NEVER = new AbortController().signal
  * vanish without ending it: room for the upload to the dispatch Worker.
  */
 const TURN_GRACE_MS = 60_000
-
-const botOf = (bots: DurableObjectNamespace<AgentBroker>, botId: string) =>
-  bots.get(bots.idFromName(botId), { locationHint: BOT_LOCATION })
 
 /**
  * Run `work` in the bot's turn in `queue`: one at a time per bot, as a bot host's run queues
