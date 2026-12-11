@@ -55,6 +55,7 @@
   --code-keyword: #b69cff;
   --code-string: #ffc27a;
   --code-key: #c9cde3;
+  --code-error: #ff8091;
 
   /* Motion, from the transitions-dev scale. */
   --duration-quick: 150ms;

@@ -106,7 +106,10 @@ export const createDashboard = ({
     })
   }
 
-  /** One workflow's page: its kept revisions, its newest runs, and who is looking, so the page can say "you". */
+  /**
+   * One workflow's page: its kept revisions, its newest runs, and who is looking, so the page can
+   * say "you".
+   */
   const workflow = async (
     manager: WorkflowManager,
     botId: string,

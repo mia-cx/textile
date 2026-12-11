@@ -1,6 +1,6 @@
-import { error } from '@sveltejs/kit'
+import { type Cookies, error, redirect } from '@sveltejs/kit'
 import { authFetch, signInConfig } from '$lib/server/auth'
-import type { Session } from '$lib/server/session'
+import { endSession } from '$lib/server/session'
 
 /** A bot the signed-in person manages, as the auth server's dashboard API lists it. */
 export interface DashboardBot {
@@ -14,19 +14,95 @@ export interface DashboardBot {
   readonly refused: boolean
 }
 
-const UNAVAILABLE = "Your bots couldn't be loaded. Try again in a minute."
+/** A workflow as a bot's page lists it. */
+export interface WorkflowSummary {
+  readonly name: string
+  readonly latestRevision: number
+  /** The revision that runs, or null while disabled. */
+  readonly enabled: {
+    readonly revision: number
+    readonly events: ReadonlyArray<string>
+    /** Its inbound HTTP route's path, or null without one. */
+    readonly route: string | null
+    readonly schedules: ReadonlyArray<string>
+  } | null
+}
+
+/** A kept revision, newest first. */
+export interface RevisionSummary {
+  readonly revision: number
+  /** The Discord user ID of who published it. */
+  readonly publishedBy: string
+  readonly publishedAt: string
+}
+
+/** A revision with its source. */
+export interface Revision extends RevisionSummary {
+  readonly source: string
+  readonly packages: ReadonlyArray<string>
+  readonly events: ReadonlyArray<string>
+  readonly schedules: ReadonlyArray<string>
+  readonly route: boolean
+}
+
+/** One run of a workflow, with its logs, tokens and secrets already redacted. */
+export interface Run {
+  readonly id: number
+  readonly revision: number
+  readonly event: string
+  readonly outcome: 'completed' | 'threw' | 'timed_out' | 'crashed' | 'skipped'
+  readonly error: string | null
+  readonly logs: ReadonlyArray<string>
+  readonly receivedAt: string
+  readonly finishedAt: string
+}
+
+/** `bots`: the bots the person manages. */
+export interface BotsAnswer {
+  readonly bots: ReadonlyArray<DashboardBot>
+}
+
+/** `bots/<bot>/workflows`: one bot and its workflows. */
+export interface BotAnswer {
+  readonly bot: DashboardBot
+  readonly workflows: { readonly workflows: ReadonlyArray<WorkflowSummary> }
+}
+
+/** `bots/<bot>/workflows/<name>`: one workflow's kept revisions and newest runs. */
+export interface WorkflowAnswer {
+  readonly revisions: ReadonlyArray<RevisionSummary>
+  readonly runs: ReadonlyArray<Run>
+  /** The signed-in person's Discord user ID. */
+  readonly viewer: string
+}
+
+/** `bots/<bot>/workflows/<name>/revisions/<n>`: one revision with its source. */
+export interface RevisionAnswer {
+  readonly revision: Revision
+}
+
+const UNAVAILABLE = "This couldn't be loaded. Try again in a minute."
 
 /**
- * The bots the person manages, from the auth server's dashboard API, with the token they signed in with. Undefined
- * when the auth server no longer accepts that token, so they sign in again.
+ * Ask the auth server's dashboard API for `path`, as the signed-in person. Signed out, or with a sign-in it no longer
+ * accepts, they go to sign in, and a refused session is dropped. What they don't manage, or what isn't there, is 404.
  */
-export async function dashboardBots(env: Env, session: Session) {
-  const { issuer } = signInConfig(env)
-  const response = await authFetch(env, `${issuer}/api/dashboard/bots`, {
-    headers: { authorization: `Bearer ${session.token}` },
+export async function dashboardApi<Answer>(
+  locals: App.Locals,
+  cookies: Cookies,
+  path: string,
+): Promise<Answer> {
+  if (locals.env.DASHBOARD !== 'on') error(404, 'Not found')
+  if (locals.session === undefined) redirect(303, '/login')
+  const { issuer } = signInConfig(locals.env)
+  const response = await authFetch(locals.env, `${issuer}/api/dashboard/${path}`, {
+    headers: { authorization: `Bearer ${locals.session.token}` },
   }).catch(() => error(502, UNAVAILABLE))
-  if (response.status === 401) return undefined
+  if (response.status === 401) {
+    endSession(cookies)
+    redirect(303, '/login')
+  }
+  if (response.status === 404) error(404, 'Not found')
   if (!response.ok) error(502, UNAVAILABLE)
-  const { bots } = (await response.json()) as { bots: ReadonlyArray<DashboardBot> }
-  return bots
+  return (await response.json()) as Answer
 }
