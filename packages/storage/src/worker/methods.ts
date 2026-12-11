@@ -11,6 +11,7 @@ import type {
   OnlineBot,
   PublishWorkflow,
   RecordedWorkflowRun,
+  RevisionSummary,
   ScheduledWorkflow,
   SealedEnvelopes,
   SealedSecret,
@@ -683,6 +684,24 @@ export const methods = (env: Env) => {
         .bind(botId ?? null)
         .all<EnabledRow>()
       return results.map(revision)
+    },
+    listWorkflowRevisions: async (
+      botId: string,
+      name: string,
+    ): Promise<ReadonlyArray<RevisionSummary>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT r.revision, r.published_by, r.published_at FROM workflow_revisions r
+           JOIN workflows w ON w.id = r.workflow_id
+           WHERE w.bot_id = ? AND w.name = ? ORDER BY r.revision DESC`,
+        )
+        .bind(botId, name)
+        .all<{ revision: number; published_by: string; published_at: number }>()
+      return results.map((row) => ({
+        revision: row.revision,
+        publishedBy: row.published_by,
+        publishedAt: new Date(row.published_at),
+      }))
     },
     workflowChanges: async (
       botId: string,

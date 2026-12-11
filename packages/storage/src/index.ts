@@ -64,6 +64,9 @@ export interface SealedEnvelopes {
 /** An enabled revision as `enabledRevisions` lists it: everything but its source and bundle. */
 export type EnabledRevision = Omit<WorkflowRevision, 'source' | 'bundle'>
 
+/** A kept revision as a workflow's history lists it. */
+export type RevisionSummary = Pick<WorkflowRevision, 'revision' | 'publishedBy' | 'publishedAt'>
+
 export interface WorkflowSummary {
   readonly name: string
   readonly latestRevision: number
@@ -343,6 +346,11 @@ export interface Storage {
    */
   readonly publishWorkflow: (input: PublishWorkflow) => Promise<WorkflowRevision>
   readonly listWorkflows: (botId: string) => Promise<ReadonlyArray<WorkflowSummary>>
+  /** A workflow's kept revisions, newest first, without their source or bundle. */
+  readonly listWorkflowRevisions: (
+    botId: string,
+    name: string,
+  ) => Promise<ReadonlyArray<RevisionSummary>>
   /** A revision, or the latest when `revision` is omitted. */
   readonly loadWorkflowRevision: (
     botId: string,
@@ -612,6 +620,7 @@ const REMOTE = {
   publishWorkflow: true,
   listWorkflows: true,
   loadWorkflowRevision: true,
+  listWorkflowRevisions: true,
   loadActivityFiles: true,
   setEnabledRevision: true,
   deleteWorkflow: true,

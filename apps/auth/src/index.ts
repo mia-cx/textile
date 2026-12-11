@@ -211,9 +211,16 @@ const localToolsFor = (env: Env, storage: (() => Promise<Storage>) | undefined) 
         }
       : undefined
   let loaded: Promise<LocalTools> | undefined
-  return () => {
-    loaded ??= import('./tools.ts').then(({ localTools }) => localTools(bots, code))
-    return loaded
+  return {
+    tools: () => {
+      loaded ??= import('./tools.ts').then(({ localTools }) => localTools(bots, code))
+      return loaded
+    },
+    /** The workflow manager the tools use, for the dashboard, where workflows run here. */
+    workflows:
+      code === undefined
+        ? undefined
+        : () => import('./tools.ts').then(({ workflowsOn }) => workflowsOn(code, bots)),
   }
 }
 
@@ -232,7 +239,7 @@ const centralFor = (env: Env, login: ReturnType<typeof loginFor>) => {
     env.STORAGE !== undefined && env.STORAGE_SECRET
       ? storageFor(env.STORAGE, env.STORAGE_SECRET)
       : undefined
-  const tools = localToolsFor(env, storage)
+  const local = localToolsFor(env, storage)
   const bots = env.BOT
   return createCentral({
     hosts,
@@ -248,9 +255,10 @@ const centralFor = (env: Env, login: ReturnType<typeof loginFor>) => {
       dashboard: createDashboard({
         storage,
         ...(bots !== undefined && { user: async (botId) => botOf(bots, botId).user(botId) }),
+        workflows: local?.workflows,
       }),
     }),
-    ...(tools !== undefined && { tools }),
+    ...(local !== undefined && { tools: local.tools }),
   })
 }
 

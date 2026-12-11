@@ -183,7 +183,7 @@ const scriptRunOn = (code: AgentCode, bots: DurableObjectNamespace<AgentBroker>,
 }
 
 /** A bot's workflows, managed here as a bot host manages them. */
-const workflowsOn = async (code: AgentCode, bots: DurableObjectNamespace<AgentBroker>) => {
+export const workflowsOn = async (code: AgentCode, bots: DurableObjectNamespace<AgentBroker>) => {
   const storage = await code.storage()
   const dispatch = remoteDispatch(code.dispatch)
   return makeWorkflowManager({
