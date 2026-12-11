@@ -235,6 +235,10 @@ const post = async (body: unknown, secret = DISPATCH_SECRET, path = '/runs') =>
 const uploadsTake = async (ms: number) =>
   (await worker('cloudflare')).fetch(`https://api.test/__delay?ms=${ms}`, { method: 'PUT' })
 
+/** How long an uploaded Worker takes to reach the namespace from now on. */
+const uploadsArriveAfter = async (ms: number) =>
+  (await worker('cloudflare')).fetch(`https://api.test/__delay?arrival=${ms}`, { method: 'PUT' })
+
 /** The bundle publishing stores for `source`, which a revision runs as `script.js`. */
 const scriptOf = async (source: string) => {
   const script = (await prepareScript(source)).find((module) => module.name === 'script.js')
@@ -742,6 +746,19 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
       .toEqual([{ outcome: 'skipped', error: 'It could not start within 2000 ms.', logs: [] }])
   })
 
+  it('answers an interaction whose fresh upload reaches the namespace late in its admission', async () => {
+    await enable('late-arrival', LISTENER, LISTENER_GRANTS)
+    // Most of the 2 s admission: the run must look again before it ends, not only after.
+    await uploadsArriveAfter(1600)
+    try {
+      const response = await post(await runOf('late-arrival', { event: slashCommand }))
+
+      expect(await response.json()).toEqual({ outcome: 'completed' })
+    } finally {
+      await uploadsArriveAfter(0)
+    }
+  })
+
   it('answers the first interaction in time once its revision was uploaded as it was enabled', async () => {
     const { workflowId, revision } = await enable('uploaded-ahead', LISTENER, LISTENER_GRANTS)
     expect(
@@ -1170,6 +1187,18 @@ export default async ({ client }) => {
       }),
       expect.objectContaining({ method: 'PUT', reason: 'KV is available to workflows only.' }),
     ])
+    await expect.poll(ephemeral).toEqual([])
+  })
+
+  it('runs a script whose upload takes a moment to reach the namespace', async () => {
+    await uploadsArriveAfter(400)
+    try {
+      const response = await post(await scriptBody('script', SCRIPT), DISPATCH_SECRET, '/scripts')
+
+      expect(await response.json()).toMatchObject({ outcome: { outcome: 'completed' } })
+    } finally {
+      await uploadsArriveAfter(0)
+    }
     await expect.poll(ephemeral).toEqual([])
   })
 

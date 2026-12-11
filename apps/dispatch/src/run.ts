@@ -244,8 +244,49 @@ export interface Invocation extends Pick<RunOptions, 'input' | 'timeoutMs' | 'si
   readonly name: string
   /** What the broker reads as the run's outbound parameter `run`. */
   readonly outbound: Run
-  /** Uploads the user Worker when the namespace lacks it; without it, a missing one crashes the run. */
+  /**
+   * Uploads the user Worker when the namespace lacks it. Without it, the run waits briefly for an
+   * upload that just happened to arrive, then crashes.
+   */
   readonly redeploy?: () => Promise<void>
+}
+
+/**
+ * A user Worker just uploaded takes a moment to reach the namespace, which meanwhile answers that
+ * it has none. How long to keep looking for it, and the longest wait between looks, short enough
+ * that an interaction looks again well before its 2 s admission ends.
+ */
+const UPLOAD_ARRIVAL_PATIENCE_MS = 3000
+const UPLOAD_ARRIVAL_MAX_WAIT_MS = 250
+const UPLOAD_ARRIVAL_FIRST_WAIT_MS = 50
+
+/**
+ * `attempt`'s result, uploading the user Worker with `redeploy` when the namespace lacks it, and
+ * waiting for an upload to arrive while it still does. Any other failure, and a Worker that never
+ * arrives, reject. A missing Worker never started, so trying again runs nothing twice.
+ */
+const reachUploaded = async <A>(
+  attempt: () => Promise<A>,
+  redeploy: (() => Promise<void>) | undefined,
+  stopped: AbortSignal,
+): Promise<A> => {
+  let uploaded = redeploy === undefined
+  let giveUpAt = Date.now() + UPLOAD_ARRIVAL_PATIENCE_MS
+  for (let ms = UPLOAD_ARRIVAL_FIRST_WAIT_MS; ; ) {
+    try {
+      return await attempt()
+    } catch (error) {
+      if (!missingWorker(error) || Date.now() >= giveUpAt) throw error
+      if (!uploaded) {
+        await redeploy?.()
+        uploaded = true
+        giveUpAt = Date.now() + UPLOAD_ARRIVAL_PATIENCE_MS
+        continue
+      }
+      await until(new Promise((resolve) => setTimeout(resolve, ms)), stopped)
+      ms = Math.min(ms * 2, UPLOAD_ARRIVAL_MAX_WAIT_MS)
+    }
+  }
 }
 
 /**
@@ -279,11 +320,7 @@ export const invoke = async (
   }
   let text: string
   try {
-    text = await attempt().catch(async (error: unknown) => {
-      if (redeploy === undefined || !missingWorker(error)) throw error
-      await redeploy()
-      return attempt()
-    })
+    text = await reachUploaded(attempt, redeploy, stopped)
   } catch (error) {
     if (signal.aborted || error instanceof TooLate) throw error
     if (deadline.aborted) return { outcome: 'timed_out', timeoutMs }
