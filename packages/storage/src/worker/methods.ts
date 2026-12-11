@@ -881,6 +881,29 @@ export const methods = (env: Env) => {
       }
     },
 
+    workflowIdOf: async (botId: string, name: string) => {
+      const row = await db
+        .prepare('SELECT id FROM workflows WHERE bot_id = ? AND name = ?')
+        .bind(botId, name)
+        .first<{ id: string }>()
+      return row?.id
+    },
+    listWorkflowValues: async (
+      botId: string,
+      name: string,
+      after: string | null,
+      limit: number,
+    ) => {
+      const { results } = await db
+        .prepare(
+          `SELECT kv.key, kv.value FROM workflow_kv kv JOIN workflows w ON w.id = kv.workflow_id
+           WHERE w.bot_id = ? AND w.name = ? AND (? IS NULL OR kv.key > ?)
+           ORDER BY kv.key LIMIT ?`,
+        )
+        .bind(botId, name, after, after, limit + 1)
+        .all<{ key: string; value: string }>()
+      return { values: results.slice(0, limit), more: results.length > limit }
+    },
     loadWorkflowValue: async (workflowId: string, key: string) => {
       const row = await db
         .prepare('SELECT value FROM workflow_kv WHERE workflow_id = ? AND key = ?')

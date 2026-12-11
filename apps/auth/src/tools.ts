@@ -32,6 +32,7 @@ import {
   makeWorkflowManager,
   relayInstructions,
   remoteDispatch,
+  storedKv,
   Workflows,
   workflowTools,
 } from '@textile/isolate/cloud'
@@ -46,7 +47,7 @@ import { Effect, Layer, ManagedRuntime } from 'effect'
 import guide from '../../docs/content/building-bots.md'
 import { type AgentBroker, botOf } from './broker.ts'
 import { type Admitted, IDLE_TIMEOUT_MS, type LocalTools, toolCalled } from './central.ts'
-import type { DashboardWorkflows } from './dashboard.ts'
+import type { DashboardChange, DashboardWorkflows } from './dashboard.ts'
 import { tokenMark } from './hosts.ts'
 
 /** What scripts and workflows reach from here, with `TOOLS_ON_WORKER` set to `all`. */
@@ -236,23 +237,62 @@ export const dashboardWorkflowsOn = async (
   code: AgentCode,
   bots: DurableObjectNamespace<AgentBroker>,
 ): Promise<DashboardWorkflows> => {
-  const manager = await workflowsOn(code, bots)
+  const [manager, storage] = await Promise.all([workflowsOn(code, bots), code.storage()])
+  /** The workflow's KV store, within the limits its runs have, or undefined when it's gone. */
+  const kvOf = async (botId: string, workflow: string) => {
+    const id = await storage.workflowIdOf(botId, workflow)
+    return id === undefined ? undefined : storedKv(storage, id)
+  }
+  const gone = (workflow: string) => `No workflow is named ${workflow}.`
+  /** Make `change`; a refusal is returned, as the KV store and schedules refuse, or thrown. */
+  const make = async (botId: string, actorId: string, change: DashboardChange) => {
+    // The bot's user only feeds a publish's probe, which the dashboard never runs, so changes
+    // never ask Discord for it, and work while Discord refuses the bot's token.
+    const caller = { botId, botUser: null, actorId }
+    switch (change.kind) {
+      case 'enable': {
+        // Enabling checks the application's flags for privileged intents, as Discord has them now.
+        const application = (await botOf(bots, botId).application(botId)) as {
+          readonly flags?: number
+        }
+        await manager.enable(caller, change.workflow, change.revision, application.flags ?? 0)
+        return undefined
+      }
+      case 'disable':
+        return manager.disable(caller, change.workflow)
+      case 'delete':
+        return manager.delete(caller, change.workflow)
+      case 'set-value': {
+        try {
+          JSON.parse(change.value)
+        } catch {
+          return 'A stored value is JSON: a string needs quotes, as in "hello".'
+        }
+        const kv = await kvOf(botId, change.workflow)
+        return kv === undefined ? gone(change.workflow) : kv.set(change.key, change.value)
+      }
+      case 'delete-value': {
+        const kv = await kvOf(botId, change.workflow)
+        return kv === undefined ? gone(change.workflow) : kv.delete(change.key)
+      }
+      case 'cancel-schedule': {
+        const id = await storage.workflowIdOf(botId, change.workflow)
+        if (id === undefined) return gone(change.workflow)
+        return (await storage.cancelSchedule(id, change.id))
+          ? undefined
+          : 'That schedule already fired or was cancelled.'
+      }
+      case 'set-secret':
+        return manager.setSecret(caller, change.secret, change.value)
+      case 'delete-secret':
+        return manager.deleteSecret(caller, change.secret)
+    }
+  }
   return {
     manager,
-    change: async (botId, actorId, { action, name, revision }) => {
-      // The bot's user only feeds a publish's probe, which the dashboard never runs, so disabling
-      // and deleting never ask Discord, and work while it refuses the bot's token.
-      const caller = { botId, botUser: null, actorId }
+    change: async (botId, actorId, change) => {
       try {
-        if (action === 'disable') await manager.disable(caller, name)
-        else if (action === 'delete') await manager.delete(caller, name)
-        else {
-          const application = (await botOf(bots, botId).application(botId)) as {
-            readonly flags?: number
-          }
-          await manager.enable(caller, name, revision, application.flags ?? 0)
-        }
-        return undefined
+        return (await make(botId, actorId, change)) ?? undefined
       } catch (error) {
         // Its issues say what still runs and what to do next.
         if (error instanceof ValidationError) return [error.message, ...error.issues].join(' ')

@@ -446,6 +446,21 @@ export interface Storage {
     botId: string,
     limit: number,
   ) => Promise<{ readonly total: number; readonly soonest: ReadonlyArray<PendingSchedule> }>
+  /** The ID of bot `botId`'s workflow `name`, if it has one. */
+  readonly workflowIdOf: (botId: string, name: string) => Promise<string | undefined>
+  /**
+   * A workflow's stored keys and values, as JSON text, in key order: `limit` of them after `after`,
+   * or from the first, and whether more follow.
+   */
+  readonly listWorkflowValues: (
+    botId: string,
+    name: string,
+    after: string | null,
+    limit: number,
+  ) => Promise<{
+    readonly values: ReadonlyArray<{ readonly key: string; readonly value: string }>
+    readonly more: boolean
+  }>
   /** A workflow's stored value for `key`, as JSON text. */
   readonly loadWorkflowValue: (workflowId: string, key: string) => Promise<string | undefined>
   /**
@@ -641,6 +656,8 @@ const REMOTE = {
   dueSchedules: true,
   claimSchedule: true,
   pendingSchedules: true,
+  workflowIdOf: true,
+  listWorkflowValues: true,
   loadWorkflowValue: true,
   storeWorkflowValue: true,
   deleteWorkflowValue: true,
