@@ -746,9 +746,10 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
       .toEqual([{ outcome: 'skipped', error: 'It could not start within 2000 ms.', logs: [] }])
   })
 
-  it('runs a workflow on its first event while its fresh upload reaches the namespace', async () => {
+  it('answers an interaction whose fresh upload reaches the namespace late in its admission', async () => {
     await enable('late-arrival', LISTENER, LISTENER_GRANTS)
-    await uploadsArriveAfter(400)
+    // Most of the 2 s admission: the run must look again before it ends, not only after.
+    await uploadsArriveAfter(1600)
     try {
       const response = await post(await runOf('late-arrival', { event: slashCommand }))
 

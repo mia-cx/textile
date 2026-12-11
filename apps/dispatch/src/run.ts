@@ -253,10 +253,12 @@ export interface Invocation extends Pick<RunOptions, 'input' | 'timeoutMs' | 'si
 
 /**
  * A user Worker just uploaded takes a moment to reach the namespace, which meanwhile answers that
- * it has none. So many waits for it, the first this long and each twice the last: about 3 s.
+ * it has none. How long to keep looking for it, and the longest wait between looks, short enough
+ * that an interaction looks again well before its 2 s admission ends.
  */
-const UPLOAD_ARRIVAL_RETRIES = 5
-const UPLOAD_ARRIVAL_FIRST_WAIT_MS = 100
+const UPLOAD_ARRIVAL_PATIENCE_MS = 3000
+const UPLOAD_ARRIVAL_MAX_WAIT_MS = 250
+const UPLOAD_ARRIVAL_FIRST_WAIT_MS = 50
 
 /**
  * `attempt`'s result, uploading the user Worker with `redeploy` when the namespace lacks it, and
@@ -269,19 +271,20 @@ const reachUploaded = async <A>(
   stopped: AbortSignal,
 ): Promise<A> => {
   let uploaded = redeploy === undefined
-  for (let wait = 0; ; ) {
+  let giveUpAt = Date.now() + UPLOAD_ARRIVAL_PATIENCE_MS
+  for (let ms = UPLOAD_ARRIVAL_FIRST_WAIT_MS; ; ) {
     try {
       return await attempt()
     } catch (error) {
-      if (!missingWorker(error) || wait === UPLOAD_ARRIVAL_RETRIES) throw error
+      if (!missingWorker(error) || Date.now() >= giveUpAt) throw error
       if (!uploaded) {
         await redeploy?.()
         uploaded = true
+        giveUpAt = Date.now() + UPLOAD_ARRIVAL_PATIENCE_MS
         continue
       }
-      const ms = UPLOAD_ARRIVAL_FIRST_WAIT_MS * 2 ** wait
-      wait += 1
       await until(new Promise((resolve) => setTimeout(resolve, ms)), stopped)
+      ms = Math.min(ms * 2, UPLOAD_ARRIVAL_MAX_WAIT_MS)
     }
   }
 }
