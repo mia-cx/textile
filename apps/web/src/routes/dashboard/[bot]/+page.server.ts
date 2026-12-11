@@ -1,5 +1,10 @@
 import { fail } from '@sveltejs/kit'
-import { type BotAnswer, dashboardApi, dashboardChange } from '$lib/server/dashboard'
+import {
+  type BotAnswer,
+  dashboardApi,
+  dashboardChange,
+  dashboardQuery,
+} from '$lib/server/dashboard'
 import type { Actions, PageServerLoad } from './$types'
 
 /** One bot the signed-in person manages: its workflows and their recent changes, and its secrets by name. */
@@ -51,15 +56,13 @@ export const actions: Actions = {
       : fail(422, { where, refused })
   },
   replaceToken: async ({ locals, cookies, params, request }) => {
-    const refused = await dashboardChange(
-      locals,
-      cookies,
-      `bots/${encodeURIComponent(params.bot)}/token`,
-      { token: field(await request.formData(), 'token') },
-    )
+    const brought = await dashboardQuery<{ readonly botId: string }>(locals, cookies, 'tokens', {
+      token: field(await request.formData(), 'token'),
+      bot: params.bot,
+    })
     const where: Where = 'token'
-    return refused === undefined
+    return 'answer' in brought
       ? { where, done: 'Textile is bringing the bot online with the new token.' }
-      : fail(422, { where, refused })
+      : fail(422, { where, refused: brought.refused })
   },
 }

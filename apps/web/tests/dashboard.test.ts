@@ -369,9 +369,9 @@ it("lists a bot's recent changes in words, saying who made each", async () => {
   expect(html).toContain('999999999999999999 disabled retired')
 })
 
-it('replaces the bot’s token, never sending it back to the page', async () => {
+it('replaces the bot’s token, only with this bot’s, never sending it back to the page', async () => {
   env.DASHBOARD = 'on'
-  authServer(BOTS, { ...WORKFLOWS, [`bots/${SOLUM.id}/token`]: { done: 'replace-token' } })
+  authServer(BOTS, { ...WORKFLOWS, tokens: { botId: SOLUM.id } })
   const replaced = await request(`/dashboard/${SOLUM.id}?/replaceToken`, {
     method: 'POST',
     headers: { ...(await signedIn()), origin: 'https://textile.cx', accept: 'text/html' },
@@ -380,7 +380,27 @@ it('replaces the bot’s token, never sending it back to the page', async () => 
   const html = await replaced.text()
   expect(html).toContain('bringing the bot online with the new token')
   expect(html).not.toContain('the-new-token')
-  expect(changes).toEqual([{ path: `bots/${SOLUM.id}/token`, body: { token: 'the-new-token' } }])
+  expect(changes).toEqual([{ path: 'tokens', body: { token: 'the-new-token', bot: SOLUM.id } }])
+})
+
+it('adds a bot by its token and goes to its page, keeping a refused token off the page', async () => {
+  env.DASHBOARD = 'on'
+  const add = async () =>
+    request('/dashboard?/addBot', {
+      method: 'POST',
+      headers: { ...(await signedIn()), origin: 'https://textile.cx', accept: 'text/html' },
+      body: new URLSearchParams({ token: 'a-bot-token' }),
+    })
+  authServer(BOTS, { tokens: { botId: SOLUM.id } })
+  const added = await add()
+  expect(added.status).toBe(303)
+  expect(added.headers.get('location')).toBe(`/dashboard/${SOLUM.id}`)
+  authServer(BOTS, {
+    tokens: Response.json({ error: 'Discord refused that token.' }, { status: 422 }),
+  })
+  const refused = await (await add()).text()
+  expect(refused).toContain('Discord refused that token.')
+  expect(refused).not.toContain('a-bot-token')
 })
 
 it('shows a bot to someone Read-only on its team without a control to change it', async () => {

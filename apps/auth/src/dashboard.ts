@@ -23,13 +23,16 @@
  *   `…/values/delete` (`{ key }`)
  * - `bots/<bot>/workflows/<name>/schedules/cancel` (`{ id }`)
  * - `bots/<bot>/secrets/set` (`{ name, value }`), `bots/<bot>/secrets/delete` (`{ name }`)
- * - `bots/<bot>/token` (`{ token }`): replace the bot's stored token, once Discord says it's the bot's
+ * - `tokens` (`{ token, bot }`): bring a bot's token, adding the bot or replacing its token, once
+ *   Discord says it's the bot's own; with `bot`, only that bot's. Needs no access beforehand.
  *
  * A refused change answers 422 with why, in the tools' words.
  */
 import type { DatabaseAnswer, DatabaseQuery, WorkflowManager } from '@textile/isolate/cloud'
 import type { BotRole, LinkedBot, Storage } from '@textile/storage'
+import { botIdFromToken } from './hosts.ts'
 import { TEAM_FRESH_MS } from './team.ts'
+import type { Brought } from './token.ts'
 
 /** Where the dashboard's API is served. */
 export const DASHBOARD_PREFIX = '/api/dashboard/'
@@ -230,7 +233,7 @@ export const createDashboard = ({
   user,
   workflows,
   refreshTeam,
-  replaceToken,
+  bringToken,
 }: {
   readonly storage: () => Promise<
     Pick<
@@ -250,13 +253,8 @@ export const createDashboard = ({
   readonly workflows?: (() => Promise<DashboardWorkflows>) | undefined
   /** Read the bot's team from Discord again if it's stale (`team.ts`). Without a broker, never. */
   readonly refreshTeam?: ((botId: string) => Promise<void>) | undefined
-  /**
-   * Check `token` with Discord as bot `botId`'s, then store it in place of its token as an agent
-   * call with it would, linked to `actorId`. Resolves to why it was refused, or undefined.
-   */
-  readonly replaceToken?:
-    | ((botId: string, token: string, actorId: string) => Promise<string | undefined>)
-    | undefined
+  /** Check a bot's token with Discord and store it as an agent call with it would (`token.ts`). */
+  readonly bringToken?: ((token: string, actorId: string) => Promise<Brought>) | undefined
 }): Dashboard => {
   /** `linked` as the dashboard shows them. A bot Discord can't be asked about still lists, by ID. */
   const describe = async (linked: ReadonlyArray<LinkedBot>) => {
@@ -397,16 +395,22 @@ export const createDashboard = ({
     return json(200, result.answer)
   }
 
-  /** Replace the bot's stored token with the one in the body. The token never comes back. */
-  const newToken = async (request: Request, managed: LinkedBot, userId: string) => {
-    if (managed.role === 'view') return viewOnly()
-    if (replaceToken === undefined) return notFound()
-    const token = text(await fieldsOf(request), 'token')?.trim()
+  /**
+   * Bring the token in the body: the bot it's for, now linked, or why it was refused. With `bot`,
+   * a token for another bot is refused first. Holding the token is access, so none is needed
+   * beforehand: a manager whose access lapsed with a reset token gets it back this way.
+   */
+  const tokens = async (request: Request, userId: string) => {
+    if (bringToken === undefined) return notFound()
+    const fields = await fieldsOf(request)
+    const token = text(fields, 'token')?.trim()
     if (token === undefined || token === '') return invalid('invalid_token')
-    const refused = await replaceToken(managed.botId, token, userId)
-    return refused === undefined
-      ? json(200, { done: 'replace-token' })
-      : json(422, { error: refused })
+    const bot = text(fields, 'bot')
+    if (bot !== undefined && botIdFromToken(token) !== bot) {
+      return json(422, { error: "That token is another bot's. Paste this bot's token." })
+    }
+    const brought = await bringToken(token, userId)
+    return 'refused' in brought ? json(422, { error: brought.refused }) : json(200, brought)
   }
 
   /** A change to a managed bot, `rest` its path after `bots/<bot>/`. */
@@ -421,7 +425,6 @@ export const createDashboard = ({
         ? consoleQuery(request, managed, userId)
         : notFound()
     }
-    if (rest[0] === 'token' && rest.length === 1) return newToken(request, managed, userId)
     const change = changeOf(rest, await fieldsOf(request))
     if (change === undefined) return notFound()
     if (change instanceof Response) return change
@@ -463,6 +466,9 @@ export const createDashboard = ({
       const path = segmentsOf(url.pathname)
       if (path === undefined) return notFound()
       const [root, botId, ...rest] = path
+      if (root === 'tokens' && writing && rest.length === 0 && botId === undefined) {
+        return tokens(request, userId)
+      }
       if (root !== 'bots') return notFound()
       const stored = await storage()
       // Teams are read again first when stale: about one bot, its own, so whoever left it is

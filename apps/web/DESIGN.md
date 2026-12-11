@@ -69,6 +69,10 @@ in place of "You"), each with its time to the right, and, for those who manage i
 for the token reset in the Developer Portal, and Replace token. The page says what replacing does before the field,
 and the token never comes back to the page, not even when Discord refuses it.
 
+The bot list ends with Add a bot: a password field for a bot's token and Add bot, which, once Discord says it's a
+bot's, goes to that bot's page. Holding a token is managing its bot, so this is also how someone whose access lapsed
+with a reset token gets it back.
+
 ## Type
 
 Geist for everything, Geist Mono for code and event names, both self-hosted from Fontsource. One family keeps the page

@@ -647,14 +647,13 @@ describe("the dashboard's workflows", () => {
     expect(read).toMatchObject({ status: 200, body: { ran: true } })
   })
 
-  it('replaces a bot’s token once Discord says it’s the bot’s, never echoing it', async () => {
-    const token = `bots/${BOT.id}/token`
-    const another = await change(token, { token: TEAM_TOKEN })
+  it('takes a bot’s token once Discord says it’s the bot’s, never echoing it', async () => {
+    const another = await change('tokens', { token: TEAM_TOKEN, bot: BOT.id })
     expect(another).toMatchObject({
       status: 422,
       body: { error: expect.stringContaining('another bot') },
     })
-    const refused = await change(token, {
+    const refused = await change('tokens', {
       token: `${Buffer.from(BOT.id).toString('base64')}.G1x2y3.reset-since`,
     })
     expect(refused).toMatchObject({
@@ -663,19 +662,23 @@ describe("the dashboard's workflows", () => {
     })
 
     await storage.takeBotRequests()
-    const replaced = await change(token, { token: TOKEN })
-    expect(replaced).toEqual({ status: 200, body: { done: 'replace-token' } })
+    const replaced = await change('tokens', { token: TOKEN, bot: BOT.id })
+    expect(replaced).toEqual({ status: 200, body: { botId: BOT.id } })
     // As an agent call with it would, it asks a bot host to bring the bot online with it.
     await expect
       .poll(async () => (await storage.takeBotRequests()).map(({ botId }) => botId))
       .toContain(BOT.id)
     expect(JSON.stringify([another, refused, replaced])).not.toContain('private-real')
+  })
 
-    // Someone the team makes Read-only can't.
-    const readOnly = await change(`bots/${TEAM_BOT}/token`, { token: TEAM_TOKEN })
-    expect(readOnly).toMatchObject({
-      status: 422,
-      body: { error: expect.stringContaining('Read-only') },
+  it('makes whoever brings a bot’s token its manager, whatever their access before', async () => {
+    // Read-only on the team bot until now: holding its token is managing it.
+    const bot = `bots/${TEAM_BOT}`
+    expect((await dashboard(`${bot}/workflows`)).body).toMatchObject({ bot: { role: 'view' } })
+    expect(await change('tokens', { token: TEAM_TOKEN })).toEqual({
+      status: 200,
+      body: { botId: TEAM_BOT },
     })
+    expect((await dashboard(`${bot}/workflows`)).body).toMatchObject({ bot: { role: 'manage' } })
   })
 })
