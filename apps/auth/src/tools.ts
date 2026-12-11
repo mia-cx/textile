@@ -46,6 +46,7 @@ import { Effect, Layer, ManagedRuntime } from 'effect'
 import guide from '../../docs/content/building-bots.md'
 import { type AgentBroker, botOf } from './broker.ts'
 import { type Admitted, IDLE_TIMEOUT_MS, type LocalTools, toolCalled } from './central.ts'
+import type { DashboardWorkflows } from './dashboard.ts'
 import { tokenMark } from './hosts.ts'
 
 /** What scripts and workflows reach from here, with `TOOLS_ON_WORKER` set to `all`. */
@@ -223,6 +224,39 @@ export const workflowsOn = async (code: AgentCode, bots: DurableObjectNamespace<
       await storage.keepBotOnline(botId, Date.now() + IDLE_TIMEOUT_MS)
     },
   })
+}
+
+/**
+ * A bot's workflows as the dashboard reaches them: the manager the tools use, and its changes made
+ * by a person rather than an agent. The bot's user and application come from its broker, as its
+ * stored token reads them, since a person brings no token. A refusal is told as the tools tell it;
+ * anything else throws.
+ */
+export const dashboardWorkflowsOn = async (
+  code: AgentCode,
+  bots: DurableObjectNamespace<AgentBroker>,
+): Promise<DashboardWorkflows> => {
+  const manager = await workflowsOn(code, bots)
+  return {
+    manager,
+    change: async (botId, actorId, { action, name, revision }) => {
+      const bot = botOf(bots, botId)
+      const caller = { botId, botUser: await bot.user(botId), actorId }
+      try {
+        if (action === 'disable') await manager.disable(caller, name)
+        else if (action === 'delete') await manager.delete(caller, name)
+        else {
+          const application = (await bot.application(botId)) as { readonly flags?: number }
+          await manager.enable(caller, name, revision, application.flags ?? 0)
+        }
+        return undefined
+      } catch (error) {
+        // Its issues say what still runs and what to do next.
+        if (error instanceof ValidationError) return [error.message, ...error.issues].join(' ')
+        throw error
+      }
+    },
+  }
 }
 
 /**

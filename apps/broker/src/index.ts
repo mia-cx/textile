@@ -474,6 +474,20 @@ export class Bot extends DurableObject<Env> {
   }
 
   /**
+   * The bot's application as its stored token reads it now, whose flags decide whether Discord
+   * allows its privileged intents. Read each time, since the owner changes them in the Portal.
+   */
+  application(botId: string): Promise<unknown> {
+    this.#serving(botId)
+    return Effect.runPromise(
+      this.#discord(`Bot ${botId}`)(
+        { method: 'GET', route: '/applications/@me', operationFamily: 'application' },
+        AbortSignal.timeout(REST.timeoutMs),
+      ),
+    )
+  }
+
+  /**
    * A lease on one of the bot's route slots for `ttlMs`, the request's deadline, or undefined
    * while `limit` requests already wait or run. It ends at `release` or at its expiry, so a
    * request cancelled before it releases still gives its slot back.

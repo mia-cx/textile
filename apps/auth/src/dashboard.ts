@@ -7,6 +7,8 @@
  * - `GET bots/<bot>/workflows`: one bot and its workflows, as `discord_workflow_list` lists them.
  * - `GET bots/<bot>/workflows/<name>`: one workflow's kept revisions and recent runs, with logs.
  * - `GET bots/<bot>/workflows/<name>/revisions/<n>`: one revision, source included.
+ * - `POST bots/<bot>/workflows/<name>/enable`, with an optional `{ revision }`, `.../disable`, and
+ *   `.../delete`: the changes the MCP tools make, made by the person.
  *
  * Workflows are read through the same manager the MCP tools use.
  */
@@ -34,6 +36,30 @@ export interface DashboardBot {
 export interface Dashboard {
   /** Answers a dashboard API request from `userId`, the signed-in person. */
   readonly serve: (request: Request, userId: string) => Promise<Response>
+}
+
+/** What a person does to a workflow from the dashboard. */
+const ACTIONS = ['enable', 'disable', 'delete'] as const
+type WorkflowAction = (typeof ACTIONS)[number]
+const isAction = (action: string): action is WorkflowAction =>
+  (ACTIONS as ReadonlyArray<string>).includes(action)
+
+/** A bot's workflows as the dashboard reaches them, through the manager the MCP tools use. */
+export interface DashboardWorkflows {
+  readonly manager: WorkflowManager
+  /**
+   * Make `action` as `actorId`: for `enable`, `revision`, or the latest. Resolves to why it was
+   * refused, as the tools would say, or undefined once done.
+   */
+  readonly change: (
+    botId: string,
+    actorId: string,
+    change: {
+      readonly action: WorkflowAction
+      readonly name: string
+      readonly revision: number | undefined
+    },
+  ) => Promise<string | undefined>
 }
 
 /** A bot's Discord user, as far as the dashboard reads it. */
@@ -85,8 +111,8 @@ export const createDashboard = ({
   >
   /** The bot's own Discord user, through its broker, which holds its token. Without a broker, none. */
   readonly user?: ((botId: string) => Promise<unknown>) | undefined
-  /** The workflow manager the MCP tools use. Without one, as when workflows don't run here, none. */
-  readonly workflows?: (() => Promise<WorkflowManager>) | undefined
+  /** The bot's workflows as the MCP tools reach them. Without them, as when workflows don't run here, none. */
+  readonly workflows?: (() => Promise<DashboardWorkflows>) | undefined
 }): Dashboard => {
   /** `linked` as the dashboard shows them. A bot Discord can't be asked about still lists, by ID. */
   const describe = async (linked: ReadonlyArray<LinkedBot>) => {
@@ -131,28 +157,61 @@ export const createDashboard = ({
     return found === undefined ? notFound() : json(200, { revision: found })
   }
 
+  /**
+   * Enable (a revision, the latest by default, which rolls back when it's older), disable, or
+   * delete a workflow, as `userId`. A refusal, such as an upload that failed and left the running
+   * revision in place, answers 422 with why.
+   */
+  const change = async (
+    request: Request,
+    access: DashboardWorkflows,
+    botId: string,
+    userId: string,
+    name: string,
+    action: string,
+  ) => {
+    if (!isAction(action)) return notFound()
+    const body: unknown = await request.json().catch(() => ({}))
+    const asked =
+      typeof body === 'object' && body !== null && 'revision' in body ? body.revision : undefined
+    if (asked !== undefined && !(Number.isSafeInteger(asked) && Number(asked) > 0)) {
+      return json(400, { error: 'invalid_revision' })
+    }
+    const revision = asked === undefined ? undefined : Number(asked)
+    const refused = await access.change(botId, userId, { action, name, revision })
+    return refused === undefined ? json(200, { done: action }) : json(422, { error: refused })
+  }
+
   return {
     serve: async (request, userId) => {
-      if (request.method !== 'GET') return json(405, { error: 'method_not_allowed' })
+      const writing = request.method === 'POST'
+      if (!writing && request.method !== 'GET') return json(405, { error: 'method_not_allowed' })
       const path = segmentsOf(new URL(request.url).pathname)
       if (path === undefined) return notFound()
       const linked = await (await storage()).linkedBots(userId)
       const [root, botId, section, name, more, n] = path
       if (root !== 'bots') return notFound()
-      if (botId === undefined) return json(200, { bots: await describe(linked) })
+      if (botId === undefined && !writing) return json(200, { bots: await describe(linked) })
       // Someone who doesn't manage the bot learns nothing about it, not even that it exists.
       const managed = linked.find((bot) => bot.botId === botId)
       if (managed === undefined || section !== 'workflows' || workflows === undefined) {
         return notFound()
       }
-      const manager = await workflows()
+      const { botId: id } = managed
+      const access = await workflows()
+      if (writing) {
+        return name !== undefined && more !== undefined && path.length === 5
+          ? change(request, access, id, userId, name, more)
+          : notFound()
+      }
+      const { manager } = access
       if (name === undefined) {
-        const [[bot], listing] = await Promise.all([describe([managed]), manager.list(botId)])
+        const [[bot], listing] = await Promise.all([describe([managed]), manager.list(id)])
         return json(200, { bot, workflows: listing })
       }
-      if (more === undefined) return workflow(manager, botId, name, userId)
+      if (more === undefined) return workflow(manager, id, name, userId)
       if (more === 'revisions' && n !== undefined && path.length === 6) {
-        return revision(botId, name, n)
+        return revision(id, name, n)
       }
       return notFound()
     },

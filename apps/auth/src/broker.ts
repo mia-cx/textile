@@ -8,6 +8,8 @@ export interface AgentBroker {
   turn(queue: string, holdMs: number): Disposable
   /** The bot's own Discord user, as its stored token reads it. */
   user(botId: string): unknown
+  /** The bot's application, as its stored token reads it now. */
+  application(botId: string): unknown
 }
 
 /** Where `Bot` objects live: beside storage, and Discord, as the broker places them. */
