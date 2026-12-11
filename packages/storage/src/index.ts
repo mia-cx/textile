@@ -256,13 +256,15 @@ export interface Storage {
    * Record an agent call with the token marked `tokenMark`. An online bot with that token stays
    * online until at least `until`; otherwise, unless Discord refused that token, a bot host is
    * asked to bring the bot online with `handoff`, the token sealed for bot hosts. Resolves whether
-   * one was asked.
+   * one was asked. With `verified`, the token was checked with Discord as the bot's, and a later
+   * unchecked call doesn't replace the request before a host takes it.
    */
   readonly useBot: (
     botId: string,
     tokenMark: string,
     handoff: string,
     until: number,
+    verified?: boolean,
   ) => Promise<boolean>
   /**
    * Take every waiting request: each `useBot` that asked for a host, and each offline bot that a

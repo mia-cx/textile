@@ -207,14 +207,16 @@ export const callRecorder = (
   refreshTeam: (botId: string) => Promise<void> = async () => {},
 ) => {
   const seal = handoffSealer(secret)
-  return async (botId: string, token: string, actorId: string | undefined) => {
+  // `verified`: the token was checked with Discord as the bot's, so a later unchecked call
+  // won't replace its request.
+  return async (botId: string, token: string, actorId: string | undefined, verified = false) => {
     const [mark, handoff, stored] = await Promise.all([
       tokenMark(token),
       seal(botId, token),
       storage(),
     ])
     await Promise.all([
-      stored.useBot(botId, mark, handoff, Date.now() + IDLE_TIMEOUT_MS),
+      stored.useBot(botId, mark, handoff, Date.now() + IDLE_TIMEOUT_MS, verified),
       actorId === undefined ? undefined : stored.linkBot(actorId, botId, mark),
       // A team read that fails leaves the team as it was; it never fails the call.
       refreshTeam(botId).catch(() => {}),
