@@ -91,6 +91,12 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   at most once, by a per-bot advisory lock), and inbound HTTP routes (bounded, each handler
   authenticates its own callers). Workflows keep small state in a per-workflow KV store, and
   agents read their runs and logs, with tokens redacted.
+- **Deploys.** Enabling a revision uploads its user Worker first and switches to it only once the
+  upload succeeded, so a failed deploy leaves the previous revision running; rolling back is
+  enabling an older revision the same way. Each workflow keeps its newest 30 revisions plus the
+  one enabled, and a revision older than those is deleted once it stops running. A disabled or
+  deleted workflow's Workers go at once, a replaced revision's after a short grace for runs in
+  flight, and an hourly sweep deletes any Worker no enabled revision uses.
 - **Database.** Each bot gets its own D1 database, which every workflow that declares it shares
   through D1's own API, for real data like tables and ledgers; `db.batch()` commits as one
   transaction. Textile creates it the first time a workflow declares it, and agents query and
