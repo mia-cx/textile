@@ -353,8 +353,10 @@ describe("a bot's database", () => {
   })
   const DATABASE = {
     ...WORKFLOWS,
-    [database]: ran([{ name: 'scores', sql: 'CREATE TABLE scores (player TEXT, score INTEGER)' }]),
-    [`${database}/tables/scores`]: ran([{ player: 'mia', score: 3, note: null }]),
+    [database]: {
+      tables: [{ name: 'scores', sql: 'CREATE TABLE scores (player TEXT, score INTEGER)' }],
+    },
+    [`${database}/tables/scores`]: { rows: [{ player: 'mia', score: 3, note: null }], more: false },
   }
   const post = async (action: string, fields: Record<string, string>) =>
     request(`${page}?/${action}`, {
@@ -372,6 +374,25 @@ describe("a bot's database", () => {
     expect(html).toMatch(/<th scope="col"[^>]*>player<\/th>/)
     expect(html).toContain('mia')
     expect(html).toContain('NULL')
+    // The last page offers no Next.
+    expect(html).not.toContain('>Next</a>')
+  })
+
+  it('offers Next only while more rows follow, and a way back from a page past the end', async () => {
+    env.DASHBOARD = 'on'
+    authServer(BOTS, {
+      ...DATABASE,
+      [`${database}/tables/scores`]: { rows: [{ player: 'mia', score: 3 }], more: true },
+    })
+    const more = await (await request(`${page}?table=scores`, { headers: await signedIn() })).text()
+    expect(more).toContain('offset=50')
+    authServer(BOTS, { ...DATABASE, [`${database}/tables/scores`]: { rows: [], more: false } })
+    const past = await (
+      await request(`${page}?table=scores&offset=100`, { headers: await signedIn() })
+    ).text()
+    expect(past).toContain('No rows this far.')
+    expect(past).toContain('offset=50')
+    expect(past).toContain('>Previous</a>')
   })
 
   it("says why, in the database's words, when it can't be read", async () => {

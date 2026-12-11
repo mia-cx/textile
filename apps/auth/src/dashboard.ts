@@ -10,8 +10,8 @@
  *   pending schedules.
  * - `GET bots/<bot>/workflows/<name>/revisions/<n>`: one revision, source included.
  * - `GET bots/<bot>/workflows/<name>/values?after=<key>`: its stored values, a page at a time.
- * - `GET bots/<bot>/database`: the bot's database's tables, as a query answers.
- * - `GET bots/<bot>/database/tables/<table>?offset=<n>`: a page of a table's rows.
+ * - `GET bots/<bot>/database`: `{ tables }`, every table of the bot's database and its SQL.
+ * - `GET bots/<bot>/database/tables/<table>?offset=<n>`: `{ rows, more }`, a page of its rows.
  * - `POST bots/<bot>/database/query` (`{ sql, previewToken }`): SQL as `discord_database_query`
  *   runs it, a read at once and a write only with the token its preview answered.
  *
@@ -113,6 +113,12 @@ const SCHEDULES_SHOWN = 1000
 const VALUES_PER_PAGE = 50
 /** How many rows a page of a table holds. */
 const ROWS_PER_PAGE = 50
+/** The rows one query answers with at most (`DATABASE_ROWS_SHOWN`), so the tables are read a page at a time. */
+const CATALOG_PAGE = 100
+/** How many pages of tables are read at most: far past any bot's. */
+const CATALOG_PAGES = 20
+/** Why a table can't be browsed: its name reads as more than one statement. */
+const UNBROWSABLE = 'This table’s name holds a “;”, so it can only be read from the query console.'
 /** The database's own tables, and the SQL that made each; SQLite's and D1's internals left out. */
 const TABLES_SQL = `SELECT name, sql FROM sqlite_master
   WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'
@@ -297,14 +303,50 @@ export const createDashboard = ({
 
   /** `database`: its tables and how each was made. `database/tables/<name>?offset=`: a page of rows. */
   const database = async (url: URL, rest: ReadonlyArray<string>, botId: string, userId: string) => {
-    if (rest.length === 1) return query(botId, userId, { sql: TABLES_SQL })
-    const [, tables, table] = rest
-    if (tables !== 'tables' || table === undefined || rest.length !== 3) return notFound()
+    if (rest.length === 1) return tables(botId, userId)
+    const [, section, table] = rest
+    if (section !== 'tables' || table === undefined || rest.length !== 3) return notFound()
     const offset = Number(url.searchParams.get('offset') ?? 0)
     if (!Number.isSafeInteger(offset) || offset < 0) return invalid('invalid_offset')
-    return query(botId, userId, {
-      sql: `SELECT * FROM "${table.replaceAll('"', '""')}" LIMIT ${ROWS_PER_PAGE} OFFSET ${offset}`,
-    })
+    return rows(botId, userId, table, offset)
+  }
+
+  /** The rows a read returned, or the response that says why there are none. */
+  const readRows = async (botId: string, userId: string, sql: string) => {
+    const result = await (await workflowsOf()).query(botId, userId, { sql })
+    if ('refused' in result) return json(422, { error: result.refused })
+    // A read the classifier takes for a write, as a name holding `;` makes it, answers a preview.
+    if (!result.answer.ran) return json(422, { error: UNBROWSABLE })
+    return result.answer.statements[0]?.rows ?? []
+  }
+
+  /** Every table, read a query's worth of rows at a time, since one answer shows at most 100. */
+  const tables = async (botId: string, userId: string) => {
+    const found: Array<{ readonly name: string; readonly sql: string }> = []
+    for (let page = 0; page < CATALOG_PAGES; page++) {
+      const listed = await readRows(
+        botId,
+        userId,
+        `${TABLES_SQL} LIMIT ${CATALOG_PAGE} OFFSET ${page * CATALOG_PAGE}`,
+      )
+      if (listed instanceof Response) return listed
+      found.push(...listed.map((row) => ({ name: String(row.name), sql: String(row.sql ?? '') })))
+      if (listed.length < CATALOG_PAGE) break
+    }
+    return json(200, { tables: found })
+  }
+
+  /** A page of `table`'s rows, and whether more follow, read one past the page to know. */
+  const rows = async (botId: string, userId: string, table: string, offset: number) => {
+    if (table.includes(';')) return json(422, { error: UNBROWSABLE })
+    const quoted = `"${table.replaceAll('"', '""')}"`
+    const page = await readRows(
+      botId,
+      userId,
+      `SELECT * FROM ${quoted} LIMIT ${ROWS_PER_PAGE + 1} OFFSET ${offset}`,
+    )
+    if (page instanceof Response) return page
+    return json(200, { rows: page.slice(0, ROWS_PER_PAGE), more: page.length > ROWS_PER_PAGE })
   }
 
   /** A change to a managed bot, `rest` its path after `bots/<bot>/`. */

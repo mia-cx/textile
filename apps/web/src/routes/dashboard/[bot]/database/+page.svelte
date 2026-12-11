@@ -55,14 +55,19 @@ const answer = $derived(form !== null && 'answer' in form ? form.answer : undefi
       </details>
       {#if data.table.refused !== null}
         <p class="notice" data-refused role="alert">{data.table.refused}</p>
-      {:else if data.table.rows.length === 0}
-        <p class="empty">{data.table.offset === 0 ? 'No rows yet.' : 'No more rows.'}</p>
       {:else}
-        <div class="result">
-          <Rows rows={data.table.rows} label="Rows of {data.table.name}" />
-        </div>
+        {#if data.table.rows.length === 0}
+          <p class="empty">{data.table.offset === 0 ? 'No rows yet.' : 'No rows this far.'}</p>
+        {:else}
+          <div class="result">
+            <Rows rows={data.table.rows} label="Rows of {data.table.name}" />
+          </div>
+        {/if}
+        <!-- A way back from any page past the first, even an empty one an old link led to. -->
         <p class="pages">
-          Rows {data.table.offset + 1} to {data.table.offset + data.table.rows.length}
+          {#if data.table.rows.length > 0}
+            Rows {data.table.offset + 1} to {data.table.offset + data.table.rows.length}
+          {/if}
           {#if data.table.offset > 0}
             <a href="?table={encodeURIComponent(data.table.name)}&offset={Math.max(0, data.table.offset - 50)}" data-sveltekit-noscroll>Previous</a>
           {/if}

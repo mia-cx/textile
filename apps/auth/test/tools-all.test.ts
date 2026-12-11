@@ -559,14 +559,26 @@ describe("the dashboard's workflows", () => {
   })
 
   it('reads the bot’s database, and writes only with the token its preview answered', async () => {
-    expect((await dashboard(`bots/${BOT.id}/database`)).body).toMatchObject({
-      ran: true,
-      statements: [{ rows: [{ name: 'scores' }] }],
+    expect((await dashboard(`bots/${BOT.id}/database`)).body).toEqual({
+      tables: [{ name: 'scores', sql: 'CREATE TABLE scores (player TEXT, score INTEGER)' }],
     })
-    expect((await dashboard(`bots/${BOT.id}/database/tables/scores?offset=0`)).body).toMatchObject({
-      statements: [{ rows: [{ player: 'mia', score: 3 }] }],
+    expect((await dashboard(`bots/${BOT.id}/database/tables/scores?offset=0`)).body).toEqual({
+      rows: [{ player: 'mia', score: 3 }],
+      more: false,
     })
+    // A page is read one row past itself, so a full last page offers no empty next one.
+    const sql = (await callsOf<Array<{ path: string; sql: string }>>('dispatch', 'https://d/calls'))
+      .filter(({ path }) => path === '/database')
+      .map((call) => call.sql)
+    expect(sql).toContainEqual('SELECT * FROM "scores" LIMIT 51 OFFSET 0')
+    expect(sql).toContainEqual(expect.stringMatching(/sqlite_master[\s\S]*LIMIT 100 OFFSET 0$/))
     expect((await dashboard(`bots/${BOT.id}/database/tables/scores?offset=-1`)).status).toBe(400)
+    // A name that reads as two statements is never browsed.
+    const split = await dashboard(`bots/${BOT.id}/database/tables/a%3Bb`)
+    expect(split).toMatchObject({
+      status: 422,
+      body: { error: expect.stringContaining('console') },
+    })
 
     const query = `bots/${BOT.id}/database/query`
     const insert = "INSERT INTO scores VALUES ('sam', 1)"

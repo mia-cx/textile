@@ -170,12 +170,12 @@ export type QueryAnswer =
  * Query the bot's database through the dashboard API, as the signed-in person: a `GET` of `path`, or with `body`, a
  * `POST`. Resolves to the answer, or to why it was refused, in the database's own words.
  */
-export async function dashboardQuery(
+export async function dashboardQuery<Answer = QueryAnswer>(
   locals: App.Locals,
   cookies: Cookies,
   path: string,
   body?: object,
-): Promise<{ readonly answer: QueryAnswer } | { readonly refused: string }> {
+): Promise<{ readonly answer: Answer } | { readonly refused: string }> {
   const response = await call(
     locals,
     cookies,
@@ -191,7 +191,7 @@ export async function dashboardQuery(
   if (response.status === 422)
     return { refused: ((await response.json()) as { error: string }).error }
   if (!response.ok) error(502, UNAVAILABLE)
-  return { answer: (await response.json()) as QueryAnswer }
+  return { answer: (await response.json()) as Answer }
 }
 
 /** One dashboard API request, as the signed-in person, sending them to sign in or 404 as `dashboardApi` says. */

@@ -2,13 +2,16 @@ import { fail } from '@sveltejs/kit'
 import { type BotAnswer, dashboardApi, dashboardQuery } from '$lib/server/dashboard'
 import type { Actions, PageServerLoad } from './$types'
 
-/** How many rows a page of a table holds, as the auth server pages them. */
-const ROWS_PER_PAGE = 50
-
 /** A table as the page lists it: its name and the SQL that made it. */
 interface Table {
   readonly name: string
   readonly sql: string
+}
+
+/** A page of a table's rows, and whether more follow it. */
+interface RowsPage {
+  readonly rows: ReadonlyArray<Record<string, unknown>>
+  readonly more: boolean
 }
 
 /**
@@ -18,40 +21,30 @@ interface Table {
 export const load: PageServerLoad = async ({ locals, cookies, params, url, setHeaders }) => {
   setHeaders({ 'cache-control': 'private, no-store' })
   const bot = `bots/${encodeURIComponent(params.bot)}`
-  const [{ bot: owner }, tables] = await Promise.all([
+  const [{ bot: owner }, catalog] = await Promise.all([
     dashboardApi<BotAnswer>(locals, cookies, `${bot}/workflows`),
-    dashboardQuery(locals, cookies, `${bot}/database`),
+    dashboardQuery<{ readonly tables: ReadonlyArray<Table> }>(locals, cookies, `${bot}/database`),
   ])
-  if ('refused' in tables || !tables.answer.ran) {
-    return {
-      bot: owner,
-      unavailable: 'refused' in tables ? tables.refused : null,
-      tables: [],
-      table: null,
-    }
-  }
-  const listed = (tables.answer.statements[0]?.rows ?? []).map(
-    (row): Table => ({ name: String(row.name), sql: String(row.sql ?? '') }),
-  )
-  const name = url.searchParams.get('table')
-  const chosen = listed.find((table) => table.name === name)
-  if (chosen === undefined) return { bot: owner, unavailable: null, tables: listed, table: null }
+  if ('refused' in catalog)
+    return { bot: owner, unavailable: catalog.refused, tables: [], table: null }
+  const { tables } = catalog.answer
+  const chosen = tables.find((table) => table.name === url.searchParams.get('table'))
+  if (chosen === undefined) return { bot: owner, unavailable: null, tables, table: null }
   const offset = Math.max(0, Math.trunc(Number(url.searchParams.get('offset') ?? 0)) || 0)
-  const page = await dashboardQuery(
+  const page = await dashboardQuery<RowsPage>(
     locals,
     cookies,
     `${bot}/database/tables/${encodeURIComponent(chosen.name)}?offset=${offset}`,
   )
-  const rows = 'answer' in page && page.answer.ran ? (page.answer.statements[0]?.rows ?? []) : []
   return {
     bot: owner,
     unavailable: null,
-    tables: listed,
+    tables,
     table: {
       ...chosen,
       offset,
-      rows,
-      more: rows.length === ROWS_PER_PAGE,
+      rows: 'answer' in page ? page.answer.rows : [],
+      more: 'answer' in page && page.answer.more,
       refused: 'refused' in page ? page.refused : null,
     },
   }
