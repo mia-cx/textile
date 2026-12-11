@@ -80,6 +80,13 @@ spec:
             # which the broker on Cloudflare opens; each host re-seals old envelopes as it starts.
             - name: TOKEN_VAULT_DERIVED_KEYS
               value: "true"
+            # Workflows run as user Workers on Workers for Platforms: bot hosts post each event's
+            # runs to the dispatch Worker, which also fires schedules, and run no agent code.
+            - name: WORKFLOW_DISPATCH_URL
+              value: https://staging-dispatch.textile.cx
+            # Where the dispatch Worker serves workflows' Discord Activities.
+            - name: ACTIVITY_HOST
+              value: staging-activities.textile.cx
           volumeMounts:
             - name: secrets
               mountPath: /secrets

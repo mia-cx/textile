@@ -48,9 +48,12 @@
       // Access application are made by hand (ops/production.md).
       // Discord Activities, outside Access, which their Developer Portal URL mappings point at; its DNS record is made by
       // hand too.
+      // Workflows' HTTP routes, which Access lets through. A deploy replaces this Worker's routes with this list, so
+      // the route lives here, not only in the dashboard.
       "routes": [
         { "pattern": "staging-dispatch.textile.cx/*", "zone_name": "textile.cx" },
-        { "pattern": "staging-activities.textile.cx/*", "zone_name": "textile.cx" }
+        { "pattern": "staging-activities.textile.cx/*", "zone_name": "textile.cx" },
+        { "pattern": "staging.textile.cx/workflows/*", "zone_name": "textile.cx" }
       ],
       // Environments don't inherit bindings.
       "dispatch_namespaces": [
@@ -73,7 +76,7 @@
         "CLOUDFLARE_ACCOUNT_ID": "492214885e7a580ccc1d141dfdb4dc5f",
         "DISPATCH_NAMESPACE": "textile-staging",
         // `on` in the same change that gives bot hosts WORKFLOW_DISPATCH_URL, which stops them firing schedules.
-        "FIRE_SCHEDULES": "off",
+        "FIRE_SCHEDULES": "on",
         "ACTIVITY_HOST": "staging-activities.textile.cx"
       },
       "secrets": { "required": ["STORAGE_SECRET", "CLOUDFLARE_NAMESPACE_TOKEN"] }
