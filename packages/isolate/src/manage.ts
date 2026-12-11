@@ -3,6 +3,7 @@
 // differs is passed in: how a revision is bundled and probed, and what follows a change.
 import { ValidationError } from '@textile/core'
 import type {
+  ChangeSource,
   EnabledRevision,
   PendingSchedule,
   RecordedWorkflowRun,
@@ -25,6 +26,8 @@ import {
   DatabaseRefusal,
   type Dispatch,
   type RetiredWorkers,
+  readsOnly,
+  writeSummary,
 } from './dispatch.ts'
 import {
   intentNames,
@@ -65,6 +68,8 @@ export interface WorkflowCaller {
   readonly botUser: unknown
   /** The Discord user ID of the human whose relay login made the call. */
   readonly actorId: string
+  /** Where the call came from, which the bot's change log records with each change. */
+  readonly via: ChangeSource
 }
 
 export interface WorkflowListing {
@@ -94,7 +99,7 @@ export interface WorkflowListing {
     readonly pending: number
     readonly soonest: ReadonlyArray<PendingSchedule>
   }
-  readonly changes: Awaited<ReturnType<Storage['workflowChanges']>>
+  readonly changes: Awaited<ReturnType<Storage['changeLog']>>
 }
 
 /** What an agent does with a bot's workflows, wherever it's served. */
@@ -248,6 +253,20 @@ export const makeWorkflowManager = ({
   const activityTargetOf = (botId: string, name: string) =>
     activities === undefined ? null : activityTarget(activities, botId, name)
 
+  /** Record a change to the whole bot that `caller` made, `subject` naming what, never a value. */
+  const recordChange = (
+    caller: WorkflowCaller,
+    action: 'set-secret' | 'delete-secret' | 'write-database',
+    subject: string,
+  ) =>
+    storage.recordChange(caller.botId, {
+      workflowName: null,
+      action,
+      subject,
+      actorId: caller.actorId,
+      via: caller.via,
+    })
+
   /** The revision of workflow `name` that runs on the dispatch Worker now, if any runs there. */
   const runningOn = async (botId: string, name: string) =>
     dispatch === undefined
@@ -364,6 +383,7 @@ export const makeWorkflowManager = ({
         database,
         ...(checked === undefined ? {} : { activity: checked.files }),
         actorId: caller.actorId,
+        via: caller.via,
       })
     },
 
@@ -377,12 +397,20 @@ export const makeWorkflowManager = ({
           "The bot's database needs workflows to run on Workers for Platforms, and this relay runs them on self-hosted runners.",
         )
       }
+      let answer: DatabaseAnswer
       try {
-        return await dispatch.query({ ...query, botId: caller.botId })
+        answer = await dispatch.query({ ...query, botId: caller.botId })
       } catch (error) {
         if (error instanceof DatabaseRefusal) throw invalid(error.message)
         throw error
       }
+      if (
+        answer.ran &&
+        answer.statements.some(({ changedDb }) => changedDb ?? !readsOnly(query.sql))
+      ) {
+        await recordChange(caller, 'write-database', writeSummary(query.sql))
+      }
+      return answer
     },
 
     setSecret: async (caller, name, value) => {
@@ -392,12 +420,14 @@ export const makeWorkflowManager = ({
         throw invalid(`A secret's value takes 1 to ${SECRET_VALUE_LIMIT_BYTES} bytes.`)
       }
       await secrets.set(caller.botId, name, value)
+      await recordChange(caller, 'set-secret', name)
     },
 
     deleteSecret: async (caller, name) => {
       if (!(await secrets.delete(caller.botId, name))) {
         throw invalid(`No secret is named ${name}.`, 'name: list secrets with discord_secret_list.')
       }
+      await recordChange(caller, 'delete-secret', name)
     },
 
     listSecrets: (botId) => secrets.list(botId),
@@ -407,7 +437,7 @@ export const makeWorkflowManager = ({
         storage.listWorkflows(botId),
         storage.enabledRevisions(botId),
         storage.pendingSchedules(botId, SCHEDULES_LISTED),
-        storage.workflowChanges(botId, 20),
+        storage.changeLog(botId, 20),
       ])
       return {
         workflows: workflows.map(({ name, latestRevision }) => {
@@ -491,6 +521,7 @@ export const makeWorkflowManager = ({
         revision.revision,
         caller.actorId,
         new Date(now()),
+        caller.via,
       )
       if (!enabled) throw invalid(`No workflow is named ${name}.`)
       await changed(caller.botId)
@@ -512,6 +543,7 @@ export const makeWorkflowManager = ({
         null,
         caller.actorId,
         new Date(now()),
+        caller.via,
       )
       if (!disabled) {
         throw invalid(`No workflow is named ${name}.`)
@@ -525,7 +557,7 @@ export const makeWorkflowManager = ({
     delete: async (caller, name) => {
       // A disabled workflow's user Workers went when it was disabled.
       const previous = await runningOn(caller.botId, name)
-      if (!(await storage.deleteWorkflow(caller.botId, name, caller.actorId))) {
+      if (!(await storage.deleteWorkflow(caller.botId, name, caller.actorId, caller.via))) {
         throw invalid(`No workflow is named ${name}.`)
       }
       await changed(caller.botId)

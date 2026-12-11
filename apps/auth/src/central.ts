@@ -14,7 +14,7 @@ import {
   type ServeRoute,
 } from '@textile/isolate/cloud'
 import type { createDiscordLogin } from '@textile/login'
-import type { Storage } from '@textile/storage'
+import type { ChangeSource, Storage } from '@textile/storage'
 import { DASHBOARD_PREFIX, type Dashboard } from './dashboard.ts'
 import { botIdFromToken, handoffSealer, ownerOf, tokenMark } from './hosts.ts'
 
@@ -76,7 +76,8 @@ export interface CentralSettings {
   readonly authorize: Login['authorize']
   /**
    * Records an agent call, so the bot comes online whether or not its owner answers, and links
-   * the bot to the person whose login made it.
+   * the bot to the person whose login made it. Never rejects: a failure is logged
+   * (`recordAgentCalls`), so awaiting it never fails a call.
    */
   readonly record?:
     | ((
@@ -86,6 +87,11 @@ export interface CentralSettings {
         verified: boolean,
       ) => Promise<void>)
     | undefined
+  /**
+   * Read the bot's team from Discord again if it's stale, so its members see it in the dashboard.
+   * Run in the background with each recorded call, never delaying it.
+   */
+  readonly refreshTeam?: ((botId: string) => Promise<void>) | undefined
   /**
    * The tools this Worker runs itself, loaded on first use. A `tools/call` for one of them runs
    * here; every other MCP message goes to the bot's owner. Without it, every message does.
@@ -210,23 +216,27 @@ const forwardable = (headers: Headers) => {
 export const callRecorder = (
   storage: () => Promise<Pick<Storage, 'useBot' | 'linkBot'>>,
   secret: string,
-  /** Read the bot's team from Discord again if it's stale, so its members see it in the dashboard. */
-  refreshTeam: (botId: string) => Promise<void> = async () => {},
 ) => {
   const seal = handoffSealer(secret)
   // `verified`: the token was checked with Discord as the bot's, so a later unchecked call
-  // won't replace its request.
-  return async (botId: string, token: string, actorId: string | undefined, verified = false) => {
+  // won't replace its request. A new token is logged as the actor's change, made `via` an agent or
+  // the dashboard, once a bot host checks and stores it.
+  return async (
+    botId: string,
+    token: string,
+    actorId: string | undefined,
+    verified = false,
+    via: ChangeSource = 'agent',
+  ) => {
     const [mark, handoff, stored] = await Promise.all([
       tokenMark(token),
       seal(botId, token),
       storage(),
     ])
+    const by = actorId === undefined ? undefined : { actorId, via }
     await Promise.all([
-      stored.useBot(botId, mark, handoff, Date.now() + IDLE_TIMEOUT_MS, verified),
+      stored.useBot(botId, mark, handoff, Date.now() + IDLE_TIMEOUT_MS, verified, by),
       actorId === undefined ? undefined : stored.linkBot(actorId, botId, mark),
-      // A team read that fails leaves the team as it was; it never fails the call.
-      refreshTeam(botId).catch(() => {}),
     ])
   }
 }
@@ -252,6 +262,7 @@ export const createCentral = ({
   publicBaseUrl,
   authorize,
   record,
+  refreshTeam,
   tools,
   dashboard,
 }: CentralSettings) => {
@@ -305,11 +316,11 @@ export const createCentral = ({
     }
     const admitted = await admit(request)
     if (admitted instanceof Response) return admitted
-    // Recorded in the background, kept alive past the response and never delaying it.
+    /** Record the call; the bot's team is read again in the background, never delaying it. */
     const recordAs = (verified: boolean) => {
-      if (record !== undefined) {
-        waitUntil(record(admitted.botId, admitted.token, admitted.actorId, verified))
-      }
+      // A team read that fails leaves the team as it was; it never fails the call.
+      if (refreshTeam !== undefined) waitUntil(refreshTeam(admitted.botId).catch(() => {}))
+      return record?.(admitted.botId, admitted.token, admitted.actorId, verified)
     }
     // Read only when some tool runs here, since which message it is decides where it runs.
     const body =
@@ -326,12 +337,21 @@ export const createCentral = ({
             headers: request.headers,
             ...(body === undefined ? {} : { body }),
           }),
-          { ...admitted, verified: () => recordAs(true) },
+          {
+            ...admitted,
+            // In the background, kept alive past the response and never delaying it.
+            verified: () => {
+              const recorded = recordAs(true)
+              if (recorded !== undefined) waitUntil(recorded)
+            },
+          },
         )
       }
     }
-    // A bot host checks the token itself; the call is recorded first, unchecked.
-    recordAs(false)
+    // A bot host checks the token itself, and may store a new one at once, so the call is recorded
+    // first, unchecked, and before the host has it: storage keeps who brought a new token only
+    // while it isn't the stored one.
+    await recordAs(false)
     const owner = await ownerUrl(admitted.botId)
     if (owner === undefined) return moving('bot_host_unavailable')
     let response: Response

@@ -4,6 +4,8 @@ import type {
   BotRanAs,
   BotRequest,
   BotRole,
+  ChangeLogEntry,
+  ChangeSource,
   DueSchedule,
   EnabledRevision,
   Fence,
@@ -19,9 +21,9 @@ import type {
   SecretSummary,
   StoredBot,
   TeamMember,
+  TokenBringer,
   VoiceOptOutChange,
   VoiceOptOutScope,
-  WorkflowChange,
   WorkflowRevision,
   WorkflowRun,
   WorkflowRunQuery,
@@ -59,8 +61,8 @@ const call =
   }
 
 /**
- * How long a link to a token that isn't stored is kept: room for a bot host to check and store a
- * replacement token, while bad tokens' links don't pile up.
+ * How long a link to a token that isn't stored, and who brought it, are kept: room for a bot host to
+ * check and store a replacement token, while bad tokens' rows don't pile up.
  */
 const UNSTORED_LINK_MS = 24 * 60 * 60 * 1000
 /** How often a repeated call refreshes its link's time, so most calls write nothing. */
@@ -246,16 +248,22 @@ export const methods = (env: Env) => {
     await announce(botId)
     return true
   }
+  /**
+   * A statement recording `change`. In a batch, `afterWrite` records it only when the statement
+   * before it changed a row. A change to the whole bot is stored with an empty workflow name.
+   */
   const change = (
     botId: string,
-    { workflowName, action, revision, actorId }: Omit<WorkflowChange, 'at'>,
+    { workflowName, action, revision, subject, actorId, via }: Omit<ChangeLogEntry, 'at'>,
+    afterWrite = true,
   ) =>
     db
       .prepare(
-        `INSERT INTO workflow_changes (bot_id, workflow_name, action, revision, actor_id, at)
-         SELECT ?, ?, ?, ?, ?, ? WHERE changes() > 0`,
+        `INSERT INTO workflow_changes
+         (bot_id, workflow_name, action, revision, subject, actor_id, via, at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ? ${afterWrite ? 'WHERE changes() > 0' : ''}`,
       )
-      .bind(botId, workflowName, action, revision, actorId, Date.now())
+      .bind(botId, workflowName ?? '', action, revision, subject, actorId, via, Date.now())
   const prune = (botId: string, name: string) => db.prepare(PRUNE).bind(botId, name, REVISIONS_KEPT)
   /**
    * A revision with its bundle put back together, or null when it has no parts. One bundle is at
@@ -272,6 +280,15 @@ export const methods = (env: Env) => {
     return { ...revision(row), source: row.source, bundle }
   }
 
+  /** Cancel one of a workflow's schedules, resolving its handler, or undefined when none is pending. */
+  const takeSchedule = async (workflowId: string, id: string) => {
+    const cancelled = await db
+      .prepare('DELETE FROM workflow_schedules WHERE id = ? AND workflow_id = ? RETURNING handler')
+      .bind(id, workflowId)
+      .first<{ handler: string }>()
+    return cancelled?.handler
+  }
+
   return {
     // A bot host from before tokens had marks stores none.
     storeSealedToken: async (
@@ -280,15 +297,29 @@ export const methods = (env: Env) => {
       tokenMark: string | null = null,
     ) => {
       const through = await inState('lastSessionSave')
-      await db
-        .prepare(
-          `INSERT INTO bots (id, sealed_token, token_mark) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE
-           SET sealed_token = excluded.sealed_token, token_mark = excluded.token_mark,
-           shard_count = NULL, gateway_url = NULL, online_until = NULL, presence = NULL,
-           rejected_code = NULL`,
-        )
-        .bind(botId, sealedToken, tokenMark)
-        .run()
+      await db.batch([
+        // A token other than the stored one, brought by someone, is their token change.
+        db
+          .prepare(
+            `INSERT INTO workflow_changes (bot_id, workflow_name, action, actor_id, via, at)
+             SELECT bot_id, '', 'set-token', actor_id, via, ?3 FROM pending_token_changes
+             WHERE bot_id = ?1 AND token_mark = ?2
+             AND NOT EXISTS (SELECT 1 FROM bots WHERE id = ?1 AND token_mark = ?2)`,
+          )
+          .bind(botId, tokenMark, Date.now()),
+        db
+          .prepare(
+            `INSERT INTO bots (id, sealed_token, token_mark) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE
+             SET sealed_token = excluded.sealed_token, token_mark = excluded.token_mark,
+             shard_count = NULL, gateway_url = NULL, online_until = NULL, presence = NULL,
+             rejected_code = NULL`,
+          )
+          .bind(botId, sealedToken, tokenMark),
+        // Done with this token; another still on its way keeps who brought it.
+        db
+          .prepare('DELETE FROM pending_token_changes WHERE bot_id = ? AND token_mark = ?')
+          .bind(botId, tokenMark),
+      ])
       await inState('deleteSessions', botId, through)
       await announce(botId)
     },
@@ -298,6 +329,7 @@ export const methods = (env: Env) => {
       handoff: string,
       until: number,
       verified = false,
+      by?: TokenBringer,
     ) => {
       const stored = await db
         .prepare('SELECT online_until, rejected_code FROM bots WHERE id = ? AND token_mark = ?')
@@ -305,6 +337,23 @@ export const methods = (env: Env) => {
         .first<{ online_until: number | null; rejected_code: number | null }>()
       // Discord refused this token; only a new one brings the bot back.
       if (stored?.rejected_code != null) return false
+      // A token that isn't the stored one: if a bot host checks it with Discord and stores it, here
+      // or after a call it was forwarded, it's a token change by whoever brought it first.
+      if (stored === null && by !== undefined) {
+        const now = Date.now()
+        await db.batch([
+          // Tokens no bot host stored in time, as ones Discord refused, are forgotten here.
+          db
+            .prepare('DELETE FROM pending_token_changes WHERE brought_at < ?')
+            .bind(now - UNSTORED_LINK_MS),
+          db
+            .prepare(
+              `INSERT INTO pending_token_changes (bot_id, token_mark, actor_id, via, brought_at)
+               VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+            )
+            .bind(botId, tokenMark, by.actorId, by.via, now),
+        ])
+      }
       const kept =
         stored?.online_until != null &&
         (await changed(
@@ -597,6 +646,7 @@ export const methods = (env: Env) => {
 
     publishWorkflow: async ({
       actorId,
+      via,
       botId,
       name,
       secrets = [],
@@ -650,10 +700,10 @@ export const methods = (env: Env) => {
           ),
         db
           .prepare(
-            `INSERT INTO workflow_changes (bot_id, workflow_name, action, revision, actor_id, at)
-             SELECT bot_id, name, 'publish', latest_revision, ?, ? ${workflow}`,
+            `INSERT INTO workflow_changes (bot_id, workflow_name, action, revision, actor_id, via, at)
+             SELECT bot_id, name, 'publish', latest_revision, ?, ?, ? ${workflow}`,
           )
-          .bind(actorId, publishedAt, botId, name),
+          .bind(actorId, via ?? null, publishedAt, botId, name),
         ...(typeof published.bundle === 'string'
           ? stored('workflow_bundle_parts', published.bundle)
           : []),
@@ -728,6 +778,7 @@ export const methods = (env: Env) => {
       enabled: number | null,
       actorId: string,
       at: Date,
+      via?: ChangeSource,
     ) => {
       const [updated] = await db.batch([
         db
@@ -740,7 +791,9 @@ export const methods = (env: Env) => {
           workflowName: name,
           action: enabled === null ? 'disable' : 'enable',
           revision: enabled,
+          subject: null,
           actorId,
+          via: via ?? null,
         }),
         ...workflowsChanged(botId),
         // Last, since the statements above read `changes()`. The revision that ran until now
@@ -751,10 +804,17 @@ export const methods = (env: Env) => {
       await announce(botId, true)
       return true
     },
-    deleteWorkflow: async (botId: string, name: string, actorId: string) => {
+    deleteWorkflow: async (botId: string, name: string, actorId: string, via?: ChangeSource) => {
       const [deleted] = await db.batch([
         db.prepare('DELETE FROM workflows WHERE bot_id = ? AND name = ?').bind(botId, name),
-        change(botId, { workflowName: name, action: 'delete', revision: null, actorId }),
+        change(botId, {
+          workflowName: name,
+          action: 'delete',
+          revision: null,
+          subject: null,
+          actorId,
+          via: via ?? null,
+        }),
         ...workflowsChanged(botId),
       ])
       if ((deleted?.meta.changes ?? 0) === 0) return false
@@ -790,19 +850,19 @@ export const methods = (env: Env) => {
         publishedAt: new Date(row.published_at),
       }))
     },
-    workflowChanges: async (
-      botId: string,
-      limit: number,
-    ): Promise<ReadonlyArray<WorkflowChange>> => {
+    // For callers from before `changeLog`, which know workflow changes only: they read these until
+    // they're deployed anew.
+    workflowChanges: async (botId: string, limit: number) => {
       const { results } = await db
         .prepare(
           `SELECT workflow_name, action, revision, actor_id, at FROM workflow_changes
-           WHERE bot_id = ? ORDER BY id DESC LIMIT ?`,
+           WHERE bot_id = ? AND action IN ('publish', 'enable', 'disable', 'delete')
+           ORDER BY id DESC LIMIT ?`,
         )
         .bind(botId, limit)
         .all<{
           workflow_name: string
-          action: WorkflowChange['action']
+          action: string
           revision: number | null
           actor_id: string
           at: number
@@ -814,6 +874,38 @@ export const methods = (env: Env) => {
         actorId: row.actor_id,
         at: new Date(row.at),
       }))
+    },
+    changeLog: async (botId: string, limit: number): Promise<ReadonlyArray<ChangeLogEntry>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT workflow_name, action, revision, subject, actor_id, via, at FROM workflow_changes
+           WHERE bot_id = ? ORDER BY id DESC LIMIT ?`,
+        )
+        .bind(botId, limit)
+        .all<{
+          workflow_name: string
+          action: ChangeLogEntry['action']
+          revision: number | null
+          subject: string | null
+          actor_id: string
+          via: ChangeSource | null
+          at: number
+        }>()
+      return results.map((row) => ({
+        workflowName: row.workflow_name === '' ? null : row.workflow_name,
+        action: row.action,
+        revision: row.revision,
+        subject: row.subject,
+        actorId: row.actor_id,
+        via: row.via,
+        at: new Date(row.at),
+      }))
+    },
+    recordChange: async (
+      botId: string,
+      recorded: Omit<ChangeLogEntry, 'revision' | 'via' | 'at'> & { readonly via: ChangeSource },
+    ) => {
+      await change(botId, { ...recorded, revision: null }, false).run()
     },
     scheduledWorkflows: async (): Promise<ReadonlyArray<ScheduledWorkflow>> => {
       const { results } = await db
@@ -877,13 +969,9 @@ export const methods = (env: Env) => {
       })
       return added ? id : undefined
     },
-    cancelSchedule: (workflowId: string, id: string) =>
-      changed(
-        db
-          .prepare('DELETE FROM workflow_schedules WHERE id = ? AND workflow_id = ?')
-          .bind(id, workflowId)
-          .run(),
-      ),
+    cancelSchedule: async (workflowId: string, id: string) =>
+      (await takeSchedule(workflowId, id)) !== undefined,
+    takeSchedule,
     dueScheduleBots: async (now: Date): Promise<ReadonlyArray<string>> => {
       const { results } = await db
         .prepare(`SELECT DISTINCT w.bot_id ${DUE}`)
@@ -1018,12 +1106,13 @@ export const methods = (env: Env) => {
         bytes: (counted?.results[0]?.bytes ?? 0) + own,
       }
     },
-    deleteWorkflowValue: async (workflowId: string, key: string) => {
-      await db
-        .prepare('DELETE FROM workflow_kv WHERE workflow_id = ? AND key = ?')
-        .bind(workflowId, key)
-        .run()
-    },
+    deleteWorkflowValue: (workflowId: string, key: string) =>
+      changed(
+        db
+          .prepare('DELETE FROM workflow_kv WHERE workflow_id = ? AND key = ?')
+          .bind(workflowId, key)
+          .run(),
+      ),
     recordWorkflowRun: async (run: WorkflowRun, keep: number) => {
       await db.batch([
         db

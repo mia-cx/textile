@@ -12,7 +12,7 @@ import { makeWorkflowHost } from '../src/workflows.ts'
 
 const BOT = { id: '345678901234567890', username: 'textile', discriminator: '0', bot: true }
 const HUMAN = '234567890123456789'
-const caller = { botId: BOT.id, botUser: BOT, actorId: HUMAN }
+const caller = { botId: BOT.id, botUser: BOT, actorId: HUMAN, via: 'agent' as const }
 const grants = { operations: [], families: ['message'], hosts: [] }
 const MINUTE = 60_000
 /** A Monday, 90 seconds before 09:00 UTC. */

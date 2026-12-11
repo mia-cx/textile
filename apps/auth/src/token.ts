@@ -4,7 +4,8 @@
  * no access beforehand: the token is checked with Discord as its bot's own, then recorded as an
  * agent call with it would be. A bot host is asked to bring the bot online with it, storing it in
  * place of any old one, and the person is linked to it. Links made with an old token lapse once it's
- * replaced. The token never comes back in any answer.
+ * replaced. Once a bot host stores a new token, the bot's change log records who brought it, from
+ * the dashboard. The token never comes back in any answer.
  */
 import type { RemoteAnswer } from '@textile/discord-api/remote'
 import { botIdFromToken } from './hosts.ts'
@@ -25,6 +26,7 @@ export const tokenReplacer =
       token: string,
       actorId: string,
       verified: boolean,
+      via: 'dashboard',
     ) => Promise<void>
   }) =>
   async (token: string, actorId: string): Promise<Brought> => {
@@ -45,7 +47,7 @@ export const tokenReplacer =
       }
     }
     // Checked with Discord just now, so an agent still calling with an old token can't displace it.
-    const recorded = await record(botId, token, actorId, true).then(
+    const recorded = await record(botId, token, actorId, true, 'dashboard').then(
       () => true,
       () => false,
     )

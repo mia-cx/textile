@@ -574,10 +574,11 @@ jobs:
   # Staging's central on Cloudflare: the auth server Worker's `env.staging`, which serves sign-in, `/mcp`, `/voice`,
   # and `/workflows/*` on staging.textile.cx and forwards them to bot hosts through the Tunnel
   # (apps/docs/research/central-on-workers.md), at the commit the broker job deployed. It deploys only while the
-  # repository variable CENTRAL_WORKER is `on`.
+  # repository variable CENTRAL_WORKER is `on`. Central calls the storage Worker, so it deploys only once its own
+  # storage deploy succeeded, never ahead of a method it calls.
   staging-central:
     name: Deploy staging central
-    needs: [check, staging-broker]
+    needs: [check, staging-broker, staging-storage]
     # Only a run with a commit to deploy queues, so an empty one never displaces a pending one that has one.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CENTRAL_WORKER == 'on' && needs.staging-broker.outputs.sha != ''
     runs-on: ubuntu-24.04

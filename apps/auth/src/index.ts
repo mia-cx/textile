@@ -251,8 +251,7 @@ const centralFor = (env: Env, login: ReturnType<typeof loginFor>) => {
     storage !== undefined && bots !== undefined
       ? teamRefresher(storage, async (botId) => botOf(bots, botId).application(botId))
       : undefined
-  const recordCall =
-    storage === undefined ? undefined : callRecorder(storage, env.BOT_HOST_SECRET, refreshTeam)
+  const recordCall = storage === undefined ? undefined : callRecorder(storage, env.BOT_HOST_SECRET)
   return createCentral({
     hosts,
     secret: env.BOT_HOST_SECRET,
@@ -260,7 +259,7 @@ const centralFor = (env: Env, login: ReturnType<typeof loginFor>) => {
     allowedOrigins: [...csv(env.ALLOWED_ORIGINS ?? ''), new URL(env.PUBLIC_BASE_URL).origin],
     publicBaseUrl: env.PUBLIC_BASE_URL,
     authorize: login.authorize,
-    ...(recordCall !== undefined && { record: recordAgentCalls(recordCall, log) }),
+    ...(recordCall !== undefined && { record: recordAgentCalls(recordCall, log), refreshTeam }),
     ...(storage !== undefined && {
       dashboard: createDashboard({
         storage,

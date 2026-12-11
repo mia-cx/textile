@@ -14,7 +14,7 @@ const HUMAN = '234567890123456789'
 const GUILD = '223456789012345678'
 /** A member who is neither the bot nor in voice. */
 const STRANGER = '456789012345678901'
-const caller = { botId: BOT.id, botUser: BOT, actorId: HUMAN }
+const caller = { botId: BOT.id, botUser: BOT, actorId: HUMAN, via: 'agent' as const }
 const GUILDS = 1
 const GUILD_MEMBERS = 1 << 1
 const GUILD_MODERATION = 1 << 2

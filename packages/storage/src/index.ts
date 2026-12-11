@@ -73,12 +73,44 @@ export interface WorkflowSummary {
   readonly enabledRevision: number | null
 }
 
-/** A recorded workflow change and the Discord user who made it. */
-export interface WorkflowChange {
-  readonly workflowName: string
-  readonly action: 'publish' | 'enable' | 'disable' | 'delete'
-  readonly revision: number | null
+/** Where a change came from: an agent's tool call, or a person on the dashboard. */
+export type ChangeSource = 'agent' | 'dashboard'
+
+/** Who brought a bot's token, and where from. */
+export interface TokenBringer {
   readonly actorId: string
+  readonly via: ChangeSource
+}
+
+/**
+ * A recorded change to a bot, the Discord user who made it, and where from: to a workflow, a
+ * secret, a stored value, a schedule, the bot's database, or its token.
+ */
+export interface ChangeLogEntry {
+  /** The workflow it changed, or null for a change to the whole bot. */
+  readonly workflowName: string | null
+  readonly action:
+    | 'publish'
+    | 'enable'
+    | 'disable'
+    | 'delete'
+    | 'set-secret'
+    | 'delete-secret'
+    | 'set-value'
+    | 'delete-value'
+    | 'cancel-schedule'
+    | 'write-database'
+    | 'set-token'
+  /** The revision published or enabled; null for every other change. */
+  readonly revision: number | null
+  /**
+   * What it touched besides a workflow, never a value: a secret's name, a stored value's key, a
+   * schedule's handler, or a database write's statement and table, such as `INSERT INTO users`.
+   */
+  readonly subject: string | null
+  readonly actorId: string
+  /** Null for a change recorded before sources were. */
+  readonly via: ChangeSource | null
   readonly at: Date
 }
 
@@ -186,6 +218,8 @@ export interface PublishWorkflow {
   /** The Discord Activity's static files it carries; none when omitted. */
   readonly activity?: ReadonlyArray<ActivityFile>
   readonly actorId: string
+  /** Where the publish came from, recorded with it; unrecorded when omitted. */
+  readonly via?: ChangeSource
 }
 
 /** One static file of a revision's Discord Activity. */
@@ -258,6 +292,8 @@ export interface Storage {
    * asked to bring the bot online with `handoff`, the token sealed for bot hosts. Resolves whether
    * one was asked with this call's `handoff`. With `verified`, the token was checked with Discord
    * as the bot's, and a later unchecked call doesn't replace the request before a host takes it.
+   * A token other than the stored one, brought `by` someone, is logged as their token change once
+   * a bot host, which checks it with Discord first, stores it with `storeSealedToken`.
    */
   readonly useBot: (
     botId: string,
@@ -265,6 +301,7 @@ export interface Storage {
     handoff: string,
     until: number,
     verified?: boolean,
+    by?: TokenBringer,
   ) => Promise<boolean>
   /**
    * Take every waiting request: each `useBot` that asked for a host, and each offline bot that a
@@ -406,17 +443,31 @@ export interface Storage {
     revision: number | null,
     actorId: string,
     at: Date,
+    via?: ChangeSource,
   ) => Promise<boolean>
   /** Delete a workflow and its revisions. False when it does not exist. */
-  readonly deleteWorkflow: (botId: string, name: string, actorId: string) => Promise<boolean>
+  readonly deleteWorkflow: (
+    botId: string,
+    name: string,
+    actorId: string,
+    via?: ChangeSource,
+  ) => Promise<boolean>
   /**
    * The enabled revision of every workflow, for one bot or for all of them, without sources or
    * bundles: together they can outgrow D1's result limit and the Worker's memory, so read each
    * with `loadWorkflowRevision`.
    */
   readonly enabledRevisions: (botId?: string) => Promise<ReadonlyArray<EnabledRevision>>
-  /** A bot's most recent workflow changes, newest first, deleted workflows included. */
-  readonly workflowChanges: (botId: string, limit: number) => Promise<ReadonlyArray<WorkflowChange>>
+  /** A bot's most recent changes, newest first, deleted workflows' included. */
+  readonly changeLog: (botId: string, limit: number) => Promise<ReadonlyArray<ChangeLogEntry>>
+  /**
+   * Record a change made outside the workflow writes above, which record their own: to a secret,
+   * a stored value, a schedule, the bot's database, or its token.
+   */
+  readonly recordChange: (
+    botId: string,
+    change: Omit<ChangeLogEntry, 'revision' | 'via' | 'at'> & { readonly via: ChangeSource },
+  ) => Promise<void>
   /** Every bot's enabled revisions with schedules. */
   readonly scheduledWorkflows: () => Promise<ReadonlyArray<ScheduledWorkflow>>
   /**
@@ -445,6 +496,11 @@ export interface Storage {
   ) => Promise<string | undefined>
   /** Cancel one of the workflow's schedules. False when it has none pending by that ID. */
   readonly cancelSchedule: (workflowId: string, id: string) => Promise<boolean>
+  /**
+   * Cancel one of the workflow's schedules, as `cancelSchedule` does, resolving the handler it
+   * would have called, or undefined when it has none pending by that ID.
+   */
+  readonly takeSchedule: (workflowId: string, id: string) => Promise<string | undefined>
   /** The bots with enabled workflows' schedules due by `now`. */
   readonly dueScheduleBots: (now: Date) => Promise<ReadonlyArray<string>>
   /**
@@ -503,7 +559,8 @@ export interface Storage {
     value: string,
     limitBytes: number,
   ) => Promise<{ readonly stored: boolean; readonly bytes: number }>
-  readonly deleteWorkflowValue: (workflowId: string, key: string) => Promise<void>
+  /** Delete a workflow's value. False when it had none under `key`. */
+  readonly deleteWorkflowValue: (workflowId: string, key: string) => Promise<boolean>
   /** Record a run, then delete all but its workflow's newest `keep`. */
   readonly recordWorkflowRun: (run: WorkflowRun, keep: number) => Promise<void>
   /** A bot's most recent workflow runs, newest first. */
@@ -690,11 +747,13 @@ const REMOTE = {
   setEnabledRevision: true,
   deleteWorkflow: true,
   enabledRevisions: true,
-  workflowChanges: true,
+  changeLog: true,
+  recordChange: true,
   scheduledWorkflows: true,
   advanceScheduleCursor: true,
   addSchedule: true,
   cancelSchedule: true,
+  takeSchedule: true,
   dueScheduleBots: true,
   dueSchedules: true,
   claimSchedule: true,

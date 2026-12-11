@@ -23,18 +23,29 @@ const triggers = ({ enabled }: WorkflowSummary) =>
         ...(enabled.route === null ? [] : ['HTTP route']),
       ]
 
-const DONE = {
-  publish: 'published',
-  enable: 'enabled',
-  disable: 'disabled',
-  delete: 'deleted',
-} as const
+/** What each change did, after who did it. A subject is a name, never a value. */
+const DID: { readonly [action in Change['action']]: (change: Change) => string } = {
+  publish: ({ revision, workflowName }) => `published revision ${revision} of ${workflowName}`,
+  enable: ({ revision, workflowName }) => `enabled revision ${revision} of ${workflowName}`,
+  disable: ({ workflowName }) => `disabled ${workflowName}`,
+  delete: ({ workflowName }) => `deleted ${workflowName}`,
+  'set-secret': ({ subject }) => `set secret ${subject}`,
+  'delete-secret': ({ subject }) => `deleted secret ${subject}`,
+  'set-value': ({ subject, workflowName }) => `set value ${subject} in ${workflowName}`,
+  'delete-value': ({ subject, workflowName }) => `deleted value ${subject} in ${workflowName}`,
+  'cancel-schedule': ({ subject, workflowName }) =>
+    `cancelled a scheduled call to ${subject} in ${workflowName}`,
+  'write-database': ({ subject }) => `ran ${subject} in the database`,
+  'set-token': () => 'set the token',
+}
 
-/** A change in words: "You enabled revision 2 of standup", or "<user ID> deleted leveling". */
-const described = ({ actorId, action, revision, workflowName }: Change) => {
-  const who = by(actorId, data.viewer)
-  const what = revision === null ? workflowName : `revision ${revision} of ${workflowName}`
-  return `${who === 'you' ? 'You' : who} ${DONE[action]} ${what}`
+const FROM = { agent: ' through an agent', dashboard: ' from the dashboard' } as const
+
+/** A change in words: "You enabled revision 2 of standup from the dashboard", or a user ID in place of "You". */
+const described = (change: Change) => {
+  const who = by(change.actorId, data.viewer)
+  const from = change.via === null ? '' : FROM[change.via]
+  return `${who === 'you' ? 'You' : who} ${DID[change.action](change)}${from}`
 }
 </script>
 
@@ -146,7 +157,7 @@ const described = ({ actorId, action, revision, workflowName }: Change) => {
 
   <h2 class="heading" id="changes">Recent changes</h2>
   {#if data.changes.length === 0}
-    <p class="empty">No workflow changes yet.</p>
+    <p class="empty">No changes yet.</p>
   {:else}
     <ul class="rows" aria-label="Recent changes">
       {#each data.changes as change, at (at)}

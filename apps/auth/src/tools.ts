@@ -248,7 +248,24 @@ export const dashboardWorkflowsOn = async (
   const make = async (botId: string, actorId: string, change: DashboardChange) => {
     // The bot's user only feeds a publish's probe, which the dashboard never runs, so changes
     // never ask Discord for it, and work while Discord refuses the bot's token.
-    const caller = { botId, botUser: null, actorId }
+    const caller = { botId, botUser: null, actorId, via: 'dashboard' as const }
+    /** Record a change to `workflow`'s data unless it was refused, and pass the refusal on. */
+    const recorded = async (
+      refused: string | undefined,
+      workflow: string,
+      action: 'set-value' | 'delete-value' | 'cancel-schedule',
+      subject: string,
+    ) => {
+      if (refused !== undefined) return refused
+      await storage.recordChange(botId, {
+        workflowName: workflow,
+        action,
+        subject,
+        actorId,
+        via: 'dashboard',
+      })
+      return undefined
+    }
     switch (change.kind) {
       case 'enable': {
         // Enabling checks the application's flags for privileged intents, as Discord has them now.
@@ -279,18 +296,23 @@ export const dashboardWorkflowsOn = async (
         })
         if (lost) return 'A number in it is too large to keep.'
         const kv = await kvOf(botId, change.workflow)
-        return kv === undefined ? gone(change.workflow) : kv.set(change.key, compact)
+        if (kv === undefined) return gone(change.workflow)
+        return recorded(await kv.set(change.key, compact), change.workflow, 'set-value', change.key)
       }
       case 'delete-value': {
-        const kv = await kvOf(botId, change.workflow)
-        return kv === undefined ? gone(change.workflow) : kv.delete(change.key)
+        const id = await storage.workflowIdOf(botId, change.workflow)
+        if (id === undefined) return gone(change.workflow)
+        // A key already gone, as when a run deleted it, is deleted all the same, and logs nothing.
+        if (!(await storage.deleteWorkflowValue(id, change.key))) return undefined
+        return recorded(undefined, change.workflow, 'delete-value', change.key)
       }
       case 'cancel-schedule': {
         const id = await storage.workflowIdOf(botId, change.workflow)
         if (id === undefined) return gone(change.workflow)
-        return (await storage.cancelSchedule(id, change.id))
-          ? undefined
-          : 'That schedule already fired or was cancelled.'
+        const handler = await storage.takeSchedule(id, change.id)
+        return handler === undefined
+          ? 'That schedule already fired or was cancelled.'
+          : recorded(undefined, change.workflow, 'cancel-schedule', handler)
       }
       case 'set-secret':
         return manager.setSecret(caller, change.secret, change.value)
@@ -314,7 +336,8 @@ export const dashboardWorkflowsOn = async (
     },
     query: async (botId, actorId, query) => {
       try {
-        return { answer: await manager.queryDatabase({ botId, botUser: null, actorId }, query) }
+        const caller = { botId, botUser: null, actorId, via: 'dashboard' as const }
+        return { answer: await manager.queryDatabase(caller, query) }
       } catch (error) {
         return { refused: told(error) }
       }

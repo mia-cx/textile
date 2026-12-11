@@ -45,7 +45,7 @@ const access = Effect.gen(function* () {
     route: '/users/@me',
     operationFamily: 'user',
   })) as { readonly id: string }
-  return { host, rest, caller: { botId: bot.id, botUser: bot, actorId } }
+  return { host, rest, caller: { botId: bot.id, botUser: bot, actorId, via: 'agent' as const } }
 })
 
 /** The host's validation errors are the agent's to fix; anything else is a defect. */
@@ -213,7 +213,7 @@ const ListInput = Schema.Struct({})
 export const workflowList = defineTool({
   name: 'discord_workflow_list',
   title: 'List workflows',
-  description: `List this bot's workflows: each one's latest revision, and the revision it runs with its events, intents, schedules, route, grants, installed packages, and declared secrets. \`scheduled\` counts what its workflows' code scheduled with schedule() and lists the soonest ${SCHEDULES_LISTED}: each one's workflow, ID, handler, cron (null for a one-off), when it is due, and its payload's size in bytes. Payloads aren't shown, since they can carry secrets. \`changes\` lists the 20 most recent publishes, enables, disables, and deletes, newest first, with the Discord user ID of the human who made each.`,
+  description: `List this bot's workflows: each one's latest revision, and the revision it runs with its events, intents, schedules, route, grants, installed packages, and declared secrets. \`scheduled\` counts what its workflows' code scheduled with schedule() and lists the soonest ${SCHEDULES_LISTED}: each one's workflow, ID, handler, cron (null for a one-off), when it is due, and its payload's size in bytes. Payloads aren't shown, since they can carry secrets. \`changes\` lists the bot's 20 most recent changes, newest first: workflows published, enabled, disabled, and deleted; secrets set and deleted; stored values set and deleted; schedules cancelled; database writes, by statement and table; and tokens set. Each names what it touched, never a value, with the Discord user ID of the human who made it and \`via\`: agent or dashboard, null before sources were recorded.`,
   toolset: 'api',
   risk: 'read',
   scopes: [],

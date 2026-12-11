@@ -98,7 +98,9 @@ export const storedKv = (
       ? undefined
       : `The workflow's KV keys and values would take ${bytes} bytes, past its limit of ${KV_LIMIT_BYTES}. Delete keys to make room.`
   },
-  delete: (key) => storage.deleteWorkflowValue(workflowId, key),
+  delete: async (key) => {
+    await storage.deleteWorkflowValue(workflowId, key)
+  },
 })
 
 /** A Gateway presence update, as discord.js's setPresence sends it. */

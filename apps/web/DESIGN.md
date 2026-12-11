@@ -64,8 +64,11 @@ that changes anything: no Disable, Run, Delete, Save, Cancel, Store, or Set secr
 note under each title says why, ruled grey (`data-info`), since it is neither a change's success nor its refusal. The
 database console still runs reads.
 
-A bot's page ends with its recent workflow changes, as sentences ("You enabled revision 2 of standup", or a user ID
-in place of "You"), each with its time to the right, and, for those who manage it, a Token section: a password field
+A bot's page ends with its recent changes, to workflows, secrets, stored values, schedules, the database, and the
+token, as sentences that end with where each came from ("You enabled revision 2 of standup from the dashboard", "You set
+secret WEBHOOK_KEY through an agent", or a user ID in place of "You"). They name what changed, never a value; a
+database write is named by its statement and table. Each has its time to the right. For those who manage the bot, the
+page then has a Token section: a password field
 for the token reset in the Developer Portal, and Replace token. The page says what replacing does before the field,
 and the token never comes back to the page, not even when Discord refuses it.
 
