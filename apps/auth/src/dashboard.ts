@@ -28,7 +28,7 @@
  */
 import type { DatabaseAnswer, DatabaseQuery, WorkflowManager } from '@textile/isolate/cloud'
 import type { BotRole, LinkedBot, Storage } from '@textile/storage'
-import { TEAM_FRESH_MS, TEAM_TRUSTED_MS } from './team.ts'
+import { TEAM_FRESH_MS } from './team.ts'
 
 /** Where the dashboard's API is served. */
 export const DASHBOARD_PREFIX = '/api/dashboard/'
@@ -452,7 +452,7 @@ export const createDashboard = ({
           : [botId]
       if (refreshTeam !== undefined) await Promise.all(stale.map(refreshTeam))
       // A team not confirmed lately, as when Discord stops answering its token, grants nothing.
-      const linked = await stored.linkedBots(userId, now - TEAM_TRUSTED_MS)
+      const linked = await stored.linkedBots(userId, now - TEAM_FRESH_MS)
       if (botId === undefined && !writing) return json(200, { bots: await describe(linked) })
       // Someone who doesn't manage the bot learns nothing about it, not even that it exists.
       const managed = linked.find((bot) => bot.botId === botId)

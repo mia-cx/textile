@@ -81,6 +81,9 @@ it('lists a bot for whoever Discord names on its team, with the strongest of the
   await storage.setBotTeam(BOT_ID, [{ userId: SOMEONE, role: 'manage' }], 3_000)
   expect(await storage.linkedBots(SOMEONE, 3_000)).toEqual([stopped])
   expect(await storage.linkedBots(SOMEONE, 3_001)).toEqual([])
+  // A central from before teams calls with no cutoff, which counts every team read. It never
+  // wrote any, so its answers are as they were.
+  expect(await storage.linkedBots(SOMEONE)).toEqual([stopped])
 })
 
 it('names the teams to read again: the person’s stale ones, then hosted bots never read', async () => {
@@ -95,6 +98,8 @@ it('names the teams to read again: the person’s stale ones, then hosted bots n
   await storage.setBotTeam(OTHER_BOT, [], 9_000)
   // Mia's team on the first bot is stale; the other was read lately and names nobody.
   expect(await storage.teamsToCheck(MIA, 5_000, 10)).toEqual([BOT_ID])
-  expect(await storage.teamsToCheck(SOMEONE, 5_000, 10)).toEqual([])
+  // Someone it doesn't name yet still has it read again, as it may name them now.
+  expect(await storage.teamsToCheck(SOMEONE, 5_000, 10)).toEqual([BOT_ID])
+  expect(await storage.teamsToCheck(SOMEONE, 10_000, 10)).toEqual([BOT_ID, OTHER_BOT])
   expect(await storage.teamsToCheck(MIA, 500, 10)).toEqual([])
 })

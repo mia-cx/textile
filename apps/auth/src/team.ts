@@ -6,14 +6,12 @@
  */
 import type { Storage, TeamMember } from '@textile/storage'
 
-/** How long a bot's team, once read from Discord, is trusted before it's read again. */
-export const TEAM_FRESH_MS = 10 * 60 * 1000
 /**
- * How long a team read from Discord still grants access while it can't be read again, as when
- * the bot's token was reset: twice the fresh window, so a refresh that fails once never locks
- * anyone out, and a removed member's access never outlives it.
+ * How long a bot's team, once read from Discord, is trusted: it's read again after this, and a
+ * team that can't be read again, as after its token was reset, grants nothing past it. So a
+ * removed member loses access within this window, even when Discord stops answering.
  */
-export const TEAM_TRUSTED_MS = 2 * TEAM_FRESH_MS
+export const TEAM_FRESH_MS = 10 * 60 * 1000
 
 /** A team member Discord has accepted, rather than invited. */
 const ACCEPTED = 2

@@ -379,7 +379,11 @@ export const methods = (env: Env) => {
         .bind(userId, botId, now - UNSTORED_LINK_MS, botId)
         .run()
     },
-    linkedBots: async (userId: string, teamSince: number): Promise<ReadonlyArray<LinkedBot>> => {
+    linkedBots: async (
+      userId: string,
+      // Absent from a central deployed before teams, whose callers never wrote any.
+      teamSince = 0,
+    ): Promise<ReadonlyArray<LinkedBot>> => {
       // A link to the stored token manages; Discord's team says manage or view, while it was read
       // since `teamSince`. Of a person's roles on a bot, the strongest counts: 'manage' sorts
       // before 'view', so it's the min.
@@ -427,16 +431,19 @@ export const methods = (env: Env) => {
       ])
     },
     teamsToCheck: async (userId: string, before: number, limit: number) => {
-      // The person's own teams first, then hosted bots no one has read the team of yet.
+      // The person's own stale teams first, then hosted bots no one has read the team of, then
+      // every other stale team, oldest first, which may name them now: a new teammate finds a bot
+      // no agent has called since they joined.
       const { results } = await db
         .prepare(
           `SELECT bot_id FROM (
-             SELECT bot_team.bot_id, 0 AS pass FROM bot_team
+             SELECT bot_team.bot_id, 0 AS pass, 0 AS checked_at FROM bot_team
              JOIN bot_team_checks ON bot_team_checks.bot_id = bot_team.bot_id
              WHERE bot_team.user_id = ?1 AND bot_team_checks.checked_at < ?2
-             UNION ALL SELECT bots.id, 1 FROM bots
+             UNION ALL SELECT bots.id, 1, 0 FROM bots
              WHERE NOT EXISTS (SELECT 1 FROM bot_team_checks WHERE bot_team_checks.bot_id = bots.id)
-           ) ORDER BY pass, bot_id LIMIT ?3`,
+             UNION ALL SELECT bot_id, 2, checked_at FROM bot_team_checks WHERE checked_at < ?2
+           ) GROUP BY bot_id ORDER BY min(pass), min(checked_at), bot_id LIMIT ?3`,
         )
         .bind(userId, before, limit)
         .all<{ bot_id: string }>()

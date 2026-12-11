@@ -284,10 +284,11 @@ export interface Storage {
    * linked with the token it still has stored, and those Discord named them owner or team member
    * of when their team was last read, at `teamSince` or later. A team not read since grants nothing.
    */
-  readonly linkedBots: (userId: string, teamSince: number) => Promise<ReadonlyArray<LinkedBot>>
+  readonly linkedBots: (userId: string, teamSince?: number) => Promise<ReadonlyArray<LinkedBot>>
   /**
    * Up to `limit` bots whose team to read from Discord: first those naming `userId` whose team was
-   * read before `before`, then hosted bots whose team was never read.
+   * read before `before`, then hosted bots whose team was never read, then any other read before
+   * `before`, oldest first.
    */
   readonly teamsToCheck: (
     userId: string,
