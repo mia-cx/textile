@@ -159,13 +159,15 @@ export const sweepUserWorkers = async (env: Env, now: number) => {
   // listing ran keeps its Worker.
   const enabled = await (await storageOf(env)).enabledRevisions()
   const running = new Set(enabled.map(scriptName))
-  const stale = listed.filter(
-    ({ name, uploadedAt }) =>
-      name.startsWith(REVISION_PREFIX) && !running.has(name) && now - uploadedAt >= HOUR_MS,
-  )
+  const stale = listed
+    .filter(
+      ({ name, uploadedAt }) =>
+        name.startsWith(REVISION_PREFIX) && !running.has(name) && now - uploadedAt >= HOUR_MS,
+    )
+    .sort((a, b) => a.name.localeCompare(b.name))
   if (stale.length === 0) return
-  // Each hour's batch starts where the last hour's ended, so Workers whose deletion keeps failing
-  // can't take every slot.
+  // Each hour's batch starts where the last hour's ended, in name order, as Cloudflare lists in
+  // no documented order, so Workers whose deletion keeps failing can't take every slot.
   const start = (Math.floor(now / HOUR_MS) * DELETIONS_PER_SWEEP) % stale.length
   await Promise.all(
     [...stale, ...stale]
