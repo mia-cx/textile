@@ -1,5 +1,0 @@
----
-"@textile/server": minor
----
-
-Workflows start each event with what the bot host's Gateway cache held for it, limited to what discord.js would cache with the workflow's own intents. With `Guilds`, that is the event's guild with its roles, its channel and a thread's parent, and the bot's own member; with `GuildMembers`, also the member who acted; and for `messageUpdate` and `messageDelete`, the message as it was. So `member.permissions`, `guild.roles.cache`, `guild.members.me`, `message.channel.name`, and a deleted message's content work without a fetch, on bot hosts and on the dispatch Worker. Without `MessageContent`, an old message's content follows the rule for new messages, and presences are never cached. Bot hosts keep up to `GATEWAY_CACHE_BYTES` per bot (4 MiB by default, `0` turns it off) and the last 50 messages per channel, evicting the least recent messages, then members, then guilds. Anything outside the slice is still fetched over REST, and listeners must handle a missing slice. The dispatch Worker names user Workers by their runtime, so revisions enabled before this release get the new runtime on their next run.
