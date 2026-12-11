@@ -285,7 +285,10 @@ describe('Discord API tools on central', () => {
         },
       })
       const before = (await calls()).arrived
-      // Central stops reading at the limit, so the upload may be cut off before its 413 arrives.
+      // Central stops reading at the limit, so the upload may be cut off before its 413 arrives,
+      // or while its body is read.
+      const cutOff = (error: unknown) =>
+        expect(error).toMatchObject({ cause: { code: 'ECONNRESET' } })
       const response = await mf
         .dispatchFetch(`${ORIGIN}/mcp`, {
           method: 'POST',
@@ -294,10 +297,18 @@ describe('Discord API tools on central', () => {
           duplex: 'half',
         })
         .catch((error: unknown) => {
-          expect(error).toMatchObject({ cause: { code: 'ECONNRESET' } })
+          cutOff(error)
           return undefined
         })
-      if (response !== undefined) await refused(response as unknown as Response)
+      if (response !== undefined) {
+        expect(response.status).toBe(413)
+        await (response as unknown as Response)
+          .json()
+          .then(
+            (body) => expect(body).toMatchObject({ error: { message: /Payload Too Large/ } }),
+            cutOff,
+          )
+      }
       expect((await calls()).arrived).toBe(before)
     })
   })
