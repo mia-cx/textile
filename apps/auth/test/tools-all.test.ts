@@ -449,4 +449,98 @@ describe("the dashboard's workflows", () => {
       (await change(`bots/${BOT.id}/workflows/greeter/enable`, { revision: '1' })).status,
     ).toBe(400)
   })
+
+  it('browses and edits a workflow’s stored values within its limits, and cancels its schedules', async () => {
+    await call('discord_workflow_publish', {
+      name: 'notes',
+      source: "client.on('messageCreate', () => {})",
+      grants: {},
+    })
+    const notes = `bots/${BOT.id}/workflows/notes`
+    for (const key of ['a', 'b', 'c'])
+      expect((await change(`${notes}/values/set`, { key, value: `"${key}"` })).status).toBe(200)
+    expect((await dashboard(`${notes}/values`)).body).toEqual({
+      values: [
+        { key: 'a', value: '"a"' },
+        { key: 'b', value: '"b"' },
+        { key: 'c', value: '"c"' },
+      ],
+      more: false,
+    })
+    expect((await dashboard(`${notes}/values?after=a`)).body).toMatchObject({
+      values: [{ key: 'b' }, { key: 'c' }],
+    })
+    // The runs' own limits hold: JSON only, and keys of at most 512 bytes.
+    const notJson = await change(`${notes}/values/set`, { key: 'd', value: 'hello' })
+    expect(notJson).toMatchObject({ status: 422, body: { error: expect.stringContaining('JSON') } })
+    const long = await change(`${notes}/values/set`, { key: 'k'.repeat(513), value: '1' })
+    expect(long).toMatchObject({ status: 422, body: { error: expect.stringContaining('512') } })
+    expect((await change(`${notes}/values/delete`, { key: 'b' })).status).toBe(200)
+    expect((await dashboard(`${notes}/values`)).body.values).toHaveLength(2)
+    // The editor's indentation is never stored, so it never counts against the limit.
+    await change(`${notes}/values/set`, { key: 'a', value: '{\n  "n": [1, 2]\n}' })
+    expect((await dashboard(`${notes}/values`)).body.values).toContainEqual({
+      key: 'a',
+      value: '{"n":[1,2]}',
+    })
+    // A number JSON can't keep would come back null, so it's refused, inside an array too.
+    const huge = await change(`${notes}/values/set`, { key: 'a', value: '{"n":[1e309]}' })
+    expect(huge).toMatchObject({
+      status: 422,
+      body: { error: expect.stringContaining('too large') },
+    })
+
+    // Another workflow's sooner schedules never crowd this one's out.
+    const greeterId = await storage.workflowIdOf(BOT.id, 'greeter')
+    await storage.addSchedule(
+      {
+        workflowId: greeterId ?? '',
+        handler: 'other',
+        payload: '{}',
+        cron: null,
+        dueAt: new Date(),
+      },
+      10,
+    )
+    const workflowId = (await storage.loadRevisionSource(BOT.id, 'notes', 1))?.workflowId ?? ''
+    const id = await storage.addSchedule(
+      {
+        workflowId,
+        handler: 'remind',
+        payload: '{}',
+        cron: null,
+        dueAt: new Date(Date.now() + 60_000),
+      },
+      10,
+    )
+    expect((await dashboard(notes)).body.schedules).toMatchObject([{ id, handler: 'remind' }])
+    expect((await change(`${notes}/schedules/cancel`, { id })).status).toBe(200)
+    expect((await dashboard(notes)).body.schedules).toEqual([])
+    const again = await change(`${notes}/schedules/cancel`, { id })
+    expect(again).toMatchObject({
+      status: 422,
+      body: { error: expect.stringContaining('already') },
+    })
+  })
+
+  it('sets and deletes the bot’s secrets by name, never showing a value', async () => {
+    const secrets = `bots/${BOT.id}/secrets`
+    expect((await change(`${secrets}/set`, { name: 'WEBHOOK_KEY', value: 'private' })).status).toBe(
+      200,
+    )
+    const listed = await dashboard(`bots/${BOT.id}/workflows`)
+    expect(listed.body.secrets).toContainEqual({ name: 'WEBHOOK_KEY', setAt: expect.any(String) })
+    expect(JSON.stringify(listed.body)).not.toContain('private')
+    const opened = await createSecretVault(VAULT_KEY, storage, { derivedKeys: true }).load(BOT.id, [
+      'WEBHOOK_KEY',
+    ])
+    expect(opened).toEqual(new Map([['WEBHOOK_KEY', 'private']]))
+    // The tools' own name rule holds.
+    const bad = await change(`${secrets}/set`, { name: 'not a name', value: 'x' })
+    expect(bad.status).toBe(422)
+    expect((await change(`${secrets}/delete`, { name: 'WEBHOOK_KEY' })).status).toBe(200)
+    expect((await dashboard(`bots/${BOT.id}/workflows`)).body.secrets).not.toContainEqual(
+      expect.objectContaining({ name: 'WEBHOOK_KEY' }),
+    )
+  })
 })

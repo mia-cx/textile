@@ -441,11 +441,30 @@ export interface Storage {
     schedule: Pick<DueSchedule, 'id' | 'dueAt' | 'revision'>,
     next: Date | null,
   ) => Promise<boolean>
-  /** How many schedules a bot's workflows have pending, and the soonest `limit` of them. */
+  /**
+   * How many schedules a bot's workflows have pending, and the soonest `limit` of them; with
+   * `name`, only that workflow's.
+   */
   readonly pendingSchedules: (
     botId: string,
     limit: number,
+    name?: string,
   ) => Promise<{ readonly total: number; readonly soonest: ReadonlyArray<PendingSchedule> }>
+  /** The ID of bot `botId`'s workflow `name`, if it has one. */
+  readonly workflowIdOf: (botId: string, name: string) => Promise<string | undefined>
+  /**
+   * A workflow's stored keys and values, as JSON text, in key order: `limit` of them after `after`,
+   * or from the first, and whether more follow.
+   */
+  readonly listWorkflowValues: (
+    botId: string,
+    name: string,
+    after: string | null,
+    limit: number,
+  ) => Promise<{
+    readonly values: ReadonlyArray<{ readonly key: string; readonly value: string }>
+    readonly more: boolean
+  }>
   /** A workflow's stored value for `key`, as JSON text. */
   readonly loadWorkflowValue: (workflowId: string, key: string) => Promise<string | undefined>
   /**
@@ -641,6 +660,8 @@ const REMOTE = {
   dueSchedules: true,
   claimSchedule: true,
   pendingSchedules: true,
+  workflowIdOf: true,
+  listWorkflowValues: true,
   loadWorkflowValue: true,
   storeWorkflowValue: true,
   deleteWorkflowValue: true,

@@ -201,6 +201,52 @@
     background: color-mix(in srgb, var(--ink) 4%, transparent);
     text-decoration: none;
   }
+  .dashboard .heading {
+    margin-top: 3.5rem;
+    color: var(--ink);
+    font-size: 1.5rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+  /* What the last change did, or why it was refused, in words, ruled green or red. */
+  .notice {
+    margin-top: 1rem;
+    padding: 0.75rem 1rem;
+    border-left: 3px solid var(--running);
+    background: var(--sunken);
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  .notice[data-refused] {
+    border-left-color: var(--refused);
+  }
+  /* A text field on a working page, a 44px target. */
+  .input {
+    min-height: 2.75rem;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius-m);
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.9375rem;
+  }
+  .input:focus-visible {
+    outline-offset: 1px;
+  }
+  textarea.input {
+    font-family: var(--font-code);
+    font-size: 0.875rem;
+    line-height: 1.5;
+    resize: vertical;
+  }
+  .field-label {
+    display: block;
+    margin-bottom: 0.25rem;
+    color: var(--text);
+    font-size: 0.875rem;
+    font-weight: 550;
+  }
   /* The way back up the dashboard, above a page's title. */
   .back-link {
     display: inline-flex;

@@ -1,9 +1,14 @@
 <script lang="ts">
+import { enhance } from '$app/forms'
 import BotState from '$lib/components/BotState.svelte'
+import { when } from '$lib/dashboard'
+import { pending } from '$lib/pending.svelte'
 import type { WorkflowSummary } from '$lib/server/dashboard'
 import type { PageProps } from './$types'
 
-let { data }: PageProps = $props()
+let { data, form }: PageProps = $props()
+
+const changes = pending()
 
 const title = $derived(data.bot.name ?? 'Unnamed bot')
 
@@ -63,6 +68,43 @@ const triggers = ({ enabled }: WorkflowSummary) =>
       {/each}
     </ul>
   {/if}
+
+  <h2 class="heading" id="secrets">Secrets</h2>
+  <p class="lede">
+    Credentials the bot's workflows read, such as API keys. A workflow reads only those it declares, and nobody sees a
+    value again once it's set, here or anywhere.
+  </p>
+  {#if form?.refused}
+    <p class="notice" data-refused role="alert">{form.refused}</p>
+  {:else if form?.done}
+    <p class="notice" role="status">{form.done}</p>
+  {/if}
+  {#if data.secrets.length > 0}
+    <ul class="rows" aria-label="Secrets">
+      {#each data.secrets as secret (secret.name)}
+        <li class="row secret">
+          <span class="name">{secret.name}</span>
+          <span class="set">Set <time datetime={secret.setAt}>{when(secret.setAt)}</time></span>
+          <form method="POST" action="?/deleteSecret" use:enhance={changes.submit}>
+            <input type="hidden" name="name" value={secret.name} />
+            <button class="button button-danger button-compact" disabled={changes.busy} aria-label="Delete {secret.name}">Delete</button>
+          </form>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+  <form method="POST" action="?/setSecret" class="set-secret" use:enhance={changes.submit}>
+    <div>
+      <label class="field-label" for="secret-name">Name</label>
+      <input class="input name-input" id="secret-name" name="name" required pattern="[A-Z_][A-Z0-9_]*" maxlength="64" autocomplete="off" spellcheck="false" placeholder="WEBHOOK_SECRET" value={form?.name ?? ''} />
+    </div>
+    <div class="grow">
+      <label class="field-label" for="secret-value">Value</label>
+      <input class="input" id="secret-value" name="value" type="password" required autocomplete="off" />
+    </div>
+    <button class="button button-primary button-compact" disabled={changes.busy}>Set secret</button>
+  </form>
+  <p class="hint">Setting a name that exists replaces its value.</p>
 </section>
 
 <style>
@@ -93,13 +135,6 @@ const triggers = ({ enabled }: WorkflowSummary) =>
     font-family: var(--font-code);
     font-size: 0.875rem;
   }
-  .heading {
-    margin-top: 3.5rem;
-    color: var(--ink);
-    font-size: 1.5rem;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-  }
   .empty {
     margin-top: 1rem;
   }
@@ -126,5 +161,43 @@ const triggers = ({ enabled }: WorkflowSummary) =>
     font-family: var(--font-code);
     font-size: 0.8125rem;
     overflow-wrap: anywhere;
+  }
+  .lede {
+    margin-top: 0.5rem;
+    max-width: 40rem;
+    color: var(--text);
+  }
+  .secret {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 1rem;
+  }
+  .set {
+    flex: 1;
+    color: var(--muted);
+    font-size: 0.875rem;
+  }
+  .set-secret {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 0.75rem;
+    margin-top: 1.5rem;
+  }
+  .set-secret .grow {
+    flex: 1 1 12rem;
+  }
+  .set-secret .input {
+    width: 100%;
+  }
+  .name-input {
+    font-family: var(--font-code);
+  }
+  .hint {
+    margin-top: 0.5rem;
+    color: var(--muted);
+    font-size: 0.875rem;
   }
 </style>

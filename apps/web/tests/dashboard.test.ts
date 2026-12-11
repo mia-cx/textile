@@ -58,13 +58,14 @@ const WORKFLOWS = {
           enabled: {
             revision: 2,
             events: ['messageCreate'],
-            route: null,
+            route: `/workflows/${SOLUM.id}/greeter`,
             schedules: ['0 9 * * *'],
           },
         },
         { name: 'retired', latestRevision: 1, enabled: null },
       ],
     },
+    secrets: [{ name: 'WEBHOOK_KEY', setAt: '2026-12-11T16:00:00.000Z' }],
   },
   [`bots/${SOLUM.id}/workflows/greeter`]: {
     revisions: [3, 2, 1].map((revision) => ({
@@ -84,7 +85,21 @@ const WORKFLOWS = {
         finishedAt: '2026-12-11T16:06:02.400Z',
       },
     ],
+    schedules: [
+      {
+        id: 'sched-1',
+        handler: 'remind',
+        cron: null,
+        dueAt: '2026-12-12T09:00:00.000Z',
+        workflowName: 'greeter',
+        payloadBytes: 42,
+      },
+    ],
     viewer: VIEWER,
+  },
+  [`bots/${SOLUM.id}/workflows/greeter/values`]: {
+    values: [{ key: 'count', value: '{"n":3}' }],
+    more: false,
   },
   [`bots/${SOLUM.id}/workflows/greeter/revisions/2`]: {
     revision: {
@@ -250,6 +265,80 @@ describe("a workflow's controls", () => {
     expect(deleted.status).toBe(303)
     expect(deleted.headers.get('location')).toBe(`/dashboard/${SOLUM.id}`)
     expect(changes.map(({ path }) => path)).toEqual([`${greeter}/disable`, `${greeter}/delete`])
+  })
+})
+
+describe("a workflow's data", () => {
+  const greeter = `bots/${SOLUM.id}/workflows/greeter`
+  const post = async (path: string, action: string, fields: Record<string, string>) =>
+    request(`${path}?/${action}`, {
+      method: 'POST',
+      headers: { ...(await signedIn()), origin: 'https://textile.cx', accept: 'text/html' },
+      body: new URLSearchParams(fields),
+    })
+
+  it('shows its route, schedules, and stored values', async () => {
+    env.DASHBOARD = 'on'
+    authServer(BOTS, WORKFLOWS)
+    const html = await (
+      await request(`/dashboard/${SOLUM.id}/greeter`, { headers: await signedIn() })
+    ).text()
+    // Central serves routes on the auth server's origin.
+    expect(html).toContain(`${AUTH_ORIGIN}/workflows/${SOLUM.id}/greeter`)
+    expect(html).toContain('remind')
+    expect(html).toContain('42 bytes of payload')
+    expect(html).toContain('count')
+    // Opened to edit, the value is pretty JSON.
+    expect(html).toContain('"n": 3')
+  })
+
+  it('stores and deletes values, keeping what was typed when refused', async () => {
+    env.DASHBOARD = 'on'
+    const why = 'A stored value is JSON: a string needs quotes, as in "hello".'
+    authServer(BOTS, {
+      ...WORKFLOWS,
+      [`${greeter}/values/set`]: Response.json({ error: why }, { status: 422 }),
+      [`${greeter}/values/delete`]: { done: 'delete-value' },
+    })
+    const page = `/dashboard/${SOLUM.id}/greeter`
+    const refused = await post(page, 'setValue', { key: 'greeting', value: 'hello' })
+    expect(refused.status).toBe(422)
+    const html = await refused.text()
+    expect(html).toContain('a string needs quotes')
+    expect(html).toMatch(/<textarea[^>]*id="new-value"[^>]*>hello<\/textarea>/)
+    expect(await (await post(page, 'deleteValue', { key: 'count' })).text()).toContain(
+      'count is deleted.',
+    )
+    expect(changes).toEqual([
+      { path: `${greeter}/values/set`, body: { key: 'greeting', value: 'hello' } },
+      { path: `${greeter}/values/delete`, body: { key: 'count' } },
+    ])
+  })
+
+  it('cancels a schedule', async () => {
+    env.DASHBOARD = 'on'
+    authServer(BOTS, { ...WORKFLOWS, [`${greeter}/schedules/cancel`]: { done: 'cancel-schedule' } })
+    const cancelled = await post(`/dashboard/${SOLUM.id}/greeter`, 'cancelSchedule', {
+      id: 'sched-1',
+    })
+    expect(await cancelled.text()).toContain('Cancelled. It won’t run.')
+    expect(changes).toEqual([{ path: `${greeter}/schedules/cancel`, body: { id: 'sched-1' } }])
+  })
+
+  it("lists the bot's secrets by name, and sets one", async () => {
+    env.DASHBOARD = 'on'
+    authServer(BOTS, { ...WORKFLOWS, [`bots/${SOLUM.id}/secrets/set`]: { done: 'set-secret' } })
+    const page = `/dashboard/${SOLUM.id}`
+    const html = await (await request(page, { headers: await signedIn() })).text()
+    expect(html).toContain('WEBHOOK_KEY')
+    const set = await post(page, 'setSecret', { name: 'API_KEY', value: 'private' })
+    const answer = await set.text()
+    expect(answer).toContain('API_KEY is set.')
+    // The value goes to the auth server, and never back to the page.
+    expect(answer).not.toContain('private')
+    expect(changes).toEqual([
+      { path: `bots/${SOLUM.id}/secrets/set`, body: { name: 'API_KEY', value: 'private' } },
+    ])
   })
 })
 

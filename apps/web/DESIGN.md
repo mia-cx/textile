@@ -40,9 +40,17 @@ error and logs. A back link above each title leads up. Times render on the serve
 A workflow's controls sit where their subject is: Disable beside the revision running; on a revision that isn't
 running, one filled pill to run it, named Roll back when it's older; and at the page's end, a disclosure, "Delete this
 workflow", that says what deleting removes before its ruled red button. What a change did, or why it was refused in
-the auth server's own words, shows under the title, ruled green or red and said in words. Every control is a plain
-form, so it works without JavaScript; with it, a pending change disables its buttons. Compact pills (44px) are for
-these working controls, `button-danger` for anything that destroys.
+the auth server's own words, shows in the section the change came from, ruled green or red and said in words, and a
+refused form keeps what was typed. Every control is a plain form, so it works without JavaScript; with it, a pending
+change disables its buttons. Compact pills (44px) are for these working controls, `button-danger` for anything that
+destroys.
+
+A workflow's data follows its runs. Its HTTP route's public URL sits under its status. Scheduled lists what it queued
+with `schedule()`, each with Cancel, and never shows a payload, only its size, since a payload can carry a secret.
+Stored values are rows of key and a one-line preview, each a disclosure that opens on its value as pretty JSON to edit,
+with Save and Delete; Store a value adds one, and pages run 50 keys at a time. A bot's secrets are listed by name and
+when each was set, with a form to set one whose value field is a password field; no value is ever sent back to the
+page.
 
 ## Type
 

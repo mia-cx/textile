@@ -851,22 +851,22 @@ export const methods = (env: Env) => {
           .run(),
       )
     },
-    pendingSchedules: async (botId: string, limit: number) => {
+    pendingSchedules: async (botId: string, limit: number, name?: string) => {
       const from = `FROM workflow_schedules s JOIN workflows w ON w.id = s.workflow_id
-        WHERE w.bot_id = ?`
+        WHERE w.bot_id = ?1 AND (?2 IS NULL OR w.name = ?2)`
       const [counted, listed] = await db.batch<
         { total: number } & Omit<ScheduleRow, 'payload' | 'workflow_id'> & {
             name: string
             payload_bytes: number
           }
       >([
-        db.prepare(`SELECT count(*) AS total ${from}`).bind(botId),
+        db.prepare(`SELECT count(*) AS total ${from}`).bind(botId, name ?? null),
         db
           .prepare(
             `SELECT s.id, s.handler, s.cron, s.due_at, length(CAST(s.payload AS BLOB)) AS payload_bytes,
-             w.name ${from} ORDER BY s.due_at LIMIT ?`,
+             w.name ${from} ORDER BY s.due_at LIMIT ?3`,
           )
-          .bind(botId, limit),
+          .bind(botId, name ?? null, limit),
       ])
       return {
         total: counted?.results[0]?.total ?? 0,
@@ -881,6 +881,29 @@ export const methods = (env: Env) => {
       }
     },
 
+    workflowIdOf: async (botId: string, name: string) => {
+      const row = await db
+        .prepare('SELECT id FROM workflows WHERE bot_id = ? AND name = ?')
+        .bind(botId, name)
+        .first<{ id: string }>()
+      return row?.id
+    },
+    listWorkflowValues: async (
+      botId: string,
+      name: string,
+      after: string | null,
+      limit: number,
+    ) => {
+      const { results } = await db
+        .prepare(
+          `SELECT kv.key, kv.value FROM workflow_kv kv JOIN workflows w ON w.id = kv.workflow_id
+           WHERE w.bot_id = ? AND w.name = ? AND (? IS NULL OR kv.key > ?)
+           ORDER BY kv.key LIMIT ?`,
+        )
+        .bind(botId, name, after, after, limit + 1)
+        .all<{ key: string; value: string }>()
+      return { values: results.slice(0, limit), more: results.length > limit }
+    },
     loadWorkflowValue: async (workflowId: string, key: string) => {
       const row = await db
         .prepare('SELECT value FROM workflow_kv WHERE workflow_id = ? AND key = ?')

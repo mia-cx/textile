@@ -62,18 +62,44 @@ export interface BotsAnswer {
   readonly bots: ReadonlyArray<DashboardBot>
 }
 
-/** `bots/<bot>/workflows`: one bot and its workflows. */
+/** A bot's secret as listed: its name and when it was set, never its value. */
+export interface Secret {
+  readonly name: string
+  readonly setAt: string
+}
+
+/** Work a workflow scheduled with `schedule()`, waiting to run. */
+export interface Schedule {
+  readonly id: string
+  /** The top-level export it calls. */
+  readonly handler: string
+  /** The cron it repeats on, in UTC, or null for a one-off. */
+  readonly cron: string | null
+  readonly dueAt: string
+  /** Its payload's size as JSON, in bytes; the payload itself can carry a secret, so it's never shown. */
+  readonly payloadBytes: number
+}
+
+/** `bots/<bot>/workflows`: one bot, its workflows, and its secrets by name. */
 export interface BotAnswer {
   readonly bot: DashboardBot
   readonly workflows: { readonly workflows: ReadonlyArray<WorkflowSummary> }
+  readonly secrets: ReadonlyArray<Secret>
 }
 
-/** `bots/<bot>/workflows/<name>`: one workflow's kept revisions and newest runs. */
+/** `bots/<bot>/workflows/<name>`: one workflow's kept revisions, newest runs, and pending schedules. */
 export interface WorkflowAnswer {
   readonly revisions: ReadonlyArray<RevisionSummary>
   readonly runs: ReadonlyArray<Run>
+  readonly schedules: ReadonlyArray<Schedule>
   /** The signed-in person's Discord user ID. */
   readonly viewer: string
+}
+
+/** `bots/<bot>/workflows/<name>/values?after=<key>`: a page of its stored values, as JSON text. */
+export interface ValuesAnswer {
+  readonly values: ReadonlyArray<{ readonly key: string; readonly value: string }>
+  readonly more: boolean
 }
 
 /** `bots/<bot>/workflows/<name>/revisions/<n>`: one revision with its source. */
