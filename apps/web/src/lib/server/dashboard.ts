@@ -92,17 +92,46 @@ export async function dashboardApi<Answer>(
   cookies: Cookies,
   path: string,
 ): Promise<Answer> {
+  const response = await call(locals, cookies, path, {})
+  if (!response.ok) error(502, UNAVAILABLE)
+  return (await response.json()) as Answer
+}
+
+/**
+ * Make a change through the dashboard API, such as `bots/<bot>/workflows/<name>/enable`, as the signed-in person.
+ * Resolves to why it was refused, in the auth server's words, or undefined once done.
+ */
+export async function dashboardChange(
+  locals: App.Locals,
+  cookies: Cookies,
+  path: string,
+  body: object = {},
+): Promise<string | undefined> {
+  const response = await call(locals, cookies, path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (response.ok) return undefined
+  if (response.status !== 422) error(502, "That didn't go through. Try again in a minute.")
+  return ((await response.json()) as { error: string }).error
+}
+
+/** One dashboard API request, as the signed-in person, sending them to sign in or 404 as `dashboardApi` says. */
+async function call(locals: App.Locals, cookies: Cookies, path: string, init: RequestInit) {
   if (locals.env.DASHBOARD !== 'on') error(404, 'Not found')
   if (locals.session === undefined) redirect(303, '/login')
   const { issuer } = signInConfig(locals.env)
+  const headers = new Headers(init.headers)
+  headers.set('authorization', `Bearer ${locals.session.token}`)
   const response = await authFetch(locals.env, `${issuer}/api/dashboard/${path}`, {
-    headers: { authorization: `Bearer ${locals.session.token}` },
+    ...init,
+    headers,
   }).catch(() => error(502, UNAVAILABLE))
   if (response.status === 401) {
     endSession(cookies)
     redirect(303, '/login')
   }
   if (response.status === 404) error(404, 'Not found')
-  if (!response.ok) error(502, UNAVAILABLE)
-  return (await response.json()) as Answer
+  return response
 }

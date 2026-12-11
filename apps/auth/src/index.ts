@@ -220,7 +220,10 @@ const localToolsFor = (env: Env, storage: (() => Promise<Storage>) | undefined) 
     workflows:
       code === undefined
         ? undefined
-        : () => import('./tools.ts').then(({ workflowsOn }) => workflowsOn(code, bots)),
+        : () =>
+            import('./tools.ts').then(({ dashboardWorkflowsOn }) =>
+              dashboardWorkflowsOn(code, bots),
+            ),
   }
 }
 

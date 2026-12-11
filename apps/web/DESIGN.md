@@ -37,6 +37,13 @@ the one shown ringed (`?revision=<n>`, by default the one running), that revisio
 published it, and its newest runs, each a disclosure of outcome, event, revision, time, and duration that opens on its
 error and logs. A back link above each title leads up. Times render on the server, in UTC, and say so.
 
+A workflow's controls sit where their subject is: Disable beside the revision running; on a revision that isn't
+running, one filled pill to run it, named Roll back when it's older; and at the page's end, a disclosure, "Delete this
+workflow", that says what deleting removes before its ruled red button. What a change did, or why it was refused in
+the auth server's own words, shows under the title, ruled green or red and said in words. Every control is a plain
+form, so it works without JavaScript; with it, a pending change disables its buttons. Compact pills (44px) are for
+these working controls, `button-danger` for anything that destroys.
+
 ## Type
 
 Geist for everything, Geist Mono for code and event names, both self-hosted from Fontsource. One family keeps the page

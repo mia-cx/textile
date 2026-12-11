@@ -1,4 +1,4 @@
-import { createSecretVault, deriveVaultKeys, tokenMark } from '@textile/bot-host'
+import { createSecretVault, createTokenVault, deriveVaultKeys, tokenMark } from '@textile/bot-host'
 import type { Storage } from '@textile/storage'
 import { storageServer } from '@textile/storage/testing'
 import { Redacted } from 'effect'
@@ -59,6 +59,9 @@ export default {
     if (request.headers.get('authorization') !== 'Bearer ${DISPATCH_SECRET}') return new Response(null, { status: 401 })
     const body = await request.json()
     calls.push({ path: pathname, ...body })
+    // Revision 3 of 'counter' is one whose user Worker won't upload.
+    if (pathname === '/deploy' && body.name === 'counter' && body.revision === 3)
+      return new Response('Cloudflare refused the upload.', { status: 502 })
     if (pathname === '/scripts' && body.kind === 'probe')
       return Response.json({
         outcome: { outcome: 'completed', result: { events: ['messageCreate'], intents: 513, route: false, schedules: [] }, logs: [] },
@@ -345,7 +348,7 @@ describe("the dashboard's workflows", () => {
       grants: {},
     })
     // The bot host stores the token it brought the bot online with; the agent's calls link it.
-    await storage.storeSealedToken(BOT.id, 'sealed', tokenMark(TOKEN))
+    await createTokenVault(VAULT_KEY, storage, { derivedKeys: true }).store(BOT.id, TOKEN)
     await call('discord_workflow_list')
 
     await expect
@@ -385,5 +388,65 @@ describe("the dashboard's workflows", () => {
     // Past the safe integers, it never reads as the latest revision.
     const huge = '9'.repeat(400)
     expect((await dashboard(`bots/${BOT.id}/workflows/counter/revisions/${huge}`)).status).toBe(404)
+  })
+
+  /** A dashboard change, signed in as the agent's person. */
+  const change = async (path: string, body?: unknown) => {
+    const response = await central.fetch(
+      new Request(`${ORIGIN}/api/dashboard/${path}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    )
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> }
+  }
+  const running = async () =>
+    (await storage.enabledRevisions(BOT.id)).find(({ name }) => name === 'counter')?.revision
+
+  it('enables, rolls back, disables, and deletes a workflow as the person, keeping the running revision when an upload fails', async () => {
+    const counter = `bots/${BOT.id}/workflows/counter`
+    expect(await change(`${counter}/enable`, { revision: 2 })).toEqual({
+      status: 200,
+      body: { done: 'enable' },
+    })
+    expect(await running()).toBe(2)
+    // Rolling back is enabling an older revision.
+    expect((await change(`${counter}/enable`, { revision: 1 })).status).toBe(200)
+    expect(await running()).toBe(1)
+    const [latest] = await storage.workflowChanges(BOT.id, 1)
+    expect(latest).toMatchObject({
+      workflowName: 'counter',
+      action: 'enable',
+      revision: 1,
+      actorId: HUMAN,
+    })
+
+    // Revision 3's user Worker won't upload, so revision 1 keeps running and the person is told.
+    await call('discord_workflow_publish', {
+      name: 'counter',
+      source: "client.on('messageCreate', () => console.log('three'))",
+      grants: {},
+    })
+    const failed = await change(`${counter}/enable`)
+    expect(failed.status).toBe(422)
+    expect(String(failed.body.error)).toContain('Revision 1 stays enabled and running')
+    expect(await running()).toBe(1)
+
+    expect((await change(`${counter}/disable`)).status).toBe(200)
+    expect(await running()).toBeUndefined()
+    expect((await change(`${counter}/delete`)).status).toBe(200)
+    expect((await dashboard(counter)).status).toBe(404)
+  })
+
+  it('changes nothing on a bot the person doesn’t manage, or with a revision that isn’t one', async () => {
+    expect((await change('bots/999999999999999999/workflows/greeter/disable')).status).toBe(404)
+    expect((await change(`bots/${BOT.id}/workflows/greeter/rename`)).status).toBe(404)
+    expect((await change(`bots/${BOT.id}/workflows/greeter/enable`, { revision: 0 })).status).toBe(
+      400,
+    )
+    expect(
+      (await change(`bots/${BOT.id}/workflows/greeter/enable`, { revision: '1' })).status,
+    ).toBe(400)
   })
 })
