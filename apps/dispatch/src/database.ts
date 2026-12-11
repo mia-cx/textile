@@ -109,6 +109,7 @@ interface D1Result {
     readonly rows_written?: number
     readonly duration?: number
     readonly size_after?: number
+    readonly changed_db?: boolean
   }
 }
 
@@ -119,6 +120,7 @@ const statement = ({ results = [], meta = {} }: D1Result): DatabaseStatement => 
   rowsWritten: meta.rows_written ?? 0,
   durationMs: meta.duration ?? 0,
   sizeAfter: meta.size_after ?? null,
+  changedDb: meta.changed_db ?? false,
 })
 
 /** What a preview token stands for: the exact SQL and parameters, as a digest. */

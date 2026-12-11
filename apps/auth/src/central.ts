@@ -14,7 +14,7 @@ import {
   type ServeRoute,
 } from '@textile/isolate/cloud'
 import type { createDiscordLogin } from '@textile/login'
-import type { Storage } from '@textile/storage'
+import type { ChangeSource, Storage } from '@textile/storage'
 import { DASHBOARD_PREFIX, type Dashboard } from './dashboard.ts'
 import { botIdFromToken, handoffSealer, ownerOf, tokenMark } from './hosts.ts'
 
@@ -215,15 +215,23 @@ export const callRecorder = (
 ) => {
   const seal = handoffSealer(secret)
   // `verified`: the token was checked with Discord as the bot's, so a later unchecked call
-  // won't replace its request.
-  return async (botId: string, token: string, actorId: string | undefined, verified = false) => {
+  // won't replace its request, and a new token is logged as the actor's change, made `via` an
+  // agent or the dashboard, once a bot host stores it.
+  return async (
+    botId: string,
+    token: string,
+    actorId: string | undefined,
+    verified = false,
+    via: ChangeSource = 'agent',
+  ) => {
     const [mark, handoff, stored] = await Promise.all([
       tokenMark(token),
       seal(botId, token),
       storage(),
     ])
+    const by = actorId === undefined ? undefined : { actorId, via }
     await Promise.all([
-      stored.useBot(botId, mark, handoff, Date.now() + IDLE_TIMEOUT_MS, verified),
+      stored.useBot(botId, mark, handoff, Date.now() + IDLE_TIMEOUT_MS, verified, by),
       actorId === undefined ? undefined : stored.linkBot(actorId, botId, mark),
       // A team read that fails leaves the team as it was; it never fails the call.
       refreshTeam(botId).catch(() => {}),

@@ -26,7 +26,6 @@ import {
   DatabaseRefusal,
   type Dispatch,
   type RetiredWorkers,
-  readsOnly,
   writeSummary,
 } from './dispatch.ts'
 import {
@@ -404,7 +403,7 @@ export const makeWorkflowManager = ({
         if (error instanceof DatabaseRefusal) throw invalid(error.message)
         throw error
       }
-      if (answer.ran && !readsOnly(query.sql)) {
+      if (answer.ran && answer.statements.some(({ changedDb }) => changedDb)) {
         await recordChange(caller, 'write-database', writeSummary(query.sql))
       }
       return answer

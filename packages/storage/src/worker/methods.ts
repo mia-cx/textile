@@ -21,6 +21,7 @@ import type {
   SecretSummary,
   StoredBot,
   TeamMember,
+  TokenBringer,
   VoiceOptOutChange,
   VoiceOptOutScope,
   WorkflowRevision,
@@ -279,6 +280,15 @@ export const methods = (env: Env) => {
     return { ...revision(row), source: row.source, bundle }
   }
 
+  /** Cancel one of a workflow's schedules, resolving its handler, or undefined when none is pending. */
+  const takeSchedule = async (workflowId: string, id: string) => {
+    const cancelled = await db
+      .prepare('DELETE FROM workflow_schedules WHERE id = ? AND workflow_id = ? RETURNING handler')
+      .bind(id, workflowId)
+      .first<{ handler: string }>()
+    return cancelled?.handler
+  }
+
   return {
     // A bot host from before tokens had marks stores none.
     storeSealedToken: async (
@@ -287,15 +297,27 @@ export const methods = (env: Env) => {
       tokenMark: string | null = null,
     ) => {
       const through = await inState('lastSessionSave')
-      await db
-        .prepare(
-          `INSERT INTO bots (id, sealed_token, token_mark) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE
-           SET sealed_token = excluded.sealed_token, token_mark = excluded.token_mark,
-           shard_count = NULL, gateway_url = NULL, online_until = NULL, presence = NULL,
-           rejected_code = NULL`,
-        )
-        .bind(botId, sealedToken, tokenMark)
-        .run()
+      await db.batch([
+        // A token other than the stored one, brought by someone, is their token change.
+        db
+          .prepare(
+            `INSERT INTO workflow_changes (bot_id, workflow_name, action, actor_id, via, at)
+             SELECT bot_id, '', 'set-token', actor_id, via, ?3 FROM pending_token_changes
+             WHERE bot_id = ?1 AND token_mark = ?2
+             AND NOT EXISTS (SELECT 1 FROM bots WHERE id = ?1 AND token_mark = ?2)`,
+          )
+          .bind(botId, tokenMark, Date.now()),
+        db
+          .prepare(
+            `INSERT INTO bots (id, sealed_token, token_mark) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE
+             SET sealed_token = excluded.sealed_token, token_mark = excluded.token_mark,
+             shard_count = NULL, gateway_url = NULL, online_until = NULL, presence = NULL,
+             rejected_code = NULL`,
+          )
+          .bind(botId, sealedToken, tokenMark),
+        // Whoever brought an older token never stored it.
+        db.prepare('DELETE FROM pending_token_changes WHERE bot_id = ?').bind(botId),
+      ])
       await inState('deleteSessions', botId, through)
       await announce(botId)
     },
@@ -305,6 +327,7 @@ export const methods = (env: Env) => {
       handoff: string,
       until: number,
       verified = false,
+      by?: TokenBringer,
     ) => {
       const stored = await db
         .prepare('SELECT online_until, rejected_code FROM bots WHERE id = ? AND token_mark = ?')
@@ -312,6 +335,17 @@ export const methods = (env: Env) => {
         .first<{ online_until: number | null; rejected_code: number | null }>()
       // Discord refused this token; only a new one brings the bot back.
       if (stored?.rejected_code != null) return false
+      // A token Discord accepted that isn't the stored one: once a bot host stores it, it's a token
+      // change by whoever brought it first.
+      if (stored === null && verified && by !== undefined) {
+        await db
+          .prepare(
+            `INSERT INTO pending_token_changes (bot_id, token_mark, actor_id, via)
+             VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+          )
+          .bind(botId, tokenMark, by.actorId, by.via)
+          .run()
+      }
       const kept =
         stored?.online_until != null &&
         (await changed(
@@ -808,6 +842,31 @@ export const methods = (env: Env) => {
         publishedAt: new Date(row.published_at),
       }))
     },
+    // For callers from before `changeLog`, which know workflow changes only: they read these until
+    // they're deployed anew.
+    workflowChanges: async (botId: string, limit: number) => {
+      const { results } = await db
+        .prepare(
+          `SELECT workflow_name, action, revision, actor_id, at FROM workflow_changes
+           WHERE bot_id = ? AND action IN ('publish', 'enable', 'disable', 'delete')
+           ORDER BY id DESC LIMIT ?`,
+        )
+        .bind(botId, limit)
+        .all<{
+          workflow_name: string
+          action: string
+          revision: number | null
+          actor_id: string
+          at: number
+        }>()
+      return results.map((row) => ({
+        workflowName: row.workflow_name,
+        action: row.action,
+        revision: row.revision,
+        actorId: row.actor_id,
+        at: new Date(row.at),
+      }))
+    },
     changeLog: async (botId: string, limit: number): Promise<ReadonlyArray<ChangeLogEntry>> => {
       const { results } = await db
         .prepare(
@@ -902,15 +961,9 @@ export const methods = (env: Env) => {
       })
       return added ? id : undefined
     },
-    cancelSchedule: async (workflowId: string, id: string) => {
-      const cancelled = await db
-        .prepare(
-          'DELETE FROM workflow_schedules WHERE id = ? AND workflow_id = ? RETURNING handler',
-        )
-        .bind(id, workflowId)
-        .first<{ handler: string }>()
-      return cancelled?.handler
-    },
+    cancelSchedule: async (workflowId: string, id: string) =>
+      (await takeSchedule(workflowId, id)) !== undefined,
+    takeSchedule,
     dueScheduleBots: async (now: Date): Promise<ReadonlyArray<string>> => {
       const { results } = await db
         .prepare(`SELECT DISTINCT w.bot_id ${DUE}`)
@@ -1045,12 +1098,13 @@ export const methods = (env: Env) => {
         bytes: (counted?.results[0]?.bytes ?? 0) + own,
       }
     },
-    deleteWorkflowValue: async (workflowId: string, key: string) => {
-      await db
-        .prepare('DELETE FROM workflow_kv WHERE workflow_id = ? AND key = ?')
-        .bind(workflowId, key)
-        .run()
-    },
+    deleteWorkflowValue: (workflowId: string, key: string) =>
+      changed(
+        db
+          .prepare('DELETE FROM workflow_kv WHERE workflow_id = ? AND key = ?')
+          .bind(workflowId, key)
+          .run(),
+      ),
     recordWorkflowRun: async (run: WorkflowRun, keep: number) => {
       await db.batch([
         db

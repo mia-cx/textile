@@ -74,6 +74,8 @@ export interface DatabaseStatement {
   readonly durationMs: number
   /** The database's size in bytes after it ran. */
   readonly sizeAfter: number | null
+  /** Whether it changed the database, as D1 reports: a schema change can, writing no rows. */
+  readonly changedDb: boolean
 }
 
 /** A query's answer: what it returned, or, for a write without a token, what would run. */
@@ -129,9 +131,17 @@ export const readsOnly = (sql: string) => {
   return statements !== undefined && !statements.includes(';') && READ.test(statements)
 }
 
-/** A write's leading keywords and the table, index, view, or trigger it names. */
-const WRITE =
-  /^(insert(?:\s+or\s+[a-z]+)?\s+into|replace\s+into|update(?:\s+or\s+[a-z]+)?|delete\s+from|create\s+(?:temp(?:orary)?\s+)?(?:unique\s+)?(?:table|index|view|trigger)(?:\s+if\s+not\s+exists)?|drop\s+(?:table|index|view|trigger)(?:\s+if\s+exists)?|alter\s+table)\s+["`[]?([a-z_][\w$]*)/i
+/** One SQLite name: quoted in any of its three ways, or bare. Never a string literal. */
+const NAME = '(?:"[^"]*"|`[^`]*`|\\[[^\\]]*\\]|[a-z_][\\w$]*)'
+
+/**
+ * A write's leading keywords and the whole name of the table, index, view, or trigger it names,
+ * schema included, as `main.scores`, ending where the statement goes on.
+ */
+const WRITE = new RegExp(
+  `^(insert(?:\\s+or\\s+[a-z]+)?\\s+into|replace\\s+into|update(?:\\s+or\\s+[a-z]+)?|delete\\s+from|create\\s+(?:temp(?:orary)?\\s+)?(?:unique\\s+)?(?:table|index|view|trigger)(?:\\s+if\\s+not\\s+exists)?|drop\\s+(?:table|index|view|trigger)(?:\\s+if\\s+exists)?|alter\\s+table)\\s+(${NAME})(?:\\s*\\.\\s*(${NAME}))?(?=[\\s(;]|$)`,
+  'i',
+)
 
 /**
  * What a write did, in words that never carry a value, for a bot's change log: its statement and
@@ -143,7 +153,7 @@ export const writeSummary = (sql: string) => {
   const named = WRITE.exec(statements)
   const summary =
     named?.[1] !== undefined && named[2] !== undefined
-      ? `${named[1].replace(/\s+/g, ' ').toUpperCase()} ${named[2]}`
+      ? `${named[1].replace(/\s+/g, ' ').toUpperCase()} ${[named[2], named[3]].filter(Boolean).join('.')}`
       : (/^[a-z]+/i.exec(statements)?.[0].toUpperCase() ?? 'SQL')
   return statements.includes(';') ? `${summary} and more` : summary
 }

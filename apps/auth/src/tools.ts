@@ -300,15 +300,16 @@ export const dashboardWorkflowsOn = async (
         return recorded(await kv.set(change.key, compact), change.workflow, 'set-value', change.key)
       }
       case 'delete-value': {
-        const kv = await kvOf(botId, change.workflow)
-        if (kv === undefined) return gone(change.workflow)
-        await kv.delete(change.key)
+        const id = await storage.workflowIdOf(botId, change.workflow)
+        if (id === undefined) return gone(change.workflow)
+        // A key already gone, as when a run deleted it, is deleted all the same, and logs nothing.
+        if (!(await storage.deleteWorkflowValue(id, change.key))) return undefined
         return recorded(undefined, change.workflow, 'delete-value', change.key)
       }
       case 'cancel-schedule': {
         const id = await storage.workflowIdOf(botId, change.workflow)
         if (id === undefined) return gone(change.workflow)
-        const handler = await storage.cancelSchedule(id, change.id)
+        const handler = await storage.takeSchedule(id, change.id)
         return handler === undefined
           ? 'That schedule already fired or was cancelled.'
           : recorded(undefined, change.workflow, 'cancel-schedule', handler)

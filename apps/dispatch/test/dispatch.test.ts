@@ -1055,6 +1055,7 @@ describe("a bot's database", () => {
           rowsWritten: 0,
           durationMs: expect.any(Number),
           sizeAfter: expect.any(Number),
+          changedDb: false,
         },
       ],
     })

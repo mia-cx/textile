@@ -62,7 +62,7 @@ it('classifies SQL in time linear in its length', () => {
 it('sums a write up for the change log by its statement and table, never a value', () => {
   expect(writeSummary("INSERT INTO scores VALUES ('sam', 1)")).toBe('INSERT INTO scores')
   expect(writeSummary('insert or replace\n  into "scores" (a) values (?)')).toBe(
-    'INSERT OR REPLACE INTO scores',
+    'INSERT OR REPLACE INTO "scores"',
   )
   expect(writeSummary("-- 'sam' again\nUPDATE scores SET score = 9 WHERE player = 'sam'")).toBe(
     'UPDATE scores',
@@ -71,6 +71,9 @@ it('sums a write up for the change log by its statement and table, never a value
     'CREATE TABLE IF NOT EXISTS scores',
   )
   expect(writeSummary('DELETE FROM scores; DROP TABLE scores;')).toBe('DELETE FROM scores and more')
+  // A name in full: with its schema, or quoted with a space in it.
+  expect(writeSummary('INSERT INTO main.scores VALUES (1)')).toBe('INSERT INTO main.scores')
+  expect(writeSummary('DELETE FROM "order items" WHERE 1')).toBe('DELETE FROM "order items"')
   // What it can't name, it gives by its first keyword alone, or not at all.
   expect(writeSummary("WITH x AS (SELECT 'sam') INSERT INTO scores SELECT * FROM x")).toBe('WITH')
   expect(writeSummary("'sam'")).toBe('SQL')

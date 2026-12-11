@@ -71,17 +71,17 @@ export default {
     // Revision 3 of 'counter' is one whose user Worker won't upload.
     if (pathname === '/deploy' && body.name === 'counter' && body.revision === 3)
       return new Response('Cloudflare refused the upload.', { status: 502 })
-    // The bot's database: one table, a write that needs its preview's token, and SQL D1 refuses.
+    // The bot's database: one table, a write and a read that both need their preview's token, and SQL D1 refuses.
     if (pathname === '/database') {
       const ran = (rows, rowsWritten = 0) =>
-        Response.json({ ran: true, statements: [{ rows, rowCount: rows.length, rowsRead: rows.length, rowsWritten, durationMs: 1, sizeAfter: 8192 }] })
+        Response.json({ ran: true, statements: [{ rows, rowCount: rows.length, rowsRead: rows.length, rowsWritten, durationMs: 1, sizeAfter: 8192, changedDb: rowsWritten > 0 }] })
       if (body.sql.includes('sqlite_master')) return ran([{ name: 'scores', sql: 'CREATE TABLE scores (player TEXT, score INTEGER)' }])
       if (body.sql.startsWith('SELECT * FROM "scores"')) return ran([{ player: 'mia', score: 3 }])
-      if (body.sql.startsWith('INSERT')) {
+      if (/^(INSERT|WITH)/.test(body.sql)) {
         if (body.previewToken === undefined)
           return Response.json({ ran: false, sql: body.sql, params: [], database: 'textile-bot', previewToken: 'preview-1', expiresAt: '2026-12-11T19:00:00.000Z' })
         if (body.previewToken !== 'preview-1') return Response.json({ error: 'That preview expired or was spent. Preview the write again.' }, { status: 422 })
-        return ran([], 1)
+        return body.sql.startsWith('WITH') ? ran([{ n: 1 }]) : ran([], 1)
       }
       return Response.json({ error: 'near "SELEC": syntax error' }, { status: 422 })
     }
@@ -618,6 +618,14 @@ describe("the dashboard's workflows", () => {
       status: 200,
       body: { ran: true, statements: [{ rowsWritten: 1 }] },
     })
+    // A read that takes a preview, as a WITH does, runs with its token and changes nothing.
+    const total = 'WITH totals AS (SELECT 1 AS n) SELECT n FROM totals'
+    expect((await change(query, { sql: total })).body).toMatchObject({ ran: false })
+    const read = await change(query, { sql: total, previewToken: 'preview-1' })
+    expect(read).toMatchObject({
+      status: 200,
+      body: { ran: true, statements: [{ rows: [{ n: 1 }] }] },
+    })
     // D1's own refusal reaches the person as it is.
     const broken = await change(query, { sql: 'SELEC 1' })
     expect(broken).toMatchObject({
@@ -721,6 +729,19 @@ describe("the dashboard's workflows", () => {
   })
 
   it('logs each change the tests above made, by what it touched and where it came from, never a value', async () => {
+    const vault = createTokenVault(VAULT_KEY, storage, { derivedKeys: true })
+    // A bot host stores the token the agent above brought: only now is it a token change, theirs.
+    await vault.store(BOT.id, TOKEN)
+    // Bringing the stored token again, and storing it again, changes nothing.
+    expect((await change('tokens', { token: TOKEN, bot: BOT.id })).status).toBe(200)
+    await vault.store(BOT.id, TOKEN)
+    // The same token brought from the dashboard after a reset is the dashboard's change.
+    await vault.store(BOT.id, `${Buffer.from(BOT.id).toString('base64')}.G1x2y3.before-reset`)
+    expect((await change('tokens', { token: TOKEN, bot: BOT.id })).status).toBe(200)
+    await vault.store(BOT.id, TOKEN)
+    // Deleting a value already gone changes nothing.
+    const notes = `bots/${BOT.id}/workflows/notes`
+    expect((await change(`${notes}/values/delete`, { key: 'b' })).status).toBe(200)
     await call('discord_secret_set', { name: 'AGENT_KEY', value: 'agent-private' })
     const log = await storage.changeLog(BOT.id, 100)
     const seen = log.map(({ workflowName, action, subject, via }) => ({
@@ -763,6 +784,7 @@ describe("the dashboard's workflows", () => {
         { workflowName: null, action, subject: 'WEBHOOK_KEY', via: 'dashboard' },
       ])
     }
+    // The write; the read that took a preview changed nothing, so it isn't one.
     expect(counted('write-database')).toEqual([
       {
         workflowName: null,
@@ -771,13 +793,17 @@ describe("the dashboard's workflows", () => {
         via: 'dashboard',
       },
     ])
-    expect(counted('set-token')).toEqual([
-      { workflowName: null, action: 'set-token', subject: null, via: 'dashboard' },
-    ])
-    // Another bot's changes are its own.
-    expect((await storage.changeLog(TEAM_BOT, 100)).map(({ action }) => action)).toEqual([
-      'set-token',
-    ])
+    // Each token a bot host stored in place of another, or first, as the agent's at the top.
+    expect(counted('set-token')).toEqual(
+      ['dashboard', 'agent', 'agent'].map((via) => ({
+        workflowName: null,
+        action: 'set-token',
+        subject: null,
+        via,
+      })),
+    )
+    // Another bot's changes are its own: its stored token, brought again, changed nothing.
+    expect(await storage.changeLog(TEAM_BOT, 100)).toEqual([])
     const shown = JSON.stringify([log, (await dashboard(`bots/${BOT.id}/workflows`)).body])
     for (const value of ['private', 'sam', '[1,2]', TOKEN]) expect(shown).not.toContain(value)
   })

@@ -76,6 +76,12 @@ export interface WorkflowSummary {
 /** Where a change came from: an agent's tool call, or a person on the dashboard. */
 export type ChangeSource = 'agent' | 'dashboard'
 
+/** Who brought a bot's token, and where from. */
+export interface TokenBringer {
+  readonly actorId: string
+  readonly via: ChangeSource
+}
+
 /**
  * A recorded change to a bot, the Discord user who made it, and where from: to a workflow, a
  * secret, a stored value, a schedule, the bot's database, or its token.
@@ -286,6 +292,8 @@ export interface Storage {
    * asked to bring the bot online with `handoff`, the token sealed for bot hosts. Resolves whether
    * one was asked with this call's `handoff`. With `verified`, the token was checked with Discord
    * as the bot's, and a later unchecked call doesn't replace the request before a host takes it.
+   * A checked token other than the stored one, brought `by` someone, is logged as their token
+   * change once a bot host stores it with `storeSealedToken`.
    */
   readonly useBot: (
     botId: string,
@@ -293,6 +301,7 @@ export interface Storage {
     handoff: string,
     until: number,
     verified?: boolean,
+    by?: TokenBringer,
   ) => Promise<boolean>
   /**
    * Take every waiting request: each `useBot` that asked for a host, and each offline bot that a
@@ -485,11 +494,13 @@ export interface Storage {
     schedule: Omit<WorkflowSchedule, 'id'>,
     maxPending: number,
   ) => Promise<string | undefined>
+  /** Cancel one of the workflow's schedules. False when it has none pending by that ID. */
+  readonly cancelSchedule: (workflowId: string, id: string) => Promise<boolean>
   /**
-   * Cancel one of the workflow's schedules. Resolves the handler it would have called, or
-   * undefined when it has none pending by that ID.
+   * Cancel one of the workflow's schedules, as `cancelSchedule` does, resolving the handler it
+   * would have called, or undefined when it has none pending by that ID.
    */
-  readonly cancelSchedule: (workflowId: string, id: string) => Promise<string | undefined>
+  readonly takeSchedule: (workflowId: string, id: string) => Promise<string | undefined>
   /** The bots with enabled workflows' schedules due by `now`. */
   readonly dueScheduleBots: (now: Date) => Promise<ReadonlyArray<string>>
   /**
@@ -548,7 +559,8 @@ export interface Storage {
     value: string,
     limitBytes: number,
   ) => Promise<{ readonly stored: boolean; readonly bytes: number }>
-  readonly deleteWorkflowValue: (workflowId: string, key: string) => Promise<void>
+  /** Delete a workflow's value. False when it had none under `key`. */
+  readonly deleteWorkflowValue: (workflowId: string, key: string) => Promise<boolean>
   /** Record a run, then delete all but its workflow's newest `keep`. */
   readonly recordWorkflowRun: (run: WorkflowRun, keep: number) => Promise<void>
   /** A bot's most recent workflow runs, newest first. */
@@ -741,6 +753,7 @@ const REMOTE = {
   advanceScheduleCursor: true,
   addSchedule: true,
   cancelSchedule: true,
+  takeSchedule: true,
   dueScheduleBots: true,
   dueSchedules: true,
   claimSchedule: true,

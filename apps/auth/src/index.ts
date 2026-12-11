@@ -272,14 +272,6 @@ const centralFor = (env: Env, login: ReturnType<typeof loginFor>) => {
             bringToken: tokenReplacer({
               verify: async (botId, token) => botOf(bots, botId).verifyAgent(botId, token),
               record: recordCall,
-              recordChange: async (botId, actorId) =>
-                (await storage()).recordChange(botId, {
-                  workflowName: null,
-                  action: 'set-token',
-                  subject: null,
-                  actorId,
-                  via: 'dashboard',
-                }),
             }),
           }),
       }),
