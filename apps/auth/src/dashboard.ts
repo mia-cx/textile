@@ -133,54 +133,56 @@ const text = (fields: Readonly<Record<string, unknown>>, name: string) => {
   return typeof value === 'string' && value !== '' ? value : undefined
 }
 
-/**
- * The change a `POST` to `path`, after `bots/<bot>/`, asks for, a 400 for a bad body, or undefined
- * for a path that names none.
- */
-const changeOf = (
-  path: ReadonlyArray<string>,
-  fields: Readonly<Record<string, unknown>>,
-): DashboardChange | Response | undefined => {
-  const [section, name, what, how] = path
-  if (section === 'secrets' && path.length === 2) {
-    const secret = text(fields, 'name')
-    if (secret === undefined) return invalid('invalid_secret_name')
-    if (name === 'delete') return { kind: 'delete-secret', secret }
-    const value = text(fields, 'value')
-    if (name === 'set')
-      return value === undefined ? invalid('invalid_value') : { kind: 'set-secret', secret, value }
-    return undefined
-  }
-  if (section !== 'workflows' || name === undefined) return undefined
-  const workflow = name
-  if (path.length === 3 && (what === 'disable' || what === 'delete'))
-    return { kind: what, workflow }
-  if (path.length === 3 && what === 'enable') {
-    const asked = fields.revision
-    if (asked === undefined) return { kind: 'enable', workflow, revision: undefined }
-    return typeof asked === 'number' && Number.isSafeInteger(asked) && asked > 0
-      ? { kind: 'enable', workflow, revision: asked }
-      : invalid('invalid_revision')
-  }
-  if (path.length !== 4) return undefined
-  if (what === 'values') {
-    const key = text(fields, 'key')
-    if (key === undefined) return invalid('invalid_key')
-    if (how === 'delete') return { kind: 'delete-value', workflow, key }
-    const value = fields.value
-    if (how === 'set') {
-      return typeof value === 'string'
-        ? { kind: 'set-value', workflow, key, value }
-        : invalid('invalid_value')
-    }
-  }
+type Fields = Readonly<Record<string, unknown>>
+/** A change asked for, a 400 for a bad body, or undefined for a path that names none. */
+type Asked = DashboardChange | Response | undefined
+
+/** `secrets/<how>`: set or delete one of the bot's secrets. */
+const secretChangeOf = (how: string | undefined, fields: Fields): Asked => {
+  const secret = text(fields, 'name')
+  if (secret === undefined) return invalid('invalid_secret_name')
+  if (how === 'delete') return { kind: 'delete-secret', secret }
+  if (how !== 'set') return undefined
+  const value = text(fields, 'value')
+  return value === undefined ? invalid('invalid_value') : { kind: 'set-secret', secret, value }
+}
+
+/** `workflows/<name>/enable|disable|delete`. */
+const workflowChangeOf = (workflow: string, what: string | undefined, fields: Fields): Asked => {
+  if (what === 'disable' || what === 'delete') return { kind: what, workflow }
+  if (what !== 'enable') return undefined
+  const asked = fields.revision
+  if (asked === undefined) return { kind: 'enable', workflow, revision: undefined }
+  return typeof asked === 'number' && Number.isSafeInteger(asked) && asked > 0
+    ? { kind: 'enable', workflow, revision: asked }
+    : invalid('invalid_revision')
+}
+
+/** `workflows/<name>/values/set|delete` and `workflows/<name>/schedules/cancel`. */
+const dataChangeOf = (workflow: string, what: string, how: string, fields: Fields): Asked => {
   if (what === 'schedules' && how === 'cancel') {
     const id = text(fields, 'id')
     return id === undefined
       ? invalid('invalid_schedule')
       : { kind: 'cancel-schedule', workflow, id }
   }
-  return undefined
+  if (what !== 'values' || (how !== 'set' && how !== 'delete')) return undefined
+  const key = text(fields, 'key')
+  if (key === undefined) return invalid('invalid_key')
+  if (how === 'delete') return { kind: 'delete-value', workflow, key }
+  const value = fields.value
+  return typeof value === 'string'
+    ? { kind: 'set-value', workflow, key, value }
+    : invalid('invalid_value')
+}
+
+/** The change a `POST` to `path`, after `bots/<bot>/`, asks for. */
+const changeOf = (path: ReadonlyArray<string>, fields: Fields): Asked => {
+  const [section, name, what, how] = path
+  if (section === 'secrets' && path.length === 2) return secretChangeOf(name, fields)
+  if (section !== 'workflows' || name === undefined || what === undefined) return undefined
+  if (path.length === 3) return workflowChangeOf(name, what, fields)
+  return path.length === 4 && how !== undefined ? dataChangeOf(name, what, how, fields) : undefined
 }
 
 export const createDashboard = ({
@@ -265,6 +267,44 @@ export const createDashboard = ({
   const values = async (botId: string, name: string, after: string | null) =>
     json(200, await (await storage()).listWorkflowValues(botId, name, after, VALUES_PER_PAGE))
 
+  /** A change to a managed bot, `rest` its path after `bots/<bot>/`. */
+  const write = async (
+    request: Request,
+    rest: ReadonlyArray<string>,
+    botId: string,
+    userId: string,
+  ) => {
+    const change = changeOf(rest, await fieldsOf(request))
+    if (change === undefined) return notFound()
+    if (change instanceof Response) return change
+    const refused = await (await workflowsOf()).change(botId, userId, change)
+    return refused === undefined ? json(200, { done: change.kind }) : json(422, { error: refused })
+  }
+
+  /** A read of a managed bot, `rest` its path after `bots/<bot>/`. */
+  const read = async (
+    url: URL,
+    rest: ReadonlyArray<string>,
+    managed: LinkedBot,
+    userId: string,
+  ) => {
+    const [section, name, more, n] = rest
+    if (section !== 'workflows') return notFound()
+    const { manager } = await workflowsOf()
+    const id = managed.botId
+    if (name === undefined) return bot(manager, managed)
+    if (more === undefined) return workflow(manager, id, name, userId)
+    if (more === 'values' && rest.length === 3)
+      return values(id, name, url.searchParams.get('after'))
+    if (more === 'revisions' && n !== undefined && rest.length === 4) return revision(id, name, n)
+    return notFound()
+  }
+
+  const workflowsOf = () => {
+    if (workflows === undefined) throw new Error('The dashboard reached workflows where none run.')
+    return workflows()
+  }
+
   return {
     serve: async (request, userId) => {
       const writing = request.method === 'POST'
@@ -279,28 +319,9 @@ export const createDashboard = ({
       // Someone who doesn't manage the bot learns nothing about it, not even that it exists.
       const managed = linked.find((bot) => bot.botId === botId)
       if (managed === undefined || workflows === undefined) return notFound()
-      const { botId: id } = managed
-      const access = await workflows()
-      if (writing) {
-        const change = changeOf(rest, await fieldsOf(request))
-        if (change === undefined) return notFound()
-        if (change instanceof Response) return change
-        const refused = await access.change(id, userId, change)
-        return refused === undefined
-          ? json(200, { done: change.kind })
-          : json(422, { error: refused })
-      }
-      const [section, name, more, n] = rest
-      if (section !== 'workflows') return notFound()
-      if (name === undefined) return bot(access.manager, managed)
-      if (more === undefined) return workflow(access.manager, id, name, userId)
-      if (more === 'values' && rest.length === 3) {
-        return values(id, name, url.searchParams.get('after'))
-      }
-      if (more === 'revisions' && n !== undefined && rest.length === 4) {
-        return revision(id, name, n)
-      }
-      return notFound()
+      return writing
+        ? write(request, rest, managed.botId, userId)
+        : read(url, rest, managed, userId)
     },
   }
 }
