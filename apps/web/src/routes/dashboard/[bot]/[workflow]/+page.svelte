@@ -1,21 +1,26 @@
 <script lang="ts">
-import type { SubmitFunction } from '@sveltejs/kit'
 import { enhance } from '$app/forms'
 import Code from '$lib/components/Code.svelte'
 import { by, took, when } from '$lib/dashboard'
+import { pending } from '$lib/pending.svelte'
 import type { PageProps } from './$types'
 
 let { data, form }: PageProps = $props()
 
-/** A change in flight, so its button can't be pressed twice. */
-let busy = $state(false)
-const submitting: SubmitFunction = () => {
-  busy = true
-  return async ({ update }) => {
-    await update()
-    busy = false
+const changes = pending()
+const submitting = changes.submit
+const busy = $derived(changes.busy)
+
+/** A stored value as the page shows it to edit: pretty JSON, or as stored should it not parse. */
+const pretty = (value: string) => {
+  try {
+    return JSON.stringify(JSON.parse(value), null, 2)
+  } catch {
+    return value
   }
 }
+/** The key the next page of stored values starts after. */
+const lastKey = $derived(data.values.values.at(-1)?.key)
 
 const OUTCOMES = {
   completed: 'Completed',
@@ -27,6 +32,14 @@ const OUTCOMES = {
 
 const running = $derived(data.workflow.enabled?.revision)
 </script>
+
+{#snippet notice(where: string)}
+  {#if form?.where === where && 'refused' in form}
+    <p class="notice" data-refused role="alert">{form.refused}</p>
+  {:else if form?.where === where && 'done' in form}
+    <p class="notice" role="status">{form.done}</p>
+  {/if}
+{/snippet}
 
 <svelte:head>
   <title>{data.workflow.name} | Textile</title>
@@ -44,11 +57,10 @@ const running = $derived(data.workflow.enabled?.revision)
       </form>
     {/if}
   </div>
-  {#if form?.refused}
-    <p class="notice" data-refused role="alert">{form.refused}</p>
-  {:else if form?.done}
-    <p class="notice" role="status">{form.done}</p>
+  {#if data.routeUrl !== null}
+    <p class="route">HTTP route <code>{data.routeUrl}</code></p>
   {/if}
+  {@render notice('workflow')}
 
   <h2 class="heading">Source</h2>
   <nav aria-label="Revisions">
@@ -112,6 +124,79 @@ const running = $derived(data.workflow.enabled?.revision)
     </ul>
   {/if}
 
+  {#if data.schedules.length > 0 || form?.where === 'schedules'}
+    <h2 class="heading">Scheduled</h2>
+    <p class="lede">Work it scheduled with <code class="prose-code">schedule()</code>, soonest first.</p>
+    {@render notice('schedules')}
+    <ul class="rows" aria-label="Scheduled">
+      {#each data.schedules as scheduled (scheduled.id)}
+        <li class="row line">
+          <span class="key">{scheduled.handler}</span>
+          <span class="facts">
+            {scheduled.cron === null ? 'Once' : `cron ${scheduled.cron}`}, next
+            <time datetime={scheduled.dueAt}>{when(scheduled.dueAt)}</time> · {scheduled.payloadBytes} bytes of payload
+          </span>
+          <form method="POST" action="?/cancelSchedule" use:enhance={submitting}>
+            <input type="hidden" name="id" value={scheduled.id} />
+            <button class="button button-secondary button-compact" disabled={busy}>Cancel</button>
+          </form>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+
+  <h2 class="heading" id="values">Stored values</h2>
+  <p class="lede">
+    What it keeps with <code class="prose-code">kv</code>, by key. Values are JSON; editing one changes what its next
+    run reads.
+  </p>
+  {@render notice('values')}
+  {#if data.values.values.length === 0 && data.after === null}
+    <p class="empty">Nothing stored yet.</p>
+  {:else}
+    <ul class="rows" aria-label="Stored values">
+      {#each data.values.values as stored (stored.key)}
+        <li class="row">
+          <details>
+            <summary>
+              <span class="key">{stored.key}</span>
+              <span class="preview">{stored.value}</span>
+            </summary>
+            <form method="POST" action="?/setValue" class="value-form" use:enhance={submitting}>
+              <input type="hidden" name="key" value={stored.key} />
+              <label class="field-label" for="value-{stored.key}">Value of {stored.key}</label>
+              <textarea class="input" id="value-{stored.key}" name="value" rows="6" spellcheck="false">{pretty(stored.value)}</textarea>
+              <div class="actions">
+                <button class="button button-primary button-compact" disabled={busy}>Save</button>
+                <button class="button button-danger button-compact" formaction="?/deleteValue" disabled={busy}>Delete</button>
+              </div>
+            </form>
+          </details>
+        </li>
+      {/each}
+    </ul>
+    {#if data.values.more || data.after !== null}
+      <p class="pages">
+        {#if data.after !== null}<a href="?#values" data-sveltekit-noscroll>First page</a>{/if}
+        {#if data.values.more && lastKey !== undefined}
+          <a href="?after={encodeURIComponent(lastKey)}#values" data-sveltekit-noscroll>Next page</a>
+        {/if}
+      </p>
+    {/if}
+  {/if}
+  <details class="add" open={form?.where === 'values' && 'refused' in form}>
+    <summary>Store a value</summary>
+    <form method="POST" action="?/setValue" class="value-form" use:enhance={submitting}>
+      <label class="field-label" for="new-key">Key</label>
+      <input class="input key-input" id="new-key" name="key" required maxlength="512" spellcheck="false" autocomplete="off" value={form?.where === 'values' && 'key' in form ? form.key : ''} />
+      <label class="field-label" for="new-value">Value, as JSON</label>
+      <textarea class="input" id="new-value" name="value" rows="4" required spellcheck="false" placeholder={'{ "count": 0 }'}>{form?.where === 'values' && 'value' in form ? form.value : ''}</textarea>
+      <div class="actions">
+        <button class="button button-primary button-compact" disabled={busy}>Store</button>
+      </div>
+    </form>
+  </details>
+
   <details class="danger">
     <summary>Delete this workflow</summary>
     <p>
@@ -141,17 +226,6 @@ const running = $derived(data.workflow.enabled?.revision)
   .status {
     color: var(--text);
   }
-  /* What the last change did, or why it was refused, in words. */
-  .notice {
-    margin-top: 1rem;
-    padding: 0.75rem 1rem;
-    border-left: 3px solid var(--running);
-    background: var(--sunken);
-    color: var(--ink);
-  }
-  .notice[data-refused] {
-    border-left-color: var(--refused);
-  }
   .run {
     margin-top: 1rem;
   }
@@ -170,13 +244,6 @@ const running = $derived(data.workflow.enabled?.revision)
   }
   .danger form {
     margin-top: 1rem;
-  }
-  .heading {
-    margin-top: 3.5rem;
-    color: var(--ink);
-    font-size: 1.5rem;
-    font-weight: 600;
-    letter-spacing: -0.02em;
   }
   .revisions {
     display: flex;
@@ -296,5 +363,80 @@ const running = $derived(data.workflow.enabled?.revision)
     margin-top: 0.5rem;
     color: var(--muted);
     font-size: 0.9375rem;
+  }
+  .route {
+    margin-top: 0.75rem;
+    color: var(--muted);
+    font-size: 0.9375rem;
+    overflow-wrap: anywhere;
+  }
+  .route code {
+    margin-left: 0.5rem;
+    color: var(--ink);
+    font-family: var(--font-code);
+    font-size: 0.875rem;
+  }
+  .lede {
+    margin-top: 0.5rem;
+    max-width: 40rem;
+    color: var(--text);
+  }
+  /* A row of facts with its action at the end. */
+  .line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 1rem;
+  }
+  .line .facts {
+    flex: 1;
+  }
+  .key {
+    color: var(--ink);
+    font-family: var(--font-code);
+    font-size: 0.9375rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  /* A value at a glance: one line, cut short, in full once opened. */
+  .preview {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted);
+    font-family: var(--font-code);
+    font-size: 0.8125rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .value-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin-block: 0.75rem;
+  }
+  .value-form .field-label:not(:first-of-type) {
+    margin-top: 0.5rem;
+  }
+  .key-input {
+    font-family: var(--font-code);
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.5rem;
+  }
+  .pages {
+    display: flex;
+    gap: 1.5rem;
+    margin-top: 1rem;
+  }
+  .add {
+    margin-top: 1.5rem;
+  }
+  .add > summary {
+    color: var(--accent-text);
+    font-weight: 550;
   }
 </style>
