@@ -62,6 +62,20 @@ export default {
     // Revision 3 of 'counter' is one whose user Worker won't upload.
     if (pathname === '/deploy' && body.name === 'counter' && body.revision === 3)
       return new Response('Cloudflare refused the upload.', { status: 502 })
+    // The bot's database: one table, a write that needs its preview's token, and SQL D1 refuses.
+    if (pathname === '/database') {
+      const ran = (rows, rowsWritten = 0) =>
+        Response.json({ ran: true, statements: [{ rows, rowCount: rows.length, rowsRead: rows.length, rowsWritten, durationMs: 1, sizeAfter: 8192 }] })
+      if (body.sql.includes('sqlite_master')) return ran([{ name: 'scores', sql: 'CREATE TABLE scores (player TEXT, score INTEGER)' }])
+      if (body.sql.startsWith('SELECT * FROM "scores"')) return ran([{ player: 'mia', score: 3 }])
+      if (body.sql.startsWith('INSERT')) {
+        if (body.previewToken === undefined)
+          return Response.json({ ran: false, sql: body.sql, params: [], database: 'textile-bot', previewToken: 'preview-1', expiresAt: '2026-12-11T19:00:00.000Z' })
+        if (body.previewToken !== 'preview-1') return Response.json({ error: 'That preview expired or was spent. Preview the write again.' }, { status: 422 })
+        return ran([], 1)
+      }
+      return Response.json({ error: 'near "SELEC": syntax error' }, { status: 422 })
+    }
     if (pathname === '/scripts' && body.kind === 'probe')
       return Response.json({
         outcome: { outcome: 'completed', result: { events: ['messageCreate'], intents: 513, route: false, schedules: [] }, logs: [] },
@@ -542,5 +556,40 @@ describe("the dashboard's workflows", () => {
     expect((await dashboard(`bots/${BOT.id}/workflows`)).body.secrets).not.toContainEqual(
       expect.objectContaining({ name: 'WEBHOOK_KEY' }),
     )
+  })
+
+  it('reads the bot’s database, and writes only with the token its preview answered', async () => {
+    expect((await dashboard(`bots/${BOT.id}/database`)).body).toMatchObject({
+      ran: true,
+      statements: [{ rows: [{ name: 'scores' }] }],
+    })
+    expect((await dashboard(`bots/${BOT.id}/database/tables/scores?offset=0`)).body).toMatchObject({
+      statements: [{ rows: [{ player: 'mia', score: 3 }] }],
+    })
+    expect((await dashboard(`bots/${BOT.id}/database/tables/scores?offset=-1`)).status).toBe(400)
+
+    const query = `bots/${BOT.id}/database/query`
+    const insert = "INSERT INTO scores VALUES ('sam', 1)"
+    const preview = await change(query, { sql: insert })
+    expect(preview).toMatchObject({ status: 200, body: { ran: false, previewToken: 'preview-1' } })
+    const stale = await change(query, { sql: insert, previewToken: 'old' })
+    expect(stale).toMatchObject({
+      status: 422,
+      body: { error: expect.stringContaining('expired') },
+    })
+    const written = await change(query, { sql: insert, previewToken: 'preview-1' })
+    expect(written).toMatchObject({
+      status: 200,
+      body: { ran: true, statements: [{ rowsWritten: 1 }] },
+    })
+    // D1's own refusal reaches the person as it is.
+    const broken = await change(query, { sql: 'SELEC 1' })
+    expect(broken).toMatchObject({
+      status: 422,
+      body: { error: expect.stringContaining('syntax error') },
+    })
+    expect(
+      (await change('bots/999999999999999999/database/query', { sql: 'SELECT 1' })).status,
+    ).toBe(404)
   })
 })
