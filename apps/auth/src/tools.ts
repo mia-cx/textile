@@ -263,13 +263,16 @@ export const dashboardWorkflowsOn = async (
       case 'delete':
         return manager.delete(caller, change.workflow)
       case 'set-value': {
+        let parsed: unknown
         try {
-          JSON.parse(change.value)
+          parsed = JSON.parse(change.value)
         } catch {
           return 'A stored value is JSON: a string needs quotes, as in "hello".'
         }
         const kv = await kvOf(botId, change.workflow)
-        return kv === undefined ? gone(change.workflow) : kv.set(change.key, change.value)
+        // Stored compact, as a run's `kv.set` stores it, so the editor's indentation never counts
+        // against the workflow's limit.
+        return kv === undefined ? gone(change.workflow) : kv.set(change.key, JSON.stringify(parsed))
       }
       case 'delete-value': {
         const kv = await kvOf(botId, change.workflow)

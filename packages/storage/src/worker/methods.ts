@@ -851,22 +851,22 @@ export const methods = (env: Env) => {
           .run(),
       )
     },
-    pendingSchedules: async (botId: string, limit: number) => {
+    pendingSchedules: async (botId: string, limit: number, name?: string) => {
       const from = `FROM workflow_schedules s JOIN workflows w ON w.id = s.workflow_id
-        WHERE w.bot_id = ?`
+        WHERE w.bot_id = ?1 AND (?2 IS NULL OR w.name = ?2)`
       const [counted, listed] = await db.batch<
         { total: number } & Omit<ScheduleRow, 'payload' | 'workflow_id'> & {
             name: string
             payload_bytes: number
           }
       >([
-        db.prepare(`SELECT count(*) AS total ${from}`).bind(botId),
+        db.prepare(`SELECT count(*) AS total ${from}`).bind(botId, name ?? null),
         db
           .prepare(
             `SELECT s.id, s.handler, s.cron, s.due_at, length(CAST(s.payload AS BLOB)) AS payload_bytes,
-             w.name ${from} ORDER BY s.due_at LIMIT ?`,
+             w.name ${from} ORDER BY s.due_at LIMIT ?3`,
           )
-          .bind(botId, limit),
+          .bind(botId, name ?? null, limit),
       ])
       return {
         total: counted?.results[0]?.total ?? 0,

@@ -477,7 +477,25 @@ describe("the dashboard's workflows", () => {
     expect(long).toMatchObject({ status: 422, body: { error: expect.stringContaining('512') } })
     expect((await change(`${notes}/values/delete`, { key: 'b' })).status).toBe(200)
     expect((await dashboard(`${notes}/values`)).body.values).toHaveLength(2)
+    // The editor's indentation is never stored, so it never counts against the limit.
+    await change(`${notes}/values/set`, { key: 'a', value: '{\n  "n": [1, 2]\n}' })
+    expect((await dashboard(`${notes}/values`)).body.values).toContainEqual({
+      key: 'a',
+      value: '{"n":[1,2]}',
+    })
 
+    // Another workflow's sooner schedules never crowd this one's out.
+    const greeterId = await storage.workflowIdOf(BOT.id, 'greeter')
+    await storage.addSchedule(
+      {
+        workflowId: greeterId ?? '',
+        handler: 'other',
+        payload: '{}',
+        cron: null,
+        dueAt: new Date(),
+      },
+      10,
+    )
     const workflowId = (await storage.loadRevisionSource(BOT.id, 'notes', 1))?.workflowId ?? ''
     const id = await storage.addSchedule(
       {

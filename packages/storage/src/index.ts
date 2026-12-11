@@ -441,10 +441,14 @@ export interface Storage {
     schedule: Pick<DueSchedule, 'id' | 'dueAt' | 'revision'>,
     next: Date | null,
   ) => Promise<boolean>
-  /** How many schedules a bot's workflows have pending, and the soonest `limit` of them. */
+  /**
+   * How many schedules a bot's workflows have pending, and the soonest `limit` of them; with
+   * `name`, only that workflow's.
+   */
   readonly pendingSchedules: (
     botId: string,
     limit: number,
+    name?: string,
   ) => Promise<{ readonly total: number; readonly soonest: ReadonlyArray<PendingSchedule> }>
   /** The ID of bot `botId`'s workflow `name`, if it has one. */
   readonly workflowIdOf: (botId: string, name: string) => Promise<string | undefined>

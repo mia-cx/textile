@@ -248,11 +248,10 @@ export const createDashboard = ({
     const [revisions, runs, pending] = await Promise.all([
       stored.listWorkflowRevisions(botId, name),
       manager.runs(botId, { name, limit: RUNS_SHOWN }),
-      stored.pendingSchedules(botId, SCHEDULES_SHOWN),
+      stored.pendingSchedules(botId, SCHEDULES_SHOWN, name),
     ])
     if (revisions.length === 0) return notFound()
-    const schedules = pending.soonest.filter(({ workflowName }) => workflowName === name)
-    return json(200, { revisions, runs, schedules, viewer })
+    return json(200, { revisions, runs, schedules: pending.soonest, viewer })
   }
 
   /** One revision with its source, never its bundle, which only runs need. */
