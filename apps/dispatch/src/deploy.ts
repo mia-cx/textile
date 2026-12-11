@@ -117,6 +117,11 @@ export const uploadForm = (
   return form
 }
 
+/** Cloudflare refused a call: its message names the call, the status, and Cloudflare's reasons. */
+export class CloudflareError extends Error {
+  override name = 'CloudflareError'
+}
+
 /** Cloudflare's answer, or a failure naming `what` with its errors. */
 const cloudflareResult = async (response: Response, what: string) => {
   const result = (await response.json().catch(() => ({}))) as {
@@ -126,7 +131,7 @@ const cloudflareResult = async (response: Response, what: string) => {
   }
   if (!response.ok || result.success !== true) {
     const reasons = (result.errors ?? []).map(({ message }) => message).join('; ')
-    throw new Error(`${what} failed with HTTP ${response.status}: ${reasons}`)
+    throw new CloudflareError(`${what} failed with HTTP ${response.status}: ${reasons}`)
   }
   return result.result
 }

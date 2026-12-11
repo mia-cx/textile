@@ -19,6 +19,7 @@ import {
 } from '@textile/isolate/cloud'
 import type { DueSchedule, EnabledRevision, ScheduledWorkflow, Storage } from '@textile/storage'
 import {
+  CloudflareError,
   deleteUserWorker,
   deleteWorkflowWorkers,
   HOUR_MS,
@@ -123,9 +124,15 @@ export const deployed = async (env: Env, posted: DeployedRevision): Promise<Resp
   return new Response(null, { status: 204 })
 }
 
-/** Why a call to Cloudflare failed, as a bot host reads it, with no token in it. */
-const failed = (error: unknown) =>
-  new Response(error instanceof Error ? error.message : String(error), { status: 502 })
+/**
+ * A 502 a bot host reads and passes on to the agent: Cloudflare's own refusal as it gave it, with
+ * no token in it, and anything else only as a failure, logged here in full.
+ */
+const failed = (error: unknown) => {
+  if (error instanceof CloudflareError) return new Response(error.message, { status: 502 })
+  log(`A deploy failed: ${String(error)}`)
+  return new Response('The upload failed. Try again later.', { status: 502 })
+}
 
 /**
  * Delete the user Workers of a workflow a bot host just deleted or disabled, at once, or mark a
