@@ -381,8 +381,9 @@ export const methods = (env: Env) => {
     },
     linkedBots: async (
       userId: string,
-      // Absent from a central deployed before teams, whose callers never wrote any.
-      teamSince = 0,
+      // Absent from a central from before teams, which knows no roles and would let a Read-only
+      // member change the bot, so it gets token links alone: no team read is ever that recent.
+      teamSince = Number.MAX_SAFE_INTEGER,
     ): Promise<ReadonlyArray<LinkedBot>> => {
       // A link to the stored token manages; Discord's team says manage or view, while it was read
       // since `teamSince`. Of a person's roles on a bot, the strongest counts: 'manage' sorts

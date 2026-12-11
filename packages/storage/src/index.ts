@@ -282,7 +282,8 @@ export interface Storage {
   /**
    * The bots `userId` may see in the dashboard, in ID order, each with their role: those they
    * linked with the token it still has stored, and those Discord named them owner or team member
-   * of when their team was last read, at `teamSince` or later. A team not read since grants nothing.
+   * of when their team was last read, at `teamSince` or later. A team not read since grants nothing,
+   * and without `teamSince`, as from a central that knows no roles, no team grants anything.
    */
   readonly linkedBots: (userId: string, teamSince?: number) => Promise<ReadonlyArray<LinkedBot>>
   /**

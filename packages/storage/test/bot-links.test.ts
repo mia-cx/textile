@@ -81,9 +81,10 @@ it('lists a bot for whoever Discord names on its team, with the strongest of the
   await storage.setBotTeam(BOT_ID, [{ userId: SOMEONE, role: 'manage' }], 3_000)
   expect(await storage.linkedBots(SOMEONE, 3_000)).toEqual([stopped])
   expect(await storage.linkedBots(SOMEONE, 3_001)).toEqual([])
-  // A central from before teams calls with no cutoff, which counts every team read. It never
-  // wrote any, so its answers are as they were.
-  expect(await storage.linkedBots(SOMEONE)).toEqual([stopped])
+  // A central from before teams calls with no cutoff and knows no roles, so it gets token links
+  // alone, never a team grant it would take for managing.
+  expect(await storage.linkedBots(SOMEONE)).toEqual([])
+  expect(await storage.linkedBots(MIA)).toEqual([stopped])
 })
 
 it('names the teams to read again: the person’s stale ones, then hosted bots never read', async () => {
