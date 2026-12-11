@@ -19,7 +19,14 @@ import {
 } from '@textile/isolate/cloud'
 import { serveActivity } from './activities.ts'
 import { answerQuery, query } from './database.ts'
-import { deployed, dispatched, fireSchedules, fromBotHost, rollOutRuntime } from './events.ts'
+import {
+  deployed,
+  dispatched,
+  fireSchedules,
+  fromBotHost,
+  rollOutRuntime,
+  sweepUserWorkers,
+} from './events.ts'
 import { serveRoute } from './routes.ts'
 import { botOf, type Env, log, storageOf } from './run.ts'
 import { scripted, sweepScripts } from './scripts.ts'
@@ -52,14 +59,22 @@ export default {
     if (request.method !== 'POST') return new Response(null, { status: 405 })
     return handle(env, ctx, (await request.json()) as never)
   },
-  scheduled: (_controller: unknown, env: Env, ctx: ExecutionContext): void =>
+  scheduled: ({ scheduledTime }: ScheduledController, env: Env, ctx: ExecutionContext): void =>
     ctx.waitUntil(
       Promise.all([
         fireSchedules(env, ctx),
-        sweepScripts(env),
         rollOutRuntime(env).catch((error: unknown) =>
           log(`Rolling out the runtime failed: ${String(error)}`),
         ),
+        // Once an hour, delete the user Workers nothing runs anymore.
+        ...(new Date(scheduledTime).getUTCMinutes() === 0
+          ? [
+              sweepScripts(env, scheduledTime),
+              sweepUserWorkers(env, scheduledTime).catch((error: unknown) =>
+                log(`Sweeping user Workers failed: ${String(error)}`),
+              ),
+            ]
+          : []),
       ]),
     ),
 }

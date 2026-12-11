@@ -1681,3 +1681,107 @@ describe('Discord Activities', () => {
     expect(new Set(statuses)).toEqual(new Set([401, 503]))
   })
 })
+
+describe('the hourly sweep of user Workers', () => {
+  const HOUR_MS = 60 * 60 * 1000
+  /** `DELETIONS_PER_SWEEP` in apps/dispatch/src/events.ts. */
+  const DELETIONS_PER_SWEEP = 25
+  const OLD_RUNTIME = '0000000000'
+
+  const cloudflare = async (path: string, init?: RequestInit) =>
+    (await worker('cloudflare')).fetch(`https://api.test${path}`, init)
+  const names = async () =>
+    ((await (await cloudflare('/__uploads')).json()) as { name: string }[]).map(({ name }) => name)
+  const deletions = async () => (await (await cloudflare('/__deleted')).json()) as string[]
+  /** The hex a workflow's user Workers are named by. */
+  const hex = ({ workflowId }: { workflowId: string }) => workflowId.replaceAll('-', '')
+  /** Upload a bare user Worker `name`, as an earlier release left one. */
+  const upload = async (name: string) => {
+    const form = new FormData()
+    form.set('metadata', JSON.stringify({ main_module: 'entry.js', tags: [], bindings: [] }))
+    // Encoded here: Miniflare's proxy takes a body's bytes, not Node's FormData.
+    const multipart = new Response(form)
+    await cloudflare(
+      `/client/v4/accounts/account/workers/dispatch/namespaces/textile-test/scripts/${name}`,
+      {
+        method: 'PUT',
+        headers: {
+          authorization: `Bearer ${NAMESPACE_TOKEN}`,
+          'content-type': multipart.headers.get('content-type') ?? '',
+        },
+        body: await multipart.arrayBuffer(),
+      },
+    )
+  }
+  /** Date every upload so far two hours back. */
+  const ageUploads = () => cloudflare(`/__backdate?ms=${2 * HOUR_MS}`, { method: 'PUT' })
+  /** Fire the cron trigger `past` the start of this hour, and the names it deleted. */
+  const cron = async (past = 0) => {
+    const before = (await deletions()).length
+    const hour = Math.floor(Date.now() / HOUR_MS) * HOUR_MS
+    await (await worker('dispatch')).scheduled({
+      cron: '* * * * *',
+      scheduledTime: new Date(hour + past),
+    })
+    return (await deletions()).slice(before)
+  }
+
+  it("deletes a deleted or disabled workflow's user Workers, an earlier revision's, and an earlier runtime's, keeping the enabled one and a fresh upload", async () => {
+    const deleted = await enable('swept-deleted', LISTENER, LISTENER_GRANTS)
+    const disabled = await enable('swept-disabled', LISTENER, LISTENER_GRANTS)
+    const kept = await enable('swept-kept', LISTENER, LISTENER_GRANTS)
+    // Off the hour, the cron trigger uploads enabled revisions and sweeps nothing.
+    await cron(HOUR_MS / 2)
+    await enable('swept-kept', LISTENER, LISTENER_GRANTS)
+    await cron(HOUR_MS / 2)
+    const running = (await names()).filter((name) => name.startsWith(`wf-${hex(kept)}-2-`))
+    expect(running).toHaveLength(1)
+    await storage.deleteWorkflow(BOT.id, 'swept-deleted', HUMAN)
+    await storage.setEnabledRevision(BOT.id, 'swept-disabled', null, HUMAN, new Date())
+    await upload(`wf-${hex(kept)}-2-${OLD_RUNTIME}`)
+    await ageUploads()
+    const fresh = `wf-${'f'.repeat(32)}-1-${OLD_RUNTIME}`
+    await upload(fresh)
+
+    // Each sweep deletes a bounded share, so run them until one deletes nothing.
+    while ((await cron()).length > 0) {}
+
+    const ours = (await names()).filter(
+      (name) => name === fresh || [deleted, disabled, kept].some((it) => name.includes(hex(it))),
+    )
+    expect(ours.sort()).toEqual([...running, fresh].sort())
+  })
+
+  it(`deletes at most ${DELETIONS_PER_SWEEP} user Workers a sweep, and the rest on the next`, async () => {
+    const backlog = Array.from(
+      { length: DELETIONS_PER_SWEEP + 1 },
+      (_, index) => `wf-${String(index).padStart(32, '0')}-1-${OLD_RUNTIME}`,
+    )
+    for (const name of backlog) await upload(name)
+    await ageUploads()
+
+    expect(await cron()).toHaveLength(DELETIONS_PER_SWEEP)
+    await cron()
+    expect((await names()).filter((name) => backlog.includes(name))).toEqual([])
+  })
+
+  it(`reaches past ${DELETIONS_PER_SWEEP} user Workers whose deletion keeps failing, on later sweeps`, async () => {
+    const failingPrefix = `wf-${'e'.repeat(30)}`
+    const failing = Array.from(
+      { length: DELETIONS_PER_SWEEP },
+      (_, index) => `${failingPrefix}${String(index).padStart(2, '0')}-1-${OLD_RUNTIME}`,
+    )
+    const deletable = `wf-${'d'.repeat(32)}-1-${OLD_RUNTIME}`
+    for (const name of [...failing, deletable]) await upload(name)
+    await ageUploads()
+    await cloudflare(`/__fail-deletes?prefix=${failingPrefix}`, { method: 'PUT' })
+
+    try {
+      for (let hour = 0; hour < 3; hour += 1) await cron(hour * HOUR_MS)
+    } finally {
+      await cloudflare('/__fail-deletes?prefix=', { method: 'PUT' })
+    }
+
+    expect(await names()).not.toContain(deletable)
+  })
+})

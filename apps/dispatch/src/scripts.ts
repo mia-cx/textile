@@ -9,7 +9,7 @@ import {
   type ScriptOutcome,
   type ScriptResult,
 } from '@textile/isolate/cloud'
-import { deleteEphemeral, deployEphemeral, sweepEphemeral } from './deploy.ts'
+import { deleteUserWorker, deployEphemeral, sweepEphemeral } from './deploy.ts'
 import { botOf, type Env, invoke, log, UNCANCELLED } from './run.ts'
 
 /** No grants: a probe calls nothing, and the broker refuses whatever it tries. */
@@ -51,7 +51,7 @@ export const scripted = async (
     return answer(outcome, probe ? [] : await botOf(env, posted.botId).denials(posted.botId, runId))
   } finally {
     ctx.waitUntil(
-      deleteEphemeral(env, name).catch((error: unknown) =>
+      deleteUserWorker(env, name).catch((error: unknown) =>
         log(`${name} was not deleted; the hourly sweep will: ${String(error)}`),
       ),
     )
@@ -59,10 +59,8 @@ export const scripted = async (
 }
 
 /**
- * Delete, once an hour, every short-lived user Worker a run left behind, as when this Worker
- * stopped before deleting it.
+ * Delete every short-lived user Worker a run left behind, as when this Worker stopped before
+ * deleting it. The cron trigger calls it once an hour.
  */
-export const sweepScripts = async (env: Env, now = Date.now()) => {
-  if (new Date(now).getUTCMinutes() !== 0) return
-  await sweepEphemeral(env, now).catch((error: unknown) => log(String(error)))
-}
+export const sweepScripts = (env: Env, now: number) =>
+  sweepEphemeral(env, now).catch((error: unknown) => log(String(error)))
