@@ -204,10 +204,14 @@ discord.js would have cached with its own intents:
   `roles.highest`, `kickable`, and `manageable` work;
 - with `GuildMembers`: the member who acted, or whom the event is about, with their roles. An
   event that carries its member, as a message does, brings it whatever the intents;
+- with `GuildVoiceStates`: that member's voice state, and with `Guilds` its channel, so
+  `member.voice.channel` works, and a `voiceStateUpdate`'s old state is the channel they left or
+  moved from;
 - for `messageUpdate` and `messageDelete`, the message as it was, so a deleted message's content
   is readable. Without `MessageContent`, its content follows the rule for new messages.
 
-The bot host keeps up to 4 MiB of cache per bot, and the last 50 messages of each channel. Past
+The bot host keeps up to 4 MiB of cache per bot, voice states included, and the last 50 messages
+of each channel. Past
 that, it forgets the least recently used messages first, then members, then whole guilds. It
 never keeps presences.
 

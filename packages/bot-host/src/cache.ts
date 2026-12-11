@@ -1,6 +1,7 @@
 /**
  * Each bot's Gateway cache, on the host whose shards receive its events: its guilds with their
- * roles, channels, threads, and emoji, the members events show, and its recent messages. A
+ * roles, channels, threads, emoji, and voice states, the members events show, and its recent
+ * messages. A
  * workflow's isolate starts every run with empty caches, so each event it forwards carries a
  * slice of this one, read before the event applies. Presences are never kept.
  */
@@ -20,6 +21,13 @@ export interface GatewaySlice {
   readonly parent?: Raw
   /** The member who acted, or whom the event is about, with their roles. */
   readonly member?: Raw
+  /**
+   * That member's voice state while they are in a voice channel: for a voice state update, the
+   * state it changes.
+   */
+  readonly voiceState?: Raw
+  /** The voice channel that state is in, when it isn't the event's channel. */
+  readonly voiceChannel?: Raw
   /** The bot's own member in the event's guild. */
   readonly me?: Raw
   /** The message an update or delete changes, as it was. */
@@ -97,6 +105,8 @@ interface CachedGuild {
   readonly roles: Map<string, Sized>
   readonly emojis: Map<string, Sized>
   readonly channels: Map<string, Sized>
+  /** By user ID, only while they are in a voice channel. */
+  readonly voiceStates: Map<string, Sized>
   bytes: number
 }
 
@@ -141,6 +151,9 @@ const objectOf = (value: unknown) =>
 const listOf = (value: unknown) => (Array.isArray(value) ? (value as ReadonlyArray<Raw>) : [])
 const pick = (raw: Raw, fields: ReadonlyArray<string>) =>
   Object.fromEntries(fields.filter((field) => field in raw).map((field) => [field, raw[field]]))
+/** What a guild's channels or voice states hold under `id`, if any. */
+const valueIn = (items: ReadonlyMap<string, Sized> | undefined, id: string | undefined) =>
+  id === undefined ? undefined : items?.get(id)?.value
 /** The least recently used key of an insertion-ordered map or set that isn't empty. */
 const oldest = (keyed: ReadonlyMap<string, unknown> | ReadonlySet<string>) =>
   keyed.keys().next().value as string
@@ -165,9 +178,14 @@ export const createGatewayCache = ({
 }: GatewayCacheOptions = {}): GatewayCache => {
   const bots = new Map<string, Store>()
 
-  /** Set a guild's role, emoji, or channel, keeping sizes. */
-  const putItem = (s: Store, guild: CachedGuild, items: Map<string, Sized>, raw: Raw) => {
-    const id = idOf(raw.id)
+  /** Set a guild's role, emoji, channel, or voice state, keeping sizes. */
+  const putItem = (
+    s: Store,
+    guild: CachedGuild,
+    items: Map<string, Sized>,
+    raw: Raw,
+    id = idOf(raw.id),
+  ) => {
     if (id === undefined) return
     const next = sized(raw)
     const delta = next.bytes - (items.get(id)?.bytes ?? 0)
@@ -205,6 +223,7 @@ export const createGatewayCache = ({
       roles: new Map(),
       emojis: new Map(),
       channels: new Map(),
+      voiceStates: new Map(),
       bytes: core.bytes,
     }
     s.bytes += core.bytes
@@ -215,7 +234,16 @@ export const createGatewayCache = ({
     for (const channel of [...listOf(d.channels), ...listOf(d.threads)]) {
       putItem(s, guild, guild.channels, { ...channel, guild_id: id })
     }
+    for (const state of listOf(d.voice_states)) putVoiceState(s, guild, state)
     for (const member of listOf(d.members)) putMember(s, shardId, id, member)
+  }
+
+  /** Keep a member's voice state while they are in a voice channel, without their member. */
+  const putVoiceState = (s: Store, guild: CachedGuild, { member: _, ...state }: Raw) => {
+    const userId = idOf(state.user_id)
+    if (userId === undefined) return
+    if (state.channel_id == null) deleteItem(s, guild, guild.voiceStates, userId)
+    else putItem(s, guild, guild.voiceStates, state, userId)
   }
 
   const putMember = (
@@ -307,17 +335,21 @@ export const createGatewayCache = ({
         ? s.messages.get(`${channelId}:${String(d.id)}`)?.value
         : undefined
     const guild = guildId === undefined ? undefined : s.guilds.get(guildId)
-    const channel = channelId === undefined ? undefined : guild?.channels.get(channelId)?.value
+    const channel = valueIn(guild?.channels, channelId)
     // A new thread isn't cached yet, but its payload names its parent.
     const thread = t === 'THREAD_CREATE' ? d : channel
     const parentId = THREAD_TYPES.has(thread?.type as number) ? idOf(thread?.parent_id) : undefined
-    const parent = parentId === undefined ? undefined : guild?.channels.get(parentId)?.value
+    const parent = valueIn(guild?.channels, parentId)
     const memberOf = (userId: string | undefined) =>
       guildId === undefined || userId === undefined
         ? undefined
         : s.members.get(`${guildId}:${userId}`)?.value
     const userId = userOf(d) ?? idOf(objectOf(message?.author)?.id)
     const member = memberOf(userId)
+    const voiceState = valueIn(guild?.voiceStates, userId)
+    const voiceChannelId = idOf(voiceState?.channel_id)
+    const voiceChannel =
+      voiceChannelId === channelId ? undefined : valueIn(guild?.channels, voiceChannelId)
     // Even when the bot acted: a workflow may see its own member where it can't see other members.
     const me = memberOf(botId)
     const slice: GatewaySlice = {
@@ -327,6 +359,8 @@ export const createGatewayCache = ({
       ...(channel && { channel }),
       ...(parent && { parent }),
       ...(member && { member }),
+      ...(voiceState && { voiceState }),
+      ...(voiceChannel && { voiceChannel }),
       ...(me && { me }),
       ...(message && { message }),
     }
@@ -370,7 +404,7 @@ export const createGatewayCache = ({
   const putMemberOf = ({ s, shardId, guildId, d }: Applied) => {
     if (guildId) putMember(s, shardId, guildId, d)
   }
-  /** Interactions, reactions, typing, and voice states show who acted. */
+  /** Interactions, reactions, and typing show who acted. */
   const putActor = ({ s, shardId, guildId, d }: Applied) => {
     const member = objectOf(d.member)
     if (guildId && member?.user) putMember(s, shardId, guildId, member)
@@ -420,6 +454,10 @@ export const createGatewayCache = ({
     MESSAGE_DELETE: ({ s, d }) => deleteMessage(s, `${String(d.channel_id)}:${String(d.id)}`),
     MESSAGE_DELETE_BULK: ({ s, d }) => {
       for (const id of listOf(d.ids)) deleteMessage(s, `${String(d.channel_id)}:${String(id)}`)
+    },
+    VOICE_STATE_UPDATE: (applied) => {
+      if (applied.guild) putVoiceState(applied.s, applied.guild, applied.d)
+      putActor(applied)
     },
     PRESENCE_UPDATE: () => {},
   }

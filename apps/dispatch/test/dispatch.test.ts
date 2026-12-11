@@ -838,6 +838,40 @@ client.on('messageDelete', (message) => console.log('deleted', message.content, 
       .toEqual({ outcome: 'completed', error: null, logs: ['deleted gone now in general'] })
   })
 
+  it('hands voiceStateUpdate the channel a member left, from the cache slice', async () => {
+    await enable(
+      'voice',
+      `
+import { Client } from 'discord.js'
+const client = new Client({ intents: [] })
+client.on('voiceStateUpdate', (before, after) =>
+  console.log(before.channelId, before.channel?.name, '->', after.channelId))
+`,
+      LISTENER_GRANTS,
+    )
+    const user = '234567890123456789'
+    const lounge = '133456789012345678'
+
+    const response = await post(
+      await runOf('voice', {
+        event: {
+          t: 'VOICE_STATE_UPDATE',
+          d: { guild_id: GUILD, user_id: user, channel_id: null, session_id: 'session' },
+        },
+        slice: {
+          guild: { id: GUILD, name: 'Textile', roles: [] },
+          voiceState: { user_id: user, channel_id: lounge, session_id: 'session' },
+          voiceChannel: { id: lounge, type: 2, name: 'lounge', guild_id: GUILD },
+        },
+      }),
+    )
+
+    expect(await response.json()).toEqual({ outcome: 'completed' })
+    await expect
+      .poll(async () => (await recorded('voice'))[0])
+      .toEqual({ outcome: 'completed', error: null, logs: [`${lounge} lounge -> null`] })
+  })
+
   it('runs a revision stored before bundles, built from its source by the bundling Worker', async () => {
     await enable('legacy', LISTENER, LISTENER_GRANTS, [], { legacy: true })
     expect((await storage.loadWorkflowRevision(BOT.id, 'legacy'))?.bundle).toBeNull()

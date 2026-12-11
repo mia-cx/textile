@@ -376,9 +376,10 @@ const GUILD_STATE: ReadonlyArray<keyof GatewaySlice> = ['guild', 'channel', 'par
 /**
  * What a revision may see of an event's cache slice: what discord.js would have cached with its
  * intents. Guilds, their roles and channels, and the bot's own member need Guilds; another cached
- * member needs GuildMembers. The old message comes with the event itself, so its intent already
- * holds; in a guild, its content follows `visibleMessage` without MessageContent. The cache keeps
- * no presences. The packet's own fields are untouched.
+ * member needs GuildMembers, and their voice state GuildVoiceStates, with Guilds for its channel.
+ * The old message comes with
+ * the event itself, so its intent already holds; in a guild, its content follows `visibleMessage`
+ * without MessageContent. The cache keeps no presences. The packet's own fields are untouched.
  */
 const visibleSlice = (
   revision: EnabledRevision,
@@ -390,6 +391,8 @@ const visibleSlice = (
   const keys = [
     ...(has(INTENT.Guilds) ? GUILD_STATE : []),
     ...(has(INTENT.GuildMembers) ? (['member'] as const) : []),
+    ...(has(INTENT.GuildVoiceStates) ? (['voiceState'] as const) : []),
+    ...(has(INTENT.Guilds) && has(INTENT.GuildVoiceStates) ? (['voiceChannel'] as const) : []),
   ]
   const visible: GatewaySlice = {
     ...Object.fromEntries(keys.flatMap((key) => (slice[key] ? [[key, slice[key]]] : []))),

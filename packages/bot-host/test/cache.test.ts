@@ -5,15 +5,31 @@ const BOT = '345678901234567890'
 const GUILD = '223456789012345678'
 const CHANNEL = '123456789012345678'
 const USER = { id: '456789012345678901', username: 'mia' }
+const LOUNGE = '133456789012345678'
+const STAGE = '143456789012345678'
 
 const guildCreate = {
   id: GUILD,
   name: 'Textile',
   owner_id: USER.id,
   roles: [{ id: GUILD, name: '@everyone', permissions: '0', position: 0 }],
-  channels: [{ id: CHANNEL, type: 0, name: 'general' }],
+  channels: [
+    { id: CHANNEL, type: 0, name: 'general' },
+    { id: LOUNGE, type: 2, name: 'lounge' },
+    { id: STAGE, type: 13, name: 'stage' },
+  ],
   members: [],
+  voice_states: [{ user_id: USER.id, channel_id: LOUNGE, session_id: 'session', self_mute: false }],
 }
+/** USER's voice state update into `channelId`, or out of voice when null. */
+const voiceUpdate = (channelId: string | null) => ({
+  guild_id: GUILD,
+  user_id: USER.id,
+  channel_id: channelId,
+  session_id: 'session',
+  self_mute: false,
+  member: { user: USER, roles: [], joined_at: '2026-01-01T00:00:00.000Z' },
+})
 const messageId = (id: number) => String(900000000000000000n + BigInt(id))
 const message = (id: number, content: string) => ({
   id: messageId(id),
@@ -56,10 +72,20 @@ describe("a bot's Gateway cache", () => {
     expect([1, 2, 3].map((id) => deleted(cache, id))).toEqual([undefined, 'm2', 'm3'])
   })
 
+  it('hands each voice state update the state it changes, kept from the guild until the member leaves', async () => {
+    const cache = createGatewayCache()
+    cache.apply(BOT, 0, 'GUILD_CREATE', guildCreate)
+    const before = (channelId: string | null) =>
+      cache.apply(BOT, 0, 'VOICE_STATE_UPDATE', voiceUpdate(channelId))?.voiceState?.channel_id
+
+    expect([before(STAGE), before(null), before(LOUNGE)]).toEqual([LOUNGE, STAGE, undefined])
+  })
+
   it("forgets a shard's guilds when it starts a new session", async () => {
     const cache = createGatewayCache()
     cache.apply(BOT, 0, 'GUILD_CREATE', guildCreate)
     cache.apply(BOT, 0, 'MESSAGE_CREATE', message(1, 'kept until the session ends'))
+    cache.apply(BOT, 0, 'VOICE_STATE_UPDATE', voiceUpdate(STAGE))
 
     cache.apply(BOT, 0, 'READY', { guilds: [{ id: GUILD, unavailable: true }] })
 

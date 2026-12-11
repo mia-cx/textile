@@ -48,6 +48,13 @@ export interface GatewaySlice {
   readonly parent?: Record<string, unknown>
   /** The member who acted, or whom the event is about, with their roles. */
   readonly member?: Record<string, unknown>
+  /**
+   * That member's voice state while they are in a voice channel: for a voice state update, the
+   * state it changes.
+   */
+  readonly voiceState?: Record<string, unknown>
+  /** The voice channel that state is in, when it isn't the event's channel. */
+  readonly voiceChannel?: Record<string, unknown>
   /** The bot's own member in the event's guild. */
   readonly me?: Record<string, unknown>
   /** The message an update or delete changes, as it was. */
