@@ -66,8 +66,25 @@ const WORKFLOWS = {
         },
         { name: 'retired', latestRevision: 1, enabled: null },
       ],
+      changes: [
+        {
+          workflowName: 'greeter',
+          action: 'enable',
+          revision: 2,
+          actorId: VIEWER,
+          at: '2026-12-11T16:10:00.000Z',
+        },
+        {
+          workflowName: 'retired',
+          action: 'disable',
+          revision: null,
+          actorId: '999999999999999999',
+          at: '2026-12-11T15:00:00.000Z',
+        },
+      ],
     },
     secrets: [{ name: 'WEBHOOK_KEY', setAt: '2026-12-11T16:00:00.000Z' }],
+    viewer: VIEWER,
   },
   [`bots/${SOLUM.id}/workflows/greeter`]: {
     revisions: [3, 2, 1].map((revision) => ({
@@ -344,6 +361,52 @@ describe("a workflow's data", () => {
   })
 })
 
+it("lists a bot's recent changes in words, saying who made each", async () => {
+  env.DASHBOARD = 'on'
+  authServer(BOTS, WORKFLOWS)
+  const html = await (await request(`/dashboard/${SOLUM.id}`, { headers: await signedIn() })).text()
+  expect(html).toContain('You enabled revision 2 of greeter')
+  expect(html).toContain('999999999999999999 disabled retired')
+})
+
+it('replaces the bot’s token, only with this bot’s, never sending it back to the page', async () => {
+  env.DASHBOARD = 'on'
+  authServer(BOTS, { ...WORKFLOWS, tokens: { botId: SOLUM.id } })
+  const replaced = await request(`/dashboard/${SOLUM.id}?/replaceToken`, {
+    method: 'POST',
+    headers: { ...(await signedIn()), origin: 'https://textile.cx', accept: 'text/html' },
+    body: new URLSearchParams({ token: 'the-new-token' }),
+  })
+  const html = await replaced.text()
+  expect(html).toContain('bringing the bot online with the new token')
+  expect(html).not.toContain('the-new-token')
+  expect(changes).toEqual([{ path: 'tokens', body: { token: 'the-new-token', bot: SOLUM.id } }])
+})
+
+it('adds a bot by its token, saying it lists once online, keeping a refused token off the page', async () => {
+  env.DASHBOARD = 'on'
+  const add = async () =>
+    request('/dashboard?/addBot', {
+      method: 'POST',
+      headers: { ...(await signedIn()), origin: 'https://textile.cx', accept: 'text/html' },
+      body: new URLSearchParams({ token: 'a-bot-token' }),
+    })
+  // A bot not yet listed: a bot host hasn't stored its token, so its page would 404 for now.
+  authServer(BOTS, { tokens: { botId: '345678901234567999' } })
+  const fresh = await (await add()).text()
+  expect(fresh).toContain('appears here once Textile brings it online')
+  expect(fresh).not.toContain('a-bot-token')
+  // One already listed, whose token was replaced, can be opened at once.
+  authServer(BOTS, { tokens: { botId: SOLUM.id } })
+  expect(await (await add()).text()).toContain(`href="/dashboard/${SOLUM.id}"`)
+  authServer(BOTS, {
+    tokens: Response.json({ error: 'Discord refused that token.' }, { status: 422 }),
+  })
+  const refused = await (await add()).text()
+  expect(refused).toContain('Discord refused that token.')
+  expect(refused).not.toContain('a-bot-token')
+})
+
 it('shows a bot to someone Read-only on its team without a control to change it', async () => {
   env.DASHBOARD = 'on'
   const botPath = `bots/${SOLUM.id}/workflows`
@@ -354,6 +417,7 @@ it('shows a bot to someone Read-only on its team without a control to change it'
   expect(bot).toContain('WEBHOOK_KEY')
   expect(bot).not.toContain('Set secret')
   expect(bot).not.toContain('?/deleteSecret')
+  expect(bot).not.toContain('?/replaceToken')
   const workflow = await (
     await request(`/dashboard/${SOLUM.id}/greeter`, { headers: await signedIn() })
   ).text()

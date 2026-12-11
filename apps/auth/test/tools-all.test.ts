@@ -646,4 +646,39 @@ describe("the dashboard's workflows", () => {
     const read = await change(`${team}/database/query`, { sql: 'SELECT * FROM "scores"' })
     expect(read).toMatchObject({ status: 200, body: { ran: true } })
   })
+
+  it('takes a bot’s token once Discord says it’s the bot’s, never echoing it', async () => {
+    const another = await change('tokens', { token: TEAM_TOKEN, bot: BOT.id })
+    expect(another).toMatchObject({
+      status: 422,
+      body: { error: expect.stringContaining('another bot') },
+    })
+    const refused = await change('tokens', {
+      token: `${Buffer.from(BOT.id).toString('base64')}.G1x2y3.reset-since`,
+    })
+    expect(refused).toMatchObject({
+      status: 422,
+      body: { error: expect.stringContaining('refused') },
+    })
+
+    await storage.takeBotRequests()
+    const replaced = await change('tokens', { token: TOKEN, bot: BOT.id })
+    expect(replaced).toEqual({ status: 200, body: { botId: BOT.id } })
+    // As an agent call with it would, it asks a bot host to bring the bot online with it.
+    await expect
+      .poll(async () => (await storage.takeBotRequests()).map(({ botId }) => botId))
+      .toContain(BOT.id)
+    expect(JSON.stringify([another, refused, replaced])).not.toContain('private-real')
+  })
+
+  it('makes whoever brings a bot’s token its manager, whatever their access before', async () => {
+    // Read-only on the team bot until now: holding its token is managing it.
+    const bot = `bots/${TEAM_BOT}`
+    expect((await dashboard(`${bot}/workflows`)).body).toMatchObject({ bot: { role: 'view' } })
+    expect(await change('tokens', { token: TEAM_TOKEN })).toEqual({
+      status: 200,
+      body: { botId: TEAM_BOT },
+    })
+    expect((await dashboard(`${bot}/workflows`)).body).toMatchObject({ bot: { role: 'manage' } })
+  })
 })

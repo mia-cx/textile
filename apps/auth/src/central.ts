@@ -195,38 +195,45 @@ const forwardable = (headers: Headers) => {
 }
 
 /**
- * Records each agent call in storage, which keeps its bot online: bot hosts follow storage, so
- * central never asks one to. The token goes along sealed for bot hosts, in case one must bring the
- * bot online with it. The call also links the bot to its actor, which lists it in their dashboard
- * while the token stays stored. Failures are logged, never failing the agent's call.
+ * Records a call with a bot's token in storage, which keeps the bot online: bot hosts follow
+ * storage, so central never asks one to. The token goes along sealed for bot hosts, in case one
+ * must bring the bot online with it. The call also links the bot to its actor, which lists it in
+ * their dashboard while the token stays stored. Rejects when storage can't record it.
  */
-export const recordAgentCalls = (
+export const callRecorder = (
   storage: () => Promise<Pick<Storage, 'useBot' | 'linkBot'>>,
   secret: string,
-  log: (message: string) => void,
   /** Read the bot's team from Discord again if it's stale, so its members see it in the dashboard. */
   refreshTeam: (botId: string) => Promise<void> = async () => {},
 ) => {
   const seal = handoffSealer(secret)
   return async (botId: string, token: string, actorId: string | undefined) => {
+    const [mark, handoff, stored] = await Promise.all([
+      tokenMark(token),
+      seal(botId, token),
+      storage(),
+    ])
+    await Promise.all([
+      stored.useBot(botId, mark, handoff, Date.now() + IDLE_TIMEOUT_MS),
+      actorId === undefined ? undefined : stored.linkBot(actorId, botId, mark),
+      // A team read that fails leaves the team as it was; it never fails the call.
+      refreshTeam(botId).catch(() => {}),
+    ])
+  }
+}
+
+/** Records each agent call as `callRecorder` does, logging a failure, never failing the call. */
+export const recordAgentCalls =
+  (record: ReturnType<typeof callRecorder>, log: (message: string) => void) =>
+  async (botId: string, token: string, actorId: string | undefined) => {
     try {
-      const [mark, handoff, stored] = await Promise.all([
-        tokenMark(token),
-        seal(botId, token),
-        storage(),
-      ])
-      await Promise.all([
-        stored.useBot(botId, mark, handoff, Date.now() + IDLE_TIMEOUT_MS),
-        actorId === undefined ? undefined : stored.linkBot(actorId, botId, mark),
-        refreshTeam(botId),
-      ])
+      await record(botId, token, actorId)
     } catch (cause) {
       log(
         `Recording an agent call for bot ${botId} failed: ${cause instanceof Error ? cause.message : String(cause)}`,
       )
     }
   }
-}
 
 export const createCentral = ({
   hosts,

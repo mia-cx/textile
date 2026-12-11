@@ -1,9 +1,9 @@
 <script lang="ts">
 import { enhance } from '$app/forms'
 import BotState from '$lib/components/BotState.svelte'
-import { VIEW_ONLY, when } from '$lib/dashboard'
+import { by, VIEW_ONLY, when } from '$lib/dashboard'
 import { pending } from '$lib/pending.svelte'
-import type { WorkflowSummary } from '$lib/server/dashboard'
+import type { Change, WorkflowSummary } from '$lib/server/dashboard'
 import type { PageProps } from './$types'
 
 let { data, form }: PageProps = $props()
@@ -22,7 +22,29 @@ const triggers = ({ enabled }: WorkflowSummary) =>
         ...enabled.schedules.map((cron) => `cron ${cron}`),
         ...(enabled.route === null ? [] : ['HTTP route']),
       ]
+
+const DONE = {
+  publish: 'published',
+  enable: 'enabled',
+  disable: 'disabled',
+  delete: 'deleted',
+} as const
+
+/** A change in words: "You enabled revision 2 of standup", or "<user ID> deleted leveling". */
+const described = ({ actorId, action, revision, workflowName }: Change) => {
+  const who = by(actorId, data.viewer)
+  const what = revision === null ? workflowName : `revision ${revision} of ${workflowName}`
+  return `${who === 'you' ? 'You' : who} ${DONE[action]} ${what}`
+}
 </script>
+
+{#snippet notice(where: string)}
+  {#if form?.where === where && 'refused' in form}
+    <p class="notice" data-refused role="alert">{form.refused}</p>
+  {:else if form?.where === where && 'done' in form}
+    <p class="notice" role="status">{form.done}</p>
+  {/if}
+{/snippet}
 
 <svelte:head>
   <title>{title} | Textile</title>
@@ -88,11 +110,7 @@ const triggers = ({ enabled }: WorkflowSummary) =>
     Credentials the bot's workflows read, such as API keys. A workflow reads only those it declares, and nobody sees a
     value again once it's set, here or anywhere.
   </p>
-  {#if form?.refused}
-    <p class="notice" data-refused role="alert">{form.refused}</p>
-  {:else if form?.done}
-    <p class="notice" role="status">{form.done}</p>
-  {/if}
+  {@render notice('secrets')}
   {#if data.secrets.length > 0}
     <ul class="rows" aria-label="Secrets">
       {#each data.secrets as secret (secret.name)}
@@ -115,7 +133,7 @@ const triggers = ({ enabled }: WorkflowSummary) =>
     <form method="POST" action="?/setSecret" class="set-secret" use:enhance={changes.submit}>
       <div>
         <label class="field-label" for="secret-name">Name</label>
-        <input class="input name-input" id="secret-name" name="name" required pattern="[A-Z_][A-Z0-9_]*" maxlength="64" autocomplete="off" spellcheck="false" placeholder="WEBHOOK_SECRET" value={form?.name ?? ''} />
+        <input class="input name-input" id="secret-name" name="name" required pattern="[A-Z_][A-Z0-9_]*" maxlength="64" autocomplete="off" spellcheck="false" placeholder="WEBHOOK_SECRET" value={form !== null && 'name' in form ? form.name : ''} />
       </div>
       <div class="grow">
         <label class="field-label" for="secret-value">Value</label>
@@ -124,6 +142,37 @@ const triggers = ({ enabled }: WorkflowSummary) =>
       <button class="button button-primary button-compact" disabled={changes.busy}>Set secret</button>
     </form>
     <p class="hint">Setting a name that exists replaces its value.</p>
+  {/if}
+
+  <h2 class="heading" id="changes">Recent changes</h2>
+  {#if data.changes.length === 0}
+    <p class="empty">No workflow changes yet.</p>
+  {:else}
+    <ul class="rows" aria-label="Recent changes">
+      {#each data.changes as change, at (at)}
+        <li class="row change">
+          <span>{described(change)}</span>
+          <time class="at" datetime={change.at}>{when(change.at)}</time>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+
+  {#if canChange}
+    <h2 class="heading" id="token">Token</h2>
+    <p class="lede">
+      After resetting the bot's token in the Discord Developer Portal, paste the new one here. Textile checks with
+      Discord that it's this bot's, stores it in place of the old one, and brings the bot back online with it. Anyone
+      who only had the old token loses access.
+    </p>
+    {@render notice('token')}
+    <form method="POST" action="?/replaceToken" class="set-secret" use:enhance={changes.submit}>
+      <div class="grow">
+        <label class="field-label" for="new-token">New token</label>
+        <input class="input" id="new-token" name="token" type="password" required autocomplete="off" spellcheck="false" />
+      </div>
+      <button class="button button-primary button-compact" disabled={changes.busy}>Replace token</button>
+    </form>
   {/if}
 </section>
 
@@ -186,6 +235,18 @@ const triggers = ({ enabled }: WorkflowSummary) =>
     margin-top: 0.5rem;
     max-width: 40rem;
     color: var(--text);
+  }
+  .at {
+    color: var(--muted);
+    font-size: 0.875rem;
+    white-space: nowrap;
+  }
+  .change {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.25rem 1rem;
   }
   .secret {
     display: flex;

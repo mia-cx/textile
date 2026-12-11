@@ -64,6 +64,15 @@ that changes anything: no Disable, Run, Delete, Save, Cancel, Store, or Set secr
 note under each title says why, ruled grey (`data-info`), since it is neither a change's success nor its refusal. The
 database console still runs reads.
 
+A bot's page ends with its recent workflow changes, as sentences ("You enabled revision 2 of standup", or a user ID
+in place of "You"), each with its time to the right, and, for those who manage it, a Token section: a password field
+for the token reset in the Developer Portal, and Replace token. The page says what replacing does before the field,
+and the token never comes back to the page, not even when Discord refuses it.
+
+The bot list ends with Add a bot: a password field for a bot's token and Add bot, which, once Discord says it's a
+bot's, says the bot lists once Textile brings it online, with a link when it's listed already. Holding a token is
+managing its bot, so this is also how someone whose access lapsed with a reset token gets it back.
+
 ## Type
 
 Geist for everything, Geist Mono for code and event names, both self-hosted from Fontsource. One family keeps the page
