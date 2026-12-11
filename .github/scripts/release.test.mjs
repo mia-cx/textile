@@ -859,8 +859,8 @@ test("staging's workflow Workers deploy main's head after its checks and the bro
   assert.match(step(workflows, 'Deploy the dispatch Worker'), /working-directory: apps\/dispatch\n/)
 })
 
-test("staging's central Worker deploys main's head after its checks and the broker, once switched on", (t) => {
-  // After the broker, since central binds its Bot objects.
+test("staging's central Worker deploys main's head after its checks, the broker, and storage, once switched on", (t) => {
+  // After the broker, since central binds its Bot objects, and after storage, whose methods it calls.
   const wrangler = ['Deploy staging central']
   const central = checkStagingWorkerJob(
     t,
@@ -868,7 +868,7 @@ test("staging's central Worker deploys main's head after its checks and the brok
     [...SETUP, "Build the auth server's packages", ...wrangler],
     wrangler,
     " && vars.CENTRAL_WORKER == 'on' && needs.staging-broker.outputs.sha != ''",
-    '[check, staging-broker]',
+    '[check, staging-broker, staging-storage]',
   )
   assert.match(
     step(central, 'Install dependencies'),
