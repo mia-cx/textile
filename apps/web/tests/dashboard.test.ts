@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { SESSION_COOKIE, seal } from '../src/lib/server/session.ts'
 import { AUTH_ORIGIN, env, request, SESSION_KEY } from './server.ts'
 
@@ -21,21 +21,26 @@ const BOTS = [
   },
 ]
 
+/** A change the fake API received: its path and JSON body. */
+const changes: Array<{ path: string; body: unknown }> = []
+
 /**
  * The auth server's dashboard API, behind the `AUTH` binding: it knows only `TOKEN`, lists `bots` for it, and answers
- * each other path in `answers`. Anything else isn't there.
+ * each other path in `answers`, a `Response` as it is. A POST is recorded in `changes`. Anything else isn't there.
  */
 const authServer = (bots: ReadonlyArray<unknown>, answers: Record<string, unknown> = {}) => {
   const paths: Record<string, unknown> = { bots: { bots }, ...answers }
   env.AUTH = {
     fetch: async (input, init) => {
       const url = new URL(input)
-      const answer = paths[url.pathname.replace('/api/dashboard/', '')]
+      const path = url.pathname.replace('/api/dashboard/', '')
+      const answer = paths[path]
       if (url.origin !== AUTH_ORIGIN || answer === undefined)
         return Response.json({ error: 'not_found' }, { status: 404 })
       if (new Headers(init?.headers).get('authorization') !== `Bearer ${TOKEN}`)
         return Response.json({ error: 'invalid_token' }, { status: 401 })
-      return Response.json(answer)
+      if (init?.method === 'POST') changes.push({ path, body: JSON.parse(String(init.body)) })
+      return answer instanceof Response ? answer.clone() : Response.json(answer)
     },
   }
 }
@@ -102,6 +107,7 @@ const signedIn = async (token = TOKEN) => ({
 afterEach(() => {
   delete env.AUTH
   delete env.DASHBOARD
+  changes.length = 0
 })
 
 it('lists the bots the signed-in person manages, with whether Textile runs each', async () => {
@@ -182,6 +188,69 @@ it("is 404 for a bot or workflow the person can't see", async () => {
   const headers = await signedIn()
   expect((await request('/dashboard/999999999999999999', { headers })).status).toBe(404)
   expect((await request(`/dashboard/${SOLUM.id}/missing`, { headers })).status).toBe(404)
+})
+
+describe("a workflow's controls", () => {
+  const greeter = `bots/${SOLUM.id}/workflows/greeter`
+  /** A form posted to the workflow page's `action`, as the browser posts it. */
+  const post = async (action: string, fields: Record<string, string> = {}) =>
+    request(`/dashboard/${SOLUM.id}/greeter?/${action}`, {
+      method: 'POST',
+      headers: { ...(await signedIn()), origin: 'https://textile.cx', accept: 'text/html' },
+      body: new URLSearchParams(fields),
+    })
+
+  it('offers to roll back to an older revision, and runs it', async () => {
+    env.DASHBOARD = 'on'
+    authServer(BOTS, {
+      ...WORKFLOWS,
+      [`${greeter}/revisions/1`]: {
+        revision: { ...WORKFLOWS[`${greeter}/revisions/2`]?.revision, revision: 1 },
+      },
+      [`${greeter}/enable`]: { done: 'enable' },
+    })
+    const page = await (
+      await request(`/dashboard/${SOLUM.id}/greeter?revision=1`, { headers: await signedIn() })
+    ).text()
+    expect(page).toContain('Roll back to revision 1')
+    // The running one has nothing to run.
+    const running = await (
+      await request(`/dashboard/${SOLUM.id}/greeter`, { headers: await signedIn() })
+    ).text()
+    expect(running).not.toContain('revision 2</button>')
+
+    const ran = await post('enable', { revision: '1' })
+    expect(ran.status).toBe(200)
+    expect(await ran.text()).toContain('Revision 1 is running.')
+    expect(changes).toEqual([{ path: `${greeter}/enable`, body: { revision: 1 } }])
+  })
+
+  it("says why a rollback didn't happen, in the auth server's words", async () => {
+    env.DASHBOARD = 'on'
+    const why =
+      'Revision 3 of workflow greeter was not enabled. Revision 2 stays enabled and running.'
+    authServer(BOTS, {
+      ...WORKFLOWS,
+      [`${greeter}/enable`]: Response.json({ error: why }, { status: 422 }),
+    })
+    const refused = await post('enable', { revision: '3' })
+    expect(refused.status).toBe(422)
+    expect(await refused.text()).toContain(why)
+  })
+
+  it('disables, and deletes back to the bot', async () => {
+    env.DASHBOARD = 'on'
+    authServer(BOTS, {
+      ...WORKFLOWS,
+      [`${greeter}/disable`]: { done: 'disable' },
+      [`${greeter}/delete`]: { done: 'delete' },
+    })
+    expect(await (await post('disable')).text()).toContain('Disabled. Its revisions stay.')
+    const deleted = await post('delete')
+    expect(deleted.status).toBe(303)
+    expect(deleted.headers.get('location')).toBe(`/dashboard/${SOLUM.id}`)
+    expect(changes.map(({ path }) => path)).toEqual([`${greeter}/disable`, `${greeter}/delete`])
+  })
 })
 
 it("isn't there where the auth server has no dashboard", async () => {

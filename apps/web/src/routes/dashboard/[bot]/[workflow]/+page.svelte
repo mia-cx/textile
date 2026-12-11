@@ -1,9 +1,21 @@
 <script lang="ts">
+import type { SubmitFunction } from '@sveltejs/kit'
+import { enhance } from '$app/forms'
 import Code from '$lib/components/Code.svelte'
 import { by, took, when } from '$lib/dashboard'
 import type { PageProps } from './$types'
 
-let { data }: PageProps = $props()
+let { data, form }: PageProps = $props()
+
+/** A change in flight, so its button can't be pressed twice. */
+let busy = $state(false)
+const submitting: SubmitFunction = () => {
+  busy = true
+  return async ({ update }) => {
+    await update()
+    busy = false
+  }
+}
 
 const OUTCOMES = {
   completed: 'Completed',
@@ -24,7 +36,19 @@ const running = $derived(data.workflow.enabled?.revision)
 <section class="page dashboard">
   <a class="back-link" href="/dashboard/{data.bot.id}">{data.bot.name ?? 'Unnamed bot'}</a>
   <h1 class="page-title">{data.workflow.name}</h1>
-  <p class="status">{running === undefined ? 'Disabled' : `Revision ${running} running`}</p>
+  <div class="state">
+    <p class="status">{running === undefined ? 'Disabled' : `Revision ${running} running`}</p>
+    {#if running !== undefined}
+      <form method="POST" action="?/disable" use:enhance={submitting}>
+        <button class="button button-secondary button-compact" disabled={busy}>Disable</button>
+      </form>
+    {/if}
+  </div>
+  {#if form?.refused}
+    <p class="notice" data-refused role="alert">{form.refused}</p>
+  {:else if form?.done}
+    <p class="notice" role="status">{form.done}</p>
+  {/if}
 
   <h2 class="heading">Source</h2>
   <nav aria-label="Revisions">
@@ -47,6 +71,14 @@ const running = $derived(data.workflow.enabled?.revision)
     Published by {by(data.revision.publishedBy, data.viewer)} on <time datetime={data.revision.publishedAt}>{when(data.revision.publishedAt)}</time>{#if data.revision.packages.length > 0}, with
       <span class="packages">{data.revision.packages.join(', ')}</span>{/if}.
   </p>
+  {#if data.revision.revision !== running}
+    <form method="POST" action="?/enable" class="run" use:enhance={submitting}>
+      <input type="hidden" name="revision" value={data.revision.revision} />
+      <button class="button button-primary button-compact" disabled={busy}>
+        {running !== undefined && data.revision.revision < running ? 'Roll back to' : 'Run'} revision {data.revision.revision}
+      </button>
+    </form>
+  {/if}
   <div class="source">
     <Code source={data.revision.source} label="Revision {data.revision.revision}'s source" />
   </div>
@@ -79,6 +111,17 @@ const running = $derived(data.workflow.enabled?.revision)
       {/each}
     </ul>
   {/if}
+
+  <details class="danger">
+    <summary>Delete this workflow</summary>
+    <p>
+      Deleting stops it and removes every revision, its stored state, and its run logs. Its history in the change log
+      stays. This can't be undone.
+    </p>
+    <form method="POST" action="?/delete" use:enhance={submitting}>
+      <button class="button button-danger button-compact" disabled={busy}>Delete {data.workflow.name}</button>
+    </form>
+  </details>
 </section>
 
 <style>
@@ -88,9 +131,45 @@ const running = $derived(data.workflow.enabled?.revision)
     letter-spacing: -0.03em;
     overflow-wrap: anywhere;
   }
-  .status {
+  .state {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1rem;
     margin-top: 0.75rem;
+  }
+  .status {
     color: var(--text);
+  }
+  /* What the last change did, or why it was refused, in words. */
+  .notice {
+    margin-top: 1rem;
+    padding: 0.75rem 1rem;
+    border-left: 3px solid var(--running);
+    background: var(--sunken);
+    color: var(--ink);
+  }
+  .notice[data-refused] {
+    border-left-color: var(--refused);
+  }
+  .run {
+    margin-top: 1rem;
+  }
+  .danger {
+    margin-top: 3.5rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--rule);
+  }
+  .danger > summary {
+    color: var(--refused);
+    font-weight: 550;
+  }
+  .danger p {
+    margin-top: 0.5rem;
+    max-width: 40rem;
+  }
+  .danger form {
+    margin-top: 1rem;
   }
   .heading {
     margin-top: 3.5rem;

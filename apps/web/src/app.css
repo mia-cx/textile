@@ -119,6 +119,25 @@
     border-color: var(--ink);
     background: color-mix(in srgb, var(--ink) 6%, transparent);
   }
+  /* A smaller pill for actions inside a working page, still a 44px target. */
+  .button-compact {
+    min-height: 2.75rem;
+    padding: 0.5rem 1.125rem;
+    font-size: 0.9375rem;
+  }
+  /* An action that destroys something: ruled in the refused colour, filled only on hover. */
+  .button-danger {
+    border: 1px solid var(--refused);
+    color: var(--refused);
+  }
+  .button-danger:hover {
+    background: var(--refused);
+    color: var(--on-accent);
+  }
+  .button:disabled {
+    cursor: progress;
+    opacity: 0.6;
+  }
   /* Inline code in prose. */
   .prose-code {
     padding: 0.08em 0.36em;
