@@ -81,7 +81,7 @@ export const createDashboard = ({
   workflows,
 }: {
   readonly storage: () => Promise<
-    Pick<Storage, 'linkedBots' | 'listWorkflowRevisions' | 'loadWorkflowRevision'>
+    Pick<Storage, 'linkedBots' | 'listWorkflowRevisions' | 'loadRevisionSource'>
   >
   /** The bot's own Discord user, through its broker, which holds its token. Without a broker, none. */
   readonly user?: ((botId: string) => Promise<unknown>) | undefined
@@ -123,13 +123,12 @@ export const createDashboard = ({
     return revisions.length === 0 ? notFound() : json(200, { revisions, runs, viewer })
   }
 
-  /** One revision, without its bundle, which only runs need. */
+  /** One revision with its source, never its bundle, which only runs need. */
   const revision = async (botId: string, name: string, n: string) => {
-    if (!/^[1-9]\d*$/.test(n)) return notFound()
-    const found = await (await storage()).loadWorkflowRevision(botId, name, Number(n))
-    if (found === undefined) return notFound()
-    const { bundle: _bundle, ...shown } = found
-    return json(200, { revision: shown })
+    const number = Number(n)
+    if (!/^[1-9]\d*$/.test(n) || !Number.isSafeInteger(number)) return notFound()
+    const found = await (await storage()).loadRevisionSource(botId, name, number)
+    return found === undefined ? notFound() : json(200, { revision: found })
   }
 
   return {

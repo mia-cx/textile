@@ -635,6 +635,17 @@ export const methods = (env: Env) => {
         .first<RevisionRow>()
       return row === null ? undefined : withBundle(row)
     },
+    loadRevisionSource: async (botId: string, name: string, number: number) => {
+      const row = await db
+        .prepare(
+          `SELECT ${REVISION_COLUMNS} FROM workflow_revisions r
+           JOIN workflows w ON w.id = r.workflow_id
+           WHERE w.bot_id = ? AND w.name = ? AND r.revision = ?`,
+        )
+        .bind(botId, name, number)
+        .first<RevisionRow>()
+      return row === null ? undefined : { ...revision(row), source: row.source }
+    },
     setEnabledRevision: async (
       botId: string,
       name: string,

@@ -382,5 +382,8 @@ describe("the dashboard's workflows", () => {
     expect((await dashboard(`bots/${BOT.id}/workflows/missing`)).status).toBe(404)
     expect((await dashboard(`bots/${BOT.id}/workflows/counter/revisions/9`)).status).toBe(404)
     expect((await dashboard(`bots/${BOT.id}/workflows/counter/revisions/x`)).status).toBe(404)
+    // Past the safe integers, it never reads as the latest revision.
+    const huge = '9'.repeat(400)
+    expect((await dashboard(`bots/${BOT.id}/workflows/counter/revisions/${huge}`)).status).toBe(404)
   })
 })

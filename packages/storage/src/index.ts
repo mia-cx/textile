@@ -351,6 +351,12 @@ export interface Storage {
     botId: string,
     name: string,
   ) => Promise<ReadonlyArray<RevisionSummary>>
+  /** A revision with its source but not its bundle, which only runs need. */
+  readonly loadRevisionSource: (
+    botId: string,
+    name: string,
+    revision: number,
+  ) => Promise<Omit<WorkflowRevision, 'bundle'> | undefined>
   /** A revision, or the latest when `revision` is omitted. */
   readonly loadWorkflowRevision: (
     botId: string,
@@ -621,6 +627,7 @@ const REMOTE = {
   listWorkflows: true,
   loadWorkflowRevision: true,
   listWorkflowRevisions: true,
+  loadRevisionSource: true,
   loadActivityFiles: true,
   setEnabledRevision: true,
   deleteWorkflow: true,
