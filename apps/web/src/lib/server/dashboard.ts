@@ -12,6 +12,8 @@ export interface DashboardBot {
   readonly running: boolean
   /** Discord refused its stored token. */
   readonly refused: boolean
+  /** What the signed-in person may do with it: `view` only looks, as Discord's Read-only team role. */
+  readonly role: 'manage' | 'view'
 }
 
 /** A workflow as a bot's page lists it. */

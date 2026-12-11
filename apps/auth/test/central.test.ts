@@ -414,6 +414,7 @@ describe('central on the auth Worker', () => {
         ),
         running: false,
         refused: false,
+        role: 'manage',
       },
     ])
 

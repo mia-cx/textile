@@ -204,6 +204,8 @@ export const recordAgentCalls = (
   storage: () => Promise<Pick<Storage, 'useBot' | 'linkBot'>>,
   secret: string,
   log: (message: string) => void,
+  /** Read the bot's team from Discord again if it's stale, so its members see it in the dashboard. */
+  refreshTeam: (botId: string) => Promise<void> = async () => {},
 ) => {
   const seal = handoffSealer(secret)
   return async (botId: string, token: string, actorId: string | undefined) => {
@@ -216,6 +218,7 @@ export const recordAgentCalls = (
       await Promise.all([
         stored.useBot(botId, mark, handoff, Date.now() + IDLE_TIMEOUT_MS),
         actorId === undefined ? undefined : stored.linkBot(actorId, botId, mark),
+        refreshTeam(botId),
       ])
     } catch (cause) {
       log(

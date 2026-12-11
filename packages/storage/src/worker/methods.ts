@@ -3,6 +3,7 @@ import type {
   BotOnline,
   BotRanAs,
   BotRequest,
+  BotRole,
   DueSchedule,
   EnabledRevision,
   Fence,
@@ -17,6 +18,7 @@ import type {
   SealedSecret,
   SecretSummary,
   StoredBot,
+  TeamMember,
   VoiceOptOutChange,
   VoiceOptOutScope,
   WorkflowChange,
@@ -377,22 +379,83 @@ export const methods = (env: Env) => {
         .bind(userId, botId, now - UNSTORED_LINK_MS, botId)
         .run()
     },
-    linkedBots: async (userId: string): Promise<ReadonlyArray<LinkedBot>> => {
+    linkedBots: async (
+      userId: string,
+      // Absent from a central from before teams, which knows no roles and would let a Read-only
+      // member change the bot, so it gets token links alone: no team read is ever that recent.
+      teamSince = Number.MAX_SAFE_INTEGER,
+    ): Promise<ReadonlyArray<LinkedBot>> => {
+      // A link to the stored token manages; Discord's team says manage or view, while it was read
+      // since `teamSince`. Of a person's roles on a bot, the strongest counts: 'manage' sorts
+      // before 'view', so it's the min.
       const { results } = await db
         .prepare(
-          `SELECT bots.id, shard_count, gateway_url, online_until, rejected_code FROM bots
-           JOIN bot_links ON bot_links.bot_id = bots.id AND bot_links.token_mark = bots.token_mark
-           WHERE bot_links.user_id = ? ORDER BY bots.id`,
+          `WITH access (bot_id, role) AS (
+             SELECT bot_links.bot_id, 'manage' FROM bot_links
+             JOIN bots ON bots.id = bot_links.bot_id AND bots.token_mark = bot_links.token_mark
+             WHERE bot_links.user_id = ?1
+             UNION ALL SELECT bot_team.bot_id, bot_team.role FROM bot_team
+             JOIN bot_team_checks ON bot_team_checks.bot_id = bot_team.bot_id
+             WHERE bot_team.user_id = ?1 AND bot_team_checks.checked_at >= ?2
+           )
+           SELECT bots.id, shard_count, gateway_url, online_until, rejected_code,
+             min(access.role) AS role
+           FROM access JOIN bots ON bots.id = access.bot_id GROUP BY bots.id ORDER BY bots.id`,
         )
-        .bind(userId)
+        .bind(userId, teamSince)
         .all<
-          Pick<BotRow, 'id' | 'shard_count' | 'gateway_url' | 'online_until' | 'rejected_code'>
+          Pick<BotRow, 'id' | 'shard_count' | 'gateway_url' | 'online_until' | 'rejected_code'> & {
+            role: BotRole
+          }
         >()
       return results.map((row) => ({
         botId: row.id,
         running: online(row) !== undefined,
         rejectedCode: row.rejected_code,
+        role: row.role,
       }))
+    },
+    setBotTeam: async (botId: string, members: ReadonlyArray<TeamMember>, checkedAt: number) => {
+      await db.batch([
+        db.prepare('DELETE FROM bot_team WHERE bot_id = ?').bind(botId),
+        ...members.map(({ userId, role }) =>
+          db
+            .prepare('INSERT OR REPLACE INTO bot_team (bot_id, user_id, role) VALUES (?, ?, ?)')
+            .bind(botId, userId, role),
+        ),
+        db
+          .prepare(
+            `INSERT INTO bot_team_checks (bot_id, checked_at) VALUES (?, ?)
+             ON CONFLICT (bot_id) DO UPDATE SET checked_at = excluded.checked_at`,
+          )
+          .bind(botId, checkedAt),
+      ])
+    },
+    teamsToCheck: async (userId: string, before: number, limit: number) => {
+      // The person's own stale teams first, then hosted bots no one has read the team of, then
+      // every other stale team, oldest first, which may name them now: a new teammate finds a bot
+      // no agent has called since they joined.
+      const { results } = await db
+        .prepare(
+          `SELECT bot_id FROM (
+             SELECT bot_team.bot_id, 0 AS pass, 0 AS checked_at FROM bot_team
+             JOIN bot_team_checks ON bot_team_checks.bot_id = bot_team.bot_id
+             WHERE bot_team.user_id = ?1 AND bot_team_checks.checked_at < ?2
+             UNION ALL SELECT bots.id, 1, 0 FROM bots
+             WHERE NOT EXISTS (SELECT 1 FROM bot_team_checks WHERE bot_team_checks.bot_id = bots.id)
+             UNION ALL SELECT bot_id, 2, checked_at FROM bot_team_checks WHERE checked_at < ?2
+           ) GROUP BY bot_id ORDER BY min(pass), min(checked_at), bot_id LIMIT ?3`,
+        )
+        .bind(userId, before, limit)
+        .all<{ bot_id: string }>()
+      return results.map(({ bot_id }) => bot_id)
+    },
+    botTeamCheckedAt: async (botId: string) => {
+      const row = await db
+        .prepare('SELECT checked_at FROM bot_team_checks WHERE bot_id = ?')
+        .bind(botId)
+        .first<{ checked_at: number }>()
+      return row?.checked_at
     },
     setBotOnline: async (botId: string, sealedToken: string, bot: BotOnline) => {
       const offline = `id = ? AND sealed_token = ? AND online_until IS NULL AND rejected_code IS NULL`

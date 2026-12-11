@@ -1,7 +1,7 @@
 <script lang="ts">
 import { enhance } from '$app/forms'
 import BotState from '$lib/components/BotState.svelte'
-import { when } from '$lib/dashboard'
+import { VIEW_ONLY, when } from '$lib/dashboard'
 import { pending } from '$lib/pending.svelte'
 import type { WorkflowSummary } from '$lib/server/dashboard'
 import type { PageProps } from './$types'
@@ -11,6 +11,7 @@ let { data, form }: PageProps = $props()
 const changes = pending()
 
 const title = $derived(data.bot.name ?? 'Unnamed bot')
+const canChange = $derived(data.bot.role === 'manage')
 
 /** What sets a running workflow off: its events, schedules, and route. */
 const triggers = ({ enabled }: WorkflowSummary) =>
@@ -37,6 +38,9 @@ const triggers = ({ enabled }: WorkflowSummary) =>
       <p class="meta"><span class="id">{data.bot.id}</span><BotState running={data.bot.running} refused={data.bot.refused} /></p>
     </div>
   </div>
+  {#if !canChange}
+    <p class="notice" data-info>{VIEW_ONLY}</p>
+  {/if}
 
   <h2 class="heading">Workflows</h2>
   {#if data.workflows.length === 0}
@@ -95,26 +99,32 @@ const triggers = ({ enabled }: WorkflowSummary) =>
         <li class="row secret">
           <span class="name">{secret.name}</span>
           <span class="set">Set <time datetime={secret.setAt}>{when(secret.setAt)}</time></span>
-          <form method="POST" action="?/deleteSecret" use:enhance={changes.submit}>
-            <input type="hidden" name="name" value={secret.name} />
-            <button class="button button-danger button-compact" disabled={changes.busy} aria-label="Delete {secret.name}">Delete</button>
-          </form>
+          {#if canChange}
+            <form method="POST" action="?/deleteSecret" use:enhance={changes.submit}>
+              <input type="hidden" name="name" value={secret.name} />
+              <button class="button button-danger button-compact" disabled={changes.busy} aria-label="Delete {secret.name}">Delete</button>
+            </form>
+          {/if}
         </li>
       {/each}
     </ul>
+  {:else if !canChange}
+    <p class="empty">No secrets set.</p>
   {/if}
-  <form method="POST" action="?/setSecret" class="set-secret" use:enhance={changes.submit}>
-    <div>
-      <label class="field-label" for="secret-name">Name</label>
-      <input class="input name-input" id="secret-name" name="name" required pattern="[A-Z_][A-Z0-9_]*" maxlength="64" autocomplete="off" spellcheck="false" placeholder="WEBHOOK_SECRET" value={form?.name ?? ''} />
-    </div>
-    <div class="grow">
-      <label class="field-label" for="secret-value">Value</label>
-      <input class="input" id="secret-value" name="value" type="password" required autocomplete="off" />
-    </div>
-    <button class="button button-primary button-compact" disabled={changes.busy}>Set secret</button>
-  </form>
-  <p class="hint">Setting a name that exists replaces its value.</p>
+  {#if canChange}
+    <form method="POST" action="?/setSecret" class="set-secret" use:enhance={changes.submit}>
+      <div>
+        <label class="field-label" for="secret-name">Name</label>
+        <input class="input name-input" id="secret-name" name="name" required pattern="[A-Z_][A-Z0-9_]*" maxlength="64" autocomplete="off" spellcheck="false" placeholder="WEBHOOK_SECRET" value={form?.name ?? ''} />
+      </div>
+      <div class="grow">
+        <label class="field-label" for="secret-value">Value</label>
+        <input class="input" id="secret-value" name="value" type="password" required autocomplete="off" />
+      </div>
+      <button class="button button-primary button-compact" disabled={changes.busy}>Set secret</button>
+    </form>
+    <p class="hint">Setting a name that exists replaces its value.</p>
+  {/if}
 </section>
 
 <style>

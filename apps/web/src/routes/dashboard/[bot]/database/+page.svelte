@@ -2,7 +2,7 @@
 import { enhance } from '$app/forms'
 import Code from '$lib/components/Code.svelte'
 import Rows from '$lib/components/Rows.svelte'
-import { when } from '$lib/dashboard'
+import { VIEW_ONLY, when } from '$lib/dashboard'
 import { pending } from '$lib/pending.svelte'
 import type { PageProps } from './$types'
 
@@ -24,6 +24,9 @@ const answer = $derived(form !== null && 'answer' in form ? form.answer : undefi
     The bot's own database, which its workflows share as <code class="prose-code">db</code>. Reads run at once; a write
     shows exactly what it will run, and changes nothing until you run it.
   </p>
+  {#if data.bot.role === 'view'}
+    <p class="notice" data-info>{VIEW_ONLY} Queries that only read still run.</p>
+  {/if}
 
   {#if data.unavailable !== null}
     <p class="notice" data-refused role="alert">{data.unavailable}</p>

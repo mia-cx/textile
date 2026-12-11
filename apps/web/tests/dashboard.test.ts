@@ -11,6 +11,7 @@ const BOTS = [
     avatarUrl: 'https://cdn.discordapp.com/embed/avatars/1.png',
     running: true,
     refused: false,
+    role: 'manage',
   },
   {
     id: '345678901234567891',
@@ -18,6 +19,7 @@ const BOTS = [
     avatarUrl: 'https://cdn.discordapp.com/embed/avatars/2.png',
     running: false,
     refused: true,
+    role: 'manage',
   },
 ]
 
@@ -340,6 +342,27 @@ describe("a workflow's data", () => {
       { path: `bots/${SOLUM.id}/secrets/set`, body: { name: 'API_KEY', value: 'private' } },
     ])
   })
+})
+
+it('shows a bot to someone Read-only on its team without a control to change it', async () => {
+  env.DASHBOARD = 'on'
+  const botPath = `bots/${SOLUM.id}/workflows`
+  const viewer = { ...WORKFLOWS[botPath], bot: { ...SOLUM, role: 'view' } }
+  authServer(BOTS, { ...WORKFLOWS, [botPath]: viewer })
+  const bot = await (await request(`/dashboard/${SOLUM.id}`, { headers: await signedIn() })).text()
+  expect(bot).toContain('Read-only role')
+  expect(bot).toContain('WEBHOOK_KEY')
+  expect(bot).not.toContain('Set secret')
+  expect(bot).not.toContain('?/deleteSecret')
+  const workflow = await (
+    await request(`/dashboard/${SOLUM.id}/greeter`, { headers: await signedIn() })
+  ).text()
+  expect(workflow).toContain('Read-only role')
+  // The source, runs, and stored values still show.
+  expect(workflow).toContain('greet')
+  expect(workflow).toContain('"n": 3')
+  for (const control of ['?/disable', '?/enable', '?/delete', '?/setValue', '?/cancelSchedule'])
+    expect(workflow).not.toContain(control)
 })
 
 describe("a bot's database", () => {

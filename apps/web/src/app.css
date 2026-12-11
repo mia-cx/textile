@@ -220,6 +220,10 @@
   .notice[data-refused] {
     border-left-color: var(--refused);
   }
+  /* Information that is neither a change's success nor its refusal. */
+  .notice[data-info] {
+    border-left-color: var(--rule-strong);
+  }
   /* A text field on a working page, a 44px target. */
   .input {
     min-height: 2.75rem;

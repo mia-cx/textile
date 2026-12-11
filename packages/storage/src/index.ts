@@ -279,8 +279,31 @@ export interface Storage {
   readonly loadBot: (botId: string) => Promise<StoredBot | undefined>
   /** Record that `userId` called with the bot's token marked `tokenMark`, replacing their older link. */
   readonly linkBot: (userId: string, botId: string, tokenMark: string) => Promise<void>
-  /** The bots `userId` linked with the token each still has stored, in ID order. */
-  readonly linkedBots: (userId: string) => Promise<ReadonlyArray<LinkedBot>>
+  /**
+   * The bots `userId` may see in the dashboard, in ID order, each with their role: those they
+   * linked with the token it still has stored, and those Discord named them owner or team member
+   * of when their team was last read, at `teamSince` or later. A team not read since grants nothing,
+   * and without `teamSince`, as from a central that knows no roles, no team grants anything.
+   */
+  readonly linkedBots: (userId: string, teamSince?: number) => Promise<ReadonlyArray<LinkedBot>>
+  /**
+   * Up to `limit` bots whose team to read from Discord: first those naming `userId` whose team was
+   * read before `before`, then hosted bots whose team was never read, then any other read before
+   * `before`, oldest first.
+   */
+  readonly teamsToCheck: (
+    userId: string,
+    before: number,
+    limit: number,
+  ) => Promise<ReadonlyArray<string>>
+  /** Replace who Discord names as managing bot `botId`, as read at `checkedAt`. */
+  readonly setBotTeam: (
+    botId: string,
+    members: ReadonlyArray<TeamMember>,
+    checkedAt: number,
+  ) => Promise<void>
+  /** When bot `botId`'s team was last read from Discord, if it ever was. */
+  readonly botTeamCheckedAt: (botId: string) => Promise<number | undefined>
   /**
    * Bring an offline, unrefused bot online until `online.until`, with no sessions to resume, if
    * its token is still `sealedToken`. Resolves whether it changed.
@@ -571,6 +594,17 @@ export interface LinkedBot {
   readonly running: boolean
   /** The close code Discord refused its token with, or null. */
   readonly rejectedCode: number | null
+  /** What the person may do with it: the strongest of their roles. */
+  readonly role: BotRole
+}
+
+/** What someone may do with a bot from the dashboard: change it, or only look. */
+export type BotRole = 'manage' | 'view'
+
+/** Someone Discord names as managing a bot: its application's owner, or a member of its team. */
+export interface TeamMember {
+  readonly userId: string
+  readonly role: BotRole
 }
 
 export interface OnlineBot extends BotOnline, BotGateway {
@@ -630,6 +664,9 @@ const REMOTE = {
   loadBot: true,
   linkBot: true,
   linkedBots: true,
+  setBotTeam: true,
+  botTeamCheckedAt: true,
+  teamsToCheck: true,
   setBotOnline: true,
   keepBotOnline: true,
   setBotPresence: true,

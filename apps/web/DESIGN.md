@@ -59,6 +59,11 @@ its preview instead, ruled red: the exact SQL that will run, the database it run
 run it until the preview expires. Nothing changes until that button is pressed, and it runs the previewed SQL, not
 whatever the console holds by then.
 
+Someone whose role on a bot is `view`, as its Discord team's Read-only members are, sees every page with no control
+that changes anything: no Disable, Run, Delete, Save, Cancel, Store, or Set secret, and stored values as plain JSON. A
+note under each title says why, ruled grey (`data-info`), since it is neither a change's success nor its refusal. The
+database console still runs reads.
+
 ## Type
 
 Geist for everything, Geist Mono for code and event names, both self-hosted from Fontsource. One family keeps the page
