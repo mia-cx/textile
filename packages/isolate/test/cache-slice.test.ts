@@ -122,6 +122,29 @@ client.on('voiceStateUpdate', (before, after) =>
     expect(outcome).toEqual({ outcome: 'completed', result: null, logs: [logged] })
   })
 
+  it("hands voiceStateUpdate the left channel's ID on a resumed shard, which never saw the guild", async () => {
+    const LOUNGE = '133456789012345678'
+    const update = (channelId: string | null) => ({
+      t: 'VOICE_STATE_UPDATE',
+      d: { guild_id: GUILD, user_id: USER.id, channel_id: channelId, session_id: 'session' },
+    })
+    const cache = createGatewayCache()
+    cache.apply(BOT.id, 0, 'RESUMED', {})
+    cache.apply(BOT.id, 0, update(LOUNGE).t, update(LOUNGE).d)
+
+    const outcome = await runSeeded(
+      `
+import { Client } from 'discord.js'
+const client = new Client({ intents: [] })
+client.on('voiceStateUpdate', (before, after) => console.log(before.channelId, '->', after.channelId))
+`,
+      update(null),
+      cache,
+    )
+
+    expect(outcome).toEqual({ outcome: 'completed', result: null, logs: [`${LOUNGE} -> null`] })
+  })
+
   it("compares a member with the bot's own member, as moderation getters do", async () => {
     const OWNER = '567890123456789012'
     const MEMBERS = '623456789012345678'

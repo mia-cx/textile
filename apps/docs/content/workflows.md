@@ -204,16 +204,15 @@ discord.js would have cached with its own intents:
   `roles.highest`, `kickable`, and `manageable` work;
 - with `GuildMembers`: the member who acted, or whom the event is about, with their roles. An
   event that carries its member, as a message does, brings it whatever the intents;
-- with `GuildVoiceStates`: that member's voice state, and with `Guilds` its channel, so
-  `member.voice.channel` works, and a `voiceStateUpdate`'s old state is the channel they left or
-  moved from;
+- with `GuildVoiceStates`: that member's voice state, and with `Guilds` its channel when the bot
+  host has it, so `member.voice.channel` works, and a `voiceStateUpdate`'s old state is the
+  channel they left or moved from (see [Reading events](#reading-events));
 - for `messageUpdate` and `messageDelete`, the message as it was, so a deleted message's content
   is readable. Without `MessageContent`, its content follows the rule for new messages.
 
 The bot host keeps up to 4 MiB of cache per bot, voice states included, and the last 50 messages
-of each channel. Past
-that, it forgets the least recently used messages first, then members, then whole guilds. It
-never keeps presences.
+of each channel. Past that, it forgets the least recently used messages first, then members,
+then a guild's voice states, then whole guilds. It never keeps presences.
 
 Anything else comes over REST: other guilds, other members, older messages. Handle a missing
 slice: the bot host may have evicted the object, never seen it, or restarted since, and then the
@@ -236,16 +235,22 @@ client.on(Events.MessageCreate, async (message) => {
 
 ### Reading events
 
-`voiceStateUpdate` passes the state before and the state after. The state before is always
-empty: no event knows the one before it, so a workflow that times voice sessions keeps each
-member's join in KV and settles it on the next update. In the state after, `channel` is the bot
-host's cached channel, or null when it has none, since the event doesn't say whether the channel
-is a voice channel or a stage. Read its `channelId` instead, which is null when the member left
-voice, and fetch the channel with `client.channels.fetch(channelId)` when you need it:
+`voiceStateUpdate` passes the state before and the state after. With `GuildVoiceStates`, the
+state before is the bot host's cached voice state, so its `channelId` is the channel the member
+left or moved from, and null when they joined. The bot host may not know the state before: right
+after it resumes a session it took over or restarted, it has seen only the updates since. Then the
+state before is empty, and its `channelId` is null on a leave too, so a workflow that must not
+miss a leave, such as one that times voice sessions, still keeps each join in KV.
+
+`channel` on either state is the bot host's cached channel, or null when it has none: after a
+resume, it may know a voice state's channel ID but not the guild's channels. Read `channelId`,
+and fetch the channel with `client.channels.fetch(channelId)` when you need it:
 
 ```ts
-client.on(Events.VoiceStateUpdate, async (_, after) => {
-  if (after.channelId === null) return // left voice: settle the session kept in KV
+client.on(Events.VoiceStateUpdate, async (before, after) => {
+  if (before.channelId === after.channelId) return // muted, deafened, or streaming
+  if (before.channelId !== null) console.log(`${after.id} left ${before.channelId}`)
+  if (after.channelId === null) return // left voice
   const channel = await client.channels.fetch(after.channelId)
 })
 ```

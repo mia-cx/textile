@@ -81,6 +81,34 @@ describe("a bot's Gateway cache", () => {
     expect([before(STAGE), before(null), before(LOUNGE)]).toEqual([LOUNGE, STAGE, undefined])
   })
 
+  it('keeps the voice states a resumed shard sees before any GUILD_CREATE, until the shard starts a new session', async () => {
+    const cache = createGatewayCache()
+    cache.apply(BOT, 0, 'RESUMED', {})
+    cache.apply(BOT, 0, 'VOICE_STATE_UPDATE', voiceUpdate(LOUNGE))
+
+    const left = cache.apply(BOT, 0, 'VOICE_STATE_UPDATE', voiceUpdate(null))
+    cache.apply(BOT, 0, 'VOICE_STATE_UPDATE', voiceUpdate(STAGE))
+    cache.apply(BOT, 0, 'READY', { guilds: [] })
+
+    expect(left?.voiceState?.channel_id).toBe(LOUNGE)
+    expect(cache.bytes(BOT)).toBe(0)
+  })
+
+  it('stays within its memory bound with voice states in guilds it never cached', async () => {
+    const maxBytes = 2_000
+    const cache = createGatewayCache({ maxBytes })
+
+    for (let guild = 1; guild <= 100; guild += 1) {
+      cache.apply(BOT, 0, 'VOICE_STATE_UPDATE', {
+        ...voiceUpdate(LOUNGE),
+        guild_id: String(300000000000000000n + BigInt(guild)),
+        member: undefined,
+      })
+    }
+
+    expect(cache.bytes(BOT)).toBeLessThanOrEqual(maxBytes)
+  })
+
   it("forgets a shard's guilds when it starts a new session", async () => {
     const cache = createGatewayCache()
     cache.apply(BOT, 0, 'GUILD_CREATE', guildCreate)
