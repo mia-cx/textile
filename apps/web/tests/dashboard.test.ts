@@ -383,7 +383,7 @@ it('replaces the bot’s token, only with this bot’s, never sending it back to
   expect(changes).toEqual([{ path: 'tokens', body: { token: 'the-new-token', bot: SOLUM.id } }])
 })
 
-it('adds a bot by its token and goes to its page, keeping a refused token off the page', async () => {
+it('adds a bot by its token, saying it lists once online, keeping a refused token off the page', async () => {
   env.DASHBOARD = 'on'
   const add = async () =>
     request('/dashboard?/addBot', {
@@ -391,10 +391,14 @@ it('adds a bot by its token and goes to its page, keeping a refused token off th
       headers: { ...(await signedIn()), origin: 'https://textile.cx', accept: 'text/html' },
       body: new URLSearchParams({ token: 'a-bot-token' }),
     })
+  // A bot not yet listed: a bot host hasn't stored its token, so its page would 404 for now.
+  authServer(BOTS, { tokens: { botId: '345678901234567999' } })
+  const fresh = await (await add()).text()
+  expect(fresh).toContain('lists here once Textile brings it online')
+  expect(fresh).not.toContain('a-bot-token')
+  // One already listed, whose token was replaced, can be opened at once.
   authServer(BOTS, { tokens: { botId: SOLUM.id } })
-  const added = await add()
-  expect(added.status).toBe(303)
-  expect(added.headers.get('location')).toBe(`/dashboard/${SOLUM.id}`)
+  expect(await (await add()).text()).toContain(`href="/dashboard/${SOLUM.id}"`)
   authServer(BOTS, {
     tokens: Response.json({ error: 'Discord refused that token.' }, { status: 422 }),
   })

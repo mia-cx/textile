@@ -50,8 +50,17 @@ const changes = pending()
     and brings the bot online, as your agent's first call with it would. If you reset a bot's token, paste the new
     one here too.
   </p>
-  {#if form?.refused}
+  {#if form !== null && 'refused' in form}
     <p class="notice" data-refused role="alert">{form.refused}</p>
+  {:else if form !== null && 'done' in form}
+    <!-- A bot already listed can be opened now; a new one lists here in a moment. -->
+    <p class="notice" role="status">
+      {#if data.bots.some((bot) => bot.id === form.added)}
+        Discord accepted the token. <a href="/dashboard/{form.added}">Open the bot</a>.
+      {:else}
+        {form.done}
+      {/if}
+    </p>
   {/if}
   <form method="POST" action="?/addBot" class="add" use:enhance={changes.submit}>
     <div class="grow">
