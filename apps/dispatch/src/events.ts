@@ -6,6 +6,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import {
   causeOf,
   claimDue,
+  type DeployedRevision,
   type DispatchedRevision,
   type DispatchedRun,
   DUE_PER_SYNC,
@@ -13,14 +14,17 @@ import {
   EVENT_TIMEOUT_MS,
   type ForwardedInteraction,
   INTERACTION_ADMISSION_MS,
+  type RetiredWorkers,
   scheduledCall,
 } from '@textile/isolate/cloud'
 import type { DueSchedule, EnabledRevision, ScheduledWorkflow, Storage } from '@textile/storage'
 import {
   deleteUserWorker,
+  deleteWorkflowWorkers,
   HOUR_MS,
   listUserWorkers,
   REVISION_PREFIX,
+  retireLater,
   scriptName,
   uploadedUnderRuntime,
 } from './deploy.ts'
@@ -106,14 +110,44 @@ export const dispatched = async (
 }
 
 /**
- * Upload a revision a bot host just enabled, so its first run doesn't wait for it. Only an enabled
- * revision is uploaded, as `dispatched` runs only one.
+ * Upload a revision a bot host is about to enable, so it enables only a revision that uploaded,
+ * and its first run doesn't wait for it. An upload alone runs nothing, as `dispatched` runs only
+ * an enabled revision. A failed upload answers 502 with why, which the agent is told.
  */
-export const deployed = async (env: Env, posted: DispatchedRevision): Promise<Response> => {
-  const storage = await storageOf(env)
-  const revision = await enabledRevision(storage, posted)
-  if (revision === undefined) return NOT_ENABLED()
-  await deployFromStorage(env, storage, revision)
+export const deployed = async (env: Env, posted: DeployedRevision): Promise<Response> => {
+  try {
+    await deployFromStorage(env, await storageOf(env), posted)
+  } catch (error) {
+    return failed(error)
+  }
+  return new Response(null, { status: 204 })
+}
+
+/** Why a call to Cloudflare failed, as a bot host reads it, with no token in it. */
+const failed = (error: unknown) =>
+  new Response(error instanceof Error ? error.message : String(error), { status: 502 })
+
+/**
+ * Delete the user Workers of a workflow a bot host just deleted or disabled, at once, or mark a
+ * revision it just replaced for deletion after `RETIRE_GRACE_MS`. Nothing goes while storage
+ * lists it as running again. A failure answers 502 with why; the hourly sweep deletes them then.
+ */
+export const retired = async (
+  env: Env,
+  { botId, workflowId, revision }: RetiredWorkers,
+): Promise<Response> => {
+  try {
+    const running = (await (await storageOf(env)).enabledRevisions(botId)).find(
+      (enabled) => enabled.workflowId === workflowId,
+    )
+    if (revision === undefined) {
+      if (running === undefined) await deleteWorkflowWorkers(env, workflowId)
+    } else if (running?.revision !== revision) {
+      await retireLater(env, { botId, workflowId, revision }, Date.now())
+    }
+  } catch (error) {
+    return failed(error)
+  }
   return new Response(null, { status: 204 })
 }
 

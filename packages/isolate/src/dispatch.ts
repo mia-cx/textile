@@ -41,8 +41,10 @@ export interface ScriptResult {
   readonly outcome: ScriptOutcome
   readonly denied: ReadonlyArray<Denial>
 }
-/** Where bot hosts ask the dispatch Worker to upload a newly enabled revision. */
+/** Where bot hosts ask the dispatch Worker to upload a revision they are about to enable. */
 export const DEPLOY_PATH = '/deploy'
+/** Where bot hosts ask the dispatch Worker to delete user Workers nothing runs anymore. */
+export const RETIRE_PATH = '/retire'
 /** Where bot hosts run an agent's SQL against a bot's D1 database. */
 export const DATABASE_PATH = '/database'
 
@@ -133,6 +135,21 @@ export interface DispatchedRevision {
   readonly revision: number
 }
 
+/** A stored workflow revision to upload, enabled or not, by its bot, workflow, name, and number. */
+export interface DeployedRevision extends DispatchedRevision {
+  readonly name: string
+}
+
+/**
+ * User Workers to delete: every one of a deleted or disabled workflow's, or, with `revision`, the
+ * one of a revision another just replaced.
+ */
+export interface RetiredWorkers {
+  readonly botId: string
+  readonly workflowId: string
+  readonly revision?: number
+}
+
 /** One run of one workflow revision, for one Gateway event, schedule tick, or scheduled call. */
 export interface DispatchedRun extends DispatchedRevision {
   /** The bot's own user, which the run's client reports as `client.user`. */
@@ -149,8 +166,17 @@ export interface Dispatch {
    * happened: refused, or its answer lost.
    */
   readonly run: (run: DispatchedRun, signal: AbortSignal) => Promise<void>
-  /** Upload a newly enabled revision's user Worker, so its first run doesn't wait for it. */
-  readonly deploy: (revision: DispatchedRevision) => Promise<void>
+  /**
+   * Upload a revision's user Worker before it is enabled, so a revision that can't be uploaded is
+   * never enabled and its first run doesn't wait for it. Rejects with Cloudflare's reason.
+   */
+  readonly deploy: (revision: DeployedRevision) => Promise<void>
+  /**
+   * Delete user Workers nothing runs: a deleted or disabled workflow's at once, and a replaced
+   * revision's after a grace period, so its runs in flight finish. A Worker that's running again
+   * by then stays.
+   */
+  readonly retire: (workers: RetiredWorkers) => Promise<void>
   /**
    * Run SQL against the bot's database. Rejects with a `DatabaseRefusal` when the query is the
    * agent's to fix, such as a bad statement or a spent preview token.
@@ -188,6 +214,10 @@ const ANSWER_MARGIN_MS = 15_000
 const DEPLOY_TIMEOUT_MS = 2 * 60 * 1000
 /** D1's longest query, 30 seconds, plus a database's creation and the trip there and back. */
 const QUERY_TIMEOUT_MS = 60_000
+/** A deletion or tag change through Cloudflare's API, which an agent's call waits on. */
+const RETIRE_TIMEOUT_MS = 15_000
+/** How much of a failed answer an error quotes: enough for Cloudflare's reasons, not a whole page. */
+const ANSWER_QUOTED_CHARS = 500
 
 /** The dispatch Worker at `url`, as a bot host reaches it. */
 export const remoteDispatch = ({
@@ -217,7 +247,9 @@ export const remoteDispatch = ({
       throw new DatabaseRefusal((JSON.parse(answer) as { error: string }).error)
     }
     if (!response.ok) {
-      throw new Error(`The dispatch Worker answered ${response.status}: ${answer.slice(0, 200)}`)
+      throw new Error(
+        `The dispatch Worker answered ${response.status}: ${answer.slice(0, ANSWER_QUOTED_CHARS)}`,
+      )
     }
     return answer
   }
@@ -231,6 +263,9 @@ export const remoteDispatch = ({
     },
     deploy: async (revision) => {
       await post(DEPLOY_PATH, revision, AbortSignal.timeout(DEPLOY_TIMEOUT_MS))
+    },
+    retire: async (workers) => {
+      await post(RETIRE_PATH, workers, AbortSignal.timeout(RETIRE_TIMEOUT_MS))
     },
     query: async (query) =>
       JSON.parse(await post(DATABASE_PATH, query, AbortSignal.timeout(QUERY_TIMEOUT_MS))),

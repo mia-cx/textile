@@ -1,14 +1,16 @@
 import { OperationCatalog } from '@mia-cx/discord-catalog'
 import { createSecretVault } from '@textile/bot-host'
 import { manualClock } from '@textile/bot-host/testing'
+import type { Storage } from '@textile/storage'
 import { inMemoryStorage } from '@textile/storage/testing'
 import { Effect } from 'effect'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
+  DeployedRevision,
   Dispatch,
-  DispatchedRevision,
   DispatchedRun,
   DispatchedScript,
+  RetiredWorkers,
 } from '../src/dispatch.ts'
 import type { IsolateHost } from '../src/isolate-host.ts'
 import { makeWorkflowHost, type WorkflowEvent } from '../src/workflows.ts'
@@ -34,18 +36,36 @@ const noIsolates: IsolateHost = {
   run: () => Promise.reject(new Error('A run reached this host’s workerd.')),
 }
 
-/** The dispatch Worker, as a bot host sees it: each post waits until the test finishes it. */
-const recordingDispatch = () => {
+/**
+ * The dispatch Worker, as a bot host sees it: each post waits until the test finishes it. Each
+ * upload records which revision storage ran as it began. Uploads and retirements fail while
+ * `failing` says why.
+ */
+const recordingDispatch = (storage: Storage) => {
   const posted: Array<{ run: DispatchedRun; finish: () => void; fail: (e: Error) => void }> = []
-  const deployed: DispatchedRevision[] = []
+  const deployed: Array<DeployedRevision & { readonly running: number | undefined }> = []
+  const retired: RetiredWorkers[] = []
   const scripts: DispatchedScript[] = []
+  const failing: { upload?: string; retire?: string } = {}
   const dispatch: Dispatch = {
     run: (run) =>
       new Promise<void>((finish, fail) => {
         posted.push({ run, finish, fail })
       }),
     deploy: async (revision) => {
-      deployed.push(revision)
+      const enabled = (await storage.enabledRevisions(revision.botId)).find(
+        ({ name }) => name === revision.name,
+      )
+      deployed.push({ ...revision, running: enabled?.revision })
+      if (failing.upload !== undefined) {
+        throw new Error(`The dispatch Worker answered 502: ${failing.upload}`)
+      }
+    },
+    retire: async (workers) => {
+      if (failing.retire !== undefined) {
+        throw new Error(`The dispatch Worker answered 502: ${failing.retire}`)
+      }
+      retired.push(workers)
     },
     query: () => Promise.reject(new Error('No database here.')),
     // Every probe there finds a listener for messages.
@@ -60,13 +80,14 @@ const recordingDispatch = () => {
       return { outcome: { outcome: 'completed', result, logs: [] }, denied: [] }
     },
   }
-  return { dispatch, posted, deployed, scripts }
+  return { dispatch, posted, deployed, retired, scripts, failing }
 }
 
 const setup = async () => {
   const storage = await inMemoryStorage()
   cleanup.push(() => storage.close())
-  const { dispatch, posted, deployed, scripts } = recordingDispatch()
+  const { dispatch, posted, deployed, retired, scripts, failing } = recordingDispatch(storage)
+  const logged: string[] = []
   const clock = manualClock(0.5, Date.parse('2026-11-02T09:00:30Z'))
   const host = makeWorkflowHost({
     storage,
@@ -85,24 +106,33 @@ const setup = async () => {
     }),
     secrets: createSecretVault(Buffer.alloc(32, 1), storage),
     dispatch,
-    log: () => {},
+    log: (line) => logged.push(line),
   })
   cleanup.push(() => host.close())
-  await storage.publishWorkflow({
-    botId: BOT.id,
-    name: 'listener',
-    source: '',
-    bundle: '',
-    packages: [],
-    grants: { operations: [], families: ['message'], hosts: [] },
-    events: ['messageCreate', 'interactionCreate', 'schedule'],
-    intents: GUILD_MESSAGES | MESSAGE_CONTENT,
-    schedules: ['* * * * *'],
-    actorId: HUMAN,
-  })
+  const publish = () =>
+    storage.publishWorkflow({
+      botId: BOT.id,
+      name: 'listener',
+      source: '',
+      bundle: '',
+      packages: [],
+      grants: { operations: [], families: ['message'], hosts: [] },
+      events: ['messageCreate', 'interactionCreate', 'schedule'],
+      intents: GUILD_MESSAGES | MESSAGE_CONTENT,
+      schedules: ['* * * * *'],
+      actorId: HUMAN,
+    })
+  await publish()
   const revision = await host.enable(caller, 'listener', undefined, ALL_FLAGS)
-  return { storage, clock, host, posted, deployed, scripts, revision }
+  return {
+    ...{ storage, clock, host, posted, deployed, retired, scripts, failing, logged },
+    ...{ revision, publish },
+  }
 }
+
+/** The revision of `listener` storage runs. */
+const running = async (storage: Storage) =>
+  (await storage.enabledRevisions(BOT.id)).map(({ revision }) => revision)
 
 const event = (t: string, d: Record<string, unknown>, receivedAt?: number): WorkflowEvent => ({
   botId: BOT.id,
@@ -162,12 +192,77 @@ describe('a bot host with the dispatch Worker', () => {
     ])
   })
 
-  it('has a revision uploaded as it enables it, ahead of its first event', async () => {
+  it('has a revision uploaded before it enables it, ahead of its first event', async () => {
     const { deployed, revision } = await setup()
 
     expect(deployed).toEqual([
-      { botId: BOT.id, workflowId: revision.workflowId, revision: revision.revision },
+      {
+        botId: BOT.id,
+        workflowId: revision.workflowId,
+        name: 'listener',
+        revision: revision.revision,
+        running: undefined,
+      },
     ])
+  })
+
+  it('keeps the enabled revision running when the next one fails to upload, and says so', async () => {
+    const { storage, host, failing, retired, publish } = await setup()
+    await publish()
+    failing.upload = 'Uploading wf-1 failed with HTTP 400: Script startup exceeded CPU limit.'
+
+    const enabling = host.enable(caller, 'listener', 2, ALL_FLAGS)
+
+    await expect(enabling).rejects.toMatchObject({
+      message: expect.stringContaining('Script startup exceeded CPU limit.'),
+      issues: [
+        'Revision 1 stays enabled and running. Enable revision 2 again to retry the upload.',
+      ],
+    })
+    expect(await running(storage)).toEqual([1])
+    expect(retired).toEqual([])
+  })
+
+  it('rolls back to an earlier revision by uploading it before switching, then retires the one it replaced', async () => {
+    const { storage, host, deployed, retired, revision: first, publish } = await setup()
+    await publish()
+    await host.enable(caller, 'listener', 2, ALL_FLAGS)
+
+    await host.enable(caller, 'listener', 1, ALL_FLAGS)
+
+    // Each upload began while the revision before it still ran.
+    expect(deployed.map((upload) => [upload.revision, upload.running])).toEqual([
+      [1, undefined],
+      [2, 1],
+      [1, 2],
+    ])
+    expect(await running(storage)).toEqual([1])
+    const { workflowId } = first
+    expect(retired).toEqual([
+      { botId: BOT.id, workflowId, revision: 1 },
+      { botId: BOT.id, workflowId, revision: 2 },
+    ])
+  })
+
+  it('retires every user Worker of a workflow as it is disabled or deleted', async () => {
+    const { host, retired, revision } = await setup()
+
+    await host.disable(caller, 'listener')
+    await host.enable(caller, 'listener', undefined, ALL_FLAGS)
+    await host.delete(caller, 'listener')
+
+    const workers = { botId: BOT.id, workflowId: revision.workflowId }
+    expect(retired).toEqual([workers, workers])
+  })
+
+  it('disables a workflow whose user Workers fail to be deleted, and logs it for the hourly sweep', async () => {
+    const { storage, host, failing, logged } = await setup()
+    failing.retire = 'Deleting failed with HTTP 500: Internal error'
+
+    await host.disable(caller, 'listener')
+
+    expect(await running(storage)).toEqual([])
+    expect(logged).toContainEqual(expect.stringContaining('Deleting failed with HTTP 500'))
   })
 
   it("posts a guild's events one at a time, in order, and its interactions without waiting", async () => {

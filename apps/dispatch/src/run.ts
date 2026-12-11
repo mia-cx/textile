@@ -6,6 +6,7 @@
 import {
   clippedError,
   type Denial,
+  type DeployedRevision,
   type ForwardedInteraction,
   failure,
   RUNS_KEPT,
@@ -164,7 +165,7 @@ const bundleOf = async (env: Env, source: string) => {
  * its bot's database when it declares one, which is created first if the bot has none, and with
  * its Activity's files when it carries them.
  */
-export const deployFromStorage = async (env: Env, storage: Storage, revision: EnabledRevision) => {
+export const deployFromStorage = async (env: Env, storage: Storage, revision: DeployedRevision) => {
   const stored = await storage.loadWorkflowRevision(
     revision.botId,
     revision.name,

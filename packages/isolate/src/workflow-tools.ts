@@ -1,6 +1,6 @@
 import { defineResource, defineTool, ValidationError } from '@textile/core'
 import { DiscordRest } from '@textile/discord-api/relay'
-import type { WorkflowRevision } from '@textile/storage'
+import { REVISIONS_KEPT, type WorkflowRevision } from '@textile/storage'
 import { Context, Effect, Schema } from 'effect'
 import {
   ACTIVITY_API_PREFIX,
@@ -167,7 +167,7 @@ export const workflowPublish = defineTool({
   name: 'discord_workflow_publish',
   title: 'Publish a workflow',
   description: [
-    "Publish discord.js code that runs as this bot on Gateway events, cron schedules, and inbound HTTP requests, even while no agent is connected. Each publish stores the workflow's next immutable revision; it runs only once enabled with discord_workflow_enable.",
+    `Publish discord.js code that runs as this bot on Gateway events, cron schedules, and inbound HTTP requests, even while no agent is connected. Each publish stores the workflow's next immutable revision; it runs only once enabled with discord_workflow_enable. A workflow keeps its ${REVISIONS_KEPT} most recent revisions and the one it runs; publishing past that deletes the oldest.`,
     `Before writing a bot, read the guide ${guide}: build every feature for many servers, keep server-specific values such as roles and channels in per-server settings people change with the feature's own slash command (\`import { defineSettings } from 'textile'\`), and never write IDs into \`source\`. The result's \`warnings\` lists what to fix, such as hard-coded IDs; they never fail the publish.`,
     `\`source\` is a module that creates a discord.js Client at the top level and adds listeners, as an ordinary bot does; \`login()\` does nothing. It can listen for ${[...WORKFLOW_EVENTS].join(', ')}, and receives the events its Client's intents cover. No top-level await.`,
     "Import discord.js, textile, node:*, and the npm packages listed in `dependencies`; pass a `lockfile` to pin every version. Packages install without their install scripts and are bundled for the isolate; one that can't run there fails the publish. The result's `packages` lists every version installed.",
@@ -229,7 +229,10 @@ export const workflowList = defineTool({
 const EnableInput = Schema.Struct({
   name: Name,
   revision: Schema.optionalKey(
-    Schema.Int.annotate({ description: 'The revision to run. Defaults to the latest.' }),
+    Schema.Int.annotate({
+      description:
+        'The revision to run, such as an earlier one to roll back to. Defaults to the latest.',
+    }),
   ),
 })
 
@@ -237,7 +240,7 @@ export const workflowEnable = defineTool({
   name: 'discord_workflow_enable',
   title: 'Enable a workflow',
   description:
-    "Run a workflow revision, the latest by default, on this bot's Gateway events, its schedules, and its route, replacing the revision it ran before. Schedules start from now. While any workflow is enabled the bot stays online without agent calls. Returns the grants, intents, and schedules the revision runs with, and its route's path when it has a fetch handler: show them to the human you act for. Privileged intents (MessageContent, GuildMembers, GuildPresences) must be turned on in the Discord Developer Portal first.",
+    "Run a workflow revision, the latest by default, on this bot's Gateway events, its schedules, and its route, replacing the revision it ran before. To roll back, enable an earlier revision. Where workflows run on Workers for Platforms, the revision is uploaded first, and when that fails the error says why and the revision it ran before keeps running. Schedules start from now. While any workflow is enabled the bot stays online without agent calls. Returns the grants, intents, and schedules the revision runs with, and its route's path when it has a fetch handler: show them to the human you act for. Privileged intents (MessageContent, GuildMembers, GuildPresences) must be turned on in the Discord Developer Portal first.",
   toolset: 'api',
   risk: 'destructive',
   scopes: [],

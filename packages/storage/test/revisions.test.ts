@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
-import { connectStorage } from '@textile/storage'
+import { connectStorage, REVISIONS_KEPT } from '@textile/storage'
+import { storageServer } from '@textile/storage/testing'
 import { afterEach, expect, it } from 'vitest'
 
 const cleanup: Array<() => unknown> = []
@@ -52,4 +53,47 @@ it('reads revisions from a storage Worker older than secrets and databases as de
     actorId: revision.publishedBy,
   })
   expect(published).toMatchObject({ secrets: [], database: false })
+})
+
+it(`keeps a workflow's ${REVISIONS_KEPT} newest revisions and its enabled one, deleting the rest with their bundles`, async () => {
+  const server = await storageServer()
+  cleanup.push(server.close)
+  const storage = await server.connect()
+  cleanup.push(storage.close)
+  const botId = '345678901234567890'
+  const human = '234567890123456789'
+  const publish = (revision: number) =>
+    storage.publishWorkflow({
+      botId,
+      name: 'greeter',
+      source: `// ${revision}`,
+      bundle: `bundled ${revision}`,
+      activity: [{ path: '/index.html', contentType: 'text/html', base64: btoa(`${revision}`) }],
+      packages: [],
+      grants: { operations: [], families: [], hosts: [] },
+      events: [],
+      intents: 0,
+      route: false,
+      schedules: [],
+      actorId: human,
+    })
+  const { workflowId } = await publish(1)
+  await storage.setEnabledRevision(botId, 'greeter', 1, human, new Date())
+
+  // Two past the limit: revision 1 stays as the enabled one, and revision 2 goes.
+  for (let revision = 2; revision <= REVISIONS_KEPT + 2; revision += 1) await publish(revision)
+
+  const newest = Array.from({ length: REVISIONS_KEPT }, (_, index) => index + 3)
+  const stored = async (table: string) =>
+    (
+      await server.sql(
+        `SELECT DISTINCT revision FROM ${table} WHERE workflow_id = ? ORDER BY revision`,
+        workflowId,
+      )
+    ).map(({ revision }) => revision)
+  expect(await stored('workflow_revisions')).toEqual([1, ...newest])
+  expect(await stored('workflow_bundle_parts')).toEqual([1, ...newest])
+  expect(await stored('workflow_activity_parts')).toEqual([1, ...newest])
+  expect(await storage.loadWorkflowRevision(botId, 'greeter', 2)).toBeUndefined()
+  expect((await storage.enabledRevisions(botId)).map(({ revision }) => revision)).toEqual([1])
 })

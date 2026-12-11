@@ -8,6 +8,9 @@ export interface WorkflowGrants {
   readonly hosts: ReadonlyArray<string>
 }
 
+/** How many of a workflow's most recent revisions it keeps, besides its enabled one. */
+export const REVISIONS_KEPT = 30
+
 /** One immutable revision of a bot's workflow. */
 export interface WorkflowRevision {
   /** Stable across revisions; a workflow deleted and published again gets a new one. */
@@ -330,7 +333,10 @@ export interface Storage {
   readonly releaseLeases: (holder: string) => Promise<void>
   /** The names of live leases that start with `prefix`. */
   readonly liveLeases: (prefix: string, now: number) => Promise<ReadonlyArray<string>>
-  /** Store the workflow's next revision, creating the workflow on its first. */
+  /**
+   * Store the workflow's next revision, creating the workflow on its first. Revisions older than
+   * the newest `REVISIONS_KEPT` are deleted with their bundles, except the enabled one.
+   */
   readonly publishWorkflow: (input: PublishWorkflow) => Promise<WorkflowRevision>
   readonly listWorkflows: (botId: string) => Promise<ReadonlyArray<WorkflowSummary>>
   /** A revision, or the latest when `revision` is omitted. */

@@ -4,7 +4,7 @@
  * apps/docs/research/workers-for-platforms.md.
  */
 import { createHash } from 'node:crypto'
-import type { ScriptModule } from '@textile/isolate/cloud'
+import type { DispatchedRevision, ScriptModule } from '@textile/isolate/cloud'
 import type { ActivityFile, EnabledRevision } from '@textile/storage'
 import runtimeJson from '../.runtime/modules.txt'
 
@@ -47,12 +47,22 @@ export const RUNTIME_VERSION = createHash('sha256')
 /** The tag every revision's user Worker under this runtime carries. */
 const RUNTIME_TAG = `runtime-${RUNTIME_VERSION}`
 
+/** The tag every user Worker of workflow `workflowId` carries, under any runtime. */
+const workflowTag = (workflowId: string) => `workflow-${workflowId}`
+
+/** The tags a revision's user Worker carries: its bot's, its workflow's, and its runtime's. */
+const revisionTags = ({ botId, workflowId }: Pick<EnabledRevision, 'botId' | 'workflowId'>) => [
+  `bot-${botId}`,
+  workflowTag(workflowId),
+  RUNTIME_TAG,
+]
+
 /** What every revision's user Worker's name starts with, under any runtime. */
 export const REVISION_PREFIX = 'wf-'
 
 /**
  * A revision's user Worker under this runtime. Revisions are immutable, so the name never gets
- * new code, and enabling another revision only moves storage's pointer.
+ * new code: uploading it again only brings it back.
  */
 export const scriptName = ({
   workflowId,
@@ -194,7 +204,7 @@ const uploadAssets = async (
  */
 export const deploy = async (
   env: DeployEnv,
-  revision: EnabledRevision,
+  revision: DispatchedRevision,
   bundle: string,
   database?: string,
   files: ReadonlyArray<ActivityFile> = [],
@@ -215,12 +225,7 @@ export const deploy = async (
       {
         method: 'PUT',
         headers: { authorization: `Bearer ${env.CLOUDFLARE_NAMESPACE_TOKEN}` },
-        body: uploadForm(
-          modules,
-          [`bot-${revision.botId}`, `workflow-${revision.workflowId}`, RUNTIME_TAG],
-          bindings,
-          assets,
-        ),
+        body: uploadForm(modules, revisionTags(revision), bindings, assets),
       },
     ),
     `Uploading ${name}`,
@@ -238,14 +243,17 @@ export const HOUR_MS = 60 * 60 * 1000
 export const ephemeralTag = (at: number) => `${EPHEMERAL}-${Math.floor(at / HOUR_MS)}`
 
 /** The dispatch namespace's scripts API: its `result`, or a failure with Cloudflare's errors. */
-const namespaceApi = async (env: DeployEnv, path: string, init: RequestInit, what: string) =>
-  cloudflareResult(
+const namespaceApi = async (env: DeployEnv, path: string, init: RequestInit, what: string) => {
+  const headers = new Headers(init.headers)
+  headers.set('authorization', `Bearer ${env.CLOUDFLARE_NAMESPACE_TOKEN}`)
+  return cloudflareResult(
     await fetch(
       `${API}/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/dispatch/namespaces/${env.DISPATCH_NAMESPACE}/scripts${path}`,
-      { ...init, headers: { authorization: `Bearer ${env.CLOUDFLARE_NAMESPACE_TOKEN}` } },
+      { ...init, headers },
     ),
     what,
   )
+}
 
 /** A user Worker as the namespace lists it. */
 export interface ListedWorker {
@@ -306,6 +314,59 @@ export const deployEphemeral = (env: DeployEnv, name: string, botId: string, scr
 /** Delete user Worker `name` from the namespace. */
 export const deleteUserWorker = (env: DeployEnv, name: string) =>
   namespaceApi(env, `/${name}`, { method: 'DELETE' }, `Deleting ${name}`)
+
+/** Delete every user Worker of workflow `workflowId`, under any runtime. */
+export const deleteWorkflowWorkers = (env: DeployEnv, workflowId: string) =>
+  namespaceApi(
+    env,
+    `?tags=${encodeURIComponent(`${workflowTag(workflowId)}:yes`)}`,
+    { method: 'DELETE' },
+    `Deleting workflow ${workflowId}'s user Workers`,
+  )
+
+export const MINUTE_MS = 60 * 1000
+/**
+ * How long a replaced revision's user Worker stays, so its runs in flight finish: past the
+ * longest a run takes, to the minute.
+ */
+export const RETIRE_GRACE_MS = 5 * MINUTE_MS
+/** What a replaced revision's user Worker's tag starts with, before the minute it was replaced. */
+const RETIRED = 'retired'
+
+/** The tag a user Worker replaced at `at` carries: its minute, so the cron trigger deletes whole minutes. */
+const retiredTag = (at: number) => `${RETIRED}-${Math.floor(at / MINUTE_MS)}`
+
+/**
+ * Mark replaced `revision`'s user Worker under this runtime for deletion once `RETIRE_GRACE_MS`
+ * passed after `now`, by a tag carrying the minute. One the namespace lacks needs nothing.
+ */
+export const retireLater = async (env: DeployEnv, revision: DispatchedRevision, now: number) => {
+  const name = scriptName(revision)
+  await namespaceApi(
+    env,
+    `/${name}/tags`,
+    {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify([...revisionTags(revision), retiredTag(now)]),
+    },
+    `Tagging ${name} for deletion`,
+  ).catch((error: unknown) => {
+    if (!String(error).includes('HTTP 404')) throw error
+  })
+}
+
+/**
+ * Delete the user Workers replaced in the minute that ended `RETIRE_GRACE_MS` before `now`. The
+ * cron trigger calls it every minute; a minute it misses is left to the hourly sweep.
+ */
+export const sweepRetired = (env: DeployEnv, now: number) =>
+  namespaceApi(
+    env,
+    `?tags=${encodeURIComponent(`${retiredTag(now - RETIRE_GRACE_MS - MINUTE_MS)}:yes`)}`,
+    { method: 'DELETE' },
+    'Deleting replaced user Workers',
+  )
 
 /** How long after its hour ends a short-lived user Worker's hour is swept: far past any run. */
 const SWEEP_AFTER_HOURS = 2

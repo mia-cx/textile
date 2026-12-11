@@ -24,6 +24,7 @@ import {
   type DatabaseQuery,
   DatabaseRefusal,
   type Dispatch,
+  type RetiredWorkers,
 } from './dispatch.ts'
 import {
   intentNames,
@@ -143,7 +144,9 @@ export interface WorkflowManager {
   ) => Promise<DatabaseAnswer>
   /**
    * Run a revision, the latest by default, on the bot's events. `applicationFlags` are the bot
-   * application's, which decide whether Discord allows its privileged intents.
+   * application's, which decide whether Discord allows its privileged intents. With the dispatch
+   * Worker, the revision's user Worker is uploaded first: when that fails, the revision that ran
+   * before keeps running.
    */
   readonly enable: (
     caller: WorkflowCaller,
@@ -170,7 +173,7 @@ export interface WorkflowManagerOptions {
   readonly scanIds: (source: string) => Promise<ReadonlyArray<string>>
   readonly secrets: Pick<SecretVault, 'set' | 'delete' | 'list'>
   /** The dispatch Worker, which serves bots' databases and runs enabled revisions as user Workers. */
-  readonly dispatch?: Pick<Dispatch, 'query' | 'deploy'> | undefined
+  readonly dispatch?: Pick<Dispatch, 'query' | 'deploy' | 'retire'> | undefined
   /** The dispatch Worker's hostname for Discord Activities; only with `dispatch`. */
   readonly activityHost?: string | undefined
   /** Now, in epoch milliseconds. */
@@ -244,6 +247,26 @@ export const makeWorkflowManager = ({
   const activities = dispatch === undefined ? undefined : activityHost
   const activityTargetOf = (botId: string, name: string) =>
     activities === undefined ? null : activityTarget(activities, botId, name)
+
+  /** The revision of workflow `name` that runs on the dispatch Worker now, if any runs there. */
+  const runningOn = async (botId: string, name: string) =>
+    dispatch === undefined
+      ? undefined
+      : (await storage.enabledRevisions(botId)).find((running) => running.name === name)
+
+  /**
+   * Have the dispatch Worker delete user Workers nothing runs. A failure never fails the agent's
+   * call: the hourly sweep deletes them instead.
+   */
+  const retire = async (workers: RetiredWorkers) => {
+    await dispatch
+      ?.retire(workers)
+      .catch((error: unknown) =>
+        log(
+          `Workflow ${workers.workflowId} of bot ${workers.botId}: its unused user Workers were not deleted, so the hourly sweep will: ${String(error)}`,
+        ),
+      )
+  }
 
   const probe = async (caller: WorkflowCaller, bundle: string) => {
     const outcome = await load(caller, bundle)
@@ -444,6 +467,24 @@ export const makeWorkflowManager = ({
           )
         }
       }
+      const previous = await runningOn(caller.botId, name)
+      // Uploaded before storage points at it, so a revision that can't run never replaces one
+      // that does, and its first event, an interaction most of all, doesn't wait for it.
+      await dispatch
+        ?.deploy({
+          botId: caller.botId,
+          workflowId: revision.workflowId,
+          name,
+          revision: revision.revision,
+        })
+        .catch((error: unknown) => {
+          throw invalid(
+            `Revision ${revision.revision} of workflow ${name} was not enabled: its user Worker did not upload. ${error instanceof Error ? error.message : String(error)}`,
+            previous === undefined
+              ? 'The workflow stays disabled. Enable it again to retry the upload.'
+              : `Revision ${previous.revision} stays enabled and running. Enable revision ${revision.revision} again to retry the upload.`,
+          )
+        })
       const enabled = await storage.setEnabledRevision(
         caller.botId,
         name,
@@ -453,21 +494,18 @@ export const makeWorkflowManager = ({
       )
       if (!enabled) throw invalid(`No workflow is named ${name}.`)
       await changed(caller.botId)
-      // Uploaded now, so its first event, an interaction most of all, doesn't wait for it. The
-      // dispatch Worker uploads on first use too, so a failure here only costs that run time.
-      await dispatch
-        ?.deploy({
+      if (previous !== undefined && previous.revision !== revision.revision) {
+        await retire({
           botId: caller.botId,
-          workflowId: revision.workflowId,
-          revision: revision.revision,
+          workflowId: previous.workflowId,
+          revision: previous.revision,
         })
-        .catch((error: unknown) =>
-          log(`${labelOf(revision)} was not uploaded ahead of its first run: ${String(error)}`),
-        )
+      }
       return revision
     },
 
     disable: async (caller, name) => {
+      const previous = await runningOn(caller.botId, name)
       const disabled = await storage.setEnabledRevision(
         caller.botId,
         name,
@@ -479,13 +517,21 @@ export const makeWorkflowManager = ({
         throw invalid(`No workflow is named ${name}.`)
       }
       await changed(caller.botId)
+      if (previous !== undefined) {
+        await retire({ botId: caller.botId, workflowId: previous.workflowId })
+      }
     },
 
     delete: async (caller, name) => {
+      // A disabled workflow's user Workers went when it was disabled.
+      const previous = await runningOn(caller.botId, name)
       if (!(await storage.deleteWorkflow(caller.botId, name, caller.actorId))) {
         throw invalid(`No workflow is named ${name}.`)
       }
       await changed(caller.botId)
+      if (previous !== undefined) {
+        await retire({ botId: caller.botId, workflowId: previous.workflowId })
+      }
     },
 
     runs: (botId, query) =>

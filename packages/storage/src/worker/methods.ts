@@ -24,6 +24,7 @@ import type {
   WorkflowSchedule,
   WorkflowSummary,
 } from '../index.ts'
+import { REVISIONS_KEPT } from '../index.ts'
 import { decode, encode } from '../wire.ts'
 import type { D1Database, DurableObjectNamespace } from './cloudflare.ts'
 import type { State } from './state.ts'
@@ -516,6 +517,18 @@ export const methods = (env: Env) => {
           ? stored('workflow_bundle_parts', published.bundle)
           : []),
         ...(activity.length > 0 ? stored('workflow_activity_parts', JSON.stringify(activity)) : []),
+        // Past the newest `REVISIONS_KEPT`, but never the enabled one. Their bundles and Activity
+        // files go with them, by their foreign keys.
+        db
+          .prepare(
+            `DELETE FROM workflow_revisions WHERE EXISTS (
+               SELECT 1 FROM workflows w WHERE w.id = workflow_revisions.workflow_id
+               AND w.bot_id = ? AND w.name = ?
+               AND workflow_revisions.revision <= w.latest_revision - ?
+               AND workflow_revisions.revision IS NOT w.enabled_revision
+             )`,
+          )
+          .bind(botId, name, REVISIONS_KEPT),
       ])
       const created = upserted?.results[0]
       if (created === undefined) throw new Error(`Publishing workflow ${name} stored nothing.`)
