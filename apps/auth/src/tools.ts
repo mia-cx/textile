@@ -339,13 +339,14 @@ export const localTools = (
     return called === undefined || !VOICE_TOOL_NAMES.has(called)
   },
 
-  run: async (request, { botId, token, actorId }: Admitted) => {
+  run: async (request, { botId, token, actorId, verified: accepted }: Admitted) => {
     const bot = botOf(bots, botId)
     const verified = await bot.verifyAgent(botId, token).catch(() => undefined)
     if (verified === undefined) {
       return json(503, { error: 'broker_unavailable' }, { 'retry-after': '1' })
     }
     if (!verified.ok) return refusal(verified.error)
+    accepted?.()
     const workflows =
       code === undefined || actorId === undefined ? undefined : await workflowsOn(code, bots)
     const runtime = ManagedRuntime.make(

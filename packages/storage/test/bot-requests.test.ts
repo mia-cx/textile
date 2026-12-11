@@ -50,3 +50,25 @@ it('asks a bot host for a bot only while it is not online with the token an agen
   expect(await storage.useBot(BOT_ID, 'mark-a', 'handoff-5', 5_000)).toBe(false)
   expect(await storage.takeBotRequests()).toEqual([])
 })
+
+it('keeps a token checked with Discord queued until a host takes it, whatever unchecked calls follow', async () => {
+  const storage = await inMemoryStorage()
+  cleanup.push(storage.close)
+  // The old token is stored, the bot offline, and Discord has not refused it yet.
+  await storage.storeSealedToken(BOT_ID, 'sealed-old', 'mark-old')
+
+  // The new token, checked with Discord, waits for a host; an agent still on the old token calls.
+  expect(await storage.useBot(BOT_ID, 'mark-new', 'handoff-new', 1_000, true)).toBe(true)
+  // The unchecked call asks no host with its handoff, and says so.
+  expect(await storage.useBot(BOT_ID, 'mark-old', 'handoff-old', 1_000)).toBe(false)
+  expect(await storage.takeBotRequests()).toEqual([{ botId: BOT_ID, handoff: 'handoff-new' }])
+
+  // Without a checked one waiting, the newest call's request stands, as before.
+  await storage.useBot(BOT_ID, 'mark-a', 'handoff-a', 1_000)
+  await storage.useBot(BOT_ID, 'mark-b', 'handoff-b', 1_000)
+  expect(await storage.takeBotRequests()).toEqual([{ botId: BOT_ID, handoff: 'handoff-b' }])
+  // A checked one replaces a checked one.
+  await storage.useBot(BOT_ID, 'mark-c', 'handoff-c', 1_000, true)
+  await storage.useBot(BOT_ID, 'mark-d', 'handoff-d', 1_000, true)
+  expect(await storage.takeBotRequests()).toEqual([{ botId: BOT_ID, handoff: 'handoff-d' }])
+})

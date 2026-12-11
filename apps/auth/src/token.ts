@@ -20,7 +20,12 @@ export const tokenReplacer =
     /** Check `token` with Discord as bot `botId`'s, through its broker. */
     readonly verify: (botId: string, token: string) => Promise<RemoteAnswer>
     /** Record a call with `token`, as central does for each agent call; rejects when it can't. */
-    readonly record: (botId: string, token: string, actorId: string) => Promise<void>
+    readonly record: (
+      botId: string,
+      token: string,
+      actorId: string,
+      verified: boolean,
+    ) => Promise<void>
   }) =>
   async (token: string, actorId: string): Promise<Brought> => {
     const botId = botIdFromToken(token)
@@ -39,7 +44,8 @@ export const tokenReplacer =
           'Discord refused that token. Reset it in the Developer Portal and paste the new one.',
       }
     }
-    const recorded = await record(botId, token, actorId).then(
+    // Checked with Discord just now, so an agent still calling with an old token can't displace it.
+    const recorded = await record(botId, token, actorId, true).then(
       () => true,
       () => false,
     )

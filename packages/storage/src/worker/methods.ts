@@ -292,7 +292,13 @@ export const methods = (env: Env) => {
       await inState('deleteSessions', botId, through)
       await announce(botId)
     },
-    useBot: async (botId: string, tokenMark: string, handoff: string, until: number) => {
+    useBot: async (
+      botId: string,
+      tokenMark: string,
+      handoff: string,
+      until: number,
+      verified = false,
+    ) => {
       const stored = await db
         .prepare('SELECT online_until, rejected_code FROM bots WHERE id = ? AND token_mark = ?')
         .bind(botId, tokenMark)
@@ -311,12 +317,19 @@ export const methods = (env: Env) => {
             .run(),
         ))
       if (kept) return false
-      await db
-        .prepare('INSERT OR REPLACE INTO bot_requests (bot_id, handoff) VALUES (?, ?)')
-        .bind(botId, handoff)
-        .run()
-      await announce(botId)
-      return true
+      // A newer request replaces a waiting one, unless only the waiting one was checked with Discord.
+      const queued = await changed(
+        db
+          .prepare(
+            `INSERT INTO bot_requests (bot_id, handoff, verified) VALUES (?1, ?2, ?3)
+             ON CONFLICT (bot_id) DO UPDATE SET handoff = excluded.handoff, verified = excluded.verified
+             WHERE excluded.verified OR NOT bot_requests.verified`,
+          )
+          .bind(botId, handoff, verified ? 1 : 0)
+          .run(),
+      )
+      if (queued) await announce(botId)
+      return queued
     },
     takeBotRequests: async (): Promise<ReadonlyArray<BotRequest>> => {
       const { results } = await db
