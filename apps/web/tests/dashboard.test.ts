@@ -394,7 +394,7 @@ it('adds a bot by its token, saying it lists once online, keeping a refused toke
   // A bot not yet listed: a bot host hasn't stored its token, so its page would 404 for now.
   authServer(BOTS, { tokens: { botId: '345678901234567999' } })
   const fresh = await (await add()).text()
-  expect(fresh).toContain('lists here once Textile brings it online')
+  expect(fresh).toContain('appears here once Textile brings it online')
   expect(fresh).not.toContain('a-bot-token')
   // One already listed, whose token was replaced, can be opened at once.
   authServer(BOTS, { tokens: { botId: SOLUM.id } })

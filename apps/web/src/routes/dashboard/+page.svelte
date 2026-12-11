@@ -1,5 +1,6 @@
 <script lang="ts">
 import { enhance } from '$app/forms'
+import { invalidateAll } from '$app/navigation'
 import BotState from '$lib/components/BotState.svelte'
 import { pending } from '$lib/pending.svelte'
 import type { PageProps } from './$types'
@@ -7,6 +8,24 @@ import type { PageProps } from './$types'
 let { data, form }: PageProps = $props()
 
 const changes = pending()
+
+/** How often, and for how long, the list is read again while a bot just added isn't on it yet. */
+const POLL_MS = 3000
+const WAIT_MS = 60_000
+
+const added = $derived(form !== null && 'added' in form ? form.added : undefined)
+const waiting = $derived(added !== undefined && !data.bots.some((bot) => bot.id === added))
+
+// A bot host stores a new bot's token a moment after Discord accepts it; until then it isn't listed.
+$effect(() => {
+  if (!waiting) return
+  const poll = setInterval(() => invalidateAll(), POLL_MS)
+  const stop = setTimeout(() => clearInterval(poll), WAIT_MS)
+  return () => {
+    clearInterval(poll)
+    clearTimeout(stop)
+  }
+})
 </script>
 
 <!-- Per person, and only where the auth server serves it, so it isn't one of the site's listed pages. -->
@@ -55,7 +74,7 @@ const changes = pending()
   {:else if form !== null && 'done' in form}
     <!-- A bot already listed can be opened now; a new one lists here in a moment. -->
     <p class="notice" role="status">
-      {#if data.bots.some((bot) => bot.id === form.added)}
+      {#if !waiting}
         Discord accepted the token. <a href="/dashboard/{form.added}">Open the bot</a>.
       {:else}
         {form.done}

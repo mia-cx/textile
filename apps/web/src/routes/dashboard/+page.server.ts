@@ -21,7 +21,7 @@ export const actions: Actions = {
     if ('refused' in brought) return fail(422, { refused: brought.refused })
     return {
       added: brought.answer.botId,
-      done: 'Discord accepted the token. The bot lists here once Textile brings it online, in a moment.',
+      done: "Discord accepted the token. The bot appears here once Textile brings it online, usually within a minute. If it hasn't by then, reload this page.",
     }
   },
 }
