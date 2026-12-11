@@ -266,9 +266,9 @@ const seedMessage = (client, message) => {
  * discord.js drops an event for a guild, channel, or other object it has not cached, and an
  * isolate starts each run with empty caches. So each event brings the slice of the bot host's
  * cache its listeners need, as it stood before the event: its guild with roles, its channel and a
- * thread's parent, the member who acted, the bot's own member, and the message it updates or
- * deletes. What the slice
- * lacks stands in by ID: the guild, the channel, and what the event updates or deletes.
+ * thread's parent, the member who acted and their voice state, the bot's own member, and the
+ * message it updates or deletes. What the slice lacks stands in by ID: the guild, the channel,
+ * and what the event updates or deletes.
  */
 const seed = (client, { t, d: data }, slice = {}) => {
   const guildId = GUILD_ITSELF.has(t) ? data.id : data.guild_id
@@ -279,13 +279,15 @@ const seed = (client, { t, d: data }, slice = {}) => {
   }
   const guild = guildOf(client, guildId, slice.guild)
   // The slice's channels have their real type, so they are seeded even where stand-ins are not.
-  for (const channel of [slice.parent, slice.channel]) {
+  for (const channel of [slice.parent, slice.channel, slice.voiceChannel]) {
     if (channel !== undefined) client.channels._add({ ...channel, guild_id: guildId }, guild)
   }
   // The bot's own member makes `guild.members.me` and the getters that compare with it right.
   for (const member of [slice.member, slice.me]) {
     if (member !== undefined) guild.members._add(member)
   }
+  // A voice state update's old state, and `member.voice` on any event.
+  if (slice.voiceState !== undefined) guild.voiceStates._add(slice.voiceState)
   SUBJECTS[t]?.(client, guild, data)
   if (!UNSEEDED_CHANNEL.has(t)) {
     const standIn =

@@ -186,21 +186,29 @@ describe('the workflow dispatcher', () => {
     expect([quoted('content'), quoted('no-content')]).toEqual(['quoted', ''])
   })
 
-  it('hands each workflow only the cached guild state and members its own intents would cache', async () => {
+  it('hands each workflow only the cached guild state, members, and voice states its own intents would cache', async () => {
     const { runs, host: isolates } = recordingIsolates()
     const { host, enable } = await setup(isolates)
     const reactions = 1 << 10
     await enable('reactions', reactions, ['messageReactionRemove'])
     await enable('guilds', GUILDS | reactions, ['messageReactionRemove'])
     await enable('members', GUILDS | GUILD_MEMBERS | reactions, ['messageReactionRemove'])
+    await enable('voice', GUILDS | GUILD_VOICE_STATES | reactions, ['messageReactionRemove'])
+    await enable('voice-only', GUILD_VOICE_STATES | reactions, ['messageReactionRemove'])
     const channel = '123456789012345678'
+    const lounge = '133456789012345678'
     const cache = createGatewayCache()
     cache.apply(BOT.id, 0, 'GUILD_CREATE', {
       id: GUILD,
       name: 'Textile',
       roles: [{ id: GUILD, name: '@everyone', permissions: '0' }],
-      channels: [{ id: channel, type: 0, name: 'general' }],
+      channels: [
+        { id: channel, type: 0, name: 'general' },
+        { id: lounge, type: 2, name: 'lounge' },
+      ],
       members: [{ user: BOT, roles: [] }],
+      // The human is in voice; the bot is not.
+      voice_states: [{ user_id: HUMAN, channel_id: lounge, session_id: 'session' }],
     })
     cache.apply(BOT.id, 0, 'GUILD_MEMBER_ADD', { guild_id: GUILD, user: { id: HUMAN }, roles: [] })
     // A human removes their reaction, then the bot its own.
@@ -216,12 +224,18 @@ describe('the workflow dispatcher', () => {
       host.dispatch({ ...event('MESSAGE_REACTION_REMOVE', removed), ...(slice && { slice }) })
     }
 
-    await vi.waitFor(() => expect(runs).toHaveLength(6))
+    await vi.waitFor(() => expect(runs).toHaveLength(10))
     const parts = (name: string) =>
       runsOf(runs, name).map(({ execution }) =>
         Object.keys((execution.input as { slice?: object }).slice ?? {}).sort(),
       )
-    expect([parts('reactions'), parts('guilds'), parts('members')]).toEqual([
+    expect([
+      parts('reactions'),
+      parts('guilds'),
+      parts('members'),
+      parts('voice'),
+      parts('voice-only'),
+    ]).toEqual([
       [[], []],
       [
         ['channel', 'guild', 'me'],
@@ -231,6 +245,11 @@ describe('the workflow dispatcher', () => {
         ['channel', 'guild', 'me', 'member'],
         ['channel', 'guild', 'me', 'member'],
       ],
+      [
+        ['channel', 'guild', 'me', 'voiceChannel', 'voiceState'],
+        ['channel', 'guild', 'me'],
+      ],
+      [['voiceState'], []],
     ])
   })
 
