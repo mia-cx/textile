@@ -9,7 +9,7 @@ afterEach(async () => {
 const BOT_ID = '345678901234567890'
 const MIA = '111111111111111111'
 const SOMEONE = '222222222222222222'
-const stopped = { botId: BOT_ID, running: false, rejectedCode: null }
+const stopped = { botId: BOT_ID, running: false, rejectedCode: null, role: 'manage' }
 
 it("lists a bot for whoever called with the token it has stored, until that token's replaced", async () => {
   const storage = await inMemoryStorage()
@@ -50,4 +50,30 @@ it("lists a bot for whoever called with the token it has stored, until that toke
   await storage.linkBot(MIA, BOT_ID, 'mark-also-forged')
   await storage.storeSealedToken(BOT_ID, 'sealed-c', 'mark-c')
   expect(await storage.linkedBots(MIA)).toEqual([stopped])
+})
+
+it('lists a bot for whoever Discord names on its team, with the strongest of their roles', async () => {
+  const storage = await inMemoryStorage()
+  cleanup.push(storage.close)
+  await storage.storeSealedToken(BOT_ID, 'sealed-a', 'mark-a')
+  expect(await storage.botTeamCheckedAt(BOT_ID)).toBeUndefined()
+
+  await storage.setBotTeam(
+    BOT_ID,
+    [
+      { userId: MIA, role: 'view' },
+      { userId: SOMEONE, role: 'view' },
+    ],
+    1_000,
+  )
+  expect(await storage.botTeamCheckedAt(BOT_ID)).toBe(1_000)
+  expect(await storage.linkedBots(SOMEONE)).toEqual([{ ...stopped, role: 'view' }])
+  // A token link manages, whatever the team says.
+  await storage.linkBot(MIA, BOT_ID, 'mark-a')
+  expect(await storage.linkedBots(MIA)).toEqual([stopped])
+
+  // A team read again replaces the last: whoever left it loses the bot.
+  await storage.setBotTeam(BOT_ID, [{ userId: MIA, role: 'manage' }], 2_000)
+  expect(await storage.linkedBots(SOMEONE)).toEqual([])
+  expect(await storage.botTeamCheckedAt(BOT_ID)).toBe(2_000)
 })

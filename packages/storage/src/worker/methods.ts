@@ -3,6 +3,7 @@ import type {
   BotOnline,
   BotRanAs,
   BotRequest,
+  BotRole,
   DueSchedule,
   EnabledRevision,
   Fence,
@@ -17,6 +18,7 @@ import type {
   SealedSecret,
   SecretSummary,
   StoredBot,
+  TeamMember,
   VoiceOptOutChange,
   VoiceOptOutScope,
   WorkflowChange,
@@ -378,21 +380,55 @@ export const methods = (env: Env) => {
         .run()
     },
     linkedBots: async (userId: string): Promise<ReadonlyArray<LinkedBot>> => {
+      // A link to the stored token manages; Discord's team says manage or view. Of a person's
+      // roles on a bot, the strongest counts: 'manage' sorts before 'view', so it's the min.
       const { results } = await db
         .prepare(
-          `SELECT bots.id, shard_count, gateway_url, online_until, rejected_code FROM bots
-           JOIN bot_links ON bot_links.bot_id = bots.id AND bot_links.token_mark = bots.token_mark
-           WHERE bot_links.user_id = ? ORDER BY bots.id`,
+          `WITH access (bot_id, role) AS (
+             SELECT bot_links.bot_id, 'manage' FROM bot_links
+             JOIN bots ON bots.id = bot_links.bot_id AND bots.token_mark = bot_links.token_mark
+             WHERE bot_links.user_id = ?1
+             UNION ALL SELECT bot_id, role FROM bot_team WHERE user_id = ?1
+           )
+           SELECT bots.id, shard_count, gateway_url, online_until, rejected_code,
+             min(access.role) AS role
+           FROM access JOIN bots ON bots.id = access.bot_id GROUP BY bots.id ORDER BY bots.id`,
         )
         .bind(userId)
         .all<
-          Pick<BotRow, 'id' | 'shard_count' | 'gateway_url' | 'online_until' | 'rejected_code'>
+          Pick<BotRow, 'id' | 'shard_count' | 'gateway_url' | 'online_until' | 'rejected_code'> & {
+            role: BotRole
+          }
         >()
       return results.map((row) => ({
         botId: row.id,
         running: online(row) !== undefined,
         rejectedCode: row.rejected_code,
+        role: row.role,
       }))
+    },
+    setBotTeam: async (botId: string, members: ReadonlyArray<TeamMember>, checkedAt: number) => {
+      await db.batch([
+        db.prepare('DELETE FROM bot_team WHERE bot_id = ?').bind(botId),
+        ...members.map(({ userId, role }) =>
+          db
+            .prepare('INSERT OR REPLACE INTO bot_team (bot_id, user_id, role) VALUES (?, ?, ?)')
+            .bind(botId, userId, role),
+        ),
+        db
+          .prepare(
+            `INSERT INTO bot_team_checks (bot_id, checked_at) VALUES (?, ?)
+             ON CONFLICT (bot_id) DO UPDATE SET checked_at = excluded.checked_at`,
+          )
+          .bind(botId, checkedAt),
+      ])
+    },
+    botTeamCheckedAt: async (botId: string) => {
+      const row = await db
+        .prepare('SELECT checked_at FROM bot_team_checks WHERE bot_id = ?')
+        .bind(botId)
+        .first<{ checked_at: number }>()
+      return row?.checked_at
     },
     setBotOnline: async (botId: string, sealedToken: string, bot: BotOnline) => {
       const offline = `id = ? AND sealed_token = ? AND online_until IS NULL AND rejected_code IS NULL`

@@ -22,6 +22,9 @@ const ORIGIN = 'https://staging.textile.test'
 const HUMAN = '234567890123456789'
 const BOT = { id: '345678901234567890', username: 'Textile Test' }
 const TOKEN = `${Buffer.from(BOT.id).toString('base64')}.G1x2y3.private-real`
+/** A bot the signed-in person never supplied the token of, whose team makes them Read-only. */
+const TEAM_BOT = '345678901234567999'
+const TEAM_TOKEN = `${Buffer.from(TEAM_BOT).toString('base64')}.T3a4m5.private-team`
 const VAULT_KEY = Buffer.alloc(32, 9)
 const BUNDLER_SECRET = 'bundler-secret'
 const DISPATCH_SECRET = 'dispatch-secret'
@@ -108,6 +111,19 @@ export default {
       const route = url.pathname.replace('/api/v10', '')
       if (route === '/users/@me') return Response.json({ id: '${BOT.id}', username: '${BOT.username}', bot: true })
       if (route === '/applications/@me') return Response.json({ id: '${BOT.id}', flags: 0 })
+      return Response.json({ message: 'Unknown', code: 10003 }, { status: 404 })
+    }
+    // Another bot, whose Discord team gives the signed-in person the Read-only role.
+    if (url.hostname === 'discord.com' && request.headers.get('authorization') === 'Bot ${TEAM_TOKEN}') {
+      const route = url.pathname.replace('/api/v10', '')
+      if (route === '/users/@me') return Response.json({ id: '${TEAM_BOT}', username: 'Team Bot', bot: true })
+      if (route === '/applications/@me')
+        return Response.json({
+          id: '${TEAM_BOT}',
+          flags: 0,
+          owner: { id: 'team' },
+          team: { owner_user_id: '111111111111111111', members: [{ membership_state: 2, role: 'read_only', user: { id: '${HUMAN}' } }] },
+        })
       return Response.json({ message: 'Unknown', code: 10003 }, { status: 404 })
     }
     return env.DISCORD.fetch(request)
@@ -604,5 +620,29 @@ describe("the dashboard's workflows", () => {
     expect(
       (await change('bots/999999999999999999/database/query', { sql: 'SELECT 1' })).status,
     ).toBe(404)
+  })
+
+  it('shows a bot its Discord team names the person on, only to look when they’re Read-only', async () => {
+    // A bot host stored its token; the person never called with it.
+    await createTokenVault(VAULT_KEY, storage, { derivedKeys: true }).store(TEAM_BOT, TEAM_TOKEN)
+    const team = `bots/${TEAM_BOT}`
+    const shown = await dashboard(`${team}/workflows`)
+    expect(shown).toMatchObject({ status: 200, body: { bot: { id: TEAM_BOT, role: 'view' } } })
+    expect((await dashboard('bots')).body.bots).toContainEqual(
+      expect.objectContaining({ id: TEAM_BOT, role: 'view' }),
+    )
+    // Looking works; every change is refused, a database write included, preview or token.
+    expect((await dashboard(`${team}/database`)).status).toBe(200)
+    const readOnly = expect.stringContaining('Read-only')
+    for (const [path, body] of [
+      [`${team}/workflows/notes/disable`, {}],
+      [`${team}/secrets/set`, { name: 'KEY', value: 'x' }],
+      [`${team}/database/query`, { sql: "INSERT INTO scores VALUES ('x', 1)" }],
+      [`${team}/database/query`, { sql: 'SELECT 1', previewToken: 'preview-1' }],
+    ] as const) {
+      expect(await change(path, body)).toMatchObject({ status: 422, body: { error: readOnly } })
+    }
+    const read = await change(`${team}/database/query`, { sql: 'SELECT * FROM "scores"' })
+    expect(read).toMatchObject({ status: 200, body: { ran: true } })
   })
 })

@@ -27,7 +27,7 @@
  * A refused change answers 422 with why, in the tools' words.
  */
 import type { DatabaseAnswer, DatabaseQuery, WorkflowManager } from '@textile/isolate/cloud'
-import type { LinkedBot, Storage } from '@textile/storage'
+import type { BotRole, LinkedBot, Storage } from '@textile/storage'
 
 /** Where the dashboard's API is served. */
 export const DASHBOARD_PREFIX = '/api/dashboard/'
@@ -45,6 +45,8 @@ export interface DashboardBot {
   readonly running: boolean
   /** Discord refused its stored token, so it stays offline until the token is replaced. */
   readonly refused: boolean
+  /** What the signed-in person may do with it: change it, or only look. */
+  readonly role: BotRole
 }
 
 export interface Dashboard {
@@ -140,6 +142,11 @@ const isBotUser = (user: unknown): user is BotUser =>
 const json = (status: number, body: unknown) =>
   Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
 const notFound = () => json(404, { error: 'not_found' })
+/** Someone whose role on the bot is `view` asked to change it. */
+const viewOnly = () =>
+  json(422, {
+    error: 'You can see this bot but not change it: its Discord team gives you the Read-only role.',
+  })
 const invalid = (error: string) => json(400, { error })
 
 /** A path's segments after the prefix, each decoded, or undefined when one won't decode. */
@@ -218,6 +225,7 @@ export const createDashboard = ({
   storage,
   user,
   workflows,
+  refreshTeam,
 }: {
   readonly storage: () => Promise<
     Pick<
@@ -234,13 +242,15 @@ export const createDashboard = ({
   readonly user?: ((botId: string) => Promise<unknown>) | undefined
   /** The bot's workflows as the MCP tools reach them. Without them, as when workflows don't run here, none. */
   readonly workflows?: (() => Promise<DashboardWorkflows>) | undefined
+  /** Read the bot's team from Discord again if it's stale (`team.ts`). Without a broker, never. */
+  readonly refreshTeam?: ((botId: string) => Promise<void>) | undefined
 }): Dashboard => {
   /** `linked` as the dashboard shows them. A bot Discord can't be asked about still lists, by ID. */
   const describe = async (linked: ReadonlyArray<LinkedBot>) => {
     const users = await Promise.allSettled(
       linked.map(({ botId, rejectedCode }) => (rejectedCode === null ? user?.(botId) : null)),
     )
-    return linked.map(({ botId, running, rejectedCode }, at): DashboardBot => {
+    return linked.map(({ botId, running, rejectedCode, role }, at): DashboardBot => {
       const answer = users[at]
       const found = answer?.status === 'fulfilled' && isBotUser(answer.value) ? answer.value : null
       return {
@@ -249,6 +259,7 @@ export const createDashboard = ({
         avatarUrl: avatarUrl(botId, found?.avatar ?? null),
         running,
         refused: rejectedCode !== null,
+        role,
       }
     })
   }
@@ -354,25 +365,42 @@ export const createDashboard = ({
     return json(200, { rows: page.slice(0, ROWS_PER_PAGE), more: page.length > ROWS_PER_PAGE })
   }
 
+  /**
+   * A query from the console. Someone who may only look runs reads; a write never reaches them as a
+   * preview to confirm, and a preview's token from them is refused.
+   */
+  const consoleQuery = async (request: Request, managed: LinkedBot, userId: string) => {
+    const fields = await fieldsOf(request)
+    const sql = text(fields, 'sql')
+    if (sql === undefined) return invalid('invalid_sql')
+    const previewToken = text(fields, 'previewToken')
+    if (managed.role === 'view' && previewToken !== undefined) return viewOnly()
+    const result = await (await workflowsOf()).query(managed.botId, userId, {
+      sql,
+      ...(previewToken === undefined ? {} : { previewToken }),
+    })
+    if ('refused' in result) return json(422, { error: result.refused })
+    if (managed.role === 'view' && !result.answer.ran) return viewOnly()
+    return json(200, result.answer)
+  }
+
   /** A change to a managed bot, `rest` its path after `bots/<bot>/`. */
   const write = async (
     request: Request,
     rest: ReadonlyArray<string>,
-    botId: string,
+    managed: LinkedBot,
     userId: string,
   ) => {
     if (rest[0] === 'database') {
-      if (rest[1] !== 'query' || rest.length !== 2) return notFound()
-      const fields = await fieldsOf(request)
-      const sql = text(fields, 'sql')
-      if (sql === undefined) return invalid('invalid_sql')
-      const previewToken = text(fields, 'previewToken')
-      return query(botId, userId, { sql, ...(previewToken === undefined ? {} : { previewToken }) })
+      return rest[1] === 'query' && rest.length === 2
+        ? consoleQuery(request, managed, userId)
+        : notFound()
     }
     const change = changeOf(rest, await fieldsOf(request))
     if (change === undefined) return notFound()
     if (change instanceof Response) return change
-    const refused = await (await workflowsOf()).change(botId, userId, change)
+    if (managed.role === 'view') return viewOnly()
+    const refused = await (await workflowsOf()).change(managed.botId, userId, change)
     return refused === undefined ? json(200, { done: change.kind }) : json(422, { error: refused })
   }
 
@@ -408,16 +436,16 @@ export const createDashboard = ({
       const url = new URL(request.url)
       const path = segmentsOf(url.pathname)
       if (path === undefined) return notFound()
-      const linked = await (await storage()).linkedBots(userId)
       const [root, botId, ...rest] = path
       if (root !== 'bots') return notFound()
+      // About one bot, its team is read again first when stale, so whoever left it is turned away.
+      if (botId !== undefined) await refreshTeam?.(botId)
+      const linked = await (await storage()).linkedBots(userId)
       if (botId === undefined && !writing) return json(200, { bots: await describe(linked) })
       // Someone who doesn't manage the bot learns nothing about it, not even that it exists.
       const managed = linked.find((bot) => bot.botId === botId)
       if (managed === undefined || workflows === undefined) return notFound()
-      return writing
-        ? write(request, rest, managed.botId, userId)
-        : read(url, rest, managed, userId)
+      return writing ? write(request, rest, managed, userId) : read(url, rest, managed, userId)
     },
   }
 }

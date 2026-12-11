@@ -4,6 +4,7 @@ import { Config, ConfigProvider, Effect } from 'effect'
 import { type AgentBroker, botOf } from './broker.ts'
 import { createCentral, type LocalTools, recordAgentCalls } from './central.ts'
 import { createDashboard } from './dashboard.ts'
+import { teamRefresher } from './team.ts'
 
 /** wrangler.jsonc's vars and secrets, under the names central reads them by. */
 const SETTINGS = [
@@ -244,6 +245,11 @@ const centralFor = (env: Env, login: ReturnType<typeof loginFor>) => {
       : undefined
   const local = localToolsFor(env, storage)
   const bots = env.BOT
+  // Discord's record of who manages each bot, read through its broker with its stored token.
+  const refreshTeam =
+    storage !== undefined && bots !== undefined
+      ? teamRefresher(storage, async (botId) => botOf(bots, botId).application(botId))
+      : undefined
   return createCentral({
     hosts,
     secret: env.BOT_HOST_SECRET,
@@ -252,13 +258,14 @@ const centralFor = (env: Env, login: ReturnType<typeof loginFor>) => {
     publicBaseUrl: env.PUBLIC_BASE_URL,
     authorize: login.authorize,
     ...(storage !== undefined && {
-      record: recordAgentCalls(storage, env.BOT_HOST_SECRET, log),
+      record: recordAgentCalls(storage, env.BOT_HOST_SECRET, log, refreshTeam),
     }),
     ...(storage !== undefined && {
       dashboard: createDashboard({
         storage,
         ...(bots !== undefined && { user: async (botId) => botOf(bots, botId).user(botId) }),
         workflows: local?.workflows,
+        refreshTeam,
       }),
     }),
     ...(local !== undefined && { tools: local.tools }),
