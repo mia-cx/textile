@@ -1,9 +1,4 @@
-import { execFile } from 'node:child_process'
-import { mkdtemp, readdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { promisify } from 'node:util'
 import { createSecretVault, createTokenVault, deriveVaultKeys, tokenMark } from '@textile/bot-host'
 import { prepareScript, remoteDispatch } from '@textile/isolate'
 import { INTERACTION_ADMISSION_MS, makeBroker, withSecrets } from '@textile/isolate/cloud'
@@ -12,6 +7,7 @@ import { storageServer } from '@textile/storage/testing'
 import { Effect } from 'effect'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { dryRun } from '../../auth/test/workerd.ts'
 import { OAUTH_CALLS_PER_MINUTE } from '../../broker/src/activity.ts'
 import {
   BUNDLER_SECRET,
@@ -40,28 +36,13 @@ const ORIGIN = 'https://staging.textile.test'
 /** Where the dispatch Worker serves Discord Activities. */
 const ACTIVITIES = 'https://activities.textile.test'
 
-const run = promisify(execFile)
-
 /**
  * The modules of the Worker in `app` as `wrangler deploy --env staging` would upload them: its
  * bundle, and the text modules it imports.
  */
 const bundle = async (app: string) => {
-  const cwd = new URL(`../../${app}/`, import.meta.url).pathname
-  const outdir = await mkdtemp(join(tmpdir(), `textile-${app}-`))
-  await run(
-    join(cwd, 'node_modules/.bin/wrangler'),
-    ['deploy', '--dry-run', '--env', 'staging', '--outdir', outdir],
-    { cwd },
-  )
-  const texts = (await readdir(outdir)).filter((file) => file.endsWith('.txt'))
-  return {
-    modulesRoot: outdir,
-    modules: [
-      { type: 'ESModule' as const, path: join(outdir, 'index.js') },
-      ...texts.map((file) => ({ type: 'Text' as const, path: join(outdir, file) })),
-    ],
-  }
+  const { cwd: _cwd, ...built } = await dryRun(app, (file) => file.endsWith('.txt'))
+  return built
 }
 
 /** A workflow that answers its route by posting the request's text as the bot. */
