@@ -60,7 +60,12 @@
       "preview_urls": false,
       "observability": { "enabled": true, "redact_query_string": true },
       // Environments don't inherit bindings. Staging saves no emails, so it has no waitlist database.
-      "services": [{ "binding": "STORAGE", "service": "textile-storage-staging" }],
+      // `BUNDLER` and `DISPATCH` build and run scripts, publish probes, and workflows for the tools that run here.
+      "services": [
+        { "binding": "STORAGE", "service": "textile-storage-staging" },
+        { "binding": "BUNDLER", "service": "textile-bundler-staging" },
+        { "binding": "DISPATCH", "service": "textile-dispatch-staging" }
+      ],
       // The broker's Bot objects, which make the Discord calls of the tools central runs itself. The broker must be
       // deployed before this Worker; CI's staging-central job deploys it first.
       "durable_objects": {
@@ -74,7 +79,9 @@
         // Which MCP messages run here: `api`, the Discord API tools, through the broker; `all`, every one but a voice
         // tool's call, which also needs `BUNDLER` and `DISPATCH` service bindings and their secrets, so the dispatch
         // Worker must exist; `off`, none, so each goes to the bot's owner (ops/production.md, Tools on the Worker).
-        "TOOLS_ON_WORKER": "off",
+        "TOOLS_ON_WORKER": "all",
+        // Where the dispatch Worker serves workflows' Discord Activities, which publishing here accepts.
+        "ACTIVITY_HOST": "staging-activities.textile.cx",
         // Each bot host's name, exactly as deploy/staging/bot-host.yaml's BOT_HOSTS lists it, so this Worker and the bot
         // hosts agree on each bot's owner, mapped to its own Tunnel hostname. Change both together.
         "BOT_HOSTS": {
@@ -94,7 +101,10 @@
           "BOT_HOST_SECRET",
           "BOT_HOST_ACCESS_CLIENT_ID",
           "BOT_HOST_ACCESS_CLIENT_SECRET",
-          "STORAGE_SECRET"
+          "STORAGE_SECRET",
+          // `all` needs these to start at all, so a deploy without them is refused.
+          "BUNDLER_SECRET",
+          "DISPATCH_SECRET"
         ]
       }
     },
