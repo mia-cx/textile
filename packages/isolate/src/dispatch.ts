@@ -76,7 +76,8 @@ export interface DatabaseStatement {
   readonly sizeAfter: number | null
   /**
    * Whether it changed the database, as D1 reports: a schema change can, writing no rows. A
-   * dispatch Worker from before it reported this leaves it out, which counts as a change.
+   * dispatch Worker from before it reported this leaves it out; then anything but a plain read
+   * counts as a change.
    */
   readonly changedDb?: boolean
 }

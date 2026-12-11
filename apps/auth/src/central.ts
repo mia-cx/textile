@@ -76,7 +76,8 @@ export interface CentralSettings {
   readonly authorize: Login['authorize']
   /**
    * Records an agent call, so the bot comes online whether or not its owner answers, and links
-   * the bot to the person whose login made it.
+   * the bot to the person whose login made it. Never rejects: a failure is logged
+   * (`recordAgentCalls`), so awaiting it never fails a call.
    */
   readonly record?:
     | ((
@@ -313,12 +314,6 @@ export const createCentral = ({
     }
     const admitted = await admit(request)
     if (admitted instanceof Response) return admitted
-    // Recorded in the background, kept alive past the response and never delaying it.
-    const recordAs = (verified: boolean) => {
-      if (record !== undefined) {
-        waitUntil(record(admitted.botId, admitted.token, admitted.actorId, verified))
-      }
-    }
     // Read only when some tool runs here, since which message it is decides where it runs.
     const body =
       tools !== undefined && request.method === 'POST' ? await mcpBody(request) : undefined
@@ -334,12 +329,22 @@ export const createCentral = ({
             headers: request.headers,
             ...(body === undefined ? {} : { body }),
           }),
-          { ...admitted, verified: () => recordAs(true) },
+          {
+            ...admitted,
+            // In the background, kept alive past the response and never delaying it.
+            verified: () => {
+              if (record !== undefined) {
+                waitUntil(record(admitted.botId, admitted.token, admitted.actorId, true))
+              }
+            },
+          },
         )
       }
     }
-    // A bot host checks the token itself; the call is recorded first, unchecked.
-    recordAs(false)
+    // A bot host checks the token itself, and may store a new one at once, so the call is recorded
+    // first, unchecked, and before the host has it: storage keeps who brought a new token only
+    // while it isn't the stored one.
+    await record?.(admitted.botId, admitted.token, admitted.actorId, false)
     const owner = await ownerUrl(admitted.botId)
     if (owner === undefined) return moving('bot_host_unavailable')
     let response: Response

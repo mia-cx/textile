@@ -315,12 +315,10 @@ export const methods = (env: Env) => {
              rejected_code = NULL`,
           )
           .bind(botId, sealedToken, tokenMark),
-        // Done with this token; another still on its way keeps who brought it, for a while.
+        // Done with this token; another still on its way keeps who brought it.
         db
-          .prepare(
-            'DELETE FROM pending_token_changes WHERE bot_id = ? AND (token_mark = ? OR brought_at < ?)',
-          )
-          .bind(botId, tokenMark, Date.now() - UNSTORED_LINK_MS),
+          .prepare('DELETE FROM pending_token_changes WHERE bot_id = ? AND token_mark = ?')
+          .bind(botId, tokenMark),
       ])
       await inState('deleteSessions', botId, through)
       await announce(botId)
@@ -342,13 +340,19 @@ export const methods = (env: Env) => {
       // A token that isn't the stored one: if a bot host checks it with Discord and stores it, here
       // or after a call it was forwarded, it's a token change by whoever brought it first.
       if (stored === null && by !== undefined) {
-        await db
-          .prepare(
-            `INSERT INTO pending_token_changes (bot_id, token_mark, actor_id, via, brought_at)
-             VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-          )
-          .bind(botId, tokenMark, by.actorId, by.via, Date.now())
-          .run()
+        const now = Date.now()
+        await db.batch([
+          // Tokens no bot host stored in time, as ones Discord refused, are forgotten here.
+          db
+            .prepare('DELETE FROM pending_token_changes WHERE brought_at < ?')
+            .bind(now - UNSTORED_LINK_MS),
+          db
+            .prepare(
+              `INSERT INTO pending_token_changes (bot_id, token_mark, actor_id, via, brought_at)
+               VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+            )
+            .bind(botId, tokenMark, by.actorId, by.via, now),
+        ])
       }
       const kept =
         stored?.online_until != null &&

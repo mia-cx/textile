@@ -73,8 +73,10 @@ export default {
       return new Response('Cloudflare refused the upload.', { status: 502 })
     // The bot's database: one table, a write and a read that both need their preview's token, and SQL D1 refuses.
     if (pathname === '/database') {
+      // A plain read answers as a dispatch Worker from before changedDb does, without it.
+      const changed = (rowsWritten) => (rowsWritten > 0 || body.sql.startsWith('WITH') ? { changedDb: rowsWritten > 0 } : {})
       const ran = (rows, rowsWritten = 0) =>
-        Response.json({ ran: true, statements: [{ rows, rowCount: rows.length, rowsRead: rows.length, rowsWritten, durationMs: 1, sizeAfter: 8192, changedDb: rowsWritten > 0 }] })
+        Response.json({ ran: true, statements: [{ rows, rowCount: rows.length, rowsRead: rows.length, rowsWritten, durationMs: 1, sizeAfter: 8192, ...changed(rowsWritten) }] })
       if (body.sql.includes('sqlite_master')) return ran([{ name: 'scores', sql: 'CREATE TABLE scores (player TEXT, score INTEGER)' }])
       if (body.sql.startsWith('SELECT * FROM "scores"')) return ran([{ player: 'mia', score: 3 }])
       if (/^(INSERT|WITH)/.test(body.sql)) {
@@ -736,8 +738,14 @@ describe("the dashboard's workflows", () => {
     expect((await change('tokens', { token: TOKEN, bot: BOT.id })).status).toBe(200)
     await vault.store(BOT.id, TOKEN)
     // The same token brought from the dashboard after a reset is the dashboard's change.
-    await vault.store(BOT.id, `${Buffer.from(BOT.id).toString('base64')}.G1x2y3.before-reset`)
+    const old = `${Buffer.from(BOT.id).toString('base64')}.G1x2y3.before-reset`
+    await vault.store(BOT.id, old)
     expect((await change('tokens', { token: TOKEN, bot: BOT.id })).status).toBe(200)
+    await vault.store(BOT.id, TOKEN)
+    // And in a call central forwards to a bot host unchecked, it's the agent's, once the host
+    // checks and stores it, however soon after the call reaches it.
+    await vault.store(BOT.id, old)
+    await call('discord_voice_join', { guildId: BOT.id, channelId: BOT.id }).catch(() => undefined)
     await vault.store(BOT.id, TOKEN)
     // Deleting a value already gone changes nothing.
     const notes = `bots/${BOT.id}/workflows/notes`
@@ -795,7 +803,7 @@ describe("the dashboard's workflows", () => {
     ])
     // Each token a bot host stored in place of another, or first, as the agent's at the top.
     expect(counted('set-token')).toEqual(
-      ['dashboard', 'agent', 'agent'].map((via) => ({
+      ['agent', 'dashboard', 'agent', 'agent'].map((via) => ({
         workflowName: null,
         action: 'set-token',
         subject: null,
