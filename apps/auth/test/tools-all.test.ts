@@ -1,4 +1,10 @@
-import { createSecretVault, createTokenVault, deriveVaultKeys, tokenMark } from '@textile/bot-host'
+import {
+  createHandoff,
+  createSecretVault,
+  createTokenVault,
+  deriveVaultKeys,
+  tokenMark,
+} from '@textile/bot-host'
 import type { Storage } from '@textile/storage'
 import { storageServer } from '@textile/storage/testing'
 import { Redacted } from 'effect'
@@ -680,5 +686,36 @@ describe("the dashboard's workflows", () => {
       body: { botId: TEAM_BOT },
     })
     expect((await dashboard(`${bot}/workflows`)).body).toMatchObject({ bot: { role: 'manage' } })
+  })
+
+  it('queues a token an agent brings once Discord accepts it, and a call with the old one never displaces it', async () => {
+    const old = `${Buffer.from(BOT.id).toString('base64')}.G1x2y3.before-reset`
+    await createTokenVault(VAULT_KEY, storage, { derivedKeys: true }).store(BOT.id, old)
+    await storage.takeBotRequests()
+    /** An MCP request from an agent holding `token`. */
+    const listAs = (token: string) =>
+      central.fetch(
+        new Request(`${ORIGIN}/mcp`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${accessToken}`,
+            'x-discord-bot-token': token,
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+            'mcp-protocol-version': '2025-06-18',
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+        }),
+      )
+    // The reset token, which Discord accepts, then the old one, which it refuses.
+    expect((await listAs(TOKEN)).status).toBe(200)
+    expect((await listAs(old)).status).not.toBe(200)
+    const handoff = createHandoff('a-bot-host-secret-of-at-least-32-characters')
+    await expect
+      .poll(async () => {
+        const [request] = await storage.takeBotRequests()
+        return request === undefined ? undefined : handoff.open(BOT.id, request.handoff ?? '')
+      })
+      .toBe(TOKEN)
   })
 })

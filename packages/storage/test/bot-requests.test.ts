@@ -59,7 +59,8 @@ it('keeps a token checked with Discord queued until a host takes it, whatever un
 
   // The new token, checked with Discord, waits for a host; an agent still on the old token calls.
   expect(await storage.useBot(BOT_ID, 'mark-new', 'handoff-new', 1_000, true)).toBe(true)
-  expect(await storage.useBot(BOT_ID, 'mark-old', 'handoff-old', 1_000)).toBe(true)
+  // The unchecked call asks no host with its handoff, and says so.
+  expect(await storage.useBot(BOT_ID, 'mark-old', 'handoff-old', 1_000)).toBe(false)
   expect(await storage.takeBotRequests()).toEqual([{ botId: BOT_ID, handoff: 'handoff-new' }])
 
   // Without a checked one waiting, the newest call's request stands, as before.

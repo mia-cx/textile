@@ -318,16 +318,18 @@ export const methods = (env: Env) => {
         ))
       if (kept) return false
       // A newer request replaces a waiting one, unless only the waiting one was checked with Discord.
-      await db
-        .prepare(
-          `INSERT INTO bot_requests (bot_id, handoff, verified) VALUES (?1, ?2, ?3)
-           ON CONFLICT (bot_id) DO UPDATE SET handoff = excluded.handoff, verified = excluded.verified
-           WHERE excluded.verified OR NOT bot_requests.verified`,
-        )
-        .bind(botId, handoff, verified ? 1 : 0)
-        .run()
-      await announce(botId)
-      return true
+      const queued = await changed(
+        db
+          .prepare(
+            `INSERT INTO bot_requests (bot_id, handoff, verified) VALUES (?1, ?2, ?3)
+             ON CONFLICT (bot_id) DO UPDATE SET handoff = excluded.handoff, verified = excluded.verified
+             WHERE excluded.verified OR NOT bot_requests.verified`,
+          )
+          .bind(botId, handoff, verified ? 1 : 0)
+          .run(),
+      )
+      if (queued) await announce(botId)
+      return queued
     },
     takeBotRequests: async (): Promise<ReadonlyArray<BotRequest>> => {
       const { results } = await db

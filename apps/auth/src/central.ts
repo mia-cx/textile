@@ -79,7 +79,12 @@ export interface CentralSettings {
    * the bot to the person whose login made it.
    */
   readonly record?:
-    | ((botId: string, token: string, actorId: string | undefined) => Promise<void>)
+    | ((
+        botId: string,
+        token: string,
+        actorId: string | undefined,
+        verified: boolean,
+      ) => Promise<void>)
     | undefined
   /**
    * The tools this Worker runs itself, loaded on first use. A `tools/call` for one of them runs
@@ -105,6 +110,8 @@ export interface Admitted {
   readonly token: string
   readonly botId: string
   readonly actorId: string | undefined
+  /** Call once Discord has accepted the token, to record the call as checked. */
+  readonly verified?: () => void
 }
 
 /** The tool a single JSON-RPC `tools/call` names, or undefined for any other body. */
@@ -227,9 +234,9 @@ export const callRecorder = (
 /** Records each agent call as `callRecorder` does, logging a failure, never failing the call. */
 export const recordAgentCalls =
   (record: ReturnType<typeof callRecorder>, log: (message: string) => void) =>
-  async (botId: string, token: string, actorId: string | undefined) => {
+  async (botId: string, token: string, actorId: string | undefined, verified = false) => {
     try {
-      await record(botId, token, actorId)
+      await record(botId, token, actorId, verified)
     } catch (cause) {
       log(
         `Recording an agent call for bot ${botId} failed: ${cause instanceof Error ? cause.message : String(cause)}`,
@@ -298,8 +305,12 @@ export const createCentral = ({
     }
     const admitted = await admit(request)
     if (admitted instanceof Response) return admitted
-    // Kept alive past the response, and never delaying it.
-    if (record !== undefined) waitUntil(record(admitted.botId, admitted.token, admitted.actorId))
+    // Recorded in the background, kept alive past the response and never delaying it.
+    const recordAs = (verified: boolean) => {
+      if (record !== undefined) {
+        waitUntil(record(admitted.botId, admitted.token, admitted.actorId, verified))
+      }
+    }
     // Read only when some tool runs here, since which message it is decides where it runs.
     const body =
       tools !== undefined && request.method === 'POST' ? await mcpBody(request) : undefined
@@ -307,16 +318,20 @@ export const createCentral = ({
     if (tools !== undefined) {
       const local = await tools()
       if (local.serves(body)) {
+        // Run here, the call is recorded once the broker has checked its token with Discord, so a
+        // token Discord accepted can't be displaced in the queue by a later call with an old one.
         return local.run(
           new Request(request.url, {
             method: request.method,
             headers: request.headers,
             ...(body === undefined ? {} : { body }),
           }),
-          admitted,
+          { ...admitted, verified: () => recordAs(true) },
         )
       }
     }
+    // A bot host checks the token itself; the call is recorded first, unchecked.
+    recordAs(false)
     const owner = await ownerUrl(admitted.botId)
     if (owner === undefined) return moving('bot_host_unavailable')
     let response: Response
