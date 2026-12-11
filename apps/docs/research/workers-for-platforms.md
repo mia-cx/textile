@@ -59,10 +59,14 @@ runtime. Once an hour, the cron trigger lists every Worker in the namespace
 (`GET …/scripts`, one page: the API takes no pagination) and deletes each `wf-` Worker that no
 enabled revision is named by: a deleted or disabled workflow's, an earlier revision's, and every
 one from an earlier runtime. A Worker whose `modified_on` falls within the last hour stays, so a
-sweep never races an enable or an upload in flight. One sweep deletes at most 25 Workers, so the
-backlog a runtime change leaves drains over the following hours; a failed deletion is logged and
-retried by the next sweep. Enabling a disabled workflow again uploads its Worker, as a first run
-does. The listing returns each entry flat, with `id`, `tags`, `created_on`, and `modified_on` at
+sweep never races an upload in flight. The sweep reads the enabled revisions after the listing,
+just before it deletes, so a revision enabled while the listing ran keeps its Worker. One enabled
+in the moment between that read and a deletion can still lose its Worker, and its next run or
+the next minute's rollout uploads it again. One sweep deletes at most 25 Workers, so the backlog
+a runtime change leaves drains over the following hours. Each hour's batch starts where the
+previous hour's ended, so Workers whose deletion keeps failing never take every slot; a failed
+deletion is logged and retried on a later sweep. Enabling a disabled workflow again uploads its
+Worker, as a first run does. The listing returns each entry flat, with `id`, `tags`, `created_on`, and `modified_on` at
 the top, though the API reference nests them under `script`; the dispatch Worker reads either.
 
 **Tags.** `bot-<bot ID>`, `workflow-<workflow ID>`, and `runtime-<runtime version>`, three of the eight a script may carry

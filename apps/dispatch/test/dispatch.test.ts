@@ -1730,4 +1730,24 @@ describe('the hourly sweep of user Workers', () => {
     await cron()
     expect((await names()).filter((name) => backlog.includes(name))).toEqual([])
   })
+
+  it(`reaches past ${DELETIONS_PER_SWEEP} user Workers whose deletion keeps failing, on later sweeps`, async () => {
+    const failingPrefix = `wf-${'e'.repeat(30)}`
+    const failing = Array.from(
+      { length: DELETIONS_PER_SWEEP },
+      (_, index) => `${failingPrefix}${String(index).padStart(2, '0')}-1-${OLD_RUNTIME}`,
+    )
+    const deletable = `wf-${'d'.repeat(32)}-1-${OLD_RUNTIME}`
+    for (const name of [...failing, deletable]) await upload(name)
+    await ageUploads()
+    await cloudflare(`/__fail-deletes?prefix=${failingPrefix}`, { method: 'PUT' })
+
+    try {
+      for (let hour = 0; hour < 3; hour += 1) await cron(hour * HOUR_MS)
+    } finally {
+      await cloudflare('/__fail-deletes?prefix=', { method: 'PUT' })
+    }
+
+    expect(await names()).not.toContain(deletable)
+  })
 })

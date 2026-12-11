@@ -154,16 +154,22 @@ const DELETIONS_PER_SWEEP = 25
  * it, as its first run would. The cron trigger calls it once an hour.
  */
 export const sweepUserWorkers = async (env: Env, now: number) => {
-  const storage = await storageOf(env)
-  const [enabled, listed] = await Promise.all([storage.enabledRevisions(), listUserWorkers(env)])
+  const listed = await listUserWorkers(env)
+  // Read after the listing, as close to the deletions as it gets, so a revision enabled while the
+  // listing ran keeps its Worker.
+  const enabled = await (await storageOf(env)).enabledRevisions()
   const running = new Set(enabled.map(scriptName))
   const stale = listed.filter(
     ({ name, uploadedAt }) =>
       name.startsWith(REVISION_PREFIX) && !running.has(name) && now - uploadedAt >= HOUR_MS,
   )
+  if (stale.length === 0) return
+  // Each hour's batch starts where the last hour's ended, so Workers whose deletion keeps failing
+  // can't take every slot.
+  const start = (Math.floor(now / HOUR_MS) * DELETIONS_PER_SWEEP) % stale.length
   await Promise.all(
-    stale
-      .slice(0, DELETIONS_PER_SWEEP)
+    [...stale, ...stale]
+      .slice(start, start + Math.min(DELETIONS_PER_SWEEP, stale.length))
       .map(({ name }) =>
         deleteUserWorker(env, name).catch((error: unknown) =>
           log(`${name} was not deleted; the next sweep will: ${String(error)}`),

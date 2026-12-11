@@ -24,7 +24,8 @@ export const D1_POOL = ['D1_0', 'D1_1', 'D1_2', 'D1_3'] as const
  * static files its upload session sent, served by `Assets`. `GET /__uploads` lists
  * what was uploaded, `GET /__deleted` what was deleted, and `GET /__databases` every database
  * created and each creation asked for. `PUT /__backdate?ms=` moves every upload so far that far
- * into the past, as the namespace's listing dates it.
+ * into the past, as the namespace's listing dates it, and `PUT /__fail-deletes?prefix=` fails
+ * every deletion of a script named with that prefix, until it is set empty.
  */
 export const fakeCloudflare = `
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers'
@@ -66,6 +67,8 @@ const assets = async (request, url) => {
 let uploadMs = 0
 let deleteMs = 0
 let arrivalMs = 0
+/** Deleting a script whose name starts with this fails, as \`PUT /__fail-deletes?prefix=\` sets. */
+let failingPrefix = null
 
 const D1 = /^\\/client\\/v4\\/accounts\\/[^/]+\\/d1\\/database(?:\\/([^/]+)\\/query)?$/
 const POOL = ${JSON.stringify(D1_POOL)}
@@ -118,6 +121,10 @@ export default {
       return new Response(null, { status: 204 })
     }
     if (url.pathname === '/__deleted') return Response.json(deleted)
+    if (url.pathname === '/__fail-deletes') {
+      failingPrefix = url.searchParams.get('prefix') || null
+      return new Response(null, { status: 204 })
+    }
     if (url.pathname === '/__backdate') {
       const ms = Number(url.searchParams.get('ms'))
       for (const script of scripts.values()) script.uploadedAt -= ms
@@ -148,6 +155,7 @@ export default {
     const match = url.pathname.match(UPLOAD)
     if (match !== null && request.method === 'DELETE') {
       await new Promise((resolve) => setTimeout(resolve, deleteMs))
+      if (failingPrefix !== null && match[1].startsWith(failingPrefix)) return failed(500, 'Internal error')
       scripts.delete(match[1])
       deleted.push(match[1])
       return Response.json({ success: true, errors: [], result: null })
