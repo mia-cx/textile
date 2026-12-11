@@ -160,6 +160,20 @@
   .next-link:hover::after {
     translate: 0.2rem 0;
   }
+  /* A quiet action set under a page's rule, such as Sign out: a link or a form's button. */
+  .text-action {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    color: var(--accent-text);
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.2em;
+    cursor: pointer;
+  }
+  .text-action:hover {
+    text-decoration-thickness: 2px;
+  }
   @media (prefers-reduced-motion: reduce) {
     .next-link::after {
       transition: none;

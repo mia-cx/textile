@@ -9,14 +9,14 @@ const BOTS = [
     id: '345678901234567890',
     name: 'Solum',
     avatarUrl: 'https://cdn.discordapp.com/embed/avatars/1.png',
-    online: true,
+    running: true,
     refused: false,
   },
   {
     id: '345678901234567891',
     name: null,
     avatarUrl: 'https://cdn.discordapp.com/embed/avatars/2.png',
-    online: false,
+    running: false,
     refused: true,
   },
 ]
@@ -44,7 +44,7 @@ afterEach(() => {
   delete env.DASHBOARD
 })
 
-it('lists the bots the signed-in person manages, with whether each is online', async () => {
+it('lists the bots the signed-in person manages, with whether Textile runs each', async () => {
   env.DASHBOARD = 'on'
   authServer(BOTS)
   const response = await request('/dashboard', { headers: await signedIn() })
@@ -52,11 +52,15 @@ it('lists the bots the signed-in person manages, with whether each is online', a
   expect(response.headers.get('cache-control')).toBe('private, no-store')
   const html = await response.text()
   expect(html).toContain('Solum')
-  expect(html).toContain('Online')
+  expect(html).toContain('Running')
   // Discord couldn't name it, and refused its token.
   expect(html).toContain('Unnamed bot')
   expect(html).toContain('345678901234567891')
   expect(html).toContain('Token refused')
+  // The header's pill is Dashboard here, so signing out is on the page.
+  expect(html).toMatch(
+    /<form method="POST" action="\/logout"[^>]*>\s*<button[^>]*>Sign out<\/button>/,
+  )
 })
 
 it('tells someone with no bots yet how to bring one', async () => {

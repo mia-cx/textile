@@ -60,19 +60,3 @@ let { data }: PageProps = $props()
     </div>
   {/if}
 </section>
-
-<style>
-  .text-action {
-    display: inline-flex;
-    align-items: center;
-    min-height: 2.75rem;
-    color: var(--accent-text);
-    text-decoration: underline;
-    text-decoration-thickness: 1px;
-    text-underline-offset: 0.2em;
-    cursor: pointer;
-  }
-  .text-action:hover {
-    text-decoration-thickness: 2px;
-  }
-</style>

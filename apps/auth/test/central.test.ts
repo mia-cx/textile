@@ -412,7 +412,7 @@ describe('central on the auth Worker', () => {
         avatarUrl: expect.stringMatching(
           /^https:\/\/cdn\.discordapp\.com\/embed\/avatars\/\d\.png$/,
         ),
-        online: false,
+        running: false,
         refused: false,
       },
     ])

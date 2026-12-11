@@ -10,8 +10,11 @@ export interface DashboardBot {
   /** Its Discord username, or null while Discord can't be asked. */
   readonly name: string | null
   readonly avatarUrl: string
-  /** Its shards run. */
-  readonly online: boolean
+  /**
+   * Textile is running its shards, which may still be connecting or reconnecting: what Textile
+   * keeps running, not what Discord sees connected.
+   */
+  readonly running: boolean
   /** Discord refused its stored token, so it stays offline until the token is replaced. */
   readonly refused: boolean
 }
@@ -59,14 +62,14 @@ export const createDashboard = ({
     const users = await Promise.allSettled(
       linked.map(({ botId, rejectedCode }) => (rejectedCode === null ? user?.(botId) : null)),
     )
-    return linked.map(({ botId, online, rejectedCode }, at) => {
+    return linked.map(({ botId, running, rejectedCode }, at) => {
       const answer = users[at]
       const found = answer?.status === 'fulfilled' && isBotUser(answer.value) ? answer.value : null
       return {
         id: botId,
         name: found?.username ?? null,
         avatarUrl: avatarUrl(botId, found?.avatar ?? null),
-        online,
+        running,
         refused: rejectedCode !== null,
       }
     })

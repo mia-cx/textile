@@ -531,8 +531,11 @@ export interface StoredBot extends BotGateway {
 /** A bot as its dashboard lists it. */
 export interface LinkedBot {
   readonly botId: string
-  /** Its shards run, until its time online ends. */
-  readonly online: boolean
+  /**
+   * Textile is running its shards, until its time online ends. They may still be connecting or
+   * reconnecting: this is what Textile keeps running, not what Discord sees connected.
+   */
+  readonly running: boolean
   /** The close code Discord refused its token with, or null. */
   readonly rejectedCode: number | null
 }

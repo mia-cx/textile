@@ -8,7 +8,8 @@ export interface DashboardBot {
   /** Its Discord username, or null while Discord can't be asked. */
   readonly name: string | null
   readonly avatarUrl: string
-  readonly online: boolean
+  /** Textile is running its shards, which may still be connecting: not what Discord sees connected. */
+  readonly running: boolean
   /** Discord refused its stored token. */
   readonly refused: boolean
 }

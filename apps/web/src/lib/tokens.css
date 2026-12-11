@@ -41,7 +41,7 @@
   --on-accent: #ffffff;
   --focus: light-dark(#6d3df0, #b9a2ff);
   /* A bot's state, always beside words that say it: running, and refused by Discord. */
-  --online: light-dark(#17803d, #4ade80);
+  --running: light-dark(#17803d, #4ade80);
   --refused: light-dark(#c4233a, #ff8091);
 
   /* The threads. Decoration only, never text. */

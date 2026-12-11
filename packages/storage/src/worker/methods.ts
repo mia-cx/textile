@@ -344,15 +344,25 @@ export const methods = (env: Env) => {
       }
     },
     linkBot: async (userId: string, botId: string, tokenMark: string) => {
-      // Most calls repeat the link they made last time, which then writes nothing.
+      // Most calls repeat a link they already made, which then writes nothing.
+      const linked = await changed(
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO bot_links (user_id, bot_id, token_mark, linked_at)
+             VALUES (?, ?, ?, ?)`,
+          )
+          .bind(userId, botId, tokenMark, Date.now())
+          .run(),
+      )
+      if (!linked) return
+      // A new mark drops the person's other marks for the bot but the stored token's, which their
+      // link still stands on. So each person keeps at most that one and the newest.
       await db
         .prepare(
-          `INSERT INTO bot_links (user_id, bot_id, token_mark, linked_at) VALUES (?, ?, ?, ?)
-           ON CONFLICT (user_id, bot_id) DO UPDATE
-           SET token_mark = excluded.token_mark, linked_at = excluded.linked_at
-           WHERE token_mark IS NOT excluded.token_mark`,
+          `DELETE FROM bot_links WHERE user_id = ? AND bot_id = ? AND token_mark <> ?
+           AND token_mark IS NOT (SELECT token_mark FROM bots WHERE id = ?)`,
         )
-        .bind(userId, botId, tokenMark, Date.now())
+        .bind(userId, botId, tokenMark, botId)
         .run()
     },
     linkedBots: async (userId: string): Promise<ReadonlyArray<LinkedBot>> => {
@@ -368,7 +378,7 @@ export const methods = (env: Env) => {
         >()
       return results.map((row) => ({
         botId: row.id,
-        online: online(row) !== undefined,
+        running: online(row) !== undefined,
         rejectedCode: row.rejected_code,
       }))
     },

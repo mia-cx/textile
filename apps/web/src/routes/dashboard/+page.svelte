@@ -5,14 +5,15 @@ type DashboardBot = PageProps['data']['bots'][number]
 
 let { data }: PageProps = $props()
 
+/** What Textile is doing with each bot. Running says Textile runs its shards, not that Discord shows it connected. */
 const STATES = {
-  online: 'Online',
-  offline: 'Offline',
+  running: 'Running',
+  stopped: 'Stopped',
   refused: 'Token refused',
 } as const
 
 const stateOf = (bot: DashboardBot): keyof typeof STATES =>
-  bot.refused ? 'refused' : bot.online ? 'online' : 'offline'
+  bot.refused ? 'refused' : bot.running ? 'running' : 'stopped'
 </script>
 
 <!-- Per person, and only where the auth server serves it, so it isn't one of the site's listed pages. -->
@@ -46,6 +47,9 @@ const stateOf = (bot: DashboardBot): keyof typeof STATES =>
       {/each}
     </ul>
   {/if}
+  <form method="POST" action="/logout" class="mt-16 border-t border-rule pt-4">
+    <button class="text-action" type="submit">Sign out</button>
+  </form>
 </section>
 
 <style>
@@ -108,8 +112,8 @@ const stateOf = (bot: DashboardBot): keyof typeof STATES =>
       grid-column: 2;
     }
   }
-  [data-state="online"] .dot {
-    background: var(--online);
+  [data-state="running"] .dot {
+    background: var(--running);
   }
   [data-state="refused"] {
     color: var(--refused);
