@@ -61,8 +61,8 @@ const call =
   }
 
 /**
- * How long a link to a token that isn't stored is kept: room for a bot host to check and store a
- * replacement token, while bad tokens' links don't pile up.
+ * How long a link to a token that isn't stored, and who brought it, are kept: room for a bot host to
+ * check and store a replacement token, while bad tokens' rows don't pile up.
  */
 const UNSTORED_LINK_MS = 24 * 60 * 60 * 1000
 /** How often a repeated call refreshes its link's time, so most calls write nothing. */
@@ -315,8 +315,12 @@ export const methods = (env: Env) => {
              rejected_code = NULL`,
           )
           .bind(botId, sealedToken, tokenMark),
-        // Whoever brought an older token never stored it.
-        db.prepare('DELETE FROM pending_token_changes WHERE bot_id = ?').bind(botId),
+        // Done with this token; another still on its way keeps who brought it, for a while.
+        db
+          .prepare(
+            'DELETE FROM pending_token_changes WHERE bot_id = ? AND (token_mark = ? OR brought_at < ?)',
+          )
+          .bind(botId, tokenMark, Date.now() - UNSTORED_LINK_MS),
       ])
       await inState('deleteSessions', botId, through)
       await announce(botId)
@@ -335,15 +339,15 @@ export const methods = (env: Env) => {
         .first<{ online_until: number | null; rejected_code: number | null }>()
       // Discord refused this token; only a new one brings the bot back.
       if (stored?.rejected_code != null) return false
-      // A token Discord accepted that isn't the stored one: once a bot host stores it, it's a token
-      // change by whoever brought it first.
-      if (stored === null && verified && by !== undefined) {
+      // A token that isn't the stored one: if a bot host checks it with Discord and stores it, here
+      // or after a call it was forwarded, it's a token change by whoever brought it first.
+      if (stored === null && by !== undefined) {
         await db
           .prepare(
-            `INSERT INTO pending_token_changes (bot_id, token_mark, actor_id, via)
-             VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+            `INSERT INTO pending_token_changes (bot_id, token_mark, actor_id, via, brought_at)
+             VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
           )
-          .bind(botId, tokenMark, by.actorId, by.via)
+          .bind(botId, tokenMark, by.actorId, by.via, Date.now())
           .run()
       }
       const kept =

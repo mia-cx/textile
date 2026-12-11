@@ -292,8 +292,8 @@ export interface Storage {
    * asked to bring the bot online with `handoff`, the token sealed for bot hosts. Resolves whether
    * one was asked with this call's `handoff`. With `verified`, the token was checked with Discord
    * as the bot's, and a later unchecked call doesn't replace the request before a host takes it.
-   * A checked token other than the stored one, brought `by` someone, is logged as their token
-   * change once a bot host stores it with `storeSealedToken`.
+   * A token other than the stored one, brought `by` someone, is logged as their token change once
+   * a bot host, which checks it with Discord first, stores it with `storeSealedToken`.
    */
   readonly useBot: (
     botId: string,

@@ -74,8 +74,11 @@ export interface DatabaseStatement {
   readonly durationMs: number
   /** The database's size in bytes after it ran. */
   readonly sizeAfter: number | null
-  /** Whether it changed the database, as D1 reports: a schema change can, writing no rows. */
-  readonly changedDb: boolean
+  /**
+   * Whether it changed the database, as D1 reports: a schema change can, writing no rows. A
+   * dispatch Worker from before it reported this leaves it out, which counts as a change.
+   */
+  readonly changedDb?: boolean
 }
 
 /** A query's answer: what it returned, or, for a write without a token, what would run. */

@@ -5,12 +5,14 @@
 ALTER TABLE workflow_changes ADD COLUMN via TEXT;
 ALTER TABLE workflow_changes ADD COLUMN subject TEXT;
 
--- Who brought each token Discord accepted for a bot, while a bot host has yet to store it. Storing
--- it logs the token change as theirs, once; a token never stored logs nothing.
+-- Who first brought each token other than a bot's stored one, while no bot host has stored it. A
+-- host stores only a token Discord accepted; storing it logs the token change as theirs, once, and
+-- a token never stored logs nothing.
 CREATE TABLE pending_token_changes (
   bot_id TEXT NOT NULL,
   token_mark TEXT NOT NULL,
   actor_id TEXT NOT NULL,
   via TEXT NOT NULL,
+  brought_at INTEGER NOT NULL,
   PRIMARY KEY (bot_id, token_mark)
 );

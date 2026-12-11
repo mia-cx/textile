@@ -215,8 +215,8 @@ export const callRecorder = (
 ) => {
   const seal = handoffSealer(secret)
   // `verified`: the token was checked with Discord as the bot's, so a later unchecked call
-  // won't replace its request, and a new token is logged as the actor's change, made `via` an
-  // agent or the dashboard, once a bot host stores it.
+  // won't replace its request. A new token is logged as the actor's change, made `via` an agent or
+  // the dashboard, once a bot host checks and stores it.
   return async (
     botId: string,
     token: string,

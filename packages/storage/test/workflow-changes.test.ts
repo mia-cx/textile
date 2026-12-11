@@ -97,3 +97,35 @@ it('logs a bot’s changes newest first, its own only, a change to the whole bot
     },
   ])
 })
+
+it('logs a token change once a bot host stores it, as whoever brought it first, however their call reached the host', async () => {
+  const storage = await inMemoryStorage()
+  cleanup.push(storage.close)
+  const OTHER = '123456789012345678'
+  await storage.storeSealedToken(BOT_ID, 'sealed-a', 'mark-a')
+  // Two new tokens on their way at once: one in an unchecked call, as one forwarded to a bot host
+  // is, the other checked with Discord already.
+  await storage.useBot(BOT_ID, 'mark-b', 'handoff-b', 1_000, false, {
+    actorId: HUMAN,
+    via: 'agent',
+  })
+  await storage.useBot(BOT_ID, 'mark-c', 'handoff-c', 1_000, true, {
+    actorId: OTHER,
+    via: 'dashboard',
+  })
+  // The stored token, brought again, is no change, and neither is storing one again.
+  await storage.useBot(BOT_ID, 'mark-a', 'handoff-a', 1_000, true, { actorId: OTHER, via: 'agent' })
+  await storage.storeSealedToken(BOT_ID, 'sealed-b', 'mark-b')
+  await storage.storeSealedToken(BOT_ID, 'sealed-b', 'mark-b')
+  await storage.storeSealedToken(BOT_ID, 'sealed-c', 'mark-c')
+
+  const tokenChanges = (await storage.changeLog(BOT_ID, 10)).map(({ action, actorId, via }) => ({
+    action,
+    actorId,
+    via,
+  }))
+  expect(tokenChanges).toEqual([
+    { action: 'set-token', actorId: OTHER, via: 'dashboard' },
+    { action: 'set-token', actorId: HUMAN, via: 'agent' },
+  ])
+})

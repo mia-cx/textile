@@ -403,7 +403,7 @@ export const makeWorkflowManager = ({
         if (error instanceof DatabaseRefusal) throw invalid(error.message)
         throw error
       }
-      if (answer.ran && answer.statements.some(({ changedDb }) => changedDb)) {
+      if (answer.ran && answer.statements.some(({ changedDb }) => changedDb !== false)) {
         await recordChange(caller, 'write-database', writeSummary(query.sql))
       }
       return answer
