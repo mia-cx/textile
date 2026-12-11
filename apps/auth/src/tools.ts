@@ -228,8 +228,8 @@ export const workflowsOn = async (code: AgentCode, bots: DurableObjectNamespace<
 
 /**
  * A bot's workflows as the dashboard reaches them: the manager the tools use, and its changes made
- * by a person rather than an agent. The bot's user and application come from its broker, as its
- * stored token reads them, since a person brings no token. A refusal is told as the tools tell it;
+ * by a person rather than an agent. Enabling reads the bot's application from its broker, as its
+ * stored token reads it, since a person brings no token. A refusal is told as the tools tell it;
  * anything else throws.
  */
 export const dashboardWorkflowsOn = async (
@@ -240,13 +240,16 @@ export const dashboardWorkflowsOn = async (
   return {
     manager,
     change: async (botId, actorId, { action, name, revision }) => {
-      const bot = botOf(bots, botId)
-      const caller = { botId, botUser: await bot.user(botId), actorId }
+      // The bot's user only feeds a publish's probe, which the dashboard never runs, so disabling
+      // and deleting never ask Discord, and work while it refuses the bot's token.
+      const caller = { botId, botUser: null, actorId }
       try {
         if (action === 'disable') await manager.disable(caller, name)
         else if (action === 'delete') await manager.delete(caller, name)
         else {
-          const application = (await bot.application(botId)) as { readonly flags?: number }
+          const application = (await botOf(bots, botId).application(botId)) as {
+            readonly flags?: number
+          }
           await manager.enable(caller, name, revision, application.flags ?? 0)
         }
         return undefined
