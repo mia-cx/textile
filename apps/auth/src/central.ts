@@ -15,14 +15,12 @@ import {
 } from '@textile/isolate/cloud'
 import type { createDiscordLogin } from '@textile/login'
 import type { Storage } from '@textile/storage'
-import type { Dashboard } from './dashboard.ts'
+import { DASHBOARD_PREFIX, type Dashboard } from './dashboard.ts'
 import { botIdFromToken, handoffSealer, ownerOf, tokenMark } from './hosts.ts'
 
 /** Where agents open the voice WebSocket, on the same origin as `/mcp`. */
 export const VOICE_PATH = '/voice'
 const MCP_PATH = '/mcp'
-/** The dashboard's API. textile.cx calls it through its service binding to this Worker. */
-export const DASHBOARD_BOTS_PATH = '/api/dashboard/bots'
 const HEALTH_PATHS = ['/health/live', '/health/ready']
 const SWITCHING_PROTOCOLS = 101
 const SERVER_ERROR = 500
@@ -406,10 +404,8 @@ export const createCentral = ({
     return moving('bot_host_unavailable')
   }
 
-  /** The bots the signed-in person manages. Only a login with a Discord user gets an answer. */
-  const dashboardBots = async (request: Request, served: Dashboard) => {
-    if (request.method !== 'GET')
-      return json(405, { error: 'method_not_allowed' }, { allow: 'GET' })
+  /** A dashboard API request. Only a login with a Discord user gets an answer. */
+  const dashboardApi = async (request: Request, served: Dashboard) => {
     const authenticated = await authorize(request)
     if (authenticated instanceof Response) {
       authenticated.headers.set('cache-control', 'no-store')
@@ -417,7 +413,7 @@ export const createCentral = ({
     }
     const userId = authenticated.extra?.discordUserId
     if (typeof userId !== 'string') return json(403, { error: 'no_discord_user' })
-    return json(200, { bots: await served.bots(userId) })
+    return served.serve(request, userId)
   }
 
   return {
@@ -427,10 +423,10 @@ export const createCentral = ({
       if (HEALTH_PATHS.includes(pathname)) return json(200, { ok: true })
       // Anyone may call a route; each workflow authenticates its own callers.
       if (pathname.startsWith(ROUTE_PREFIX)) return handleRoute(request, publicBaseUrl, route)
-      if (pathname === DASHBOARD_BOTS_PATH && dashboard !== undefined) {
+      if (pathname.startsWith(DASHBOARD_PREFIX) && dashboard !== undefined) {
         // Only the site calls it, through its binding, so no browser origin may.
         if (request.headers.has('origin')) return json(403, { error: 'invalid_origin' })
-        return dashboardBots(request, dashboard)
+        return dashboardApi(request, dashboard)
       }
       if (pathname !== MCP_PATH && pathname !== VOICE_PATH) return undefined
       if (!allowedOrigin(request, allowedOrigins)) return json(403, { error: 'invalid_origin' })

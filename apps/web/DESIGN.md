@@ -31,6 +31,12 @@ manage, as rows of avatar, name, ID, and state, with Sign out under them, and th
 state says what Textile does with the bot (Running, Stopped, Token refused), not whether Discord shows it connected.
 It's a working page, not a showcase: no threads, the reading page's measure, and plain rows between rules.
 
+Each bot opens `/dashboard/<bot>`: its workflows as rows of name, the revision running (or Disabled, and any newer one
+not enabled), and what sets it off. Each workflow opens `/dashboard/<bot>/<workflow>`: its kept revisions as pills,
+the one shown ringed (`?revision=<n>`, by default the one running), that revision's source in a code panel with who
+published it, and its newest runs, each a disclosure of outcome, event, revision, time, and duration that opens on its
+error and logs. A back link above each title leads up. Times render on the server, in UTC, and say so.
+
 ## Type
 
 Geist for everything, Geist Mono for code and event names, both self-hosted from Fontsource. One family keeps the page

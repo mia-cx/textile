@@ -321,3 +321,69 @@ describe('every tool but voice on central', () => {
     expect(await callsOf('network', 'https://calls.test/')).toEqual(['discord_voice_join'])
   })
 })
+
+describe("the dashboard's workflows", () => {
+  /** A dashboard API request, signed in as the agent's person. */
+  const dashboard = async (path: string) => {
+    const response = await central.fetch(
+      new Request(`${ORIGIN}/api/dashboard/${path}`, {
+        headers: { authorization: `Bearer ${accessToken}` },
+      }),
+    )
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> }
+  }
+
+  it('shows a managed bot’s workflows, revisions with their source, and runs, as the tools read them', async () => {
+    await call('discord_workflow_publish', {
+      name: 'counter',
+      source: "client.on('messageCreate', () => {})",
+      grants: {},
+    })
+    await call('discord_workflow_publish', {
+      name: 'counter',
+      source: "client.on('messageCreate', () => console.log('two'))",
+      grants: {},
+    })
+    // The bot host stores the token it brought the bot online with; the agent's calls link it.
+    await storage.storeSealedToken(BOT.id, 'sealed', tokenMark(TOKEN))
+    await call('discord_workflow_list')
+
+    await expect
+      .poll(async () => (await dashboard(`bots/${BOT.id}/workflows`)).body)
+      .toMatchObject({
+        bot: { id: BOT.id, running: false, refused: false },
+        workflows: {
+          workflows: expect.arrayContaining([
+            expect.objectContaining({ name: 'counter', latestRevision: 2, enabled: null }),
+          ]),
+        },
+      })
+
+    const counter = await dashboard(`bots/${BOT.id}/workflows/counter`)
+    expect(counter.status).toBe(200)
+    expect(counter.body).toMatchObject({
+      revisions: [
+        { revision: 2, publishedBy: HUMAN },
+        { revision: 1, publishedBy: HUMAN },
+      ],
+      runs: [],
+    })
+
+    const first = await dashboard(`bots/${BOT.id}/workflows/counter/revisions/1`)
+    expect(first.body).toMatchObject({
+      revision: { revision: 1, source: "client.on('messageCreate', () => {})" },
+    })
+    // Runs need only the bundle; the page never gets it.
+    expect(first.body.revision).not.toHaveProperty('bundle')
+  })
+
+  it("tells someone nothing about a bot they don't manage, or a workflow that isn't there", async () => {
+    expect((await dashboard('bots/999999999999999999/workflows')).status).toBe(404)
+    expect((await dashboard(`bots/${BOT.id}/workflows/missing`)).status).toBe(404)
+    expect((await dashboard(`bots/${BOT.id}/workflows/counter/revisions/9`)).status).toBe(404)
+    expect((await dashboard(`bots/${BOT.id}/workflows/counter/revisions/x`)).status).toBe(404)
+    // Past the safe integers, it never reads as the latest revision.
+    const huge = '9'.repeat(400)
+    expect((await dashboard(`bots/${BOT.id}/workflows/counter/revisions/${huge}`)).status).toBe(404)
+  })
+})
