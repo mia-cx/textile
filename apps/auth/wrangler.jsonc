@@ -101,7 +101,10 @@
           "BOT_HOST_SECRET",
           "BOT_HOST_ACCESS_CLIENT_ID",
           "BOT_HOST_ACCESS_CLIENT_SECRET",
-          "STORAGE_SECRET"
+          "STORAGE_SECRET",
+          // `all` needs these to start at all, so a deploy without them is refused.
+          "BUNDLER_SECRET",
+          "DISPATCH_SECRET"
         ]
       }
     },
