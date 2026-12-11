@@ -15,11 +15,14 @@ import {
 } from '@textile/isolate/cloud'
 import type { createDiscordLogin } from '@textile/login'
 import type { Storage } from '@textile/storage'
+import type { Dashboard } from './dashboard.ts'
 import { botIdFromToken, handoffSealer, ownerOf, tokenMark } from './hosts.ts'
 
 /** Where agents open the voice WebSocket, on the same origin as `/mcp`. */
 export const VOICE_PATH = '/voice'
 const MCP_PATH = '/mcp'
+/** The dashboard's API. textile.cx calls it through its service binding to this Worker. */
+export const DASHBOARD_BOTS_PATH = '/api/dashboard/bots'
 const HEALTH_PATHS = ['/health/live', '/health/ready']
 const SWITCHING_PROTOCOLS = 101
 const SERVER_ERROR = 500
@@ -73,13 +76,20 @@ export interface CentralSettings {
   /** The public origin, which a workflow route's handler sees its caller's URL under. */
   readonly publicBaseUrl: string
   readonly authorize: Login['authorize']
-  /** Records an agent call, so the bot comes online whether or not its owner answers. */
-  readonly record?: ((botId: string, token: string) => Promise<void>) | undefined
+  /**
+   * Records an agent call, so the bot comes online whether or not its owner answers, and links
+   * the bot to the person whose login made it.
+   */
+  readonly record?:
+    | ((botId: string, token: string, actorId: string | undefined) => Promise<void>)
+    | undefined
   /**
    * The tools this Worker runs itself, loaded on first use. A `tools/call` for one of them runs
    * here; every other MCP message goes to the bot's owner. Without it, every message does.
    */
   readonly tools?: (() => Promise<LocalTools>) | undefined
+  /** The dashboard's API, served at `/api/dashboard/*` to signed-in people. */
+  readonly dashboard?: Dashboard | undefined
 }
 
 /** Tools central runs itself: their names, and how one MCP request runs as a bot. */
@@ -189,18 +199,26 @@ const forwardable = (headers: Headers) => {
 /**
  * Records each agent call in storage, which keeps its bot online: bot hosts follow storage, so
  * central never asks one to. The token goes along sealed for bot hosts, in case one must bring the
- * bot online with it. Failures are logged, never failing the agent's call.
+ * bot online with it. The call also links the bot to its actor, which lists it in their dashboard
+ * while the token stays stored. Failures are logged, never failing the agent's call.
  */
 export const recordAgentCalls = (
-  storage: () => Promise<Pick<Storage, 'useBot'>>,
+  storage: () => Promise<Pick<Storage, 'useBot' | 'linkBot'>>,
   secret: string,
   log: (message: string) => void,
 ) => {
   const seal = handoffSealer(secret)
-  return async (botId: string, token: string) => {
+  return async (botId: string, token: string, actorId: string | undefined) => {
     try {
-      const [mark, handoff] = await Promise.all([tokenMark(token), seal(botId, token)])
-      await (await storage()).useBot(botId, mark, handoff, Date.now() + IDLE_TIMEOUT_MS)
+      const [mark, handoff, stored] = await Promise.all([
+        tokenMark(token),
+        seal(botId, token),
+        storage(),
+      ])
+      await Promise.all([
+        stored.useBot(botId, mark, handoff, Date.now() + IDLE_TIMEOUT_MS),
+        actorId === undefined ? undefined : stored.linkBot(actorId, botId, mark),
+      ])
     } catch (cause) {
       log(
         `Recording an agent call for bot ${botId} failed: ${cause instanceof Error ? cause.message : String(cause)}`,
@@ -218,6 +236,7 @@ export const createCentral = ({
   authorize,
   record,
   tools,
+  dashboard,
 }: CentralSettings) => {
   const names = Object.keys(hosts)
 
@@ -270,7 +289,7 @@ export const createCentral = ({
     const admitted = await admit(request)
     if (admitted instanceof Response) return admitted
     // Kept alive past the response, and never delaying it.
-    if (record !== undefined) waitUntil(record(admitted.botId, admitted.token))
+    if (record !== undefined) waitUntil(record(admitted.botId, admitted.token, admitted.actorId))
     // Read only when some tool runs here, since which message it is decides where it runs.
     const body =
       tools !== undefined && request.method === 'POST' ? await mcpBody(request) : undefined
@@ -387,6 +406,20 @@ export const createCentral = ({
     return moving('bot_host_unavailable')
   }
 
+  /** The bots the signed-in person manages. Only a login with a Discord user gets an answer. */
+  const dashboardBots = async (request: Request, served: Dashboard) => {
+    if (request.method !== 'GET')
+      return json(405, { error: 'method_not_allowed' }, { allow: 'GET' })
+    const authenticated = await authorize(request)
+    if (authenticated instanceof Response) {
+      authenticated.headers.set('cache-control', 'no-store')
+      return authenticated
+    }
+    const userId = authenticated.extra?.discordUserId
+    if (typeof userId !== 'string') return json(403, { error: 'no_discord_user' })
+    return json(200, { bots: await served.bots(userId) })
+  }
+
   return {
     /** Answers central's own paths; undefined for any other, which the auth server serves. */
     fetch: async (request: Request, waitUntil: WaitUntil): Promise<Response | undefined> => {
@@ -394,6 +427,11 @@ export const createCentral = ({
       if (HEALTH_PATHS.includes(pathname)) return json(200, { ok: true })
       // Anyone may call a route; each workflow authenticates its own callers.
       if (pathname.startsWith(ROUTE_PREFIX)) return handleRoute(request, publicBaseUrl, route)
+      if (pathname === DASHBOARD_BOTS_PATH && dashboard !== undefined) {
+        // Only the site calls it, through its binding, so no browser origin may.
+        if (request.headers.has('origin')) return json(403, { error: 'invalid_origin' })
+        return dashboardBots(request, dashboard)
+      }
       if (pathname !== MCP_PATH && pathname !== VOICE_PATH) return undefined
       if (!allowedOrigin(request, allowedOrigins)) return json(403, { error: 'invalid_origin' })
       if (pathname === VOICE_PATH) return voice(request)

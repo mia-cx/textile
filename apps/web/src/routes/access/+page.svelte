@@ -14,8 +14,11 @@ let { data }: PageProps = $props()
   {#if data.signedIn}
     <h1 class="page-title">You're in</h1>
     <p class="page-lede">You have access to the Textile alpha. Connect your agent to start.</p>
-    <div class="mt-10">
+    <div class="mt-10 flex flex-wrap gap-3">
       <a class="button button-primary" href="/docs/connecting/">Connect an agent</a>
+      {#if data.dashboard}
+        <a class="button button-secondary" href="/dashboard">Open your dashboard</a>
+      {/if}
     </div>
     <form method="POST" action="/logout" class="mt-16 border-t border-rule pt-4">
       <button class="text-action" type="submit">Sign out</button>
@@ -57,19 +60,3 @@ let { data }: PageProps = $props()
     </div>
   {/if}
 </section>
-
-<style>
-  .text-action {
-    display: inline-flex;
-    align-items: center;
-    min-height: 2.75rem;
-    color: var(--accent-text);
-    text-decoration: underline;
-    text-decoration-thickness: 1px;
-    text-underline-offset: 0.2em;
-    cursor: pointer;
-  }
-  .text-action:hover {
-    text-decoration-thickness: 2px;
-  }
-</style>

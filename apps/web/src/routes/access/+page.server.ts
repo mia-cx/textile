@@ -9,6 +9,7 @@ export const load: PageServerLoad = ({ locals, url, setHeaders }) => {
   setHeaders({ 'cache-control': 'private, no-store' })
   return {
     signedIn: locals.session !== undefined,
+    dashboard: locals.env.DASHBOARD === 'on',
     waitlist: url.searchParams.has('waitlist'),
     denied: url.searchParams.has('denied'),
     failed: url.searchParams.has('failed'),

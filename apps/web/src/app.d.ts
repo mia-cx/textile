@@ -32,6 +32,8 @@ declare global {
      */
     ACCESS_CLIENT_ID?: string
     ACCESS_CLIENT_SECRET?: string
+    /** `on` where the auth server is central too and serves the dashboard's API, which `/dashboard` shows. */
+    DASHBOARD?: string
     /** Base64 of 32 random bytes: the AES-256-GCM key for the sign-in cookies. */
     SESSION_KEY?: string
   }

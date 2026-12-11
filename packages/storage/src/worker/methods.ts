@@ -7,6 +7,7 @@ import type {
   EnabledRevision,
   Fence,
   Lease,
+  LinkedBot,
   OnlineBot,
   PublishWorkflow,
   RecordedWorkflowRun,
@@ -54,6 +55,14 @@ const call =
     return (decode(await response.text()) as { result: ReturnType<StateMethods[Method]> }).result
   }
 
+/**
+ * How long a link to a token that isn't stored is kept: room for a bot host to check and store a
+ * replacement token, while bad tokens' links don't pile up.
+ */
+const UNSTORED_LINK_MS = 24 * 60 * 60 * 1000
+/** How often a repeated call refreshes its link's time, so most calls write nothing. */
+const LINK_REFRESH_MS = 60 * 60 * 1000
+
 /** A bot's enabled workflows keep it online. */
 const HELD = `EXISTS (
   SELECT 1 FROM workflows w WHERE w.bot_id = bots.id AND w.enabled_revision IS NOT NULL
@@ -85,7 +94,9 @@ interface BotRow {
   intents: number
 }
 
-const online = (row: BotRow): BotOnline | undefined =>
+const online = (
+  row: Pick<BotRow, 'shard_count' | 'gateway_url' | 'online_until'>,
+): BotOnline | undefined =>
   row.shard_count === null || row.gateway_url === null || row.online_until === null
     ? undefined
     : { shardCount: row.shard_count, gatewayUrl: row.gateway_url, until: row.online_until }
@@ -339,6 +350,48 @@ export const methods = (env: Env) => {
         online: online(row),
         tokenMark: row.token_mark,
       }
+    },
+    linkBot: async (userId: string, botId: string, tokenMark: string) => {
+      const now = Date.now()
+      // A repeat refreshes its time once an hour, so a token still being retried keeps its grace.
+      const linked = await changed(
+        db
+          .prepare(
+            `INSERT INTO bot_links (user_id, bot_id, token_mark, linked_at) VALUES (?, ?, ?, ?)
+             ON CONFLICT (user_id, bot_id, token_mark) DO UPDATE SET linked_at = excluded.linked_at
+             WHERE linked_at < ?`,
+          )
+          .bind(userId, botId, tokenMark, now, now - LINK_REFRESH_MS)
+          .run(),
+      )
+      if (!linked) return
+      // A new or refreshed link drops the person's marks for the bot that went a day unstored,
+      // keeping the stored token's, which their link stands on, and any a bot host may still be
+      // checking, which it stores once Discord accepts it.
+      await db
+        .prepare(
+          `DELETE FROM bot_links WHERE user_id = ? AND bot_id = ? AND linked_at < ?
+           AND token_mark IS NOT (SELECT token_mark FROM bots WHERE id = ?)`,
+        )
+        .bind(userId, botId, now - UNSTORED_LINK_MS, botId)
+        .run()
+    },
+    linkedBots: async (userId: string): Promise<ReadonlyArray<LinkedBot>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT bots.id, shard_count, gateway_url, online_until, rejected_code FROM bots
+           JOIN bot_links ON bot_links.bot_id = bots.id AND bot_links.token_mark = bots.token_mark
+           WHERE bot_links.user_id = ? ORDER BY bots.id`,
+        )
+        .bind(userId)
+        .all<
+          Pick<BotRow, 'id' | 'shard_count' | 'gateway_url' | 'online_until' | 'rejected_code'>
+        >()
+      return results.map((row) => ({
+        botId: row.id,
+        running: online(row) !== undefined,
+        rejectedCode: row.rejected_code,
+      }))
     },
     setBotOnline: async (botId: string, sealedToken: string, bot: BotOnline) => {
       const offline = `id = ? AND sealed_token = ? AND online_until IS NULL AND rejected_code IS NULL`

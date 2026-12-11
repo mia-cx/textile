@@ -37,7 +37,9 @@ const PAPER = { light: '#f8f7fb', dark: '#07060c' }
   <nav aria-label="Site" class="flex items-center gap-x-1 sm:gap-x-3">
     <a class="nav-link" href="/docs/">Docs</a>
     <a class="nav-link github" href={GITHUB_URL}>GitHub</a>
-    {#if data.signedIn}
+    {#if data.signedIn && data.dashboard}
+      <a class="nav-pill" href="/dashboard">Dashboard</a>
+    {:else if data.signedIn}
       <a class="nav-pill" href="/access">Access</a>
     {:else}
       <a class="nav-pill" href="/login" data-sveltekit-reload>Sign in</a>
@@ -194,10 +196,20 @@ const PAPER = { light: '#f8f7fb', dark: '#07060c' }
       font-size: 1rem;
     }
   }
-  /* Narrow phones fit the mark, the name, Docs and Sign in within the gutters; GitHub stays in the footer. */
-  @media (max-width: 24rem) {
+  /* Narrow phones fit the mark, the name, Docs and the pill (Dashboard at its longest) within the gutters; GitHub
+     stays in the footer. */
+  @media (max-width: 26.5rem) {
     .nav-link.github {
       display: none;
+    }
+  }
+  /* The narrowest phones, 320px, still fit Dashboard beside Docs. */
+  @media (max-width: 21rem) {
+    .nav-link {
+      padding-inline: 0.375rem;
+    }
+    .nav-pill {
+      padding-inline: 0.75rem;
     }
   }
   .site-footer {

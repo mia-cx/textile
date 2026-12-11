@@ -274,6 +274,10 @@ export interface Storage {
    */
   readonly resealToken: (botId: string, from: string, to: string) => Promise<void>
   readonly loadBot: (botId: string) => Promise<StoredBot | undefined>
+  /** Record that `userId` called with the bot's token marked `tokenMark`, replacing their older link. */
+  readonly linkBot: (userId: string, botId: string, tokenMark: string) => Promise<void>
+  /** The bots `userId` linked with the token each still has stored, in ID order. */
+  readonly linkedBots: (userId: string) => Promise<ReadonlyArray<LinkedBot>>
   /**
    * Bring an offline, unrefused bot online until `online.until`, with no sessions to resume, if
    * its token is still `sealedToken`. Resolves whether it changed.
@@ -524,6 +528,18 @@ export interface StoredBot extends BotGateway {
   readonly tokenMark: string | null
 }
 
+/** A bot as its dashboard lists it. */
+export interface LinkedBot {
+  readonly botId: string
+  /**
+   * Textile is running its shards, until its time online ends. They may still be connecting or
+   * reconnecting: this is what Textile keeps running, not what Discord sees connected.
+   */
+  readonly running: boolean
+  /** The close code Discord refused its token with, or null. */
+  readonly rejectedCode: number | null
+}
+
 export interface OnlineBot extends BotOnline, BotGateway {
   readonly botId: string
   readonly sealedToken: string
@@ -579,6 +595,8 @@ const REMOTE = {
   markToken: true,
   resealToken: true,
   loadBot: true,
+  linkBot: true,
+  linkedBots: true,
   setBotOnline: true,
   keepBotOnline: true,
   setBotPresence: true,

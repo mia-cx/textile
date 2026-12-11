@@ -1,0 +1,18 @@
+import type { RemoteAnswer, RemoteCall } from '@textile/discord-api/remote'
+
+/** What central calls on a bot's `Bot` object in the broker (`apps/broker`). */
+export interface AgentBroker {
+  verifyAgent(botId: string, token: string): RemoteAnswer
+  agent(botId: string, token: string, call: RemoteCall): RemoteAnswer
+  setSecret(botId: string, name: string, value: string): void
+  turn(queue: string, holdMs: number): Disposable
+  /** The bot's own Discord user, as its stored token reads it. */
+  user(botId: string): unknown
+}
+
+/** Where `Bot` objects live: beside storage, and Discord, as the broker places them. */
+const BOT_LOCATION = 'enam'
+
+/** The bot's `Bot` object. */
+export const botOf = (bots: DurableObjectNamespace<AgentBroker>, botId: string) =>
+  bots.get(bots.idFromName(botId), { locationHint: BOT_LOCATION })

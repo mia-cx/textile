@@ -26,6 +26,11 @@ Demos that look like actions say they are simulations. The MCP tool table lives 
 Sign-in is one action, not a page: `/login` goes to central, which returns to `/access`, which shows one of three states
 (signed out, no access yet, you're in) in the same place.
 
+Where the auth server is central too (`DASHBOARD=on`, staging today), signed-in people get `/dashboard`, the bots they
+manage, as rows of avatar, name, ID, and state, with Sign out under them, and the header's pill becomes Dashboard. The
+state says what Textile does with the bot (Running, Stopped, Token refused), not whether Discord shows it connected.
+It's a working page, not a showcase: no threads, the reading page's measure, and plain rows between rules.
+
 ## Type
 
 Geist for everything, Geist Mono for code and event names, both self-hosted from Fontsource. One family keeps the page
@@ -54,14 +59,17 @@ pair, so `color-scheme` picks the side, as in Svartz.
 | `--accent`, `--accent-text` | `#6d3df0`, `#5c35d6` | `#7a45f0`, `#b9a2ff` | Violet: actions and links |
 | `--thread-violet`, `-amber` | | `#9a6bff`, `#ffad5a` | The threads only, never text |
 | `--code-*` | ink `#0c0a14` | ink | Code panels are ink in both modes |
+| `--running`, `--refused` | `#17803d`, `#c4233a` | `#4ade80`, `#ff8091` | A bot's state, beside the words for it |
 
 White on the violet button is 5.3:1; muted on ink is 7.5:1; muted on light paper is 6.0:1. Colour never carries meaning
-alone: the selected tab is ringed, a refused request says 401, an opted-out stream says "not relayed".
+alone: the selected tab is ringed, a refused request says 401, an opted-out stream says "not relayed", a bot's dot sits
+beside "Running" or "Token refused".
 
 **The landing page and the access page are always dark** (`data-scheme="dark"`, which `tokens.css` turns into
 `color-scheme: dark` for the whole document). The threads are light added to darkness; on paper they would read as
 pencil marks, and the hero would be a different product. Access is the next step after the landing page's sign-in, so it
-keeps the same ground. The legal pages, errors, and docs follow the reader's mode and the docs' colour toggle.
+keeps the same ground. The dashboard, legal pages, errors, and docs follow the reader's mode and the docs' colour
+toggle.
 
 ## Shape and space
 
