@@ -70,8 +70,8 @@ for the token reset in the Developer Portal, and Replace token. The page says wh
 and the token never comes back to the page, not even when Discord refuses it.
 
 The bot list ends with Add a bot: a password field for a bot's token and Add bot, which, once Discord says it's a
-bot's, says the bot lists once Textile brings it online, with a link when it's listed already. Holding a token is managing its bot, so this is also how someone whose access lapsed
-with a reset token gets it back.
+bot's, says the bot lists once Textile brings it online, with a link when it's listed already. Holding a token is
+managing its bot, so this is also how someone whose access lapsed with a reset token gets it back.
 
 ## Type
 
