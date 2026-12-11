@@ -184,7 +184,7 @@ describe('scheduled work', () => {
     // Another bot's limit is its own.
     expect(await add(elsewhere)).toEqual(expect.any(String))
 
-    expect(await storage.cancelSchedule(reminders, first ?? '')).toBe(true)
+    expect(await storage.cancelSchedule(reminders, first ?? '')).toBe('lift')
     expect(await add(bans)).toEqual(expect.any(String))
   })
 

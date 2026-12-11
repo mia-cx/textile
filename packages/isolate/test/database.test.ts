@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { prepareScript } from '../src/bundle.ts'
-import { readsOnly } from '../src/dispatch.ts'
+import { readsOnly, writeSummary } from '../src/dispatch.ts'
 import { makeIsolateHost } from '../src/isolate-host.ts'
 
 const BOT = { id: '345678901234567890', username: 'textile', discriminator: '0', bot: true }
@@ -57,4 +57,21 @@ it('classifies SQL in time linear in its length', () => {
   expect(readsOnly(`${'\t'.repeat(200_000)};`)).toBe(false)
 
   expect(performance.now() - started).toBeLessThan(1_000)
+})
+
+it('sums a write up for the change log by its statement and table, never a value', () => {
+  expect(writeSummary("INSERT INTO scores VALUES ('sam', 1)")).toBe('INSERT INTO scores')
+  expect(writeSummary('insert or replace\n  into "scores" (a) values (?)')).toBe(
+    'INSERT OR REPLACE INTO scores',
+  )
+  expect(writeSummary("-- 'sam' again\nUPDATE scores SET score = 9 WHERE player = 'sam'")).toBe(
+    'UPDATE scores',
+  )
+  expect(writeSummary('CREATE TABLE IF NOT EXISTS scores (player TEXT)')).toBe(
+    'CREATE TABLE IF NOT EXISTS scores',
+  )
+  expect(writeSummary('DELETE FROM scores; DROP TABLE scores;')).toBe('DELETE FROM scores and more')
+  // What it can't name, it gives by its first keyword alone, or not at all.
+  expect(writeSummary("WITH x AS (SELECT 'sam') INSERT INTO scores SELECT * FROM x")).toBe('WITH')
+  expect(writeSummary("'sam'")).toBe('SQL')
 })

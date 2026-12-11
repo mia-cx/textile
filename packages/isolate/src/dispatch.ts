@@ -93,23 +93,20 @@ export type DatabaseAnswer =
 const READ = /^(?:select|explain|values)\b/i
 
 /**
- * Whether `sql` only reads: one SELECT, EXPLAIN, or VALUES. Anything else takes a preview,
- * including every PRAGMA, since some change the database without `=` (`PRAGMA optimize`), and a
- * `WITH`, which may end in a write. A `;` before the end counts as a second statement, even inside
- * a string, so doubt always falls on the side of a preview. Linear in `sql`'s length.
+ * `sql` past its leading whitespace and comments, without its trailing whitespace and `;`s, or
+ * undefined when a comment is unfinished, which hides what runs. Linear in `sql`'s length.
  */
-export const readsOnly = (sql: string) => {
-  // Past leading whitespace and comments. An unfinished comment hides what runs, so it's a write.
+const statementsOf = (sql: string) => {
   let start = 0
   for (;;) {
     while (/\s/.test(sql.charAt(start))) start++
     if (sql.startsWith('--', start)) {
       const newline = sql.indexOf('\n', start + 2)
-      if (newline === -1) return false
+      if (newline === -1) return undefined
       start = newline + 1
     } else if (sql.startsWith('/*', start)) {
       const close = sql.indexOf('*/', start + 2)
-      if (close === -1) return false
+      if (close === -1) return undefined
       start = close + 2
     } else {
       break
@@ -118,8 +115,37 @@ export const readsOnly = (sql: string) => {
 
   let end = sql.length
   while (end > start && /[\s;]/.test(sql.charAt(end - 1))) end--
-  const statement = sql.slice(start, end)
-  return !statement.includes(';') && READ.test(statement)
+  return sql.slice(start, end)
+}
+
+/**
+ * Whether `sql` only reads: one SELECT, EXPLAIN, or VALUES. Anything else takes a preview,
+ * including every PRAGMA, since some change the database without `=` (`PRAGMA optimize`), and a
+ * `WITH`, which may end in a write. A `;` before the end counts as a second statement, even inside
+ * a string, so doubt always falls on the side of a preview. An unfinished comment is a write.
+ */
+export const readsOnly = (sql: string) => {
+  const statements = statementsOf(sql)
+  return statements !== undefined && !statements.includes(';') && READ.test(statements)
+}
+
+/** A write's leading keywords and the table, index, view, or trigger it names. */
+const WRITE =
+  /^(insert(?:\s+or\s+[a-z]+)?\s+into|replace\s+into|update(?:\s+or\s+[a-z]+)?|delete\s+from|create\s+(?:temp(?:orary)?\s+)?(?:unique\s+)?(?:table|index|view|trigger)(?:\s+if\s+not\s+exists)?|drop\s+(?:table|index|view|trigger)(?:\s+if\s+exists)?|alter\s+table)\s+["`[]?([a-z_][\w$]*)/i
+
+/**
+ * What a write did, in words that never carry a value, for a bot's change log: its statement and
+ * what it names, as `INSERT INTO users`, or its first keyword alone, as `WITH`. A second statement
+ * adds "and more", as `readsOnly` counts one.
+ */
+export const writeSummary = (sql: string) => {
+  const statements = statementsOf(sql) ?? ''
+  const named = WRITE.exec(statements)
+  const summary =
+    named?.[1] !== undefined && named[2] !== undefined
+      ? `${named[1].replace(/\s+/g, ' ').toUpperCase()} ${named[2]}`
+      : (/^[a-z]+/i.exec(statements)?.[0].toUpperCase() ?? 'SQL')
+  return statements.includes(';') ? `${summary} and more` : summary
 }
 
 /** Why D1's query API refuses `params`, or undefined: it takes them as strings only. */

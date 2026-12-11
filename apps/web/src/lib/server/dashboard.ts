@@ -82,14 +82,33 @@ export interface Schedule {
   readonly payloadBytes: number
 }
 
-/** A change to one of a bot's workflows, and who made it, newest first. */
+/** A change to a bot, who made it, and where from, newest first. */
 export interface Change {
-  readonly workflowName: string
-  readonly action: 'publish' | 'enable' | 'disable' | 'delete'
-  /** The revision published or enabled; null for a disable or delete. */
+  /** The workflow it changed, or null for a change to the whole bot, such as to a secret. */
+  readonly workflowName: string | null
+  readonly action:
+    | 'publish'
+    | 'enable'
+    | 'disable'
+    | 'delete'
+    | 'set-secret'
+    | 'delete-secret'
+    | 'set-value'
+    | 'delete-value'
+    | 'cancel-schedule'
+    | 'write-database'
+    | 'set-token'
+  /** The revision published or enabled; null for every other change. */
   readonly revision: number | null
-  /** The Discord user ID of who made it, by agent or dashboard. */
+  /**
+   * What it touched, never a value: a secret's name, a stored value's key, a schedule's handler,
+   * or a database write's statement and table.
+   */
+  readonly subject: string | null
+  /** The Discord user ID of who made it. */
   readonly actorId: string
+  /** Null for a change recorded before sources were. */
+  readonly via: 'agent' | 'dashboard' | null
   readonly at: string
 }
 

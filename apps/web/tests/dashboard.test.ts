@@ -68,17 +68,48 @@ const WORKFLOWS = {
       ],
       changes: [
         {
+          workflowName: null,
+          action: 'write-database',
+          revision: null,
+          subject: 'INSERT INTO scores',
+          actorId: VIEWER,
+          via: 'dashboard',
+          at: '2026-12-11T16:20:00.000Z',
+        },
+        {
+          workflowName: 'greeter',
+          action: 'cancel-schedule',
+          revision: null,
+          subject: 'remind',
+          actorId: VIEWER,
+          via: 'dashboard',
+          at: '2026-12-11T16:15:00.000Z',
+        },
+        {
+          workflowName: null,
+          action: 'set-secret',
+          revision: null,
+          subject: 'WEBHOOK_KEY',
+          actorId: '999999999999999999',
+          via: 'agent',
+          at: '2026-12-11T16:12:00.000Z',
+        },
+        {
           workflowName: 'greeter',
           action: 'enable',
           revision: 2,
+          subject: null,
           actorId: VIEWER,
+          via: 'agent',
           at: '2026-12-11T16:10:00.000Z',
         },
         {
           workflowName: 'retired',
           action: 'disable',
           revision: null,
+          subject: null,
           actorId: '999999999999999999',
+          via: null,
           at: '2026-12-11T15:00:00.000Z',
         },
       ],
@@ -361,12 +392,16 @@ describe("a workflow's data", () => {
   })
 })
 
-it("lists a bot's recent changes in words, saying who made each", async () => {
+it("lists a bot's recent changes in words, saying who made each and where", async () => {
   env.DASHBOARD = 'on'
   authServer(BOTS, WORKFLOWS)
   const html = await (await request(`/dashboard/${SOLUM.id}`, { headers: await signedIn() })).text()
-  expect(html).toContain('You enabled revision 2 of greeter')
-  expect(html).toContain('999999999999999999 disabled retired')
+  expect(html).toContain('You ran INSERT INTO scores in the database from the dashboard')
+  expect(html).toContain('You cancelled a scheduled call to remind in greeter from the dashboard')
+  expect(html).toContain('999999999999999999 set secret WEBHOOK_KEY through an agent')
+  expect(html).toContain('You enabled revision 2 of greeter through an agent')
+  // A change from before sources were recorded says none.
+  expect(html).toMatch(/999999999999999999 disabled retired</)
 })
 
 it('replaces the bot’s token, only with this bot’s, never sending it back to the page', async () => {

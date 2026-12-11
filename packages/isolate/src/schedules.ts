@@ -105,7 +105,7 @@ export const storedSchedules = (
         }
       : { id }
   },
-  cancel: (id) => storage.cancelSchedule(workflowId, id),
+  cancel: async (id) => (await storage.cancelSchedule(workflowId, id)) !== undefined,
 })
 
 /**

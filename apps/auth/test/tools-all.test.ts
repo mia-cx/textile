@@ -450,12 +450,13 @@ describe("the dashboard's workflows", () => {
     // Rolling back is enabling an older revision.
     expect((await change(`${counter}/enable`, { revision: 1 })).status).toBe(200)
     expect(await running()).toBe(1)
-    const [latest] = await storage.workflowChanges(BOT.id, 1)
+    const [latest] = await storage.changeLog(BOT.id, 1)
     expect(latest).toMatchObject({
       workflowName: 'counter',
       action: 'enable',
       revision: 1,
       actorId: HUMAN,
+      via: 'dashboard',
     })
 
     // Revision 3's user Worker won't upload, so revision 1 keeps running and the person is told.
@@ -717,5 +718,67 @@ describe("the dashboard's workflows", () => {
         return request === undefined ? undefined : handoff.open(BOT.id, request.handoff ?? '')
       })
       .toBe(TOKEN)
+  })
+
+  it('logs each change the tests above made, by what it touched and where it came from, never a value', async () => {
+    await call('discord_secret_set', { name: 'AGENT_KEY', value: 'agent-private' })
+    const log = await storage.changeLog(BOT.id, 100)
+    const seen = log.map(({ workflowName, action, subject, via }) => ({
+      workflowName,
+      action,
+      subject,
+      via,
+    }))
+    // Newest first.
+    expect(seen[0]).toEqual({
+      workflowName: null,
+      action: 'set-secret',
+      subject: 'AGENT_KEY',
+      via: 'agent',
+    })
+    /** How many entries record `action`; a refused change records none. */
+    const counted = (action: string, subject?: string) =>
+      seen.filter(
+        (entry) => entry.action === action && (subject ?? entry.subject) === entry.subject,
+      )
+    expect(counted('publish')).toContainEqual(
+      expect.objectContaining({ workflowName: 'notes', via: 'agent' }),
+    )
+    expect(counted('set-value')).toEqual(
+      ['a', 'c', 'b', 'a'].map((key) => ({
+        workflowName: 'notes',
+        action: 'set-value',
+        subject: key,
+        via: 'dashboard',
+      })),
+    )
+    expect(counted('delete-value')).toEqual([
+      { workflowName: 'notes', action: 'delete-value', subject: 'b', via: 'dashboard' },
+    ])
+    expect(counted('cancel-schedule')).toEqual([
+      { workflowName: 'notes', action: 'cancel-schedule', subject: 'remind', via: 'dashboard' },
+    ])
+    for (const action of ['set-secret', 'delete-secret']) {
+      expect(counted(action, 'WEBHOOK_KEY')).toEqual([
+        { workflowName: null, action, subject: 'WEBHOOK_KEY', via: 'dashboard' },
+      ])
+    }
+    expect(counted('write-database')).toEqual([
+      {
+        workflowName: null,
+        action: 'write-database',
+        subject: 'INSERT INTO scores',
+        via: 'dashboard',
+      },
+    ])
+    expect(counted('set-token')).toEqual([
+      { workflowName: null, action: 'set-token', subject: null, via: 'dashboard' },
+    ])
+    // Another bot's changes are its own.
+    expect((await storage.changeLog(TEAM_BOT, 100)).map(({ action }) => action)).toEqual([
+      'set-token',
+    ])
+    const shown = JSON.stringify([log, (await dashboard(`bots/${BOT.id}/workflows`)).body])
+    for (const value of ['private', 'sam', '[1,2]', TOKEN]) expect(shown).not.toContain(value)
   })
 })

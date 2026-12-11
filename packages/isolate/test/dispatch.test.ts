@@ -18,7 +18,7 @@ import { makeWorkflowHost, type WorkflowEvent } from '../src/workflows.ts'
 const BOT = { id: '345678901234567890', username: 'textile', discriminator: '0', bot: true }
 const HUMAN = '234567890123456789'
 const GUILD = '223456789012345678'
-const caller = { botId: BOT.id, botUser: BOT, actorId: HUMAN }
+const caller = { botId: BOT.id, botUser: BOT, actorId: HUMAN, via: 'agent' as const }
 const GUILD_MESSAGES = 1 << 9
 const MESSAGE_CONTENT = 1 << 15
 const MINUTE = 60_000
