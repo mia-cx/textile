@@ -43,4 +43,11 @@ it("lists a bot for whoever called with the token it has stored, until that toke
   await storage.linkBot(MIA, BOT_ID, 'mark-a')
   await storage.linkBot(MIA, BOT_ID, 'mark-forged')
   expect(await storage.linkedBots(MIA)).toEqual([stopped])
+
+  // A replacement a bot host is still checking keeps its link through another agent's bad token,
+  // so the bot lists as soon as the host stores it.
+  await storage.linkBot(MIA, BOT_ID, 'mark-c')
+  await storage.linkBot(MIA, BOT_ID, 'mark-also-forged')
+  await storage.storeSealedToken(BOT_ID, 'sealed-c', 'mark-c')
+  expect(await storage.linkedBots(MIA)).toEqual([stopped])
 })

@@ -55,6 +55,12 @@ const call =
     return (decode(await response.text()) as { result: ReturnType<StateMethods[Method]> }).result
   }
 
+/**
+ * How long a link to a token that isn't stored is kept: room for a bot host to check and store a
+ * replacement token, while bad tokens' links don't pile up.
+ */
+const UNSTORED_LINK_MS = 24 * 60 * 60 * 1000
+
 /** A bot's enabled workflows keep it online. */
 const HELD = `EXISTS (
   SELECT 1 FROM workflows w WHERE w.bot_id = bots.id AND w.enabled_revision IS NOT NULL
@@ -345,24 +351,26 @@ export const methods = (env: Env) => {
     },
     linkBot: async (userId: string, botId: string, tokenMark: string) => {
       // Most calls repeat a link they already made, which then writes nothing.
+      const now = Date.now()
       const linked = await changed(
         db
           .prepare(
             `INSERT OR IGNORE INTO bot_links (user_id, bot_id, token_mark, linked_at)
              VALUES (?, ?, ?, ?)`,
           )
-          .bind(userId, botId, tokenMark, Date.now())
+          .bind(userId, botId, tokenMark, now)
           .run(),
       )
       if (!linked) return
-      // A new mark drops the person's other marks for the bot but the stored token's, which their
-      // link still stands on. So each person keeps at most that one and the newest.
+      // A new mark drops the person's marks for the bot that a day has passed without storing,
+      // keeping the stored token's, which their link stands on, and any a bot host may still be
+      // checking, which it stores once Discord accepts it.
       await db
         .prepare(
-          `DELETE FROM bot_links WHERE user_id = ? AND bot_id = ? AND token_mark <> ?
+          `DELETE FROM bot_links WHERE user_id = ? AND bot_id = ? AND linked_at < ?
            AND token_mark IS NOT (SELECT token_mark FROM bots WHERE id = ?)`,
         )
-        .bind(userId, botId, tokenMark, botId)
+        .bind(userId, botId, now - UNSTORED_LINK_MS, botId)
         .run()
     },
     linkedBots: async (userId: string): Promise<ReadonlyArray<LinkedBot>> => {
