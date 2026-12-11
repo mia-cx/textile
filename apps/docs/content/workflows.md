@@ -134,7 +134,9 @@ client.login(process.env.DISCORD_TOKEN)
 
 `discord_workflow_publish` bundles the source with esbuild and loads it once in workerd to
 find the events its clients listen for and the intents and schedules they declare, then stores
-the bundle as the workflow's next immutable revision.
+the bundle as the workflow's next immutable revision. A workflow keeps its 30 most recent
+revisions and the one it runs; publishing past that deletes the oldest, with its bundle. A
+revision older than those 30 goes once it stops running, so it can't be enabled again.
 
 A workflow may import npm packages listed in `dependencies`, with a version, range, or tag;
 pass a `package-lock.json` as `lockfile` to pin every version. npm installs them from the
@@ -152,6 +154,12 @@ for a package that installs its own.
 Discord's privileged intents must be on in the Developer Portal first. While any workflow is
 enabled, the bot stays online without agent calls. After a restart, workflows also run the
 events Discord replays.
+
+To roll back, enable an earlier revision by its number. Where workflows run as user Workers on
+Workers for Platforms, enabling a revision uploads its Worker first and switches to it only once
+the upload succeeded: when it fails, the error says why, and the revision that ran before keeps
+running. The replaced revision's Worker goes a few minutes later, once its runs in flight had
+time to finish. Disabling or deleting a workflow deletes its Workers at once.
 
 ### Events and slash commands
 

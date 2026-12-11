@@ -283,7 +283,7 @@ Two Workers run staging's inbound workflow routes in dispatch namespace `textile
 | Worker | Source | Does |
 | --- | --- | --- |
 | `textile-broker-staging` | `apps/broker`, `env.staging` | The namespace's outbound Worker, and the `Bot` Durable Object, one per bot |
-| `textile-dispatch-staging` | `apps/dispatch`, `env.staging` | Uploads each enabled revision as user Worker `wf-<workflow ID>-<revision>-<runtime version>`, runs it for `/workflows/*`, and records the run. Hourly, it deletes every `wf-` Worker no enabled revision under the current runtime is named by and not uploaded in the last hour, at most 25 a sweep, so the namespace needs no cleanup by hand |
+| `textile-dispatch-staging` | `apps/dispatch`, `env.staging` | Uploads each revision as user Worker `wf-<workflow ID>-<revision>-<runtime version>` before it is enabled, runs it for `/workflows/*`, and records the run. It deletes a disabled or deleted workflow's Workers at once, and a replaced revision's five minutes later. Hourly, it also deletes every `wf-` Worker no enabled revision under the current runtime is named by and not uploaded in the last hour, at most 25 a sweep, so the namespace needs no cleanup by hand |
 
 `staging-workflows` in `ci.yml` deploys both on every push to `main`, but only while the
 repository variable `WORKFLOW_DISPATCH` is `on`. Until the owner points the route at the dispatch

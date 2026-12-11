@@ -1,8 +1,9 @@
 /**
  * The dispatch Worker: it runs workflow revisions as user Workers in the dispatch namespace and
  * records their runs. It serves inbound workflow routes, `/workflows/<bot ID>/<name>`; takes the
- * Gateway events bot hosts post to `/runs`, their scripts and publish probes at `/scripts`, and
- * agents' SQL against bots' databases at `/database`; fires schedule ticks from its cron
+ * Gateway events bot hosts post to `/runs`, their scripts and publish probes at `/scripts`, the
+ * revisions they enable at `/deploy` and retire at `/retire`, and agents' SQL against bots'
+ * databases at `/database`; fires schedule ticks from its cron
  * trigger; and serves Discord Activities on `ACTIVITY_HOST`. See
  * apps/docs/research/workers-for-platforms.md and apps/docs/research/discord-activities.md.
  */
@@ -10,20 +11,24 @@ import {
   DATABASE_PATH,
   type DatabaseQuery,
   DEPLOY_PATH,
-  type DispatchedRevision,
+  type DeployedRevision,
   type DispatchedRun,
   type DispatchedScript,
   handleRoute,
+  RETIRE_PATH,
+  type RetiredWorkers,
   RUNS_PATH,
   SCRIPTS_PATH,
 } from '@textile/isolate/cloud'
 import { serveActivity } from './activities.ts'
 import { answerQuery, query } from './database.ts'
+import { sweepRetired } from './deploy.ts'
 import {
   deployed,
   dispatched,
   fireSchedules,
   fromBotHost,
+  retired,
   rollOutRuntime,
   sweepUserWorkers,
 } from './events.ts'
@@ -39,7 +44,8 @@ const FROM_BOT_HOSTS: Record<
   (env: Env, ctx: ExecutionContext, body: never) => Promise<Response>
 > = {
   [RUNS_PATH]: (env, ctx, run: DispatchedRun) => dispatched(env, ctx, run),
-  [DEPLOY_PATH]: (env, _ctx, revision: DispatchedRevision) => deployed(env, revision),
+  [DEPLOY_PATH]: (env, _ctx, revision: DeployedRevision) => deployed(env, revision),
+  [RETIRE_PATH]: (env, _ctx, workers: RetiredWorkers) => retired(env, workers),
   [SCRIPTS_PATH]: (env, ctx, script: DispatchedScript) => scripted(env, ctx, script),
   // Agents' SQL, against the posting bot's own database only.
   [DATABASE_PATH]: async (env, _ctx, posted: DatabaseQuery) =>
@@ -65,6 +71,10 @@ export default {
         fireSchedules(env, ctx),
         rollOutRuntime(env).catch((error: unknown) =>
           log(`Rolling out the runtime failed: ${String(error)}`),
+        ),
+        // Replaced revisions' user Workers, once their runs in flight had time to finish.
+        sweepRetired(env, scheduledTime).catch((error: unknown) =>
+          log(`Deleting replaced user Workers failed; the hourly sweep will: ${String(error)}`),
         ),
         // Once an hour, delete the user Workers nothing runs anymore.
         ...(new Date(scheduledTime).getUTCMinutes() === 0

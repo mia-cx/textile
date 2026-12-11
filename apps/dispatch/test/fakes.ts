@@ -25,7 +25,9 @@ export const D1_POOL = ['D1_0', 'D1_1', 'D1_2', 'D1_3'] as const
  * what was uploaded, `GET /__deleted` what was deleted, and `GET /__databases` every database
  * created and each creation asked for. `PUT /__backdate?ms=` moves every upload so far that far
  * into the past, as the namespace's listing dates it, and `PUT /__fail-deletes?prefix=` fails
- * every deletion of a script named with that prefix, until it is set empty.
+ * every deletion of a script named with that prefix, until it is set empty. `PUT
+ * /__fail-uploads?reason=` fails every upload with that reason, until it is set empty. A script's
+ * tags are replaced by `PUT …/scripts/<name>/tags`.
  */
 export const fakeCloudflare = `
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers'
@@ -69,6 +71,9 @@ let deleteMs = 0
 let arrivalMs = 0
 /** Deleting a script whose name starts with this fails, as \`PUT /__fail-deletes?prefix=\` sets. */
 let failingPrefix = null
+/** Why every upload fails, as \`PUT /__fail-uploads?reason=\` sets. */
+let uploadFailure = null
+const TAGS = /^\\/client\\/v4\\/accounts\\/[^/]+\\/workers\\/dispatch\\/namespaces\\/[^/]+\\/scripts\\/([^/]+)\\/tags$/
 
 const D1 = /^\\/client\\/v4\\/accounts\\/[^/]+\\/d1\\/database(?:\\/([^/]+)\\/query)?$/
 const POOL = ${JSON.stringify(D1_POOL)}
@@ -125,6 +130,18 @@ export default {
       failingPrefix = url.searchParams.get('prefix') || null
       return new Response(null, { status: 204 })
     }
+    if (url.pathname === '/__fail-uploads') {
+      uploadFailure = url.searchParams.get('reason') || null
+      return new Response(null, { status: 204 })
+    }
+    const tagged = url.pathname.match(TAGS)
+    if (tagged !== null && request.method === 'PUT') {
+      if (request.headers.get('authorization') !== 'Bearer ${NAMESPACE_TOKEN}') return failed(403, 'Authentication error')
+      const script = scripts.get(tagged[1])
+      if (script === undefined) return failed(404, 'Worker not found')
+      script.metadata = { ...script.metadata, tags: await request.json() }
+      return ok(script.metadata.tags)
+    }
     if (url.pathname === '/__backdate') {
       const ms = Number(url.searchParams.get('ms'))
       for (const script of scripts.values()) script.uploadedAt -= ms
@@ -175,6 +192,7 @@ export default {
       modules[name] = value.type === 'application/javascript+module' ? { js: source } : { cjs: source }
     }
     await new Promise((resolve) => setTimeout(resolve, uploadMs))
+    if (uploadFailure !== null) return failed(400, uploadFailure)
     // An upload names its static assets by the completion token of their upload.
     const manifest = metadata.assets === undefined ? undefined : sessions.get(metadata.assets.jwt)
     if (metadata.assets !== undefined && manifest === undefined) return failed(400, 'Unknown assets token')

@@ -760,9 +760,10 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
   })
 
   it('answers the first interaction in time once its revision was uploaded as it was enabled', async () => {
-    const { workflowId, revision } = await enable('uploaded-ahead', LISTENER, LISTENER_GRANTS)
+    const { workflowId, name, revision } = await enable('uploaded-ahead', LISTENER, LISTENER_GRANTS)
     expect(
-      (await post({ botId: BOT.id, workflowId, revision }, DISPATCH_SECRET, '/deploy')).status,
+      (await post({ botId: BOT.id, workflowId, name, revision }, DISPATCH_SECRET, '/deploy'))
+        .status,
     ).toBe(204)
     // Uploads are slow from now on, but this revision needs none.
     await uploadsTake(INTERACTION_ADMISSION_MS + 500)
@@ -989,7 +990,7 @@ describe("a bot's database", () => {
   const deploy = async (botId: string, name: string) => {
     const revision = await storage.loadWorkflowRevision(botId, name)
     const response = await post(
-      { botId, workflowId: revision?.workflowId, revision: revision?.revision },
+      { botId, workflowId: revision?.workflowId, name, revision: revision?.revision },
       DISPATCH_SECRET,
       '/deploy',
     )
@@ -1679,6 +1680,100 @@ describe('Discord Activities', () => {
     expect((await checks('burst-')).length).toBeLessThanOrEqual(OAUTH_CALLS_PER_MINUTE)
     expect(statuses.filter((status) => status === 503).length).toBeGreaterThanOrEqual(20)
     expect(new Set(statuses)).toEqual(new Set([401, 503]))
+  })
+})
+
+describe('deploying and retiring user Workers', () => {
+  /** `RETIRE_GRACE_MS` in apps/dispatch/src/deploy.ts. */
+  const RETIRE_GRACE_MS = 5 * 60 * 1000
+  const MINUTE_MS = 60 * 1000
+
+  const cloudflare = async (path: string, init?: RequestInit) =>
+    (await worker('cloudflare')).fetch(`https://api.test${path}`, init)
+  const names = async () =>
+    ((await (await cloudflare('/__uploads')).json()) as { name: string }[]).map(({ name }) => name)
+  /** The user Workers of `workflowId`, by the hex their names carry. */
+  const workersOf = async (workflowId: string) =>
+    (await names()).filter((name) => name.startsWith(`wf-${workflowId.replaceAll('-', '')}-`))
+  const deploy = ({ workflowId, name, revision }: Awaited<ReturnType<typeof enable>>) =>
+    post({ botId: BOT.id, workflowId, name, revision }, DISPATCH_SECRET, '/deploy')
+  const retire = (body: { workflowId: string; revision?: number }) =>
+    post({ botId: BOT.id, ...body }, DISPATCH_SECRET, '/retire')
+  /** Fire the cron trigger as if at `at`. */
+  const cron = async (at: number) =>
+    (await worker('dispatch')).scheduled({ cron: '* * * * *', scheduledTime: new Date(at) })
+
+  it('uploads a revision that is not enabled yet, which runs nothing until it is', async () => {
+    const published = await storage.publishWorkflow({
+      botId: BOT.id,
+      name: 'about-to-run',
+      source: LISTENER,
+      bundle: await scriptOf(LISTENER),
+      packages: [],
+      grants: LISTENER_GRANTS,
+      events: [],
+      intents: 0,
+      route: true,
+      schedules: [],
+      actorId: HUMAN,
+    })
+
+    expect((await deploy(published)).status).toBe(204)
+
+    expect(await workersOf(published.workflowId)).toEqual([
+      expect.stringMatching(new RegExp(`-${published.revision}-[0-9a-f]{10}$`)),
+    ])
+    const { workflowId, revision } = published
+    const run = { botId: BOT.id, workflowId, revision, user: BOT, input: { tick: { cron: '' } } }
+    expect((await post({ ...run, receivedAt: Date.now() })).status).toBe(409)
+  })
+
+  it("answers a failed upload with Cloudflare's reason", async () => {
+    const enabled = await enable('fails-to-upload', LISTENER, LISTENER_GRANTS)
+    await cloudflare('/__fail-uploads?reason=Script%20startup%20exceeded%20CPU%20limit.', {
+      method: 'PUT',
+    })
+    try {
+      const response = await deploy(enabled)
+
+      expect(response.status).toBe(502)
+      expect(await response.text()).toContain('Script startup exceeded CPU limit.')
+    } finally {
+      await cloudflare('/__fail-uploads?reason=', { method: 'PUT' })
+    }
+  })
+
+  it("deletes a disabled workflow's user Workers at once, and no other workflow's", async () => {
+    const disabled = await enable('retired-at-once', LISTENER, LISTENER_GRANTS)
+    const kept = await enable('kept-running', LISTENER, LISTENER_GRANTS)
+    await deploy(disabled)
+    await deploy(kept)
+    await storage.setEnabledRevision(BOT.id, disabled.name, null, HUMAN, new Date())
+
+    expect((await retire({ workflowId: disabled.workflowId })).status).toBe(204)
+
+    expect(await workersOf(disabled.workflowId)).toEqual([])
+    expect(await workersOf(kept.workflowId)).toHaveLength(1)
+  })
+
+  it(`deletes a replaced revision's user Worker ${RETIRE_GRACE_MS / MINUTE_MS} minutes after it was replaced`, async () => {
+    const first = await enable('replaced', LISTENER, LISTENER_GRANTS)
+    await deploy(first)
+    const second = await enable('replaced', LISTENER, LISTENER_GRANTS)
+    await deploy(second)
+    const before = Date.now()
+    await retire({ workflowId: first.workflowId, revision: first.revision })
+    const after = Date.now()
+
+    await cron(before + RETIRE_GRACE_MS - 1)
+    expect(await workersOf(first.workflowId)).toHaveLength(2)
+    // The minute it was replaced in ends by `after`'s, so one of these is past it by the grace.
+    await cron(after + RETIRE_GRACE_MS)
+    await cron(after + RETIRE_GRACE_MS + MINUTE_MS)
+
+    expect(await workersOf(first.workflowId)).toEqual([
+      expect.stringMatching(new RegExp(`-${second.revision}-[0-9a-f]{10}$`)),
+    ])
   })
 })
 

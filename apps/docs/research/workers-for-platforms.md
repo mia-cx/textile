@@ -49,13 +49,23 @@ minute, the cron trigger lists the namespace's Workers with the current one
 (`GET …/scripts?tags=runtime-<version>:yes`) and uploads up to 25 enabled revisions missing from
 that list. A release is rolled out ahead of runs, so an interaction doesn't wait out an upload
 past its 2-second start window. A run that still finds no Worker uploads it first, as before.
-Revisions are immutable, so a user Worker is never overwritten. Enabling another revision moves
-the pointer in storage. User Workers have no gradual deployments: "every change goes live to all
+Revisions are immutable, so a user Worker is never overwritten. Enabling another revision
+uploads its Worker, then moves the pointer in storage. User Workers have no gradual deployments: "every change goes live to all
 traffic at once" ([Limits](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/reference/limits/)).
 A name that never changes its code makes that harmless.
 
+**Retiring.** Disabling or deleting a workflow deletes its user Workers at once, by its tag
+(`DELETE …/scripts?tags=workflow-<id>:yes`), unless storage lists it as running again. Enabling
+another revision marks the replaced revision's Worker for deletion instead: it replaces the
+Worker's tags (`PUT …/scripts/<name>/tags`) with its own plus `retired-<minute>`, the minute it
+was replaced. Every minute, the cron trigger deletes the Workers tagged with the minute that ended
+five minutes earlier (`RETIRE_GRACE_MS`), so runs in flight finish first. Enabling the revision
+again uploads its Worker anew, with its tags but not `retired-`. A failed deletion, or a minute
+the cron trigger misses, is left to the sweep. Neither ever fails the agent's call; the bot host
+logs a failure.
+
 **Sweep.** The namespace holds only the user Workers of enabled revisions under the current
-runtime. Once an hour, the cron trigger lists every Worker in the namespace
+runtime, and replaced ones for their grace period. Once an hour, the cron trigger lists every Worker in the namespace
 (`GET …/scripts`, one page: the API takes no pagination) and deletes each `wf-` Worker that no
 enabled revision is named by: a deleted or disabled workflow's, an earlier revision's, and every
 one from an earlier runtime. A Worker whose `modified_on` falls within the last hour stays, so a
@@ -65,11 +75,11 @@ in the moment between that read and a deletion can still lose its Worker, and it
 the next minute's rollout uploads it again. One sweep deletes at most 25 Workers, so the backlog
 a runtime change leaves drains over the following hours. Each hour's batch starts where the
 previous hour's ended, so Workers whose deletion keeps failing never take every slot; a failed
-deletion is logged and retried on a later sweep. Enabling a disabled workflow again uploads its
-Worker, as a first run does. The listing returns each entry flat, with `id`, `tags`, `created_on`, and `modified_on` at
+deletion is logged and retried on a later sweep. It is the backstop for retiring, which deletes
+most unused Workers within minutes. Enabling a disabled workflow again uploads its Worker first. The listing returns each entry flat, with `id`, `tags`, `created_on`, and `modified_on` at
 the top, though the API reference nests them under `script`; the dispatch Worker reads either.
 
-**Tags.** `bot-<bot ID>`, `workflow-<workflow ID>`, and `runtime-<runtime version>`, three of the eight a script may carry
+**Tags.** `bot-<bot ID>`, `workflow-<workflow ID>`, and `runtime-<runtime version>`, plus `retired-<minute>` once replaced, four of the eight a script may carry
 ([Tags](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/tags/)).
 
 **Upload.** `PUT /accounts/{account}/workers/dispatch/namespaces/textile-staging/scripts/{name}`,
@@ -97,12 +107,16 @@ If Cloudflare refuses it, the token's reach ends at the namespace. If it accepts
 namespace and data move to an account of their own before production runs user Workers, so a
 staging credential can never bind production data.
 
-**When.** On enable, the host asks the dispatch Worker to deploy the revision and waits for it, so
-an enable that can't upload fails while the agent is still there to see it. The dispatch Worker
-also deploys lazily. When `get()` throws "Worker not found"
+**When.** On enable, the host asks the dispatch Worker to deploy the revision (`POST /deploy` with
+its bot, workflow ID, name, and number) and waits for it, before storage points at it. So an
+enable that can't upload fails while the agent is still there to see it, with Cloudflare's
+reason, and the revision that ran before keeps running; a rollback to an earlier revision takes
+the same path. The dispatch Worker uploads any stored revision of the bot's workflow, enabled or
+not, and answers a failed upload with 502 and why. An upload alone runs nothing: runs take only
+the revision storage lists as enabled. The dispatch Worker also deploys lazily. When `get()` throws "Worker not found"
 ([Dynamic dispatch](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/get-started/dynamic-dispatch/)),
 it reads the bundle from storage, uploads it, and retries once. So revisions enabled before the
-switch need no backfill, and a namespace that was emptied heals itself. Both paths deploy only a
+switch need no backfill, and a namespace that was emptied heals itself. A run deploys only the
 revision storage lists as its workflow's enabled one, so a stale request can't bring a disabled
 revision back.
 
