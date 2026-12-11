@@ -22,3 +22,7 @@ export const took = (from: string, to: string) => {
 
 /** Who published something: "you", or their Discord user ID. */
 export const by = (publisher: string, viewer: string) => (publisher === viewer ? 'you' : publisher)
+
+/** What a page says to someone whose role on the bot only lets them look. */
+export const VIEW_ONLY =
+  'You can look at this bot but not change it: its Discord team gives you the Read-only role.'

@@ -1,7 +1,7 @@
 <script lang="ts">
 import { enhance } from '$app/forms'
 import Code from '$lib/components/Code.svelte'
-import { by, took, when } from '$lib/dashboard'
+import { by, took, VIEW_ONLY, when } from '$lib/dashboard'
 import { pending } from '$lib/pending.svelte'
 import type { PageProps } from './$types'
 
@@ -31,6 +31,7 @@ const OUTCOMES = {
 } as const
 
 const running = $derived(data.workflow.enabled?.revision)
+const canChange = $derived(data.bot.role === 'manage')
 </script>
 
 {#snippet notice(where: string)}
@@ -51,7 +52,7 @@ const running = $derived(data.workflow.enabled?.revision)
   <h1 class="page-title">{data.workflow.name}</h1>
   <div class="state">
     <p class="status">{running === undefined ? 'Disabled' : `Revision ${running} running`}</p>
-    {#if running !== undefined}
+    {#if running !== undefined && canChange}
       <form method="POST" action="?/disable" use:enhance={submitting}>
         <button class="button button-secondary button-compact" disabled={busy}>Disable</button>
       </form>
@@ -59,6 +60,9 @@ const running = $derived(data.workflow.enabled?.revision)
   </div>
   {#if data.routeUrl !== null}
     <p class="route">HTTP route <code>{data.routeUrl}</code></p>
+  {/if}
+  {#if !canChange}
+    <p class="notice" data-info>{VIEW_ONLY}</p>
   {/if}
   {@render notice('workflow')}
 
@@ -83,7 +87,7 @@ const running = $derived(data.workflow.enabled?.revision)
     Published by {by(data.revision.publishedBy, data.viewer)} on <time datetime={data.revision.publishedAt}>{when(data.revision.publishedAt)}</time>{#if data.revision.packages.length > 0}, with
       <span class="packages">{data.revision.packages.join(', ')}</span>{/if}.
   </p>
-  {#if data.revision.revision !== running}
+  {#if data.revision.revision !== running && canChange}
     <form method="POST" action="?/enable" class="run" use:enhance={submitting}>
       <input type="hidden" name="revision" value={data.revision.revision} />
       <button class="button button-primary button-compact" disabled={busy}>
@@ -136,10 +140,12 @@ const running = $derived(data.workflow.enabled?.revision)
             {scheduled.cron === null ? 'Once' : `cron ${scheduled.cron}`}, next
             <time datetime={scheduled.dueAt}>{when(scheduled.dueAt)}</time> · {scheduled.payloadBytes} bytes of payload
           </span>
-          <form method="POST" action="?/cancelSchedule" use:enhance={submitting}>
-            <input type="hidden" name="id" value={scheduled.id} />
-            <button class="button button-secondary button-compact" disabled={busy}>Cancel</button>
-          </form>
+          {#if canChange}
+            <form method="POST" action="?/cancelSchedule" use:enhance={submitting}>
+              <input type="hidden" name="id" value={scheduled.id} />
+              <button class="button button-secondary button-compact" disabled={busy}>Cancel</button>
+            </form>
+          {/if}
         </li>
       {/each}
     </ul>
@@ -162,15 +168,19 @@ const running = $derived(data.workflow.enabled?.revision)
               <span class="key">{stored.key}</span>
               <span class="preview">{stored.value}</span>
             </summary>
-            <form method="POST" action="?/setValue" class="value-form" use:enhance={submitting}>
-              <input type="hidden" name="key" value={stored.key} />
-              <label class="field-label" for="value-{stored.key}">Value of {stored.key}</label>
-              <textarea class="input" id="value-{stored.key}" name="value" rows="6" spellcheck="false">{pretty(stored.value)}</textarea>
-              <div class="actions">
-                <button class="button button-primary button-compact" disabled={busy}>Save</button>
-                <button class="button button-danger button-compact" formaction="?/deleteValue" disabled={busy}>Delete</button>
-              </div>
-            </form>
+            {#if canChange}
+              <form method="POST" action="?/setValue" class="value-form" use:enhance={submitting}>
+                <input type="hidden" name="key" value={stored.key} />
+                <label class="field-label" for="value-{stored.key}">Value of {stored.key}</label>
+                <textarea class="input" id="value-{stored.key}" name="value" rows="6" spellcheck="false">{pretty(stored.value)}</textarea>
+                <div class="actions">
+                  <button class="button button-primary button-compact" disabled={busy}>Save</button>
+                  <button class="button button-danger button-compact" formaction="?/deleteValue" disabled={busy}>Delete</button>
+                </div>
+              </form>
+            {:else}
+              <pre class="output">{pretty(stored.value)}</pre>
+            {/if}
           </details>
         </li>
       {/each}
@@ -184,29 +194,31 @@ const running = $derived(data.workflow.enabled?.revision)
       </p>
     {/if}
   {/if}
-  <details class="add" open={form?.where === 'values' && 'refused' in form}>
-    <summary>Store a value</summary>
-    <form method="POST" action="?/setValue" class="value-form" use:enhance={submitting}>
-      <label class="field-label" for="new-key">Key</label>
-      <input class="input key-input" id="new-key" name="key" required maxlength="512" spellcheck="false" autocomplete="off" value={form?.where === 'values' && 'key' in form ? form.key : ''} />
-      <label class="field-label" for="new-value">Value, as JSON</label>
-      <textarea class="input" id="new-value" name="value" rows="4" required spellcheck="false" placeholder={'{ "count": 0 }'}>{form?.where === 'values' && 'value' in form ? form.value : ''}</textarea>
-      <div class="actions">
-        <button class="button button-primary button-compact" disabled={busy}>Store</button>
-      </div>
-    </form>
-  </details>
+  {#if canChange}
+    <details class="add" open={form?.where === 'values' && 'refused' in form}>
+      <summary>Store a value</summary>
+      <form method="POST" action="?/setValue" class="value-form" use:enhance={submitting}>
+        <label class="field-label" for="new-key">Key</label>
+        <input class="input key-input" id="new-key" name="key" required maxlength="512" spellcheck="false" autocomplete="off" value={form?.where === 'values' && 'key' in form ? form.key : ''} />
+        <label class="field-label" for="new-value">Value, as JSON</label>
+        <textarea class="input" id="new-value" name="value" rows="4" required spellcheck="false" placeholder={'{ "count": 0 }'}>{form?.where === 'values' && 'value' in form ? form.value : ''}</textarea>
+        <div class="actions">
+          <button class="button button-primary button-compact" disabled={busy}>Store</button>
+        </div>
+      </form>
+    </details>
 
-  <details class="danger">
-    <summary>Delete this workflow</summary>
-    <p>
-      Deleting stops it and removes every revision, its stored state, and its run logs. Its history in the change log
-      stays. This can't be undone.
-    </p>
-    <form method="POST" action="?/delete" use:enhance={submitting}>
-      <button class="button button-danger button-compact" disabled={busy}>Delete {data.workflow.name}</button>
-    </form>
-  </details>
+    <details class="danger">
+      <summary>Delete this workflow</summary>
+      <p>
+        Deleting stops it and removes every revision, its stored state, and its run logs. Its history in the change
+        log stays. This can't be undone.
+      </p>
+      <form method="POST" action="?/delete" use:enhance={submitting}>
+        <button class="button button-danger button-compact" disabled={busy}>Delete {data.workflow.name}</button>
+      </form>
+    </details>
+  {/if}
 </section>
 
 <style>
