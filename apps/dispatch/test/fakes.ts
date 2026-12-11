@@ -22,12 +22,16 @@ export const D1_POOL = ['D1_0', 'D1_1', 'D1_2', 'D1_3'] as const
  * bot's `Bot` object with the run's parameters, as the broker's own outbound handler does. A D1
  * binding in an upload's metadata binds the pool database its ID names, and an assets binding the
  * static files its upload session sent, served by `Assets`. `GET /__uploads` lists
- * what was uploaded, and `GET /__databases` every database created and each creation asked for.
+ * what was uploaded, `GET /__deleted` what was deleted, and `GET /__databases` every database
+ * created and each creation asked for. `PUT /__backdate?ms=` moves every upload so far that far
+ * into the past, as the namespace's listing dates it.
  */
 export const fakeCloudflare = `
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers'
 
 const scripts = new Map()
+/** The name of each script deleted, in order. */
+const deleted = []
 const UPLOAD = /^\\/client\\/v4\\/accounts\\/[^/]+\\/workers\\/dispatch\\/namespaces\\/[^/]+\\/scripts\\/([^/]+)$/
 const ASSETS_SESSION = /^\\/client\\/v4\\/accounts\\/[^/]+\\/workers\\/dispatch\\/namespaces\\/[^/]+\\/scripts\\/([^/]+)\\/assets-upload-session$/
 const ASSETS_UPLOAD = /^\\/client\\/v4\\/accounts\\/[^/]+\\/workers\\/assets\\/upload$/
@@ -113,18 +117,39 @@ export default {
       arrivalMs = Number(url.searchParams.get('arrival') ?? arrivalMs)
       return new Response(null, { status: 204 })
     }
-    // The namespace's scripts, filtered by one tag, as \`?tags=<tag>:yes\` or \`:no\`.
-    if (request.method === 'GET' && url.pathname.endsWith('/scripts')) {
-      const [tag, wanted] = (url.searchParams.get('tags') ?? '').split(':')
-      const result = [...scripts.values()]
-        .filter(({ metadata }) => (metadata.tags ?? []).includes(tag) === (wanted === 'yes'))
-        .map(({ name }) => ({ id: name }))
+    if (url.pathname === '/__deleted') return Response.json(deleted)
+    if (url.pathname === '/__backdate') {
+      const ms = Number(url.searchParams.get('ms'))
+      for (const script of scripts.values()) script.uploadedAt -= ms
+      return new Response(null, { status: 204 })
+    }
+    // The namespace's scripts, all of them or filtered by one tag, as \`?tags=<tag>:yes\` or \`:no\`:
+    // listed in the flat shape the namespace answers with, or deleted.
+    if (url.pathname.endsWith('/scripts')) {
+      const filter = url.searchParams.get('tags')
+      const [tag, wanted] = (filter ?? '').split(':')
+      const matching = [...scripts.values()].filter(
+        ({ metadata }) => filter === null || (metadata.tags ?? []).includes(tag) === (wanted === 'yes'),
+      )
+      if (request.method === 'DELETE') {
+        for (const { name } of matching) {
+          scripts.delete(name)
+          deleted.push(name)
+        }
+        return Response.json({ success: true, errors: [], result: null })
+      }
+      const result = matching
+        .map(({ name, metadata, uploadedAt }) => {
+          const at = new Date(uploadedAt).toISOString()
+          return { id: name, tags: metadata.tags ?? [], created_on: at, modified_on: at }
+        })
       return Response.json({ success: true, errors: [], result })
     }
     const match = url.pathname.match(UPLOAD)
     if (match !== null && request.method === 'DELETE') {
       await new Promise((resolve) => setTimeout(resolve, deleteMs))
       scripts.delete(match[1])
+      deleted.push(match[1])
       return Response.json({ success: true, errors: [], result: null })
     }
     if (match === null || request.method !== 'PUT') {
@@ -145,7 +170,14 @@ export default {
     // An upload names its static assets by the completion token of their upload.
     const manifest = metadata.assets === undefined ? undefined : sessions.get(metadata.assets.jwt)
     if (metadata.assets !== undefined && manifest === undefined) return failed(400, 'Unknown assets token')
-    scripts.set(match[1], { name: match[1], metadata, modules, manifest, arrivesAt: Date.now() + arrivalMs })
+    scripts.set(match[1], {
+      name: match[1],
+      metadata,
+      modules,
+      manifest,
+      uploadedAt: Date.now(),
+      arrivesAt: Date.now() + arrivalMs,
+    })
     return Response.json({ success: true, errors: [], result: {} })
   },
 }

@@ -43,21 +43,30 @@ no user code.
 **Name.** `wf-<workflow ID without dashes>-<revision>-<runtime version>`, such as
 `wf-3f2a…c9-7-1a2b3c4d5e`, at most 53 characters. The runtime version is the first ten hex
 digits of the SHA-256 of the runtime modules the dispatch Worker uploads, so a release that
-changes the runtime uploads each enabled revision afresh, and the user Worker under the earlier
-runtime stays behind. Each user Worker carries the tag `runtime-<runtime version>`. Every
+changes the runtime uploads each enabled revision afresh under a new name. Each user Worker
+carries the tag `runtime-<runtime version>`. Every
 minute, the cron trigger lists the namespace's Workers with the current one
 (`GET …/scripts?tags=runtime-<version>:yes`) and uploads up to 25 enabled revisions missing from
 that list. A release is rolled out ahead of runs, so an interaction doesn't wait out an upload
 past its 2-second start window. A run that still finds no Worker uploads it first, as before.
-Revisions are immutable, so a user Worker is never overwritten. Enabling another revision moves the pointer in storage, and the old Worker is
-deleted afterwards. User Workers have no gradual deployments: "every change goes live to all
+Revisions are immutable, so a user Worker is never overwritten. Enabling another revision moves
+the pointer in storage. User Workers have no gradual deployments: "every change goes live to all
 traffic at once" ([Limits](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/reference/limits/)).
 A name that never changes its code makes that harmless.
 
+**Sweep.** The namespace holds only the user Workers of enabled revisions under the current
+runtime. Once an hour, the cron trigger lists every Worker in the namespace
+(`GET …/scripts`, one page: the API takes no pagination) and deletes each `wf-` Worker that no
+enabled revision is named by: a deleted or disabled workflow's, an earlier revision's, and every
+one from an earlier runtime. A Worker whose `modified_on` falls within the last hour stays, so a
+sweep never races an enable or an upload in flight. One sweep deletes at most 25 Workers, so the
+backlog a runtime change leaves drains over the following hours; a failed deletion is logged and
+retried by the next sweep. Enabling a disabled workflow again uploads its Worker, as a first run
+does. The listing returns each entry flat, with `id`, `tags`, `created_on`, and `modified_on` at
+the top, though the API reference nests them under `script`; the dispatch Worker reads either.
+
 **Tags.** `bot-<bot ID>`, `workflow-<workflow ID>`, and `runtime-<runtime version>`, three of the eight a script may carry
 ([Tags](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/tags/)).
-Deleting a workflow deletes its user Workers with one `DELETE …/scripts?tags=workflow-<id>:yes`.
-Deleting a bot uses its `bot-` tag.
 
 **Upload.** `PUT /accounts/{account}/workers/dispatch/namespaces/textile-staging/scripts/{name}`,
 multipart, with `metadata` naming `main_module: "entry.js"`, `compatibility_date`,

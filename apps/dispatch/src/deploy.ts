@@ -47,6 +47,9 @@ export const RUNTIME_VERSION = createHash('sha256')
 /** The tag every revision's user Worker under this runtime carries. */
 const RUNTIME_TAG = `runtime-${RUNTIME_VERSION}`
 
+/** What every revision's user Worker's name starts with, under any runtime. */
+export const REVISION_PREFIX = 'wf-'
+
 /**
  * A revision's user Worker under this runtime. Revisions are immutable, so the name never gets
  * new code, and enabling another revision only moves storage's pointer.
@@ -55,7 +58,7 @@ export const scriptName = ({
   workflowId,
   revision,
 }: Pick<EnabledRevision, 'workflowId' | 'revision'>) =>
-  `wf-${workflowId.replaceAll('-', '')}-${revision}-${RUNTIME_VERSION}`
+  `${REVISION_PREFIX}${workflowId.replaceAll('-', '')}-${revision}-${RUNTIME_VERSION}`
 
 /**
  * A user Worker's own bindings, the only ones it may have: its bot's D1 database, and its
@@ -226,7 +229,7 @@ export const deploy = async (
 
 /** Short-lived user Workers, for a script or a publish probe: each runs once, then goes. */
 const EPHEMERAL = 'ephemeral'
-const HOUR_MS = 60 * 60 * 1000
+export const HOUR_MS = 60 * 60 * 1000
 
 /**
  * The tag a short-lived user Worker uploaded at `at` carries: its hour, so a sweep deletes whole
@@ -244,17 +247,43 @@ const namespaceApi = async (env: DeployEnv, path: string, init: RequestInit, wha
     what,
   )
 
-/** The names of the user Workers uploaded under this runtime, by the tag each carries. */
-export const uploadedUnderRuntime = async (env: DeployEnv) => {
+/** A user Worker as the namespace lists it. */
+export interface ListedWorker {
+  readonly name: string
+  /** When it was last uploaded, in epoch milliseconds, or NaN when Cloudflare didn't say. */
+  readonly uploadedAt: number
+}
+
+interface ListedEntry {
+  readonly id?: unknown
+  readonly modified_on?: unknown
+  readonly script?: ListedEntry
+}
+
+/**
+ * The namespace's user Workers, or those carrying `tag`. The API reference nests each entry's name
+ * under `script`, while the namespace answers with it at the top, so either is read. The listing
+ * is one page: the API takes no pagination.
+ */
+export const listUserWorkers = async (
+  env: DeployEnv,
+  tag?: string,
+): Promise<ReadonlyArray<ListedWorker>> => {
   const listed = await namespaceApi(
     env,
-    `?tags=${encodeURIComponent(`${RUNTIME_TAG}:yes`)}`,
+    tag === undefined ? '' : `?tags=${encodeURIComponent(`${tag}:yes`)}`,
     { method: 'GET' },
     'Listing user Workers',
   )
-  const scripts = Array.isArray(listed) ? (listed as ReadonlyArray<{ readonly id?: unknown }>) : []
-  return new Set(scripts.flatMap(({ id }) => (typeof id === 'string' ? [id] : [])))
+  return (Array.isArray(listed) ? (listed as ReadonlyArray<ListedEntry>) : []).flatMap((entry) => {
+    const { id, modified_on: modified } = { ...entry.script, ...entry }
+    return typeof id === 'string' ? [{ name: id, uploadedAt: Date.parse(String(modified)) }] : []
+  })
 }
+
+/** The names of the user Workers uploaded under this runtime, by the tag each carries. */
+export const uploadedUnderRuntime = async (env: DeployEnv) =>
+  new Set((await listUserWorkers(env, RUNTIME_TAG)).map(({ name }) => name))
 
 /**
  * Upload `script` as short-lived user Worker `name`, for bot `botId`, with no bindings. It is
@@ -274,7 +303,8 @@ export const deployEphemeral = (env: DeployEnv, name: string, botId: string, scr
     `Uploading ${name}`,
   )
 
-export const deleteEphemeral = (env: DeployEnv, name: string) =>
+/** Delete user Worker `name` from the namespace. */
+export const deleteUserWorker = (env: DeployEnv, name: string) =>
   namespaceApi(env, `/${name}`, { method: 'DELETE' }, `Deleting ${name}`)
 
 /** How long after its hour ends a short-lived user Worker's hour is swept: far past any run. */

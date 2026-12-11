@@ -64,3 +64,8 @@ interface DispatchNamespace {
 interface ExecutionContext {
   waitUntil(promise: Promise<unknown>): void
 }
+
+interface ScheduledController {
+  /** When the cron trigger was due, in epoch milliseconds. */
+  readonly scheduledTime: number
+}

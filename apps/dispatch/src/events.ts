@@ -16,7 +16,14 @@ import {
   scheduledCall,
 } from '@textile/isolate/cloud'
 import type { DueSchedule, EnabledRevision, ScheduledWorkflow, Storage } from '@textile/storage'
-import { scriptName, uploadedUnderRuntime } from './deploy.ts'
+import {
+  deleteUserWorker,
+  HOUR_MS,
+  listUserWorkers,
+  REVISION_PREFIX,
+  scriptName,
+  uploadedUnderRuntime,
+} from './deploy.ts'
 import {
   botOf,
   deployFromStorage,
@@ -131,6 +138,35 @@ export const rollOutRuntime = async (env: Env) => {
       .map((revision) =>
         deployFromStorage(env, storage, revision).catch((error: unknown) =>
           log(`${labelOf(revision)} was not uploaded under this runtime: ${String(error)}`),
+        ),
+      ),
+  )
+}
+
+/** The most user Workers one sweep deletes, within a Worker's subrequests; the next sweeps go on. */
+const DELETIONS_PER_SWEEP = 25
+
+/**
+ * Delete each revision's user Worker that no enabled revision runs under this runtime: a deleted
+ * or disabled workflow's, an earlier revision's, and every one from an earlier runtime. One
+ * uploaded within the hour before `now` stays, so a sweep never races an enable or an upload in
+ * flight, and so does one the listing gives no upload time for. Enabling a revision again uploads
+ * it, as its first run would. The cron trigger calls it once an hour.
+ */
+export const sweepUserWorkers = async (env: Env, now: number) => {
+  const storage = await storageOf(env)
+  const [enabled, listed] = await Promise.all([storage.enabledRevisions(), listUserWorkers(env)])
+  const running = new Set(enabled.map(scriptName))
+  const stale = listed.filter(
+    ({ name, uploadedAt }) =>
+      name.startsWith(REVISION_PREFIX) && !running.has(name) && now - uploadedAt >= HOUR_MS,
+  )
+  await Promise.all(
+    stale
+      .slice(0, DELETIONS_PER_SWEEP)
+      .map(({ name }) =>
+        deleteUserWorker(env, name).catch((error: unknown) =>
+          log(`${name} was not deleted; the next sweep will: ${String(error)}`),
         ),
       ),
   )
