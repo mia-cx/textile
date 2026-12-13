@@ -1,6 +1,6 @@
 {
   "name": "@textile/dispatch",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "The dispatch Worker: runs workflow revisions as user Workers in the dispatch namespace, uploading them as needed, and records their runs",
   "type": "module",
