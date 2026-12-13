@@ -160,6 +160,22 @@ const MANAGE_ROLES = 1n << 28n
 const GUILD_INSTALL = 0
 const GUILD_CONTEXT = 0
 const EPHEMERAL = 1 << 6
+const IS_COMPONENTS_V2 = 1 << 15
+/** The message components `set` answers with: text, and a row holding one select. */
+const TEXT_DISPLAY = 10
+const ACTION_ROW = 1
+/** The select that picks each kind of ID, which a list of them is chosen with instead of typed. */
+const SELECT_TYPES = { user: 5, role: 6, channel: 8 }
+/** Where a select's custom ID names the feature and setting it picks for. */
+const PICKER_PREFIX = 'textile-settings:'
+/**
+ * Discord's caps: a select picks at most 25 items, and a message holds 40 components, so the
+ * heading and three for each list leave room for 13 lists.
+ */
+const PICK_LIMIT = 25
+const PICKERS_LIMIT = 13
+/** What `set`'s heading may take, leaving room for the lists' labels in a message's 4,000 characters. */
+const HEADING_LIMIT = 1800
 /** Discord's limits on a command: a name's characters, a description's length, a subcommand's options. */
 const NAME = /^[-_a-z0-9]{1,32}$/
 const DESCRIPTION_LIMIT = 100
@@ -188,8 +204,11 @@ const show = (type, value) => (Object.hasOwn(MENTION, type) ? MENTION[type](valu
 
 const quote = (text) => `\`${text.length > QUOTE_LIMIT ? `${text.slice(0, QUOTE_LIMIT)}…` : text}\``
 
+/** Whether a setting is a list of roles, channels, or users, which people pick with a select. */
+const isPicked = (setting) => setting.list === true && Object.hasOwn(SELECT_TYPES, setting.type)
 /** Whether a setting is typed into a text option, which caps its length. */
-const isText = (setting) => setting.list === true || setting.type === 'string'
+const isText = (setting) =>
+  !isPicked(setting) && (setting.list === true || setting.type === 'string')
 const textLimit = (setting) =>
   setting.maxLength ?? (setting.list ? TEXT_LIMIT.list : TEXT_LIMIT.string)
 
@@ -253,17 +272,21 @@ const checkDescription = (what, description) => {
  * ```
  *
  * A setting's `type` is role, channel, user, boolean, integer, or string; `list: true` makes it a
- * list of those, typed into one text option as mentions or IDs separated by spaces or commas
- * (strings by commas). Role, channel, and user settings hold IDs. A string or list takes
- * `maxLength` characters, 100 for a string and 1,000 for a list unless it says, up to 6,000.
+ * list of those. Role, channel, and user settings hold IDs. A list of roles, channels, or users,
+ * at most 25 of them, is picked with a select, which `set` answers with; a feature has at most 13
+ * such lists. Any other list is typed into one text option, separated by spaces or commas
+ * (strings by commas). A string or typed list takes `maxLength` characters, 100 for a string and
+ * 1,000 for a list unless it says, up to 6,000.
  *
  * - `command`: the slash command `/name` with `view`, `set`, and `reset`, visible to members with
  *   Manage Server and only in servers. Register it once with
  *   `client.application.commands.create(autorole.command)`.
- * - `handle(interaction)`: answers that command, re-checking Manage Server since server admins
- *   can override who sees it. Only a member who could grant a role themselves may choose it for
- *   a role setting, which fetches the guild: grant the `guild` family. An answer too long for one
- *   message comes as a file. Resolves true when the interaction was this command's.
+ * - `handle(interaction)`: answers that command, and its selects, re-checking Manage Server since
+ *   server admins can override who sees it. `set` saves the options given, then, for a feature
+ *   with picked lists, answers with a select for each, holding what's saved; each choice saves at
+ *   once. Only a member who could grant a role themselves may choose it for a role setting, which
+ *   fetches the guild: grant the `guild` family. An answer too long for one message comes as a
+ *   file. Resolves true when the interaction was this command's or one of its selects'.
  * - `get(guildId)`: the server's settings, defaults filled in, or undefined until someone in that
  *   server ran `set`: the feature is off there. Unset lists read `[]`.
  *
@@ -275,6 +298,12 @@ exports.defineSettings = ({ name, description, settings }) => {
   const entries = Object.entries(settings ?? {})
   if (entries.length === 0 || entries.length > OPTIONS_LIMIT) {
     throw new TypeError(`/${name} declares 1 to ${OPTIONS_LIMIT} settings.`)
+  }
+  const picked = entries.filter(([, setting]) => isPicked(setting))
+  if (picked.length > PICKERS_LIMIT) {
+    throw new TypeError(
+      `/${name} declares more than ${PICKERS_LIMIT} lists of roles, channels, or users, which one message can't hold.`,
+    )
   }
   for (const [key, setting] of entries) {
     checkName('A setting name', key)
@@ -293,7 +322,7 @@ exports.defineSettings = ({ name, description, settings }) => {
       maxLength > TEXT_LIMIT_MAX
     ) {
       throw new TypeError(
-        `Setting "${key}" takes a maxLength of 1 to ${TEXT_LIMIT_MAX} only as a string or a list.`,
+        `Setting "${key}" takes a maxLength of 1 to ${TEXT_LIMIT_MAX} only as a string or a typed list.`,
       )
     }
   }
@@ -312,13 +341,15 @@ exports.defineSettings = ({ name, description, settings }) => {
         type: SUB_COMMAND,
         name: 'set',
         description: `Change ${name} settings, turning it on in this server`,
-        options: entries.map(([key, setting]) => ({
-          type: setting.list ? OPTION_TYPES.string : OPTION_TYPES[setting.type],
-          name: key,
-          description: setting.description,
-          required: false,
-          ...(isText(setting) ? { max_length: textLimit(setting) } : {}),
-        })),
+        options: entries
+          .filter(([, setting]) => !isPicked(setting))
+          .map(([key, setting]) => ({
+            type: setting.list ? OPTION_TYPES.string : OPTION_TYPES[setting.type],
+            name: key,
+            description: setting.description,
+            required: false,
+            ...(isText(setting) ? { max_length: textLimit(setting) } : {}),
+          })),
       },
       {
         type: SUB_COMMAND,
@@ -337,15 +368,18 @@ exports.defineSettings = ({ name, description, settings }) => {
     ],
   }
 
-  const get = async (guildId) => {
-    const stored = await exports.kv.get(keyFor(guildId))
-    if (stored === undefined) return undefined
-    return Object.fromEntries(
+  /** `stored` with every setting it lacks at its default; an unset list is `[]`. */
+  const fill = (stored) =>
+    Object.fromEntries(
       entries.map(([key, setting]) => [
         key,
         stored[key] ?? setting.default ?? (setting.list ? [] : undefined),
       ]),
     )
+
+  const get = async (guildId) => {
+    const stored = await exports.kv.get(keyFor(guildId))
+    return stored === undefined ? undefined : fill(stored)
   }
 
   /** The value typed for `key`, or a reason it can't be read. Discord caps the length; so do we. */
@@ -382,23 +416,84 @@ exports.defineSettings = ({ name, description, settings }) => {
     return error === undefined ? { changes } : { error }
   }
 
-  const summary = (values) => [
-    `**/${name}** settings in this server:`,
-    ...entries.map(([key, setting]) => {
+  /** One line per setting in `shown`, as people read it. */
+  const lines = (values, shown) =>
+    shown.map(([key, setting]) => {
       const value = values[key]
-      const shown =
+      const text =
         value === undefined || (Array.isArray(value) && value.length === 0)
           ? 'not set'
           : [value]
               .flat()
               .map((item) => show(setting.type, item))
               .join(', ')
-      return `- ${key}: ${shown}`
-    }),
+      return `- ${key}: ${text}`
+    })
+
+  const summary = (values) => [`**/${name}** settings in this server:`, ...lines(values, entries)]
+
+  const pickerPrefix = `${PICKER_PREFIX}${name}:`
+  const typed = entries.filter(([, setting]) => !isPicked(setting))
+  /** Above the selects: the typed settings, unless they're too long, and `/name view` has them. */
+  const heading = (values) => {
+    const title = `**/${name}** settings in this server. Each choice below saves at once.`
+    const full = [title, ...lines(values, typed)].join('\n')
+    return full.length <= HEADING_LIMIT ? full : `${title} \`/${name} view\` shows the others.`
+  }
+  /** A select for each picked list, holding what's saved, below `notice`, as a refusal. */
+  const pickers = (values, notice) => [
+    {
+      type: TEXT_DISPLAY,
+      content: notice === undefined ? heading(values) : `${notice}\n\n${heading(values)}`,
+    },
+    ...picked.flatMap(([key, setting]) => [
+      { type: TEXT_DISPLAY, content: `**${key}**: ${setting.description}` },
+      {
+        type: ACTION_ROW,
+        components: [
+          {
+            type: SELECT_TYPES[setting.type],
+            custom_id: `${pickerPrefix}${key}`,
+            min_values: 0,
+            max_values: PICK_LIMIT,
+            default_values: values[key]
+              .slice(0, PICK_LIMIT)
+              .map((id) => ({ id, type: setting.type })),
+          },
+        ],
+      },
+    ]),
   ]
 
+  /** Save what one of `set`'s selects chose, and show the selects again with it. */
+  const pick = async (interaction) => {
+    const key = keyFor(interaction.guildId)
+    const entry = picked.find(([setting]) => `${pickerPrefix}${setting}` === interaction.customId)
+    const ids = [...new Set(interaction.values)]
+    const refusal =
+      entry === undefined
+        ? 'That setting no longer exists.'
+        : entry[1].type === 'role' && ids.length > 0
+          ? await roleRefusal(interaction, ids)
+          : undefined
+    const stored = (await exports.kv.get(key)) ?? {}
+    if (refusal === undefined) {
+      stored[entry[0]] = ids
+      await exports.kv.set(key, stored)
+    }
+    // Shown again either way, so a refused choice goes back to what's saved.
+    await interaction.update({
+      components: pickers(fill(stored), refusal),
+      allowedMentions: { parse: [] },
+    })
+  }
+
   const handle = async (interaction) => {
-    if (!interaction.isChatInputCommand?.() || interaction.commandName !== name) return false
+    const picking =
+      interaction.isAnySelectMenu?.() === true && interaction.customId.startsWith(pickerPrefix)
+    const commanded =
+      interaction.isChatInputCommand?.() === true && interaction.commandName === name
+    if (!picking && !commanded) return false
     const answer = (content) =>
       interaction.reply({
         flags: EPHEMERAL,
@@ -416,6 +511,10 @@ exports.defineSettings = ({ name, description, settings }) => {
       await answer(`You need Manage Server to configure /${name}.`)
       return true
     }
+    if (picking) {
+      await pick(interaction)
+      return true
+    }
     const key = keyFor(interaction.guildId)
     const subcommand = interaction.options.getSubcommand()
 
@@ -426,6 +525,14 @@ exports.defineSettings = ({ name, description, settings }) => {
         return true
       }
       await exports.kv.set(key, { ...(await exports.kv.get(key)), ...changes })
+      if (picked.length > 0) {
+        await interaction.reply({
+          flags: EPHEMERAL | IS_COMPONENTS_V2,
+          allowedMentions: { parse: [] },
+          components: pickers(await get(interaction.guildId)),
+        })
+        return true
+      }
     } else if (subcommand === 'reset') {
       const setting = interaction.options.getString('setting')
       const stored = setting === null ? undefined : await exports.kv.get(key)

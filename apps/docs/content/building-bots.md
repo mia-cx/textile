@@ -55,23 +55,28 @@ Publish it granted the `interaction`, `webhook`, `guild`, and `role` families: t
 answer the command, `guild` checks who may choose a role, and `role` gives it.
 
 - **Types:** `role`, `channel`, `user`, `boolean`, `integer`, and `string`. Add `list: true` for
-  a list, as in `{ type: 'channel', list: true, description: 'Channels to ignore, as mentions' }`.
-  A list is typed into one text option: mentions or IDs separated by spaces or commas, and
-  strings separated by commas. Say so in its description.
-- **Lengths:** a string takes up to 100 characters and a list up to 1,000. Set `maxLength`, up to
-  6,000, for more, such as a welcome message.
+  a list, as in `{ type: 'channel', list: true, description: 'Channels to stay quiet in' }`.
+- **Lists:** a list of roles, channels, or users, up to 25 of them, is picked from Discord's own
+  select: `set` answers with one for each such list, holding what's saved, and each choice saves
+  at once. A feature has at most 13 of these lists. Any other list is typed into one text
+  option: numbers or true/false separated by spaces or commas, and strings separated by commas.
+  Say so in its description.
+- **Lengths:** a string takes up to 100 characters and a typed list up to 1,000. Set
+  `maxLength`, up to 6,000, for more, such as a welcome message.
 - **Names:** lowercase letters, digits, dashes, and underscores, up to 32 characters. Descriptions
   take up to 100 characters. A feature has at most 25 settings.
 - **`get(guildId)`** returns the server's settings with defaults filled in, or `undefined` until
   someone in that server runs `set`. Role, channel, and user settings hold IDs. An unset list is
   `[]`.
-- **`handle(interaction)`** answers the feature's command and returns `true`; for any other
-  interaction it returns `false`. Every answer is ephemeral and pings no one, and one too long
-  for a message comes as a file. Members without Manage Server are refused.
-- **Roles:** the bot gives a role with its own permissions, so `set` takes a role only from a
-  member who could give it out themselves: the owner, or a member whose roles grant Manage Roles
-  server-wide, choosing a role below their highest. A channel's overwrites don't count. No one can choose @everyone or a role an integration manages.
-  Checking this fetches the guild, so grant the `guild` family.
+- **`handle(interaction)`** answers the feature's command and its selects, and returns `true`;
+  for any other interaction it returns `false`. Every answer is ephemeral and pings no one, and
+  one too long for a message comes as a file. Members without Manage Server are refused.
+- **Roles:** the bot gives a role with its own permissions, so `set` and its selects take a role
+  only from a member who could give it out themselves: the owner, or a member whose roles grant
+  Manage Roles server-wide, choosing a role below their highest. A channel's overwrites don't
+  count. No one can choose @everyone or a role an integration manages. Checking this fetches the
+  guild, so grant the `guild` family. The bot, in turn, can give only roles below its own highest
+  role, so tell people to drag its role above the ones they choose.
 - **`command`** is the command to register. It shows only to members with Manage Server, only in
   servers.
 - **Storage:** each server's settings are one KV key, `settings:<name>:<guild ID>`.
