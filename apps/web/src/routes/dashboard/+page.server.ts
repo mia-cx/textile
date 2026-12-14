@@ -1,12 +1,6 @@
 import { fail } from '@sveltejs/kit'
-import { type BotsAnswer, dashboardApi, dashboardQuery } from '$lib/server/dashboard'
-import type { Actions, PageServerLoad } from './$types'
-
-/** The bots the signed-in person manages. */
-export const load: PageServerLoad = async ({ locals, cookies, setHeaders }) => {
-  setHeaders({ 'cache-control': 'private, no-store' })
-  return dashboardApi<BotsAnswer>(locals, cookies, 'bots')
-}
+import { dashboardQuery } from '$lib/server/dashboard'
+import type { Actions } from './$types'
 
 /**
  * Add a bot by its token, as an agent's first call with it would: once Discord says it's the bot's, the bot is the

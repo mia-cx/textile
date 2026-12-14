@@ -1,7 +1,7 @@
 <script lang="ts">
 import { enhance } from '$app/forms'
 import Code from '$lib/components/Code.svelte'
-import { by, took, VIEW_ONLY, when } from '$lib/dashboard'
+import { by, OUTCOMES, took, when } from '$lib/dashboard'
 import { pending } from '$lib/pending.svelte'
 import type { PageProps } from './$types'
 
@@ -22,14 +22,6 @@ const pretty = (value: string) => {
 /** The key the next page of stored values starts after. */
 const lastKey = $derived(data.values.values.at(-1)?.key)
 
-const OUTCOMES = {
-  completed: 'Completed',
-  threw: 'Threw',
-  timed_out: 'Timed out',
-  crashed: 'Crashed',
-  skipped: 'Skipped',
-} as const
-
 const running = $derived(data.workflow.enabled?.revision)
 const canChange = $derived(data.bot.role === 'manage')
 </script>
@@ -47,9 +39,9 @@ const canChange = $derived(data.bot.role === 'manage')
   <meta name="robots" content="noindex" />
 </svelte:head>
 
-<section class="page dashboard">
-  <a class="back-link" href="/dashboard/{data.bot.id}">{data.bot.name ?? 'Unnamed bot'}</a>
-  <h1 class="page-title">{data.workflow.name}</h1>
+<section>
+  <a class="back-link" href="/dashboard/{data.bot.id}">Overview</a>
+  <h1 class="console-title workflow-title">{data.workflow.name}</h1>
   <div class="state">
     <p class="status">{running === undefined ? 'Disabled' : `Revision ${running} running`}</p>
     {#if running !== undefined && canChange}
@@ -60,9 +52,6 @@ const canChange = $derived(data.bot.role === 'manage')
   </div>
   {#if data.routeUrl !== null}
     <p class="route">HTTP route <code>{data.routeUrl}</code></p>
-  {/if}
-  {#if !canChange}
-    <p class="notice" data-info>{VIEW_ONLY}</p>
   {/if}
   {@render notice('workflow')}
 
@@ -222,11 +211,8 @@ const canChange = $derived(data.bot.role === 'manage')
 </section>
 
 <style>
-  .page-title {
+  .workflow-title {
     font-family: var(--font-code);
-    font-size: clamp(2rem, 1.4rem + 2.4vw, 3.5rem);
-    letter-spacing: -0.03em;
-    overflow-wrap: anywhere;
   }
   .state {
     display: flex;

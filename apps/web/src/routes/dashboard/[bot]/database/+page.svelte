@@ -2,7 +2,7 @@
 import { enhance } from '$app/forms'
 import Code from '$lib/components/Code.svelte'
 import Rows from '$lib/components/Rows.svelte'
-import { VIEW_ONLY, when } from '$lib/dashboard'
+import { when } from '$lib/dashboard'
 import { pending } from '$lib/pending.svelte'
 import type { PageProps } from './$types'
 
@@ -17,16 +17,13 @@ const answer = $derived(form !== null && 'answer' in form ? form.answer : undefi
   <meta name="robots" content="noindex" />
 </svelte:head>
 
-<section class="page dashboard">
-  <a class="back-link" href="/dashboard/{data.bot.id}">{data.bot.name ?? 'Unnamed bot'}</a>
-  <h1 class="page-title">Database</h1>
-  <p class="lede">
+<section>
+  <h1 class="console-title">Database</h1>
+  <p class="console-lede">
     The bot's own database, which its workflows share as <code class="prose-code">db</code>. Reads run at once; a write
     shows exactly what it will run, and changes nothing until you run it.
+    {#if data.bot.role === 'view'}Queries that only read still run.{/if}
   </p>
-  {#if data.bot.role === 'view'}
-    <p class="notice" data-info>{VIEW_ONLY} Queries that only read still run.</p>
-  {/if}
 
   {#if data.unavailable !== null}
     <p class="notice" data-refused role="alert">{data.unavailable}</p>
@@ -129,11 +126,6 @@ const answer = $derived(form !== null && 'answer' in form ? form.answer : undefi
 </section>
 
 <style>
-  .lede {
-    margin-top: 1rem;
-    max-width: 40rem;
-    color: var(--text);
-  }
   .empty {
     margin-top: 1rem;
   }

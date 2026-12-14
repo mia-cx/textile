@@ -18,8 +18,7 @@ interface RowsPage {
  * The bot's database: its tables, and with `?table=<name>`, a page of that table's rows (`&offset=<n>`). Before the bot
  * has a database, or when it can't be read, the page says why instead.
  */
-export const load: PageServerLoad = async ({ locals, cookies, params, url, setHeaders }) => {
-  setHeaders({ 'cache-control': 'private, no-store' })
+export const load: PageServerLoad = async ({ locals, cookies, params, url }) => {
   const bot = `bots/${encodeURIComponent(params.bot)}`
   const [{ bot: owner }, catalog] = await Promise.all([
     dashboardApi<BotAnswer>(locals, cookies, `${bot}/workflows`),

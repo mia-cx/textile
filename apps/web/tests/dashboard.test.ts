@@ -114,6 +114,28 @@ const WORKFLOWS = {
         },
       ],
     },
+    runs: [
+      {
+        id: 8,
+        workflowName: 'greeter',
+        revision: 2,
+        event: 'MESSAGE_CREATE',
+        outcome: 'completed',
+        error: null,
+        receivedAt: '2026-12-11T16:31:00.000Z',
+        finishedAt: '2026-12-11T16:31:00.084Z',
+      },
+      {
+        id: 7,
+        workflowName: 'greeter',
+        revision: 2,
+        event: 'MESSAGE_CREATE',
+        outcome: 'threw',
+        error: 'TypeError: nope',
+        receivedAt: '2026-12-11T16:30:00.000Z',
+        finishedAt: '2026-12-11T16:30:02.400Z',
+      },
+    ],
     secrets: [{ name: 'WEBHOOK_KEY', setAt: '2026-12-11T16:00:00.000Z' }],
     viewer: VIEWER,
   },
@@ -221,18 +243,36 @@ it("lists a bot's workflows, with what runs and what sets each off", async () =>
   authServer(BOTS, WORKFLOWS)
   const html = await (await request(`/dashboard/${SOLUM.id}`, { headers: await signedIn() })).text()
   expect(html).toContain('Solum')
-  expect(html).toContain(`href="/dashboard/${SOLUM.id}/greeter"`)
-  expect(html).toContain('Revision 2 running')
-  expect(html).toContain('revision 3 not enabled')
+  expect(html).toContain(`href="/dashboard/${SOLUM.id}/workflows/greeter"`)
+  expect(html).toContain('2 running')
+  expect(html).toContain('3 not enabled')
   expect(html).toContain('messageCreate, cron 0 9 * * *')
   expect(html).toMatch(/Disabled/)
+})
+
+it("shows a bot's newest runs on its overview and every one under Runs, flagging those that failed", async () => {
+  env.DASHBOARD = 'on'
+  authServer(BOTS, WORKFLOWS)
+  const tab = async (path: string) =>
+    (await request(`/dashboard/${SOLUM.id}${path}`, { headers: await signedIn() })).text()
+  const overview = await tab('')
+  // One of the two newest runs failed, flagged, and the last ran at 16:31.
+  const text = overview.replace(/<!--.*?-->|<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+  expect(text).toContain('Failed runs 1 of the last 2')
+  expect(overview).toMatch(/<dd data-failed/)
+  expect(text).toContain('Last run Dec 11, 16:31 UTC')
+  const runs = await tab('/runs')
+  expect(runs).toContain('Threw')
+  expect(runs).toContain('TypeError: nope')
+  expect(runs).toContain('84 ms')
+  expect(runs).toContain(`href="/dashboard/${SOLUM.id}/workflows/greeter"`)
 })
 
 it("shows a workflow's running revision's source, who published each revision, and its runs' logs", async () => {
   env.DASHBOARD = 'on'
   authServer(BOTS, WORKFLOWS)
   const html = await (
-    await request(`/dashboard/${SOLUM.id}/greeter`, { headers: await signedIn() })
+    await request(`/dashboard/${SOLUM.id}/workflows/greeter`, { headers: await signedIn() })
   ).text()
   // The running revision is the one shown, ringed among the kept ones.
   expect(html).toMatch(/aria-current="page"[^>]*>\s*Revision 2/)
@@ -252,14 +292,14 @@ it("is 404 for a bot or workflow the person can't see", async () => {
   authServer(BOTS, WORKFLOWS)
   const headers = await signedIn()
   expect((await request('/dashboard/999999999999999999', { headers })).status).toBe(404)
-  expect((await request(`/dashboard/${SOLUM.id}/missing`, { headers })).status).toBe(404)
+  expect((await request(`/dashboard/${SOLUM.id}/workflows/missing`, { headers })).status).toBe(404)
 })
 
 describe("a workflow's controls", () => {
   const greeter = `bots/${SOLUM.id}/workflows/greeter`
   /** A form posted to the workflow page's `action`, as the browser posts it. */
   const post = async (action: string, fields: Record<string, string> = {}) =>
-    request(`/dashboard/${SOLUM.id}/greeter?/${action}`, {
+    request(`/dashboard/${SOLUM.id}/workflows/greeter?/${action}`, {
       method: 'POST',
       headers: { ...(await signedIn()), origin: 'https://textile.cx', accept: 'text/html' },
       body: new URLSearchParams(fields),
@@ -275,12 +315,14 @@ describe("a workflow's controls", () => {
       [`${greeter}/enable`]: { done: 'enable' },
     })
     const page = await (
-      await request(`/dashboard/${SOLUM.id}/greeter?revision=1`, { headers: await signedIn() })
+      await request(`/dashboard/${SOLUM.id}/workflows/greeter?revision=1`, {
+        headers: await signedIn(),
+      })
     ).text()
     expect(page).toContain('Roll back to revision 1')
     // The running one has nothing to run.
     const running = await (
-      await request(`/dashboard/${SOLUM.id}/greeter`, { headers: await signedIn() })
+      await request(`/dashboard/${SOLUM.id}/workflows/greeter`, { headers: await signedIn() })
     ).text()
     expect(running).not.toContain('revision 2</button>')
 
@@ -331,7 +373,7 @@ describe("a workflow's data", () => {
     env.DASHBOARD = 'on'
     authServer(BOTS, WORKFLOWS)
     const html = await (
-      await request(`/dashboard/${SOLUM.id}/greeter`, { headers: await signedIn() })
+      await request(`/dashboard/${SOLUM.id}/workflows/greeter`, { headers: await signedIn() })
     ).text()
     // Central serves routes on the auth server's origin.
     expect(html).toContain(`${AUTH_ORIGIN}/workflows/${SOLUM.id}/greeter`)
@@ -350,7 +392,7 @@ describe("a workflow's data", () => {
       [`${greeter}/values/set`]: Response.json({ error: why }, { status: 422 }),
       [`${greeter}/values/delete`]: { done: 'delete-value' },
     })
-    const page = `/dashboard/${SOLUM.id}/greeter`
+    const page = `/dashboard/${SOLUM.id}/workflows/greeter`
     const refused = await post(page, 'setValue', { key: 'greeting', value: 'hello' })
     expect(refused.status).toBe(422)
     const html = await refused.text()
@@ -368,7 +410,7 @@ describe("a workflow's data", () => {
   it('cancels a schedule', async () => {
     env.DASHBOARD = 'on'
     authServer(BOTS, { ...WORKFLOWS, [`${greeter}/schedules/cancel`]: { done: 'cancel-schedule' } })
-    const cancelled = await post(`/dashboard/${SOLUM.id}/greeter`, 'cancelSchedule', {
+    const cancelled = await post(`/dashboard/${SOLUM.id}/workflows/greeter`, 'cancelSchedule', {
       id: 'sched-1',
     })
     expect(await cancelled.text()).toContain('Cancelled. It won’t run.')
@@ -378,7 +420,7 @@ describe("a workflow's data", () => {
   it("lists the bot's secrets by name, and sets one", async () => {
     env.DASHBOARD = 'on'
     authServer(BOTS, { ...WORKFLOWS, [`bots/${SOLUM.id}/secrets/set`]: { done: 'set-secret' } })
-    const page = `/dashboard/${SOLUM.id}`
+    const page = `/dashboard/${SOLUM.id}/secrets`
     const html = await (await request(page, { headers: await signedIn() })).text()
     expect(html).toContain('WEBHOOK_KEY')
     const set = await post(page, 'setSecret', { name: 'API_KEY', value: 'private' })
@@ -407,7 +449,7 @@ it("lists a bot's recent changes in words, saying who made each and where", asyn
 it('replaces the bot’s token, only with this bot’s, never sending it back to the page', async () => {
   env.DASHBOARD = 'on'
   authServer(BOTS, { ...WORKFLOWS, tokens: { botId: SOLUM.id } })
-  const replaced = await request(`/dashboard/${SOLUM.id}?/replaceToken`, {
+  const replaced = await request(`/dashboard/${SOLUM.id}/settings?/replaceToken`, {
     method: 'POST',
     headers: { ...(await signedIn()), origin: 'https://textile.cx', accept: 'text/html' },
     body: new URLSearchParams({ token: 'the-new-token' }),
@@ -447,14 +489,16 @@ it('shows a bot to someone Read-only on its team without a control to change it'
   const botPath = `bots/${SOLUM.id}/workflows`
   const viewer = { ...WORKFLOWS[botPath], bot: { ...SOLUM, role: 'view' } }
   authServer(BOTS, { ...WORKFLOWS, [botPath]: viewer })
-  const bot = await (await request(`/dashboard/${SOLUM.id}`, { headers: await signedIn() })).text()
-  expect(bot).toContain('Read-only role')
-  expect(bot).toContain('WEBHOOK_KEY')
-  expect(bot).not.toContain('Set secret')
-  expect(bot).not.toContain('?/deleteSecret')
-  expect(bot).not.toContain('?/replaceToken')
+  const tab = async (path: string) =>
+    (await request(`/dashboard/${SOLUM.id}${path}`, { headers: await signedIn() })).text()
+  expect(await tab('')).toContain('Read-only role')
+  const secrets = await tab('/secrets')
+  expect(secrets).toContain('WEBHOOK_KEY')
+  expect(secrets).not.toContain('Set secret')
+  expect(secrets).not.toContain('?/deleteSecret')
+  expect(await tab('/settings')).not.toContain('?/replaceToken')
   const workflow = await (
-    await request(`/dashboard/${SOLUM.id}/greeter`, { headers: await signedIn() })
+    await request(`/dashboard/${SOLUM.id}/workflows/greeter`, { headers: await signedIn() })
   ).text()
   expect(workflow).toContain('Read-only role')
   // The source, runs, and stored values still show.

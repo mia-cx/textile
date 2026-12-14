@@ -275,14 +275,19 @@ export const createDashboard = ({
     })
   }
 
-  /** One bot: who it is, its workflows and their recent changes, its secrets by name, and who is looking. */
+  /**
+   * One bot: who it is, its workflows and their recent changes, its newest runs across them
+   * without their logs, which only a run's own page shows, its secrets by name, and who is looking.
+   */
   const bot = async (manager: WorkflowManager, managed: LinkedBot, viewer: string) => {
-    const [[shown], listing, secrets] = await Promise.all([
+    const [[shown], listing, runs, secrets] = await Promise.all([
       describe([managed]),
       manager.list(managed.botId),
+      manager.runs(managed.botId, { limit: RUNS_SHOWN }),
       (await storage()).listSecrets(managed.botId),
     ])
-    return json(200, { bot: shown, workflows: listing, secrets, viewer })
+    const recent = runs.map(({ logs: _, ...run }) => run)
+    return json(200, { bot: shown, workflows: listing, runs: recent, secrets, viewer })
   }
 
   /**

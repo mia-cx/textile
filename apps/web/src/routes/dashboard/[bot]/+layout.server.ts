@@ -1,0 +1,15 @@
+import { type BotAnswer, dashboardApi } from '$lib/server/dashboard'
+import type { LayoutServerLoad } from './$types'
+
+/**
+ * One bot the signed-in person manages, for every tab of its console: who it is, its workflows and their recent
+ * changes, its newest runs, its secrets by name, and who is looking.
+ */
+export const load: LayoutServerLoad = async ({ locals, cookies, params }) => {
+  const { bot, workflows, runs, secrets, viewer } = await dashboardApi<BotAnswer>(
+    locals,
+    cookies,
+    `bots/${encodeURIComponent(params.bot)}/workflows`,
+  )
+  return { bot, workflows: workflows.workflows, changes: workflows.changes, runs, secrets, viewer }
+}
