@@ -40,7 +40,8 @@ bots it called as. The relay token carries that record's ID, and central checks 
 request. Revoking the agent on the dashboard's Agents page refuses its next request, voice socket,
 and refresh, so it has to sign in again. A voice socket already open stays open until it closes.
 While storage can't be read, central answers 503 and lets no agent in. A record is deleted 31 days
-after its last use, or once no kept workflow revision was published through it, if that's later.
+after its last use, unless a kept workflow revision was published through it: then it stays as long
+as that revision does.
 
 ## Stored bot tokens
 
