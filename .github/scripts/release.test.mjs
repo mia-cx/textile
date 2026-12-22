@@ -59,14 +59,16 @@ test('production deploys storage, then each Worker after those it binds, and onl
       step(cloudflare, name).includes(`${command} apply ${database} --remote --env production`),
       name,
     )
-    // Both databases are read before anything changes, so a missing one stops the release whole.
-    assert.ok(
-      step(cloudflare, 'Check D1 access').includes(
-        `${command} list ${database} --remote --env production`,
-      ),
-      name,
-    )
   }
+  // Until the server image exists, Wrangler only reads both databases, so a missing database or
+  // image stops the release with nothing changed.
+  const untilImage = cloudflare.slice(0, cloudflare.indexOf('- name: Wait for the server image\n'))
+  assert.deepEqual(
+    [...untilImage.matchAll(/ wrangler (.*)$/gm)].map(([, command]) => command),
+    ['textile-storage', 'textile-waitlist'].map(
+      (database) => `d1 execute ${database} --remote --env production --command 'SELECT 1'`,
+    ),
+  )
   for (const [name, directory] of [
     ['Deploy the storage Worker', 'packages/storage'],
     ['Deploy the bundling Worker', 'apps/bundler'],
