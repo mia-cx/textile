@@ -54,12 +54,12 @@ $effect(() => {
   {/each}
 </nav>
 
-<div class="console-page">
+<main class="console-page" id="content" tabindex="-1">
   {#if data.bot.role !== 'manage'}
     <p class="notice" data-info>{VIEW_ONLY}</p>
   {/if}
   {@render children()}
-</div>
+</main>
 
 <style>
   /* Under the bar, ruled off from the page; scrolls sideways on a phone rather than wrapping. */

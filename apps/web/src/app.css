@@ -258,6 +258,10 @@
   .console-page {
     padding: 2rem var(--console-inset) 4rem;
   }
+  /* Focused only by the skip link. */
+  .console-page:focus {
+    outline: none;
+  }
   .console-title {
     color: var(--ink);
     font-size: 1.5rem;
@@ -383,6 +387,9 @@
   }
   .facts .muted {
     color: var(--muted);
+  }
+  .facts time {
+    white-space: nowrap;
   }
   .facts .end {
     text-align: right;
