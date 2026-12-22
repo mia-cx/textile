@@ -32,6 +32,11 @@ const PAPER = { light: '#f8f7fb', dark: '#07060c' }
 
 <a href="#content" class="skip">Skip to content</a>
 
+<!-- The dashboard is a console with its own bar (routes/dashboard/+layout.svelte), and its own `main#content` past that
+     bar and a bot's tabs, not a page of the site. Its errors are the site's page, so they keep the site's header. -->
+{#if page.url.pathname.startsWith('/dashboard') && page.error === null}
+  {@render children()}
+{:else}
 <header class="site-header">
   <a href="/" class="wordmark" aria-label="Textile home"><span class="mark" style:--mark-size="{MARK_SIZE}px"><Trefoil size={MARK_SIZE} mark={HEADER_MARK} bleed={MARK_BLEED} /></span>textile</a>
   <nav aria-label="Site" class="flex items-center gap-x-1 sm:gap-x-3">
@@ -62,6 +67,7 @@ const PAPER = { light: '#f8f7fb', dark: '#07060c' }
   </nav>
   <PageMarkdown />
 </footer>
+{/if}
 
 <style>
   .skip {

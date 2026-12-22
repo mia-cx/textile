@@ -58,7 +58,8 @@ const shown = (value: unknown) =>
     text-align: left;
     vertical-align: top;
     white-space: pre-wrap;
-    overflow-wrap: anywhere;
+    /* Not `anywhere`: a narrow table scrolls rather than splitting an ID over lines. */
+    overflow-wrap: break-word;
     max-width: 24rem;
   }
   th {

@@ -1,7 +1,7 @@
 <script lang="ts">
 import { enhance } from '$app/forms'
 import Code from '$lib/components/Code.svelte'
-import { by, took, VIEW_ONLY, when } from '$lib/dashboard'
+import { by, OUTCOMES, took, when } from '$lib/dashboard'
 import { pending } from '$lib/pending.svelte'
 import type { PageProps } from './$types'
 
@@ -22,14 +22,6 @@ const pretty = (value: string) => {
 /** The key the next page of stored values starts after. */
 const lastKey = $derived(data.values.values.at(-1)?.key)
 
-const OUTCOMES = {
-  completed: 'Completed',
-  threw: 'Threw',
-  timed_out: 'Timed out',
-  crashed: 'Crashed',
-  skipped: 'Skipped',
-} as const
-
 const running = $derived(data.workflow.enabled?.revision)
 const canChange = $derived(data.bot.role === 'manage')
 </script>
@@ -43,74 +35,78 @@ const canChange = $derived(data.bot.role === 'manage')
 {/snippet}
 
 <svelte:head>
-  <title>{data.workflow.name} | Textile</title>
-  <meta name="robots" content="noindex" />
+  <title>{data.workflow.name} | {data.bot.name ?? 'Unnamed bot'} | Textile</title>
 </svelte:head>
 
-<section class="page dashboard">
-  <a class="back-link" href="/dashboard/{data.bot.id}">{data.bot.name ?? 'Unnamed bot'}</a>
-  <h1 class="page-title">{data.workflow.name}</h1>
-  <div class="state">
+<a class="back-link" href="/dashboard/{data.bot.id}">Overview</a>
+<header class="head">
+  <div>
+    <h1 class="console-title workflow-title">{data.workflow.name}</h1>
     <p class="status">{running === undefined ? 'Disabled' : `Revision ${running} running`}</p>
-    {#if running !== undefined && canChange}
-      <form method="POST" action="?/disable" use:enhance={submitting}>
-        <button class="button button-secondary button-compact" disabled={busy}>Disable</button>
-      </form>
-    {/if}
   </div>
-  {#if data.routeUrl !== null}
-    <p class="route">HTTP route <code>{data.routeUrl}</code></p>
+  {#if running !== undefined && canChange}
+    <form method="POST" action="?/disable" use:enhance={submitting}>
+      <button class="button button-secondary button-compact" disabled={busy}>Disable</button>
+    </form>
   {/if}
-  {#if !canChange}
-    <p class="notice" data-info>{VIEW_ONLY}</p>
-  {/if}
-  {@render notice('workflow')}
+</header>
+{#if data.routeUrl !== null}
+  <p class="route">HTTP route <code>{data.routeUrl}</code></p>
+{/if}
+{@render notice('workflow')}
 
-  <h2 class="heading">Source</h2>
-  <nav aria-label="Revisions">
-    <ul class="revisions">
+<div class="split">
+  <section class="panel" aria-labelledby="revisions">
+    <div class="panel-head"><h2 class="panel-title" id="revisions">Revisions</h2></div>
+    <ul class="pick-list">
       {#each data.revisions as kept (kept.revision)}
         <li>
           <a
-            class="revision"
             href="?revision={kept.revision}"
             aria-current={kept.revision === data.revision.revision ? 'page' : undefined}
             data-sveltekit-noscroll
           >
-            Revision {kept.revision}{#if kept.revision === running}<span class="running">· running</span>{/if}
+            Revision {kept.revision}{#if kept.revision === running}<span class="muted">, running</span>{/if}
+            <time class="when" datetime={kept.publishedAt}>{when(kept.publishedAt)}</time>
           </a>
         </li>
       {/each}
     </ul>
-  </nav>
-  <p class="published">
-    Published by {by(data.revision.publishedBy, data.viewer)} on <time datetime={data.revision.publishedAt}>{when(data.revision.publishedAt)}</time>{#if data.revision.packages.length > 0}, with
-      <span class="packages">{data.revision.packages.join(', ')}</span>{/if}.
-  </p>
-  {#if data.revision.revision !== running && canChange}
-    <form method="POST" action="?/enable" class="run" use:enhance={submitting}>
-      <input type="hidden" name="revision" value={data.revision.revision} />
-      <button class="button button-primary button-compact" disabled={busy}>
-        {running !== undefined && data.revision.revision < running ? 'Roll back to' : 'Run'} revision {data.revision.revision}
-      </button>
-    </form>
-  {/if}
-  <div class="source">
-    <Code source={data.revision.source} label="Revision {data.revision.revision}'s source" />
-  </div>
+  </section>
 
-  <h2 class="heading">Recent runs</h2>
+  <section class="panel source" aria-labelledby="source">
+    <div class="panel-head">
+      <h2 class="panel-title" id="source">Revision {data.revision.revision}</h2>
+      {#if data.revision.revision !== running && canChange}
+        <form method="POST" action="?/enable" use:enhance={submitting}>
+          <input type="hidden" name="revision" value={data.revision.revision} />
+          <button class="button button-primary button-compact" disabled={busy}>
+            {running !== undefined && data.revision.revision < running ? 'Roll back to' : 'Run'} revision {data.revision.revision}
+          </button>
+        </form>
+      {/if}
+    </div>
+    <p class="published">
+      Published by {by(data.revision.publishedBy, data.viewer)} on <time datetime={data.revision.publishedAt}>{when(data.revision.publishedAt)}</time>{#if data.revision.packages.length > 0}, with
+        <span class="packages">{data.revision.packages.join(', ')}</span>{/if}.
+    </p>
+    <Code source={data.revision.source} label="Revision {data.revision.revision}'s source" />
+  </section>
+</div>
+
+<section class="panel" aria-labelledby="runs">
+  <div class="panel-head"><h2 class="panel-title" id="runs">Recent runs</h2></div>
   {#if data.runs.length === 0}
-    <p class="empty">No runs yet.</p>
+    <p class="panel-empty">No runs yet.</p>
   {:else}
-    <ul class="rows runs" aria-label="Recent runs">
+    <ul aria-labelledby="runs">
       {#each data.runs as run (run.id)}
         <li class="row">
           <details>
             <summary>
               <span class="outcome" data-failed={run.outcome !== 'completed' || undefined}>{OUTCOMES[run.outcome]}</span>
               <span class="event">{run.event}</span>
-              <span class="facts">
+              <span class="detail">
                 Revision {run.revision} · <time datetime={run.receivedAt}>{when(run.receivedAt)}</time> · {took(run.receivedAt, run.finishedAt)}
               </span>
             </summary>
@@ -127,16 +123,17 @@ const canChange = $derived(data.bot.role === 'manage')
       {/each}
     </ul>
   {/if}
+</section>
 
-  {#if data.schedules.length > 0 || form?.where === 'schedules'}
-    <h2 class="heading">Scheduled</h2>
-    <p class="lede">Work it scheduled with <code class="prose-code">schedule()</code>, soonest first.</p>
+{#if data.schedules.length > 0 || form?.where === 'schedules'}
+  <section class="panel" aria-labelledby="scheduled">
+    <div class="panel-head"><h2 class="panel-title" id="scheduled">Scheduled</h2></div>
     {@render notice('schedules')}
-    <ul class="rows" aria-label="Scheduled">
+    <ul aria-labelledby="scheduled">
       {#each data.schedules as scheduled (scheduled.id)}
         <li class="row line">
           <span class="key">{scheduled.handler}</span>
-          <span class="facts">
+          <span class="detail">
             {scheduled.cron === null ? 'Once' : `cron ${scheduled.cron}`}, next
             <time datetime={scheduled.dueAt}>{when(scheduled.dueAt)}</time> · {scheduled.payloadBytes} bytes of payload
           </span>
@@ -149,18 +146,16 @@ const canChange = $derived(data.bot.role === 'manage')
         </li>
       {/each}
     </ul>
-  {/if}
+  </section>
+{/if}
 
-  <h2 class="heading" id="values">Stored values</h2>
-  <p class="lede">
-    What it keeps with <code class="prose-code">kv</code>, by key. Values are JSON; editing one changes what its next
-    run reads.
-  </p>
+<section class="panel" aria-labelledby="values">
+  <div class="panel-head"><h2 class="panel-title" id="values">Stored values</h2></div>
   {@render notice('values')}
   {#if data.values.values.length === 0 && data.after === null}
-    <p class="empty">Nothing stored yet.</p>
+    <p class="panel-empty">Nothing stored yet. The workflow keeps values with <code class="prose-code">kv</code>.</p>
   {:else}
-    <ul class="rows" aria-label="Stored values">
+    <ul aria-labelledby="values">
       {#each data.values.values as stored (stored.key)}
         <li class="row">
           <details>
@@ -207,118 +202,107 @@ const canChange = $derived(data.bot.role === 'manage')
         </div>
       </form>
     </details>
+  {/if}
+</section>
 
-    <details class="danger">
-      <summary>Delete this workflow</summary>
+{#if canChange}
+  <section class="panel" aria-labelledby="delete">
+    <div class="panel-head"><h2 class="panel-title" id="delete">Delete workflow</h2></div>
+    <div class="panel-body delete">
       <p>
-        Deleting stops it and removes every revision, its stored state, and its run logs. Its history in the change
-        log stays. This can't be undone.
+        Deleting stops it and removes every revision, its stored values, and its run logs. The bot's activity keeps its
+        history. This can't be undone.
       </p>
       <form method="POST" action="?/delete" use:enhance={submitting}>
         <button class="button button-danger button-compact" disabled={busy}>Delete {data.workflow.name}</button>
       </form>
-    </details>
-  {/if}
-</section>
+    </div>
+  </section>
+{/if}
 
 <style>
-  .page-title {
-    font-family: var(--font-code);
-    font-size: clamp(2rem, 1.4rem + 2.4vw, 3.5rem);
-    letter-spacing: -0.03em;
-    overflow-wrap: anywhere;
-  }
-  .state {
+  .head {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.5rem 1rem;
-    margin-top: 0.75rem;
+    justify-content: space-between;
+    gap: 0.75rem 1rem;
+  }
+  .workflow-title {
+    font-family: var(--font-code);
+  }
+  .status,
+  .muted,
+  .detail,
+  .published,
+  .route,
+  .quiet {
+    color: var(--muted);
   }
   .status {
-    color: var(--text);
+    margin-top: 0.25rem;
   }
-  .run {
-    margin-top: 1rem;
+  .route {
+    margin-top: 0.75rem;
+    overflow-wrap: anywhere;
   }
-  .danger {
-    margin-top: 3.5rem;
-    padding-top: 1rem;
-    border-top: 1px solid var(--rule);
-  }
-  .danger > summary {
-    color: var(--refused);
-    font-weight: 550;
-  }
-  .danger p {
-    margin-top: 0.5rem;
-    max-width: 40rem;
-  }
-  .danger form {
-    margin-top: 1rem;
-  }
-  .revisions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    margin-top: 1rem;
-  }
-  .revision {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3em;
-    min-height: 2.75rem;
-    padding-inline: 1rem;
-    border: 1px solid var(--rule-strong);
-    border-radius: var(--radius-pill);
-    color: var(--text);
-    font-size: 0.9375rem;
-    text-decoration: none;
-  }
-  .revision:hover {
-    border-color: var(--ink);
-  }
-  /* The revision shown is ringed, not only coloured. */
-  .revision[aria-current="page"] {
-    border-color: var(--accent);
-    box-shadow: inset 0 0 0 1px var(--accent);
+  .route code {
+    margin-left: 0.5rem;
     color: var(--ink);
+    font-family: var(--font-code);
+    font-size: 0.8125rem;
   }
-  .running {
+  section.panel:not(.split > *) {
+    margin-top: 1.5rem;
+  }
+  .panel .notice {
+    margin: 1rem;
+  }
+  .when {
+    display: block;
     color: var(--muted);
+    font-size: 0.8125rem;
   }
   .published {
-    margin-top: 1rem;
-    color: var(--muted);
-    font-size: 0.9375rem;
+    padding: 0.75rem 1rem;
+    font-size: 0.875rem;
   }
   .packages {
     font-family: var(--font-code);
-    font-size: 0.875rem;
+    font-size: 0.8125rem;
     overflow-wrap: anywhere;
   }
-  .source {
-    margin-top: 1rem;
+  /* The panel is the code's frame, and a long source scrolls inside it. */
+  .source :global(.code) {
+    border-width: 1px 0 0;
+    border-radius: 0;
   }
-  .empty {
-    margin-top: 1rem;
+  .source :global(pre) {
+    max-height: 36rem;
+    padding-inline: 1rem;
+    overflow: auto;
   }
-  .rows {
-    margin-top: 1rem;
-  }
-  /* A run's summary is its own 44px target, so its row needs little padding of its own. */
-  .runs .row {
+  .source .panel-head {
+    flex-wrap: wrap;
     padding-block: 0.375rem;
   }
-  .runs details[open] {
-    padding-bottom: 0.75rem;
+  /* A run's or value's summary is its own 44px target, so its row adds little padding. */
+  .row {
+    padding: 0.125rem 1rem;
+    border-bottom: 1px solid var(--rule);
+  }
+  .row:last-child {
+    border-bottom: none;
+  }
+  .row details[open] {
+    padding-bottom: 0.875rem;
   }
   /* As flex, a summary loses the browser's marker, so it draws its own, turned when open. */
   summary {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.25rem 0.75rem;
+    gap: 0 0.75rem;
     min-height: 2.75rem;
     cursor: pointer;
     list-style: none;
@@ -341,25 +325,27 @@ const canChange = $derived(data.bot.role === 'manage')
     }
   }
   .outcome {
+    min-width: 5.5rem;
     color: var(--ink);
-    font-weight: 600;
+    font-weight: 550;
   }
   .outcome[data-failed] {
     color: var(--refused);
   }
   .event {
+    flex: 1;
     font-family: var(--font-code);
-    font-size: 0.875rem;
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
   }
-  .facts {
-    color: var(--muted);
-    font-size: 0.875rem;
+  .detail {
+    font-size: 0.8125rem;
   }
   .output {
     overflow-x: auto;
-    margin-top: 0.75rem;
-    padding: 0.875rem 1rem;
-    border-radius: var(--radius-m);
+    margin-top: 0.5rem;
+    padding: 0.75rem 1rem;
+    border-radius: var(--radius-s);
     background: var(--code-bg);
     color: var(--code-text);
     font-family: var(--font-code);
@@ -372,26 +358,7 @@ const canChange = $derived(data.bot.role === 'manage')
     color: var(--code-error);
   }
   .quiet {
-    margin-top: 0.5rem;
-    color: var(--muted);
-    font-size: 0.9375rem;
-  }
-  .route {
-    margin-top: 0.75rem;
-    color: var(--muted);
-    font-size: 0.9375rem;
-    overflow-wrap: anywhere;
-  }
-  .route code {
-    margin-left: 0.5rem;
-    color: var(--ink);
-    font-family: var(--font-code);
     font-size: 0.875rem;
-  }
-  .lede {
-    margin-top: 0.5rem;
-    max-width: 40rem;
-    color: var(--text);
   }
   /* A row of facts with its action at the end. */
   .line {
@@ -399,14 +366,15 @@ const canChange = $derived(data.bot.role === 'manage')
     flex-wrap: wrap;
     align-items: center;
     gap: 0.25rem 1rem;
+    padding-block: 0.5rem;
   }
-  .line .facts {
+  .line .detail {
     flex: 1;
   }
   .key {
     color: var(--ink);
     font-family: var(--font-code);
-    font-size: 0.9375rem;
+    font-size: 0.8125rem;
     font-weight: 600;
     overflow-wrap: anywhere;
   }
@@ -425,10 +393,34 @@ const canChange = $derived(data.bot.role === 'manage')
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
-    margin-block: 0.75rem;
+    margin-block: 0.5rem;
   }
   .value-form .field-label:not(:first-of-type) {
     margin-top: 0.5rem;
+  }
+  /* Facts take a second line: a run's in line with its outcome, a scheduled call's under its name and action. */
+  @media (max-width: 40rem) {
+    summary {
+      padding-block: 0.5rem;
+    }
+    summary .detail {
+      flex-basis: 100%;
+      padding-left: 1.5rem;
+    }
+    .event {
+      text-align: right;
+    }
+    .line .key {
+      flex: 1;
+    }
+    .line .detail {
+      flex-basis: 100%;
+      order: 1;
+    }
+    .route code {
+      display: block;
+      margin-left: 0;
+    }
   }
   .key-input {
     font-family: var(--font-code);
@@ -442,13 +434,30 @@ const canChange = $derived(data.bot.role === 'manage')
   .pages {
     display: flex;
     gap: 1.5rem;
-    margin-top: 1rem;
+    padding: 0 1rem;
+    border-top: 1px solid var(--rule);
+  }
+  .pages a {
+    padding-block: 0.625rem;
   }
   .add {
-    margin-top: 1.5rem;
+    padding: 0.125rem 1rem;
+    border-top: 1px solid var(--rule);
+    background: var(--sunken);
   }
   .add > summary {
     color: var(--accent-text);
     font-weight: 550;
+  }
+  .delete {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+  .delete p {
+    flex: 1 1 20rem;
+    max-width: 44rem;
   }
 </style>

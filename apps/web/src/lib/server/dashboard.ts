@@ -59,6 +59,11 @@ export interface Run {
   readonly finishedAt: string
 }
 
+/** One of a bot's newest runs, across its workflows, as its overview lists them: without logs. */
+export interface RunSummary extends Omit<Run, 'logs'> {
+  readonly workflowName: string
+}
+
 /** `bots`: the bots the person manages. */
 export interface BotsAnswer {
   readonly bots: ReadonlyArray<DashboardBot>
@@ -112,13 +117,17 @@ export interface Change {
   readonly at: string
 }
 
-/** `bots/<bot>/workflows`: one bot, its workflows and their recent changes, its secrets by name, and who is looking. */
+/**
+ * `bots/<bot>/workflows`: one bot, its workflows and their recent changes, its newest runs, its secrets by name, and
+ * who is looking.
+ */
 export interface BotAnswer {
   readonly bot: DashboardBot
   readonly workflows: {
     readonly workflows: ReadonlyArray<WorkflowSummary>
     readonly changes: ReadonlyArray<Change>
   }
+  readonly runs: ReadonlyArray<RunSummary>
   readonly secrets: ReadonlyArray<Secret>
   /** The signed-in person's Discord user ID. */
   readonly viewer: string

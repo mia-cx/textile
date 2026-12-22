@@ -19,8 +19,7 @@ const workflowPath = (params: { bot: string; workflow: string }) =>
  * latest), its newest runs, its pending schedules, a page of its stored values (`?after=<key>` for the next), and its
  * route's public URL while it has one.
  */
-export const load: PageServerLoad = async ({ locals, cookies, params, url, setHeaders }) => {
-  setHeaders({ 'cache-control': 'private, no-store' })
+export const load: PageServerLoad = async ({ locals, cookies, params, url }) => {
   const path = workflowPath(params)
   const after = url.searchParams.get('after')
   const [{ bot: owner, workflows }, { revisions, runs, schedules, viewer }, values] =
