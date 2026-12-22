@@ -1,5 +1,5 @@
 import { fail } from '@sveltejs/kit'
-import { dashboardQuery } from '$lib/server/dashboard'
+import { dashboardQuery } from '#lib/server/dashboard.ts'
 import type { Actions } from './$types'
 
 /** Replace the bot's token after a reset in the Developer Portal. The token never comes back, not even when refused. */

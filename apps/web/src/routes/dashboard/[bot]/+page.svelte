@@ -1,6 +1,6 @@
 <script lang="ts">
-import BotState from '$lib/components/BotState.svelte'
-import { described, OUTCOMES, took, triggers, when } from '$lib/dashboard'
+import BotState from '#lib/components/BotState.svelte'
+import { described, OUTCOMES, took, triggers, when } from '#lib/dashboard.ts'
 import type { PageProps } from './$types'
 
 let { data }: PageProps = $props()

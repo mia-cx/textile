@@ -1,8 +1,8 @@
 <script lang="ts">
+import BotState from '#lib/components/BotState.svelte'
+import ConsoleTabs from '#lib/components/ConsoleTabs.svelte'
 import { afterNavigate } from '$app/navigation'
 import { page } from '$app/state'
-import BotState from '$lib/components/BotState.svelte'
-import ConsoleTabs from '$lib/components/ConsoleTabs.svelte'
 
 let { data, children } = $props()
 

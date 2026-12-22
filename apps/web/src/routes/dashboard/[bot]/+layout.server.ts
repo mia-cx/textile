@@ -1,4 +1,4 @@
-import { type BotAnswer, dashboardApi } from '$lib/server/dashboard'
+import { type BotAnswer, dashboardApi } from '#lib/server/dashboard.ts'
 import type { LayoutServerLoad } from './$types'
 
 /**

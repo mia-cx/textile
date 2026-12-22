@@ -1,13 +1,13 @@
-import type { Handle } from '@sveltejs/kit'
-import { sequence } from '@sveltejs/kit/hooks'
-import { landingMarkdown } from '$lib/landing'
-import { markdownPath, pageOf } from '$lib/markdown-paths'
-import { pageToMarkdown } from '$lib/server/convert'
-import { docsMarkdown } from '$lib/server/docs'
-import { wantsMarkdown } from '$lib/server/negotiate'
-import { redirectFromWww } from '$lib/server/redirect'
-import { readSession } from '$lib/server/session'
-import { ORIGIN } from '$lib/site'
+import { env } from 'cloudflare:workers'
+import { type Handle, sequence } from '@sveltejs/kit/hooks'
+import { landingMarkdown } from '#lib/landing.ts'
+import { markdownPath, pageOf } from '#lib/markdown-paths.ts'
+import { pageToMarkdown } from '#lib/server/convert.ts'
+import { docsMarkdown } from '#lib/server/docs.ts'
+import { wantsMarkdown } from '#lib/server/negotiate.ts'
+import { redirectFromWww } from '#lib/server/redirect.ts'
+import { readSession } from '#lib/server/session.ts'
+import { ORIGIN } from '#lib/site.ts'
 
 const MARKDOWN = 'text/markdown; charset=utf-8'
 /** What decides between a page's HTML and its Markdown, so caches keep both. */
@@ -23,10 +23,7 @@ const isHtml = (response: Response) =>
  * advertise their twin.
  */
 const respond: Handle = async ({ event, resolve }) => {
-  const { url, request, platform } = event
-  if (!platform)
-    throw new Error('The site runs as a Cloudflare Worker, and its bindings are missing.')
-  const env = platform.env
+  const { url, request } = event
   event.locals.env = env
   event.locals.session = await readSession(event.cookies, env.SESSION_KEY)
 

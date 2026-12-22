@@ -1,5 +1,5 @@
 import { fail } from '@sveltejs/kit'
-import { dashboardChange } from '$lib/server/dashboard'
+import { dashboardChange } from '#lib/server/dashboard.ts'
 import type { Actions } from './$types'
 
 const field = (form: FormData, name: string) => String(form.get(name) ?? '')

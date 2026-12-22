@@ -1,5 +1,5 @@
 import { error } from '@sveltejs/kit'
-import { dev } from '$app/environment'
+import { dev } from '$app/env'
 import type { PageLoad } from './$types'
 
 /** The mark's study page exists only in development, where `pnpm logo` renders the icons from it. */

@@ -1,4 +1,4 @@
-import { llmsFullTxt } from '$lib/server/llms'
+import { llmsFullTxt } from '#lib/server/llms.ts'
 import type { RequestHandler } from './$types'
 
 export const GET: RequestHandler = async ({ url, locals, fetch }) =>

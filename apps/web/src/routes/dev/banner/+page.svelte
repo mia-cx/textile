@@ -1,7 +1,7 @@
 <script lang="ts">
 import { onMount } from 'svelte'
-import type { Field } from '$lib/threads/geometry'
-import ThreadField from '$lib/threads/ThreadField.svelte'
+import type { Field } from '#lib/threads/geometry.ts'
+import ThreadField from '#lib/threads/ThreadField.svelte'
 
 /**
  * Textile's social banner, in development only: `pnpm logo` captures it into static/icons/banner.png. The hero's threads

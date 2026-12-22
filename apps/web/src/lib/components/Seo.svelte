@@ -1,7 +1,7 @@
 <script lang="ts">
+import { markdownPath } from '#lib/markdown-paths.ts'
+import { ORIGIN, page, SITE_NAME, type SitePath } from '#lib/site.ts'
 import { page as current } from '$app/state'
-import { markdownPath } from '$lib/markdown-paths'
-import { ORIGIN, page, SITE_NAME, type SitePath } from '$lib/site'
 
 /** A site page's title, description, canonical URL, social cards, and Markdown twin. */
 let { path, noindex = false }: { path: SitePath; noindex?: boolean } = $props()

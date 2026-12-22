@@ -1,7 +1,7 @@
 <script lang="ts">
-import DiscordLogo from '$lib/components/DiscordLogo.svelte'
-import Seo from '$lib/components/Seo.svelte'
-import { COMMUNITY } from '$lib/site'
+import DiscordLogo from '#lib/components/DiscordLogo.svelte'
+import Seo from '#lib/components/Seo.svelte'
+import { COMMUNITY } from '#lib/site.ts'
 import type { PageProps } from './$types'
 
 let { data }: PageProps = $props()

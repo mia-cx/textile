@@ -1,6 +1,6 @@
 <script lang="ts">
+import { markdownPath } from '#lib/markdown-paths.ts'
 import { page } from '$app/state'
-import { markdownPath } from '$lib/markdown-paths'
 
 /** Copy page and View as Markdown: the current page's Markdown twin, for pasting into an agent or reading raw. */
 const href = $derived(markdownPath(page.url.pathname))

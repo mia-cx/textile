@@ -1,7 +1,7 @@
 <script lang="ts">
 import { type Snippet, tick } from 'svelte'
 import type { Attachment } from 'svelte/attachments'
-import { VOICE_NOTICE } from '$lib/landing'
+import { VOICE_NOTICE } from '#lib/landing.ts'
 import Message from '../discord/Message.svelte'
 import Window from '../discord/Window.svelte'
 
