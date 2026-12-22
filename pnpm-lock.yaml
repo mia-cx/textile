@@ -4,8 +4,12 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@effect/platform-node-shared': 4.0.0-beta.107
+
 patchedDependencies:
   '@discordjs/opus@0.10.0': ecd919d2e5f57f9586591cb16c30bbde56d7aaf0d8afaaa1a3d0bb1f04db1f86
+  effect@4.0.0-beta.107: ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713
 
 importers:
 
@@ -66,8 +70,8 @@ importers:
         specifier: 3.0.1
         version: 3.0.1(ajv@8.20.0)
       effect:
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
     devDependencies:
       miniflare:
         specifier: 5.20261001.0-alpha
@@ -94,8 +98,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/storage
       effect:
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
     devDependencies:
       '@textile/bot-host':
         specifier: workspace:*
@@ -120,8 +124,8 @@ importers:
   apps/cli:
     dependencies:
       '@effect/platform-node':
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101(effect@4.0.0-beta.101)(ioredis@5.11.1)
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(effect@4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713))(ioredis@5.11.1)
       '@textile/auth':
         specifier: workspace:*
         version: link:../../packages/auth
@@ -132,8 +136,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/persistence
       effect:
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
 
   apps/dispatch:
     dependencies:
@@ -151,8 +155,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/bot-host
       effect:
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
       miniflare:
         specifier: 5.20261001.0-alpha
         version: 5.20261001.0-alpha(@types/node@24.10.1)
@@ -214,8 +218,8 @@ importers:
   apps/server:
     dependencies:
       '@effect/platform-node':
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101(effect@4.0.0-beta.101)(ioredis@5.11.1)
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(effect@4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713))(ioredis@5.11.1)
       '@modelcontextprotocol/node':
         specifier: 2.1.1
         version: 2.1.1(@modelcontextprotocol/server@2.3.1)
@@ -259,8 +263,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/workflow-sdk
       effect:
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
       ws:
         specifier: 8.22.0
         version: 8.22.0
@@ -338,8 +342,8 @@ importers:
         specifier: 0.45.1
         version: 0.45.1
       effect:
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
       jose:
         specifier: 6.2.4
         version: 6.2.4
@@ -362,8 +366,8 @@ importers:
         specifier: workspace:*
         version: link:../storage
       effect:
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
       ws:
         specifier: 8.22.0
         version: 8.22.0
@@ -384,8 +388,8 @@ importers:
         specifier: 1.1.0
         version: 1.1.0
       effect:
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
 
   packages/discord-api:
     dependencies:
@@ -411,8 +415,8 @@ importers:
         specifier: 3.0.1
         version: 3.0.1(ajv@8.20.0)
       effect:
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
 
   packages/discord-blueprints:
     dependencies:
@@ -426,8 +430,8 @@ importers:
         specifier: workspace:*
         version: link:../persistence
       effect:
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
 
   packages/discord-catalog:
     dependencies:
@@ -436,8 +440,8 @@ importers:
         version: 0.38.51
     devDependencies:
       effect:
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
 
   packages/discord-gateway:
     dependencies:
@@ -460,8 +464,8 @@ importers:
         specifier: 0.38.51
         version: 0.38.51
       effect:
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
 
   packages/discord-presentations:
     dependencies:
@@ -472,8 +476,8 @@ importers:
         specifier: 0.38.51
         version: 0.38.51
       effect:
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
 
   packages/isolate:
     dependencies:
@@ -496,8 +500,8 @@ importers:
         specifier: 14.27.0
         version: 14.27.0
       effect:
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
       esbuild:
         specifier: 0.28.1
         version: 0.28.1
@@ -524,8 +528,8 @@ importers:
         specifier: workspace:*
         version: link:../discord-api
       effect:
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
       jose:
         specifier: 6.2.4
         version: 6.2.4
@@ -537,14 +541,14 @@ importers:
   packages/persistence:
     dependencies:
       '@effect/sql-sqlite-node':
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101(effect@4.0.0-beta.101)
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(effect@4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713))
       '@textile/core':
         specifier: workspace:*
         version: link:../core
       effect:
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
 
   packages/storage:
     devDependencies:
@@ -589,14 +593,14 @@ importers:
         specifier: workspace:*
         version: link:../workflow-sdk
       effect:
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
 
   packages/workflow-sdk:
     dependencies:
       effect:
-        specifier: 4.0.0-beta.101
-        version: 4.0.0-beta.101
+        specifier: 4.0.0-beta.107
+        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
 
 packages:
 
@@ -889,23 +893,23 @@ packages:
     resolution: {integrity: sha512-ARXnE+qi+D7Y4trd1bKA9uhiUxQvLbOKcdehDa6NLd7FiqmDvvk8N5RGk6Ho9gdT/Wap09dz/IuLv7hNpUzt6g==}
     engines: {node: '>=20'}
 
-  '@effect/platform-node-shared@4.0.0-beta.101':
-    resolution: {integrity: sha512-g4L7XiyJSNJLJVhlslyg2zBCQsoKQf1y1gd+Yfd+3wD9ymC+m7ymbd/5FGqnT1aXV6E2AwRr4D/R1eyRUikvWQ==}
+  '@effect/platform-node-shared@4.0.0-beta.107':
+    resolution: {integrity: sha512-y6BqcRi86BfTJv+tvDrob4ozYVHxxlHYcn/zIQqZjXI9CvKnkgD6ng+38G1o45c4f2ucU+6HRI9POCmFdMoVGA==}
     engines: {node: '>=18.0.0'}
     peerDependencies:
-      effect: ^4.0.0-beta.101
+      effect: ^4.0.0-beta.107
 
-  '@effect/platform-node@4.0.0-beta.101':
-    resolution: {integrity: sha512-pClk7dmMtHgM6Byu7CzGfrPvZ1/4BwmrRlCg2Op+iJozMkwVUxq8v4beK8b9SvxsliJjHZFznjvkVLX7LQjBqw==}
+  '@effect/platform-node@4.0.0-beta.107':
+    resolution: {integrity: sha512-k+6YNbV4Ck0L6YXtlgkvEnuP5tlxWD8EeWOrpn46PDqbGEwt4ONpRltTwm3tn2cyBXD0i+2P11cUH/6sdFagTA==}
     engines: {node: '>=18.0.0'}
     peerDependencies:
-      effect: ^4.0.0-beta.101
-      ioredis: ^5.7.0
+      effect: ^4.0.0-beta.107
+      ioredis: '>=5.7.0 <6.0.0'
 
-  '@effect/sql-sqlite-node@4.0.0-beta.101':
-    resolution: {integrity: sha512-RLvbKeEPkU6GEocEalOnDbRcJb6ZMigVDMe1ECSj9H0SGeY/Zdxi8f9KX3v8tNJjav3toXCwZAl4vKZ0uZYewQ==}
+  '@effect/sql-sqlite-node@4.0.0-beta.107':
+    resolution: {integrity: sha512-hfYptkItEs/AdEIPEDkziC1TbnC7FyGISowKIvaZtscoWyxPaUtWsxM8EYgfOJ61aZwGgKQxZlXIgJ0fw25Lng==}
     peerDependencies:
-      effect: ^4.0.0-beta.101
+      effect: ^4.0.0-beta.107
 
   '@emnapi/core@1.11.3':
     resolution: {integrity: sha512-zLpS5asjEb7lq8jYLq37N6XKaE41DIexlY1rF/z4/tIl3wo13Sqm28fRyfIsKZD+NZ8mM5RoKkpW/rBcuoSZSg==}
@@ -2759,8 +2763,8 @@ packages:
   effect@3.22.4:
     resolution: {integrity: sha512-RNshu7AXVxxDh6aS4lothhJ+QoZ4xSykbWNaaVdvDN72RMyVwhCGdALkyl1TbEydgAmRIdD1eTyJqBUGwSBGDA==}
 
-  effect@4.0.0-beta.101:
-    resolution: {integrity: sha512-HjowumlIo+orthn4jMlEJPuzIYPBV+uq/XiciHWhiedLsXQpWHdNJHO5d59BVDP5s1LPuvERcktwFqRXnJqnhA==}
+  effect@4.0.0-beta.107:
+    resolution: {integrity: sha512-OoBAv8eF+yanc+C6xhgEUnWeXUSHA6ynnscYqpkAY9GSnzZWystsIjBowVqCkLpHGlnRtdIqYT3wHwpOY6JDnQ==}
 
   emoji-regex-xs@1.0.0:
     resolution: {integrity: sha512-LRlerrMYoIDrT6jgpeZ2YYl/L8EulRTt5hQcYjy5AInh7HWXKimpqx68aknBFpGL2+/IcogTcaydJEgaTmOpDg==}
@@ -2882,9 +2886,6 @@ packages:
   fflate@0.4.9:
     resolution: {integrity: sha512-zdxgIEddhfsyCaWpJ2SdXEP8ZMrKJ6+5jl4OupODcywU0IhRk6gdXuVGcPICyfx2H97hVK7xmJtRLPjkxAX8Vw==}
 
-  find-my-way-ts@0.1.6:
-    resolution: {integrity: sha512-a85L9ZoXtNAey3Y6Z+eBWW658kO/MwR7zIafkIUPUMf3isZG0NCs2pjW2wtjxAKuJPxMAsHUIP4ZPGv0o5gyTA==}
-
   fs-minipass@2.1.0:
     resolution: {integrity: sha512-V/JgOLFCS+R6Vcq0slCuaeWEdNC3ouDlJMNIsacH2VtALiu9mV4LPrHc5cDl8k5aw6J8jwgWWpiTo5RYhmIzvg==}
     engines: {node: '>= 8'}
@@ -2995,10 +2996,6 @@ packages:
 
   inherits@2.0.4:
     resolution: {integrity: sha512-k/vGaX4/Yla3WzyMCvTQOXYeIHvqOKtnqBduzTHpzpQZzAskKMhZ2K+EnBiSM9zGSoIFeMpXKxa4dYeZIQqewQ==}
-
-  ini@7.0.0:
-    resolution: {integrity: sha512-ifK0CgjALofS5bkrcTy4RaQ9Vx2Knf/eLeIO+NaswQEpH1UblrtTSCIvN71qQDMq0PeQ/SSPojvEJp9vvvfr+w==}
-    engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
 
   internmap@1.0.1:
     resolution: {integrity: sha512-lDB5YccMydFBtasVtxnZ3MRBHuaoE8GKsppq+EchKL2U4nK/DmEpPHNH8MZe5HkMtpSiTSOZwfN0tzYjO/lJEw==}
@@ -3400,9 +3397,6 @@ packages:
 
   msgpackr@2.0.4:
     resolution: {integrity: sha512-o1C5KRmuRt+apqMr1HuGSqWStZoRBUpEsCsl15uM9VdAF1qHLtvMOU2En747EnTyEl6c4pzPewRMFF31s1CNbA==}
-
-  multipasta@0.2.8:
-    resolution: {integrity: sha512-ZPWuMKyv0cSO29f7hozp+k6+crZbQijV8ipMvxNxRf2SwtYGTX1ZX89Kd20VV4H9Znonx+EQn+iy1wGQsJ+b+Q==}
 
   nanoid@3.3.16:
     resolution: {integrity: sha512-bzlKTyNJ7+LdGIIwy8ijFpIqEQIvafahV7eYykJ8Cvh42EdJeODoJ6gUJXpQJvej1BddH8OqTXZNE/KfbWAu8Q==}
@@ -3874,10 +3868,6 @@ packages:
   tinyspy@4.0.4:
     resolution: {integrity: sha512-azl+t0z7pw/z958Gy9svOTuzqIk6xq+NSheJzn5MMWtWTFywIacg2wUlzKFGtt3cthx0r2SxMK0yzJOR0IES7Q==}
     engines: {node: '>=14.0.0'}
-
-  toml@4.3.0:
-    resolution: {integrity: sha512-lVb8X9BsPVuH0M4BKeS91tXAmJvCjQ5UIyAbQFaxkKGyUFK2RPkhwaFSQH8vbpl1d23eu/IBH+dwVMHWaq9A5A==}
-    engines: {node: '>=20'}
 
   totalist@3.0.1:
     resolution: {integrity: sha512-sf4i37nQ2LBx4m3wB74y+ubopq6W/dIzXg0FDGjsYnZHVa1Da8FH853wlL2gtUhg+xJXjfk3kUZS3BRoQeoQBQ==}
@@ -4514,19 +4504,19 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  '@effect/platform-node-shared@4.0.0-beta.101(effect@4.0.0-beta.101)':
+  '@effect/platform-node-shared@4.0.0-beta.107(effect@4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713))':
     dependencies:
       '@types/ws': 8.18.2
-      effect: 4.0.0-beta.101
+      effect: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
       ws: 8.22.0
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@effect/platform-node@4.0.0-beta.101(effect@4.0.0-beta.101)(ioredis@5.11.1)':
+  '@effect/platform-node@4.0.0-beta.107(effect@4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713))(ioredis@5.11.1)':
     dependencies:
-      '@effect/platform-node-shared': 4.0.0-beta.101(effect@4.0.0-beta.101)
-      effect: 4.0.0-beta.101
+      '@effect/platform-node-shared': 4.0.0-beta.107(effect@4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713))
+      effect: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
       ioredis: 5.11.1
       mime: 4.1.0
       undici: 8.9.0
@@ -4534,9 +4524,9 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  '@effect/sql-sqlite-node@4.0.0-beta.101(effect@4.0.0-beta.101)':
+  '@effect/sql-sqlite-node@4.0.0-beta.107(effect@4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713))':
     dependencies:
-      effect: 4.0.0-beta.101
+      effect: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
 
   '@emnapi/core@1.11.3':
     dependencies:
@@ -6162,18 +6152,13 @@ snapshots:
       '@standard-schema/spec': 1.1.0
       fast-check: 3.23.2
 
-  effect@4.0.0-beta.101:
+  effect@4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713):
     dependencies:
       '@standard-schema/spec': 1.1.0
       fast-check: 4.9.0
-      find-my-way-ts: 0.1.6
-      ini: 7.0.0
       kubernetes-types: 1.30.0
       msgpackr: 2.0.4
-      multipasta: 0.2.8
-      toml: 4.3.0
       uuid: 14.0.1
-      yaml: 2.9.0
 
   emoji-regex-xs@1.0.0: {}
 
@@ -6294,8 +6279,6 @@ snapshots:
       - encoding
 
   fflate@0.4.9: {}
-
-  find-my-way-ts@0.1.6: {}
 
   fs-minipass@2.1.0:
     dependencies:
@@ -6474,8 +6457,6 @@ snapshots:
       wrappy: 1.0.2
 
   inherits@2.0.4: {}
-
-  ini@7.0.0: {}
 
   internmap@1.0.1: {}
 
@@ -7068,8 +7049,6 @@ snapshots:
   msgpackr@2.0.4:
     optionalDependencies:
       msgpackr-extract: 3.0.4
-
-  multipasta@0.2.8: {}
 
   nanoid@3.3.16: {}
 
@@ -7669,8 +7648,6 @@ snapshots:
   tinyrainbow@2.0.0: {}
 
   tinyspy@4.0.4: {}
-
-  toml@4.3.0: {}
 
   totalist@3.0.1: {}
 

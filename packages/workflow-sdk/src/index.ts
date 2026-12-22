@@ -125,7 +125,7 @@ export interface HandlerContext {
 
 // ---------------------------------------------------------------- errors
 
-export class WorkflowError extends Schema.TaggedErrorClass<WorkflowError>()('WorkflowError', {
+export class WorkflowError extends Schema.TaggedError<WorkflowError>()('WorkflowError', {
   message: Schema.String,
   /** Set when the capability broker refused the call rather than Discord failing it. */
   denied: Schema.optionalKey(Schema.Boolean),

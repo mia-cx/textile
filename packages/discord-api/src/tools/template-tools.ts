@@ -63,11 +63,9 @@ export const templateUpdateDraft = defineTool<typeof UpdateDraftInput.Type, unkn
 
 const ValidateInput = Schema.Struct({
   template: MessageTemplate,
-  sampleVariables: Schema.optionalKey(
-    Schema.Unknown.annotate({
-      description: 'Render the template with these to see the result before publishing.',
-    }),
-  ),
+  sampleVariables: Schema.optionalKey(Schema.Unknown).annotateKey({
+    description: 'Render the template with these to see the result before publishing.',
+  }),
 })
 
 export const templateValidate = defineTool<typeof ValidateInput.Type, unknown, never>({

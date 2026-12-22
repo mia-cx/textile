@@ -10,7 +10,7 @@
     "@textile/discord-api": "workspace:*",
     "@textile/isolate": "workspace:*",
     "@textile/storage": "workspace:*",
-    "effect": "4.0.0-beta.101"
+    "effect": "4.0.0-beta.107"
   },
   "devDependencies": {
     "@textile/bot-host": "workspace:*",

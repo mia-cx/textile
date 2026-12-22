@@ -6,7 +6,7 @@
  * bundles it with Wrangler with `nodejs_compat` off, and runs it in workerd.
  *
  * The peer is pinned to one Effect beta because the betas and 4.0 rename APIs this package uses,
- * such as `Schema.TaggedErrorClass`. Widen it only after this script passes on the new version.
+ * such as `Schema.TaggedError`. Widen it only after this script passes on the new version.
  */
 import { execFileSync } from 'node:child_process'
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'

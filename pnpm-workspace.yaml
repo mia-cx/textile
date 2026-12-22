@@ -24,3 +24,11 @@ allowBuilds:
 # Opus disables NEON in its Linux config; do not compile the unused NEON sources there.
 patchedDependencies:
   '@discordjs/opus@0.10.0': patches/@discordjs__opus@0.10.0.patch
+  # Types only: Schema.d.ts names a type that SchemaAST.d.ts lacks, and the repo typechecks libraries.
+  # Drop once Effect ships declarations that resolve.
+  effect@4.0.0-beta.107: patches/effect@4.0.0-beta.107.patch
+
+overrides:
+  # @effect/platform-node asks for ^4.0.0-beta.107, which also matches 4.x stable, and stable's modules moved.
+  # Move this with the effect pin; drop it once effect is on stable.
+  '@effect/platform-node-shared': 4.0.0-beta.107
