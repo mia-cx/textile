@@ -4,8 +4,7 @@ import { page } from '$app/state'
 import Seo from './Seo.svelte'
 
 /**
- * A Textile policy, ported unchanged from mia.cx/textile, which keeps publishing it. Its canonical URL is here, on
- * textile.cx. The wording is Mia's.
+ * A Textile policy, whose canonical URL is here, on textile.cx. The owner approves its wording.
  */
 let {
   path,
@@ -60,6 +59,14 @@ const effectiveLabel = new Date(`${effective}T00:00:00Z`).toLocaleDateString('en
   }
   .legal :global(p) {
     margin-top: 1rem;
+  }
+  .legal :global(ul) {
+    margin-top: 1rem;
+    padding-left: 1.25rem;
+    list-style: disc;
+  }
+  .legal :global(li + li) {
+    margin-top: 0.375rem;
   }
   .legal :global(code) {
     padding: 0.05em 0.3em;
