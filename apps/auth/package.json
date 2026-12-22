@@ -9,7 +9,7 @@
   },
   "dependencies": {
     "@mia-cx/discord-catalog": "workspace:*",
-    "@modelcontextprotocol/server": "2.3.1",
+    "@modelcontextprotocol/server": "2.6.0",
     "@textile/bot-host": "workspace:*",
     "@textile/core": "workspace:*",
     "@textile/discord-api": "workspace:*",
