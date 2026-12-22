@@ -548,7 +548,8 @@ const main = Effect.gen(function* () {
       : forwardToBotHosts(members, record)
   const owners =
     members === undefined
-      ? { upgrade: voiceFor(hosting), route: hosting?.workflows?.serve }
+      ? // Its callers are agents themselves, so a grant their headers name is not central's word.
+        { upgrade: voiceFor(hosting && { bots: hosting.bots }), route: hosting?.workflows?.serve }
       : { upgrade: forwardVoiceToBotHosts(members), route: forwardRoutesToBotHosts(members) }
   const relay = createRelay(
     {

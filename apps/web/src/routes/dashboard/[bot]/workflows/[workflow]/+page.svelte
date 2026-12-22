@@ -264,6 +264,7 @@ const canChange = $derived(data.bot.role === 'manage')
     font-size: 0.8125rem;
   }
   .published {
+    overflow-wrap: anywhere;
     padding: 0.75rem 1rem;
     font-size: 0.875rem;
   }
