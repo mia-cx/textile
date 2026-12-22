@@ -666,7 +666,7 @@ describe('the agents page', () => {
   it('asks before revoking an agent, by name, then revokes that one', async () => {
     env.DASHBOARD = 'on'
     authServer(BOTS, { agents: AGENTS, 'agents/grant-2/revoke': { done: 'revoke-agent' } })
-    expect(await page()).toMatch(/Revoke <bdi>Codex<\/bdi>\?/)
+    expect(await page()).toContain('>Revoke <bdi>Codex</bdi>?</h2>')
     const revoked = await request('/dashboard/agents?/revoke', {
       method: 'POST',
       headers: { ...(await signedIn()), origin: 'https://textile.cx', accept: 'text/html' },
