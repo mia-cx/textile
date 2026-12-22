@@ -9,8 +9,12 @@ namespace: textile-staging
 resources:
   - service-account.yaml
   - secrets.yaml
-  - bot-host.yaml
-  - cloudflared.yaml
+  - ../base
+patches:
+  - path: bot-host.yaml
+    target:
+      kind: StatefulSet
+      name: textile-bot-host
 images:
   - name: ghcr.io/mia-cx/textile/server
     digest: sha256:05b4c67897fe42d771c25b2e9e90f77caf41e7964c004a7ead74ffa16e0680c9
