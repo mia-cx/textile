@@ -148,11 +148,15 @@ the OAuth routes above, the allowlist, and the waitlist join, from the same code
 binding. Your domain must be a zone in your Cloudflare account.
 
 Both Workers deploy as their `env.production`, so wrangler names them `<name>-production`, where
-`<name>` is the top-level `name` in each `wrangler.jsonc`. Set these in the two files first:
+`<name>` is the top-level `name` in each `wrangler.jsonc`. As committed, `env.production` in
+`apps/auth/wrangler.jsonc` is central too. To run sign-in alone, delete its `services`,
+`durable_objects`, `TOOLS_ON_WORKER`, `ACTIVITY_HOST`, and `BOT_HOSTS`, and from `secrets.required`
+everything but the four secrets step 5 puts. In `apps/web/wrangler.jsonc`, delete `DASHBOARD`. Then
+set these in the two files:
 
 | File | Field | Value |
 | --- | --- | --- |
-| `apps/auth/wrangler.jsonc` | `env.production.routes` | The five paths above, on `<your domain>`, with `zone_name` set to it. |
+| `apps/auth/wrangler.jsonc` | `env.production.routes` | Only the five paths above, on `<your domain>`, with `zone_name` set to it. |
 | `apps/auth/wrangler.jsonc` | `env.production.vars.PUBLIC_BASE_URL` | `https://<your domain>`. |
 | `apps/auth/wrangler.jsonc` | `env.production.vars.DISCORD_OAUTH_CLIENT_ID` | `<your Discord application ID>`. |
 | `apps/auth/wrangler.jsonc` | `env.production.vars.DISCORD_COMMUNITY_*` | `<your Discord server ID>`, `<your Waitlist role ID>`, and `<your default role IDs>`, as [above](#community-server-and-waitlist). |
@@ -285,16 +289,20 @@ answers the same bundle or the same validation errors either way. Bot hosts call
 in-process, as in local development. Set it up from `apps/bundler`:
 
 1. Generate the secret once and keep it in your deployment's secret store. Put it in the Worker,
-   and give bot hosts the same value as `BUNDLER_SECRET`:
+   and give each of its callers the same value as `BUNDLER_SECRET`:
 
    ```sh
    BUNDLER_SECRET=$(openssl rand -base64 32)
    printf %s "$BUNDLER_SECRET" | pnpm exec wrangler secret put BUNDLER_SECRET --env production
    ```
 
-2. Set `env.production.routes` in `wrangler.jsonc` to the bundler hostname on your domain, build
-   its shared package with `pnpm exec tsc --build`, and deploy:
-   `pnpm exec wrangler deploy --env production`. Bot hosts then take
+2. As committed, `env.production` has no hostname, which is enough when central runs with
+   `TOOLS_ON_WORKER` set to `all`: central and the dispatch Worker then call it through service
+   bindings, and bot hosts never do. When bot hosts publish, add `env.production.routes` to
+   `wrangler.jsonc` with a bundler hostname on your domain. Keep that hostname outside Cloudflare
+   Access: bot hosts send it only `BUNDLER_SECRET`, not an Access service token. Build its shared
+   package with `pnpm exec tsc --build`, and deploy:
+   `pnpm exec wrangler deploy --env production`. With a hostname, bot hosts then take
    `BUNDLER_URL=https://<that hostname>`.
 
 The Worker holds a workflow's packages in memory, so their tarballs and unpacked files together
@@ -314,8 +322,8 @@ with `BOT_HOSTS` set (`apps/auth/README.md` lists its settings). Central reaches
 through a Cloudflare Tunnel the cluster dials out, at a hostname of its own, so nothing on GKE takes
 inbound traffic. One public hostname serves central and the site: central's Worker takes its paths,
 and the site's Worker takes the rest. Cloudflare Access guards it. `deploy/staging/` in the
-repository is a working kustomization of this setup; copy it and replace its project, hostnames,
-and names with your own.
+repository is a working kustomization of this setup, on top of `deploy/base/`; copy both and replace
+its project, hostnames, and names with your own.
 
 | Piece | What runs |
 | --- | --- |

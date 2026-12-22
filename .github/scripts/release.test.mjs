@@ -14,7 +14,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { isReleaseMerge, newestReleaseMerge, releaseValidated } from './release-merge.mjs'
+import {
+  isReleaseMerge,
+  newestReleaseMerge,
+  releasedApps,
+  releaseValidated,
+} from './release-merge.mjs'
 
 const workflow = (name) =>
   readFileSync(new URL(`../workflows/${name}.yml`, import.meta.url), 'utf8')
@@ -23,14 +28,20 @@ const job = (source, name) =>
 const step = (source, name) =>
   source.match(new RegExp(`- name: ${name}\n([\\s\\S]*?)(?=\n {6}(?:#|- )|$)`))?.[1] ?? ''
 
-test('production deploys migrations, then the auth server, then the site, and only checked code', () => {
+test('production deploys storage, then each Worker after those it binds, and only checked code', () => {
   const deploy = workflow('deploy')
   const cloudflare = job(deploy, 'cloudflare')
   const order = [
     'Check D1 access',
     'Build deployment artifacts',
+    'Wait for the server image',
+    'Apply storage database migrations',
+    'Deploy the storage Worker',
+    'Deploy the bundling Worker',
+    'Deploy the broker',
+    'Deploy the dispatch Worker',
     'Apply waitlist database migrations',
-    'Deploy the auth server',
+    'Deploy central',
     'Deploy the site',
   ]
   const positions = order.map((name) => cloudflare.indexOf(`- name: ${name}\n`))
@@ -39,20 +50,44 @@ test('production deploys migrations, then the auth server, then the site, and on
     `deploy steps out of order: ${positions}`,
   )
   for (const name of order) assert.doesNotMatch(step(cloudflare, name), /\bif:/, name)
-  assert.match(
-    step(cloudflare, 'Apply waitlist database migrations'),
-    /wrangler d1 migrations apply textile-waitlist --remote --env production/,
+  for (const [name, directory, database] of [
+    ['Apply storage database migrations', 'packages/storage', 'textile-storage'],
+    ['Apply waitlist database migrations', 'apps/auth', 'textile-waitlist'],
+  ]) {
+    const command = `pnpm --dir ${directory} exec wrangler d1 migrations`
+    assert.ok(
+      step(cloudflare, name).includes(`${command} apply ${database} --remote --env production`),
+      name,
+    )
+  }
+  // Until the server image exists, Wrangler only reads both databases, so a missing database or
+  // image stops the release with nothing changed.
+  const untilImage = cloudflare.slice(0, cloudflare.indexOf('- name: Wait for the server image\n'))
+  assert.deepEqual(
+    [...untilImage.matchAll(/ wrangler (.*)$/gm)].map(([, command]) => command),
+    ['textile-storage', 'textile-waitlist'].map(
+      (database) => `d1 execute ${database} --remote --env production --command 'SELECT 1'`,
+    ),
   )
-  for (const name of ['Deploy the auth server', 'Deploy the site'])
+  for (const [name, directory] of [
+    ['Deploy the storage Worker', 'packages/storage'],
+    ['Deploy the bundling Worker', 'apps/bundler'],
+    ['Deploy the broker', 'apps/broker'],
+    ['Deploy the dispatch Worker', 'apps/dispatch'],
+    ['Deploy central', 'apps/auth'],
+    ['Deploy the site', 'apps/web'],
+  ]) {
+    assert.ok(step(cloudflare, name).includes(`working-directory: ${directory}\n`), name)
     assert.match(step(cloudflare, name), /wrangler deploy --env production/)
+  }
   assert.match(cloudflare, /CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f/)
-  // The release is resolved and checked in the job that deploys it, so a re-run of that job can
-  // never reuse a stale target or skip the checks of what it now ships.
+  // The release is resolved and checked in the job that deploys its Workers, so a re-run of that job
+  // can never reuse a stale target or skip the checks of what it now ships.
   assert.deepEqual(
     [...deploy.slice(deploy.indexOf('\njobs:\n')).matchAll(/\n {2}([\w-]+):\n/g)].map(
       ([, id]) => id,
     ),
-    ['cloudflare'],
+    ['cloudflare', 'gke'],
   )
   const before = [
     'Resolve the release to deploy',
@@ -71,16 +106,124 @@ test('production deploys migrations, then the auth server, then the site, and on
     .slice(1)
     .filter((body) => body.includes('secrets.CLOUDFLARE_API_TOKEN'))
     .map((body) => body.slice(0, body.indexOf('\n')))
-  assert.deepEqual(tokenSteps, [
-    'Check D1 access',
-    'Apply waitlist database migrations',
-    'Deploy the auth server',
-    'Deploy the site',
-  ])
-  assert.equal(cloudflare.match(/secrets\.CLOUDFLARE_API_TOKEN/g).length, tokenSteps.length)
+  assert.deepEqual(
+    tokenSteps,
+    order.filter(
+      (name) => !['Build deployment artifacts', 'Wait for the server image'].includes(name),
+    ),
+  )
+  assert.equal(deploy.match(/secrets\.CLOUDFLARE_API_TOKEN/g).length, tokenSteps.length)
   const checkCode = step(cloudflare, 'Check code')
   assert.match(checkCode, /if: steps.target.outputs.checked != 'true'/)
   assert.match(checkCode, /pnpm check\n\s+pnpm spec:check/)
+})
+
+test('production waits for the release image before anything changes, and pins its digest', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'textile-release-image-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const command = (name, body) =>
+    writeFileSync(join(directory, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+  // CI's run is `completed`, and the image published, from the Nth look on.
+  command('gh', '[ "$(cat looks)" -ge "$CI_DONE" ] && echo completed || echo in_progress')
+  command(
+    'docker',
+    `looks=$(cat looks)
+[ -n "$REGISTRY_DOWN" ] && { echo "ERROR: 503 Service Unavailable" >&2; exit 1; }
+[ "$looks" -ge "$PUBLISHED" ] || { echo "ERROR: $4: not found" >&2; exit 1; }
+printf '{"digest":"sha256:%s"}\\n' "$(printf %s "$4" | sha256sum | cut -c1-64)"`,
+  )
+  command('sleep', 'echo $(($(cat looks) + 1)) > looks')
+  const cloudflare = job(workflow('deploy'), 'cloudflare')
+  const sha = 'a'.repeat(40)
+  const wait = (env) => {
+    writeFileSync(join(directory, 'looks'), '0')
+    const result = runStep(step(cloudflare, 'Wait for the server image'), directory, {
+      RELEASE_SHA: sha,
+      CI_DONE: '999',
+      PUBLISHED: '999',
+      ...env,
+    })
+    return { ...result, looks: Number(readFileSync(join(directory, 'looks'), 'utf8')) }
+  }
+  const image = 'ghcr.io/mia-cx/textile/server'
+  const digest = createHash('sha256').update(`${image}:sha-${sha}`).digest('hex')
+  const pinned = `server=${image}@sha256:${digest}\n`
+
+  // Published already, as for a retry, or while this waits for CI to build it.
+  for (const looks of [0, 3]) {
+    const found = wait({ PUBLISHED: String(looks) })
+    assert.equal(found.status, 0, found.stderr)
+    assert.equal(found.output, pinned)
+    assert.equal(found.looks, looks)
+  }
+  // CI finished without it, so waiting longer is pointless.
+  const failed = wait({ CI_DONE: '2' })
+  assert.equal(failed.status, 1)
+  assert.equal(failed.output, '')
+  assert.equal(failed.looks, 2)
+  assert.match(failed.stdout, /::error::CI finished without publishing/)
+  // A registry outage is not a missing image: it keeps trying, then fails.
+  const down = wait({ CI_DONE: '0', REGISTRY_DOWN: 'true' })
+  assert.equal(down.status, 1)
+  assert.equal(down.output, '')
+  assert.equal(down.looks, 60)
+})
+
+test("production's bot hosts deploy after its Workers, from the same attempt and release", (t) => {
+  const deploy = workflow('deploy')
+  const gke = job(deploy, 'gke')
+  assert.match(gke, /\n {4}needs: cloudflare\n/)
+  const order = [
+    'Check the Workers deployed in this attempt',
+    'Check out the release',
+    'Sign in to Google Cloud',
+    'Set up gcloud',
+    'Get cluster credentials',
+    'Apply the manifests',
+    'Wait for the rollouts',
+  ]
+  const positions = order.map((name) => gke.indexOf(`- name: ${name}\n`))
+  assert.ok(
+    positions.every((position, i) => position >= 0 && (i === 0 || position > positions[i - 1])),
+    `GKE steps out of order: ${positions}`,
+  )
+
+  // Re-running only this job keeps the outputs of an earlier attempt's `cloudflare`, whose release
+  // may no longer be the one the Workers run.
+  const directory = mkdtempSync(join(tmpdir(), 'textile-release-attempt-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  assert.match(job(deploy, 'cloudflare'), /\n {6}attempt: \$\{\{ github.run_attempt \}\}\n/)
+  const attempt = (workers, own) =>
+    runStep(step(gke, order[0]), directory, { WORKERS_ATTEMPT: workers, GITHUB_RUN_ATTEMPT: own })
+  assert.equal(attempt('2', '2').status, 0)
+  assert.equal(attempt('1', '2').status, 1)
+
+  assert.match(
+    step(gke, 'Check out the release'),
+    /ref: \$\{\{ needs.cloudflare.outputs.sha \}\}\n/,
+  )
+  const apply = step(gke, 'Apply the manifests')
+  assert.match(apply, /working-directory: deploy\/production\n/)
+  assert.match(apply, /SERVER: \$\{\{ needs.cloudflare.outputs.server \}\}\n/)
+  assert.match(
+    apply,
+    /kustomize edit set image "ghcr.io\/mia-cx\/textile\/server=\$SERVER"\n\s+kubectl apply -k \.\n/,
+  )
+  assert.match(
+    step(gke, 'Sign in to Google Cloud'),
+    /workload_identity_provider: projects\/248969293116\/locations\/global\/workloadIdentityPools\/github\/providers\/textile\n\s+service_account: textile-deployer@textile-515510.iam.gserviceaccount.com\n/,
+  )
+  assert.match(
+    step(gke, 'Wait for the rollouts'),
+    /for workload in deployment\/cloudflared statefulset\/textile-bot-host; do\n\s+kubectl --namespace textile rollout status "\$workload"/,
+  )
+  // Google Cloud's sign-in stays out of the job that runs the checks and builds.
+  assert.doesNotMatch(job(deploy, 'cloudflare'), /id-token/)
+
+  // A called workflow gets no permission its caller doesn't grant, and fails to start without one.
+  const granted = job(workflow('release'), 'deploy')
+  for (const [, permission] of deploy.matchAll(/^ {6}([\w-]+: (?:read|write))$/gm))
+    assert.ok(granted.includes(`\n      ${permission}\n`), permission)
 })
 
 /**
@@ -195,6 +338,12 @@ test('only a release merge or an explicit retry deploys, and CI proves the tree 
   assert.match(deploy, /release_sha: \$\{\{ needs.plan.outputs.release_sha \}\}/)
   assert.match(deploy, /checks_validated: \$\{\{ needs.plan.outputs.validated == 'true' \}\}/)
   assert.match(job(release, 'tag'), /needs.deploy.result == 'success'/)
+  // A retry must name a release that bumped one of the apps the tag job tags.
+  assert.ok(
+    step(job(release, 'plan'), 'Resolve release commit').includes(
+      `for app in ${releasedApps.join(' ')}; do`,
+    ),
+  )
   assert.match(job(release, 'release-pr'), /if: inputs.retry_release_commit == ''/)
   const ci = job(workflow('ci'), 'check')
   for (const name of ['Record the tested release tree', 'Upload the tested release tree'])
@@ -284,7 +433,7 @@ test('one lock covers the whole deploy, which ships the newest release unless a 
     'a lock inside deploy.yml would leave the checks outside it',
   )
   assert.match(deploy, /deployed_sha:\n[^\n]*\n\s+value: \$\{\{ jobs.cloudflare.outputs.sha \}\}/)
-  // The checks, the migrations, and both Workers all use the resolved release.
+  // The checks, the migrations, and every Worker all use the resolved release.
   const cloudflare = job(deploy, 'cloudflare')
   assert.match(
     step(cloudflare, 'Check out the release'),
@@ -300,7 +449,7 @@ test('one lock covers the whole deploy, which ships the newest release unless a 
   for (const line of requested) assert.match(line, /^\s+REQUESTED_SHA: /)
   assert.match(
     step(cloudflare, 'Report what was deployed'),
-    /Production runs \\`\$RELEASE_SHA\\`\.[\s\S]*GITHUB_STEP_SUMMARY/,
+    /Production's Workers run \\`\$RELEASE_SHA\\`\.[\s\S]*GITHUB_STEP_SUMMARY/,
   )
 })
 

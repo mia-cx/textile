@@ -21,6 +21,18 @@
   // On Cloudflare, with `wrangler secret put` (ops/production.md).
   "secrets": { "required": ["STORAGE_SECRET", "BOT_TOKEN_KEY", "WORKFLOW_SECRET_KEY"] },
   "env": {
+    // A release deploys it before the dispatch Worker and central, which bind its Bot objects.
+    "production": {
+      "workers_dev": false,
+      "preview_urls": false,
+      "observability": { "enabled": false },
+      // Environments don't inherit bindings.
+      "durable_objects": { "bindings": [{ "name": "BOT", "class_name": "Bot" }] },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Bot"] }],
+      "services": [{ "binding": "STORAGE", "service": "textile-storage-production" }],
+      "vars": { "PLATFORM_ZONE": "textile.cx" },
+      "secrets": { "required": ["STORAGE_SECRET", "BOT_TOKEN_KEY", "WORKFLOW_SECRET_KEY"] }
+    },
     "staging": {
       "workers_dev": false,
       "preview_urls": false,

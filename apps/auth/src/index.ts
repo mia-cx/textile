@@ -35,8 +35,8 @@ interface D1 {
 }
 
 /**
- * Central's settings, which turn on `/mcp`, `/voice`, and `/health/*`. Without `BOT_HOSTS`, as in
- * production until it has bot hosts, those paths answer 404.
+ * Central's settings, which turn on `/mcp`, `/voice`, and `/health/*`. Without `BOT_HOSTS`, those
+ * paths answer 404.
  */
 export interface CentralEnv {
   /**
@@ -103,7 +103,7 @@ const d1Waitlist =
       .run()
   }
 
-/** What this Worker serves, as its production routes list it. */
+/** What the auth server serves without central. */
 const PATHS = ['/register', '/authorize', '/token', '/auth/discord/callback']
 const ISSUER_METADATA = '/.well-known/oauth-authorization-server'
 /** `/mcp`'s metadata, which only central serves. */

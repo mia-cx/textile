@@ -31,8 +31,9 @@
         { "pattern": "textile.cx", "custom_domain": true },
         { "pattern": "www.textile.cx", "custom_domain": true }
       ],
-      "vars": { "AUTH_URL": "https://textile.cx" },
-      // The site's own calls to /register and /token reach the auth Worker directly, not over the internet.
+      // Central on textile.cx serves the dashboard's API, so the site offers the dashboard.
+      "vars": { "AUTH_URL": "https://textile.cx", "DASHBOARD": "on" },
+      // The site's own calls to /register, /token, and the dashboard's API reach the auth Worker directly, not over the internet.
       // `textile-auth-production` is apps/auth's `env.production`.
       "services": [{ "binding": "AUTH", "service": "textile-auth-production" }],
       // Environments don't inherit secrets, so they repeat here.
