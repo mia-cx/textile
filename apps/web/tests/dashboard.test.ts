@@ -651,7 +651,8 @@ describe('the agents page', () => {
     expect(html).toContain('Claude &lt;b>Code&lt;/b>')
     expect(html).toContain('Solum, 999999999999999999')
     expect(html).toContain('Dec 12, 09:30 UTC')
-    expect(html).toContain('Never')
+    expect(html).toContain('No bots')
+    expect(html).toContain('Never used')
   })
 
   it('tells someone with no agents how to connect one', async () => {

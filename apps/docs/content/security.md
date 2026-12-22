@@ -34,6 +34,14 @@ Discord login grant. It expires with that grant, after seven days at most. Refre
 Discord's own refresh token, and Discord rejects a reused one, so a stolen refresh token or
 authorization code works at most once. No login state lives in server memory.
 
+Where central runs on Cloudflare with the storage Worker, connecting an agent also records it there:
+who connected it, the name its client gave itself, when it was connected and last used, and which
+bots it called as. The relay token carries that record's ID, and central checks it on every
+request. Revoking the agent on the dashboard's Agents page refuses its next request, voice socket,
+and refresh, so it has to sign in again. A voice socket already open stays open until it closes.
+While storage can't be read, central answers 503 and lets no agent in. A record is deleted 31 days
+after its last use, or once no kept workflow revision was published through it, if that's later.
+
 ## Stored bot tokens
 
 An agent's first call for a bot stores its token in the storage Worker, encrypted with the operator's

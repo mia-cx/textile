@@ -51,10 +51,10 @@ const named = (ids: ReadonlyArray<string>) =>
             <tr>
               <!-- The client picked its own name, so its direction stays its own too. -->
               <td class="name"><bdi>{agent.name}</bdi></td>
-              <td class="muted bots" data-label="Bots used">{agent.bots.length === 0 ? 'None' : named(agent.bots)}</td>
+              <td class="muted bots" data-label={agent.bots.length === 0 ? undefined : 'Bots used'}>{agent.bots.length === 0 ? 'No bots' : named(agent.bots)}</td>
               <td class="muted when" data-label="Connected"><time datetime={agent.connectedAt}>{when(agent.connectedAt)}</time></td>
-              <td class="muted when" data-label="Last used">
-                {#if agent.lastUsedAt === null}Never{:else}<time datetime={agent.lastUsedAt}>{when(agent.lastUsedAt)}</time>{/if}
+              <td class="muted when" data-label={agent.lastUsedAt === null ? undefined : 'Last used'}>
+                {#if agent.lastUsedAt === null}Never used{:else}<time datetime={agent.lastUsedAt}>{when(agent.lastUsedAt)}</time>{/if}
               </td>
               <td class="end side">
                 <button type="button" class="button button-danger button-compact" popovertarget="revoke-{agent.id}" aria-label="Revoke {agent.name}">Revoke</button>
