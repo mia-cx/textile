@@ -15,7 +15,7 @@ the values and steps for Textile's own deployment.
 | Central, with the auth server | `textile-auth-production` (`apps/auth`, `env.production`) |
 | Site Worker | `textile-web-production` (`apps/web`, `env.production`), the dashboard included |
 | Storage Worker | `textile-storage-production` (`packages/storage`) at `https://storage.textile.cx`, D1 `textile-storage` |
-| Bundling Worker | `textile-bundler-production` (`apps/bundler`) at `https://bundler.textile.cx` |
+| Bundling Worker | `textile-bundler-production` (`apps/bundler`), no hostname: central and the dispatch Worker reach it through service bindings |
 | Broker | `textile-broker-production` (`apps/broker`), no hostname |
 | Dispatch Worker | `textile-dispatch-production` (`apps/dispatch`) at `https://dispatch.textile.cx`, `https://activities.textile.cx`, and `textile.cx/workflows/*`, with dispatch namespace `textile` |
 | Bot hosts and cloudflared | `deploy/production/`, on GKE cluster `textile`, project `textile-515510`, region `us-east1`, namespace `textile` |
@@ -52,46 +52,54 @@ anything.
 | `textile.cx` central paths, `textile.cx/workflows/*` | central, the dispatch Worker | the allowlist; each workflow's own checks | the release (Worker routes) |
 | `storage.textile.cx`, `dispatch.textile.cx` | storage, the dispatch Worker | Access, bot hosts' service token, and each Worker's secret | the release (custom domains) |
 | `bot-host-0.textile.cx`, `bot-host-1.textile.cx` | bot hosts, through the Tunnel | Access, central's service token, and `BOT_HOST_SECRET` | step 5 |
-| `bundler.textile.cx` | the bundling Worker | `BUNDLER_SECRET` | the release (custom domain) |
 | `activities.textile.cx` | the dispatch Worker, Activities only | public: each request carries the user's Discord token | the release (custom domain) |
 
-### 1. Decide whether production can share this Cloudflare account
+### 1. Know what staging can reach
 
-[The design](../apps/docs/research/workers-for-platforms.md#publishing-a-revision-as-a-user-worker)
-makes this a condition for production running workflows. Staging's namespace token must not be able
-to bind a database outside its namespace. Run
-[the test on staging](#workflow-routes-on-workers-for-platforms) (step 7 there) and write its result
-in that step. The token on staging's dispatch Worker can't be read back, so if nobody saved it, make
-another with the same role and scope, and delete it afterwards:
+Staging's dispatch Worker holds two tokens that reach every D1 database on this Cloudflare account,
+so they reach production's while the two environments share it:
 
-- Cloudflare refuses the upload: continue.
-- Cloudflare accepts it: stop. The design then puts production's namespace and data in an account of
-  their own, which changes the account ID in every step below. Mia decides.
+- `CLOUDFLARE_NAMESPACE_TOKEN`, through a user Worker it uploads. Its scope limits which user Workers
+  it can write, not which databases they bind
+  ([tested on staging](#workflow-routes-on-workers-for-platforms)).
+- `CLOUDFLARE_D1_TOKEN`, directly. D1 Edit is granted per account.
 
-The test covers only the namespace token. The dispatch Workers also hold a `CLOUDFLARE_D1_TOKEN`
-with D1 Edit, which is granted per account. Staging's can therefore read and write production's
-databases while both share this account. Bot tokens and workflow secrets are sealed there, under
-keys D1 never holds.
+Bot tokens and workflow secrets are sealed in storage's database, under keys no database holds.
+Everything else there, and in bots' own databases, is readable.
+
+<!-- Owner's decision on sharing the account goes here, before anyone starts step 2. -->
 
 ### 2. Prepare a shell
 
-Sign in with `gcloud auth login` as a project owner and with `pnpm exec wrangler login`. Create a
-Cloudflare API token for this setup, and delete it after step 5, with these permissions:
+Create a Cloudflare API token for this setup, and delete it after step 5, with these permissions:
 
 - Account `492214885e7a580ccc1d141dfdb4dc5f`: Access: Apps and Policies, Edit; Access: Service
   Tokens, Edit; Cloudflare Tunnel, Edit.
 - Zone `textile.cx`: Zone, Read; DNS, Edit.
 
-From the root of a checkout of `main`, after `pnpm install --frozen-lockfile && pnpm build`, define
-these in one shell and keep it open. No command below prints a secret.
+From the root of a checkout of `main`, install, build, and sign in to Google Cloud as a project owner
+and to Cloudflare:
+
+```sh
+pnpm install --frozen-lockfile && pnpm build
+gcloud auth login
+pnpm --dir apps/auth exec wrangler login
+```
+
+Then define these in one shell, still at the root, and keep it open. Every command in steps 2 to 8
+runs there, and none prints a secret.
 
 ```sh
 export CLOUDFLARE_ACCOUNT_ID=492214885e7a580ccc1d141dfdb4dc5f
 API=https://api.cloudflare.com/client/v4
 printf 'Setup token: '; read -rs SETUP_TOKEN; echo
 cf() { curl -sS --fail-with-body -H "Authorization: Bearer $SETUP_TOKEN" -H 'Content-Type: application/json' "$@"; }
-# Reads a value on stdin into production's Secret Manager secret textile-<name>.
-keep() { gcloud secrets versions add "textile-$1" --project textile-515510 --data-file=-; }
+# Reads a value on stdin into production's Secret Manager secret textile-<name>. Refuses an empty one.
+keep() {
+  value="$(cat)"
+  if [ -z "$value" ]; then echo "No value for textile-$1; nothing saved." >&2; return 1; fi
+  printf %s "$value" | gcloud secrets versions add "textile-$1" --project textile-515510 --data-file=-
+}
 # Writes textile-<name>'s value to stdout, for a pipe.
 secret() { gcloud secrets versions access latest --secret "textile-$1" --project textile-515510; }
 ```
@@ -124,8 +132,14 @@ central's current list with this one, so include everyone already on it. The cur
 read back:
 
 ```sh
-printf 'User IDs: '; read -r ids; printf %s "$ids" | keep allowed-user-ids; unset ids
+printf 'User IDs: '; read -r ids
+if printf %s "$ids" | grep -Eqx '[0-9]{17,21}(,[0-9]{17,21})*'; then printf %s "$ids" | keep allowed-user-ids
+else echo 'Not saved: that is not a comma-separated list of Discord user IDs.' >&2; fi
+unset ids
 ```
+
+One malformed ID would stop central from starting, sign-in included, so only a well-formed list is
+saved.
 
 ### 4. Put Access in front of the machine hostnames
 
@@ -137,8 +151,8 @@ They don't expire, because an expired one would cut production off with no warni
 service_token() {   # <name> <secret prefix>: prints only the token's ID
   made="$(cf -X POST "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/access/service_tokens" \
     --data "$(jq -n --arg name "$1" '{name: $name, duration: "forever"}')")" || { printf '%s\n' "$made" >&2; return 1; }
-  printf %s "$made" | jq -j .result.client_id | keep "$2-client-id" >&2
-  printf %s "$made" | jq -j .result.client_secret | keep "$2-client-secret" >&2
+  printf %s "$made" | jq -j '.result.client_id // empty' | keep "$2-client-id" >&2
+  printf %s "$made" | jq -j '.result.client_secret // empty' | keep "$2-client-secret" >&2
   printf %s "$made" | jq -r .result.id
   unset made
 }
@@ -167,7 +181,7 @@ The Tunnel gives each bot host a hostname. Its DNS records come last:
 ```sh
 tunnel="$(cf -X POST "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/cfd_tunnel" \
   --data '{"name":"textile-production","config_src":"cloudflare"}' | jq -r .result.id)"
-cf "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/cfd_tunnel/$tunnel/token" | jq -j .result | keep tunnel-token
+cf "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/cfd_tunnel/$tunnel/token" | jq -j '.result // empty' | keep tunnel-token
 cf -X PUT "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/cfd_tunnel/$tunnel/configurations" --data '{"config":{"ingress":[
   {"hostname":"bot-host-0.textile.cx","service":"http://textile-bot-host-0.textile-bot-host.textile.svc.cluster.local:3000"},
   {"hostname":"bot-host-1.textile.cx","service":"http://textile-bot-host-1.textile-bot-host.textile.svc.cluster.local:3000"},
@@ -203,7 +217,7 @@ decline.
 In the dashboard, under Manage Account, Account API Tokens, create two tokens of production's own:
 
 - `textile-production-namespace`: the role **Workers Namespace Editor**, scoped to Specified
-  Namespaces: `textile`. It uploads and deletes user Workers there.
+  Namespaces: `textile`. It uploads and deletes user Workers there, and binds bots' databases to them.
 - `textile-production-d1`: the permission **D1 Edit** on this account. It creates and queries bots'
   databases.
 
@@ -231,8 +245,13 @@ takes effect at once. The code running there ignores all of them but the allowli
 | | `DISCORD_OAUTH_ALLOWED_USER_IDS` | `textile-allowed-user-ids` |
 
 ```sh
-# <directory> <variable>, with the value on stdin.
-put() { (cd "$1" && pnpm exec wrangler secret put "$2" --env production); }
+# <directory> <variable>, with the value on stdin. Refuses an empty one, so a failed read of Secret
+# Manager never blanks a live secret.
+put() {
+  value="$(cat)"
+  if [ -z "$value" ]; then echo "No value for $2; nothing put." >&2; return 1; fi
+  printf %s "$value" | pnpm --dir "$1" exec wrangler secret put "$2" --env production
+}
 secret storage-secret | put packages/storage STORAGE_SECRET
 secret bundler-secret | put apps/bundler BUNDLER_SECRET
 secret storage-secret | put apps/broker STORAGE_SECRET
@@ -242,8 +261,10 @@ done
 secret storage-secret | put apps/dispatch STORAGE_SECRET
 secret bundler-secret | put apps/dispatch BUNDLER_SECRET
 secret dispatch-secret | put apps/dispatch DISPATCH_SECRET
-put apps/dispatch CLOUDFLARE_NAMESPACE_TOKEN   # asks for step 6's token
-put apps/dispatch CLOUDFLARE_D1_TOKEN          # asks for step 6's token
+# Step 6's two tokens, each pasted at the prompt.
+for name in CLOUDFLARE_NAMESPACE_TOKEN CLOUDFLARE_D1_TOKEN; do
+  printf '%s: ' "$name"; read -rs token; echo; printf %s "$token" | put apps/dispatch "$name"; unset token
+done
 secret bot-host-secret | put apps/auth BOT_HOST_SECRET
 secret central-access-client-id | put apps/auth BOT_HOST_ACCESS_CLIENT_ID
 secret central-access-client-secret | put apps/auth BOT_HOST_ACCESS_CLIENT_SECRET
@@ -258,7 +279,7 @@ secret allowed-user-ids | put apps/auth DISCORD_OAUTH_ALLOWED_USER_IDS
 sessions. Put both again whenever the vault key changes.
 
 Bot hosts and cloudflared read theirs from Secret Manager, as `deploy/production/secrets.yaml` lists:
-the five from step 3, `textile-allowed-user-ids`, `textile-storage-access-client-id` and `-secret`,
+those from step 3 except the bundler's, `textile-allowed-user-ids`, `textile-storage-access-client-id` and `-secret`,
 and `textile-tunnel-token`. Each needs a value before the release, or the pods never start.
 
 **Keep these four.** They are already on production's Workers and can't be read back, so leave them
@@ -297,6 +318,11 @@ does: merge the release pull request as [Releasing](#releasing) describes, then
 to staging with it. Google Cloud needs nothing new either: `textile-deployer`, namespace `textile`,
 and access to its secrets come from `terraform/textile-gcp` in mia-cx/yggdrasil-spec.
 
+Production's bot hosts have no bundling Worker to call, because central publishes every workflow
+itself while `TOOLS_ON_WORKER` is `all`. Before setting it to `api` or `off` there, give the bundler a
+hostname and bot hosts `BUNDLER_URL` and `BUNDLER_SECRET`, as staging has. Otherwise bot hosts bundle
+in their own process.
+
 ## Checking production
 
 After the release's `Deploy to GKE` job succeeds:
@@ -308,7 +334,6 @@ code https://textile.cx/.well-known/oauth-protected-resource/mcp        # 200
 code -X POST https://textile.cx/mcp                                     # 401
 code https://textile.cx/workflows/1/none                                # 404
 code https://activities.textile.cx/                                     # 404
-code -X POST https://bundler.textile.cx/                                # 401
 # Access turns away anyone without a service token.
 for host in storage dispatch bot-host-0 bot-host-1; do code "https://$host.textile.cx/"; done   # 403
 gcloud container clusters get-credentials textile --project=textile-515510 --location=us-east1 --dns-endpoint
@@ -356,17 +381,19 @@ hours after its last call.
 ## Inviting someone
 
 Central checks the allowlist on every request, so a person gets in as soon as central's copy names
-them. Secret Manager holds the copy you can read, so change that one first:
+them. Secret Manager holds the copy you can read, so this adds the ID to that one and then puts the
+result on central. Run it from the root of the checkout. It changes nothing unless every ID is well
+formed, because one malformed ID stops central from starting, sign-in included:
 
 ```sh
 printf 'Discord user ID: '; read -r id
-list="$(gcloud secrets versions access latest --secret textile-allowed-user-ids --project textile-515510)" \
-  && printf '%s,%s' "$list" "$id" \
-  | gcloud secrets versions add textile-allowed-user-ids --project textile-515510 --data-file=-
+list="$(gcloud secrets versions access latest --secret textile-allowed-user-ids --project textile-515510),$id"
+if printf %s "$list" | grep -Eqx '[0-9]{17,21}(,[0-9]{17,21})*'; then
+  printf %s "$list" | gcloud secrets versions add textile-allowed-user-ids --project textile-515510 --data-file=- \
+    && printf %s "$list" | CLOUDFLARE_ACCOUNT_ID=492214885e7a580ccc1d141dfdb4dc5f \
+      pnpm --dir apps/auth exec wrangler secret put DISCORD_OAUTH_ALLOWED_USER_IDS --env production
+else echo 'Nothing changed: that is not a Discord user ID, or the current list could not be read.' >&2; fi
 unset list id
-gcloud secrets versions access latest --secret textile-allowed-user-ids --project textile-515510 \
-  | (cd apps/auth && CLOUDFLARE_ACCOUNT_ID=492214885e7a580ccc1d141dfdb4dc5f \
-    pnpm exec wrangler secret put DISCORD_OAUTH_ALLOWED_USER_IDS --env production)
 ```
 
 Bot hosts need no restart: they read the list only to check that one is set. They pick up the new
@@ -453,6 +480,7 @@ The first release has no earlier one. To take it back, return central and the si
 noted in [step 8](#8-allow-the-release), then stop the bot hosts:
 
 ```sh
+export CLOUDFLARE_ACCOUNT_ID=492214885e7a580ccc1d141dfdb4dc5f
 (cd apps/auth && pnpm exec wrangler rollback <version ID> --env production)
 (cd apps/web && pnpm exec wrangler rollback <version ID> --env production)
 kubectl -n textile scale statefulset/textile-bot-host --replicas=0
@@ -623,7 +651,7 @@ Worker (step 6), route requests still reach bot hosts through the Tunnel. Do the
 
 1. Create an account API token (Manage Account, Account API Tokens) with the role **Workers
    Namespace Editor**, scoped to Specified Namespaces: `textile-staging`. It uploads and deletes
-   user Workers in that namespace and nothing else.
+   user Workers in that namespace, and can bind any D1 on the account to them.
 2. Put the secrets, from a checkout of `main` after `pnpm install && pnpm build`. Both Workers
    declare them in `secrets.required`, and Wrangler refuses a first deploy without them, so they
    go first: `wrangler secret put` creates each Worker as an empty draft that holds them.
@@ -681,18 +709,10 @@ Worker (step 6), route requests still reach bot hosts through the Tunnel. Do the
    enabled workflow's route, then check its run with `discord_workflow_logs`. The first request
    to each revision uploads its user Worker, so it takes a second or two longer. To switch back,
    point the route at no Worker again.
-7. Not recorded as run yet; write the result here.
-   Test the namespace token's reach: upload, with the token from step 1, a user Worker that
-   binds D1 `textile-storage-staging`. If Cloudflare accepts it, the token reaches data outside
-   the namespace, and production's namespace and data need an account of their own:
-   ```sh
-   printf 'export default { fetch: () => new Response("x") }' > probe.js
-   curl -sS -X PUT -H "Authorization: Bearer $NAMESPACE_TOKEN" \
-     "https://api.cloudflare.com/client/v4/accounts/492214885e7a580ccc1d141dfdb4dc5f/workers/dispatch/namespaces/textile-staging/scripts/binding-probe" \
-     -F 'metadata={"main_module":"probe.js","compatibility_date":"2026-10-01","bindings":[{"type":"d1","name":"DB","id":"5d6046e0-2a5b-440b-a81e-6afbe2c11ccb"}]};type=application/json' \
-     -F 'probe.js=@probe.js;type=application/javascript+module'
-   ```
-   Delete `binding-probe` from the namespace afterwards if it was created.
+
+The namespace token reaches past its namespace. On 11 December 2026, Cloudflare accepted an upload
+with staging's token of a user Worker bound to D1 `textile-storage-staging`. Whoever holds the token
+can read and write any D1 database on this account through a Worker they upload.
 
 ### Workflow events and schedules on Workers for Platforms
 
