@@ -53,7 +53,7 @@ export const newestReleaseMerge = (pullRequests, repository) =>
   releasesByMerge(pullRequests, repository).at(-1)?.merge_commit_sha
 
 /** The apps release.yml versions, each tagged `<app>-v<version>` on the release that bumped it. */
-export const releasedApps = ['auth', 'web', 'server']
+export const releasedApps = ['auth', 'web', 'server', 'broker', 'dispatch', 'bundler']
 
 /**
  * Untagged `[tag, commit]` pairs for every app version a release merge up to `deployed` bumped.
