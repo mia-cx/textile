@@ -1,6 +1,6 @@
 {
   "name": "@mia-cx/discord-catalog",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Every Discord HTTP API operation, the permissions Discord requires for each, and an effective-permission resolver. Runs in Node and Cloudflare Workers.",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
@@ -36,10 +36,10 @@
     "discord-api-types": "0.38.51"
   },
   "peerDependencies": {
-    "effect": "4.0.0-beta.101"
+    "effect": "4.0.0-beta.107 || ^4.0.0"
   },
   "devDependencies": {
-    "effect": "4.0.0-beta.101"
+    "effect": "4.0.0-beta.107"
   },
   "publishConfig": {
     "access": "public",

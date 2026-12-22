@@ -23,4 +23,27 @@ allowBuilds:
 
 # Opus disables NEON in its Linux config; do not compile the unused NEON sources there.
 patchedDependencies:
+  # Opus's installer, taught tar 8's API for the override below. Drop with it.
+  '@discordjs/node-pre-gyp@0.4.5': patches/@discordjs__node-pre-gyp@0.4.5.patch
   '@discordjs/opus@0.10.0': patches/@discordjs__opus@0.10.0.patch
+  # Types only: Schema.d.ts names a type that SchemaAST.d.ts lacks, and the repo typechecks libraries.
+  # Drop once Effect ships declarations that resolve.
+  effect@4.0.0-beta.107: patches/effect@4.0.0-beta.107.patch
+
+overrides:
+  # @effect/platform-node asks for ^4.0.0-beta.107, which also matches 4.x stable, and stable's modules moved.
+  # Move this with the effect pin; drop it once effect is on stable.
+  '@effect/platform-node-shared': 4.0.0-beta.107
+  # Opus's installer asks for tar 6, whose fixes are all in 8. Drop once @discordjs/node-pre-gyp takes tar 8.
+  '@discordjs/node-pre-gyp>tar': 8.1.12
+  # Each parent below still asks for a version with an open advisory, and has no release that doesn't.
+  # Drop a line once its parent's own range reaches the version here.
+  '@sveltejs/kit@2>cookie': 0.7.2
+  '@svartz/plugins>minimatch': 11.0.19
+  '@svartz/plugins>sharp': 0.35.6
+  '@tailwindcss/typography>postcss-selector-parser': 6.1.5
+  'hast-util-from-html>parse5': 8.1.1
+  'hast-util-raw>parse5': 8.1.1
+  'mermaid>katex': 0.18.10
+  'micromark-extension-math>katex': 0.18.10
+  'rehype-katex>katex': 0.18.10

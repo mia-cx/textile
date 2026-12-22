@@ -13,7 +13,7 @@
     "@textile/core": "workspace:*",
     "@textile/persistence": "workspace:*",
     "argon2": "0.45.1",
-    "effect": "4.0.0-beta.101",
+    "effect": "4.0.0-beta.107",
     "jose": "6.2.4"
   }
 }
