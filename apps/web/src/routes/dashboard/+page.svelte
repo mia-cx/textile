@@ -65,7 +65,7 @@ $effect(() => {
                   </a>
                 </td>
                 <td class="side"><BotState running={bot.running} refused={bot.refused} /></td>
-                <td class="muted">{bot.role === 'manage' ? 'Manage' : 'Read-only'}</td>
+                <td class="muted role">{bot.role === 'manage' ? 'Manage' : 'Read-only'}</td>
               </tr>
             {/each}
           </tbody>
@@ -76,7 +76,7 @@ $effect(() => {
 
   <section class="panel" aria-labelledby="add" id="add-bot">
     <div class="panel-head"><h2 class="panel-title" id="add">Add a bot</h2></div>
-    <div class="body">
+    <div class="panel-body">
       <p class="lede">
         Paste a bot's token from the Discord Developer Portal. Textile checks with Discord that it's a bot's, stores it,
         and brings the bot online, as your agent's first call with it would. If you reset a bot's token, paste the new
@@ -145,8 +145,11 @@ $effect(() => {
     font-weight: 550;
     overflow-wrap: anywhere;
   }
-  .body {
-    padding: 1rem;
+  /* On a phone, under the name rather than the avatar. */
+  @media (max-width: 40rem) {
+    .role {
+      padding-left: 2.75rem;
+    }
   }
   .lede {
     max-width: 44rem;
