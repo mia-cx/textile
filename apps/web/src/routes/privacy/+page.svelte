@@ -29,8 +29,8 @@ const email = 'hello@mia.cx'
     <li>The bots you brought to Textile, and when.</li>
     <li>The bots you manage because Discord says you own them or are on their team, and your role there.</li>
     <li>
-      The agents you connected: each one's name, when you connected it, when it last used Textile, and whether you
-      revoked it.
+      The agents you connected: each one's name, when you connected it, when it last used Textile, which bots it used,
+      and whether you revoked it.
     </li>
     <li>
       The changes you or your agents made to a bot: what changed, when, and whether an agent or the dashboard made the
@@ -39,8 +39,9 @@ const email = 'hello@mia.cx'
   </ul>
   <p>
     We use them to show you your bots and agents, to decide who may manage each bot, and to show a bot's managers who
-    changed it. A bot's other managers can see your Discord user ID beside the changes you made. We keep them until you
-    ask us to delete them.
+    changed it. Everyone who can open a bot can see your Discord user ID beside the changes you made, and the name of
+    the agent that published a workflow. We delete an agent's record 31 days after it last used Textile, or once the
+    workflow versions it published are gone if that is later. We keep the rest until you ask us to delete it.
   </p>
   <p>
     We do not store Discord's OAuth access token. We wrap it in an encrypted credential held by your MCP client, and
