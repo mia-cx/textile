@@ -54,7 +54,7 @@ import {
   recordAgentCalls,
   routeDispatches,
 } from './tiers.ts'
-import { createVoiceUpgrade } from './voice.ts'
+import { createVoiceUpgrade, type VoiceUpgradeOptions } from './voice.ts'
 
 const StderrLogging = Layer.succeed(Logger.LogToStderr)(true)
 const csv = (value: string) =>
@@ -296,6 +296,11 @@ const startBotHosting = (
       workflows,
       limiters,
       isolates,
+      grantStands: (grantId: string, userId: string) =>
+        storage.useClientGrant(grantId, userId).catch((error: unknown) => {
+          log(`An open voice socket's client grant was not checked: ${String(error)}`)
+          return undefined
+        }),
       ...(dispatch && { scriptDispatch: dispatchedScripts(dispatch) }),
     }
   })
@@ -454,8 +459,17 @@ const main = Effect.gen(function* () {
   const listen = (handler: Handler) =>
     serve(handler, config.host, config.port, tier === 'all' ? 'textile' : `textile ${tier}`)
   /** Voice sockets for this process's bots, which bot hosting serves. */
-  const voiceFor = (hosting: { readonly bots: BotRuntimes } | undefined) =>
-    hosting && createVoiceUpgrade({ bots: hosting.bots, checkToken: createTokenCheck({ rest }) })
+  const voiceFor = (
+    hosting:
+      | (Pick<VoiceUpgradeOptions, 'grantStands'> & { readonly bots: BotRuntimes })
+      | undefined,
+  ) =>
+    hosting &&
+    createVoiceUpgrade({
+      bots: hosting.bots,
+      checkToken: createTokenCheck({ rest }),
+      grantStands: hosting.grantStands,
+    })
   const closing = (hosting: { readonly bots: BotRuntimes } | undefined) =>
     hosting === undefined ? {} : { close: () => hosting.bots.close() }
 

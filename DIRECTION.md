@@ -48,7 +48,10 @@ and serialise refreshes with a lock file, and every other machine signs in separ
 ## Architecture
 
 - **The auth server** (a Cloudflare Worker) is the OAuth server for MCP clients and the website:
-  client registration, Discord sign-in, relay tokens, and the allowlist. Logins keep no state.
+  client registration, Discord sign-in, relay tokens, and the allowlist. A sign-in in progress keeps
+  no state. With storage, each agent a person connects has a client grant there, which its relay
+  tokens name and every request is checked against, so a person can revoke one agent at once. An
+  unreadable grant answers 503, never as signed out.
   Signing in also puts the person on the waitlist: the Waitlist role in the Textile server, and
   their email in D1, kept only to send one email when they get access. It runs on `textile.cx`
   before the rest of the platform, so the waitlist opens without bot hosts.

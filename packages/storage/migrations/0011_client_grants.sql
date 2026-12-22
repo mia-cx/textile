@@ -1,7 +1,8 @@
 -- The agents each person connected: one row per consent, whose ID every credential the auth server issues for it
--- carries. Central looks it up on each request, so setting `revoked_at` refuses the agent's next one. The client chose
--- its own name when it registered, so the name is untrusted. A row goes 31 days after its last use, once its refresh
--- token has lapsed, unless a kept workflow revision names it.
+-- carries. Central looks it up on each request, so setting `revoked_at` refuses the agent's next one, and bot hosts look
+-- it up again while the agent has a voice socket open. The client chose its own name when it registered, so the name is
+-- untrusted. A row goes 31 days after its last use, once its refresh token has lapsed, unless a kept workflow revision
+-- names it.
 CREATE TABLE client_grants (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL,

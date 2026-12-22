@@ -88,6 +88,8 @@ export default {
       cookie: request.headers.get('cookie'),
     }
     if (url.pathname === '/voice') {
+      // What the bot host checks again while the socket is open.
+      seen.grant = request.headers.get('x-discord-mcp-grant')
       if (url.searchParams.has('moved'))
         return Response.json({ error: 'bot_moved' }, { status: 503, headers: { 'retry-after': '1', 'x-host-only': 'yes' } })
       if (url.searchParams.has('redirect'))
@@ -329,6 +331,7 @@ describe('central on the auth Worker', () => {
       token: SERVING.token,
       access: ACCESS.clientId,
       cookie: null,
+      grant: expect.stringMatching(/^[0-9a-f-]{36}$/),
     })
     expect(messages[1]).toBe('heard hello')
     // Audio is binary both ways.

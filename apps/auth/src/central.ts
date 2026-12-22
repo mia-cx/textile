@@ -37,6 +37,11 @@ const NEVER = new AbortController().signal
  * name someone else; bot hosts read it only from requests carrying the shared secret.
  */
 const ACTOR_HEADER = 'x-discord-mcp-actor'
+/**
+ * The client grant of the agent opening a voice socket. Its bot host holds the socket from then on,
+ * out of central's sight, so the host checks the grant again while it's open. Always replaced, too.
+ */
+const GRANT_HEADER = 'x-discord-mcp-grant'
 
 /** Hop-by-hop and caller-only headers, which never go on to a bot host or back. */
 const NOT_FORWARDED = [
@@ -307,6 +312,7 @@ export const createCentral = ({
   const toHost = (headers: Headers, actorId: string | undefined) => {
     const sent = forwardable(headers)
     sent.delete(ACTOR_HEADER)
+    sent.delete(GRANT_HEADER)
     if (actorId !== undefined) sent.set(ACTOR_HEADER, actorId)
     sent.set('authorization', `Bearer ${secret}`)
     if (access !== undefined) {
@@ -414,6 +420,7 @@ export const createCentral = ({
     if (owner === undefined) return moving('bot_host_unavailable')
     const headers = toHost(request.headers, admitted.actorId)
     headers.set('upgrade', 'websocket')
+    if (admitted.grantId !== undefined) headers.set(GRANT_HEADER, admitted.grantId)
     let response: Response
     try {
       // Never followed: a redirect would carry the bot token and the Access token elsewhere.

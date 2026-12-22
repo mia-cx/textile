@@ -2,12 +2,19 @@ import { type IncomingMessage, STATUS_CODES } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { type BotRuntimes, MAX_VOICE_MESSAGE_BYTES, parseAudioFormat } from '@textile/bot-host'
 import { VOICE_PATH } from '@textile/bot-host/voice-tools'
-import { WebSocketServer } from 'ws'
+import { type WebSocket, WebSocketServer } from 'ws'
 
 export { VOICE_PATH, voiceTools } from '@textile/bot-host/voice-tools'
 
 const SNOWFLAKE = /^\d{17,20}$/
 const KEEPALIVE_MS = 30_000
+/** Who opened a voice socket, and through which client grant, as central checked them. */
+const ACTOR_HEADER = 'x-discord-mcp-actor'
+const GRANT_HEADER = 'x-discord-mcp-grant'
+/** How often an open socket's grant is checked again. */
+const GRANT_CHECK_MS = 60_000
+/** WebSocket's "policy violation", which an agent revoked with its socket open is closed with. */
+const REVOKED_CODE = 1008
 
 /**
  * Voice sockets only carry audio in, so TCP keepalive is what notices a peer that vanished without
@@ -52,14 +59,40 @@ export interface VoiceUpgradeOptions {
   readonly bots: Pick<BotRuntimes, 'use' | 'voice'>
   /** Checks the token with Discord: a refusal, or `undefined` once Discord accepts it as `botId`. */
   readonly checkToken: (credential: string, botId: string) => Promise<Response | undefined>
+  /**
+   * Whether client grant `grantId` is still `userId`'s and not revoked, or undefined while that
+   * can't be read. Asked each `grantCheckMs` a socket is open. Without it, a socket outlasts a
+   * revoke.
+   */
+  readonly grantStands?:
+    | ((grantId: string, userId: string) => Promise<boolean | undefined>)
+    | undefined
+  readonly grantCheckMs?: number
 }
 
 /**
  * Accepts voice sockets for this process's bots: the query names a server where the bot is in a
  * voice channel and the codec, and Discord accepts the token.
  */
-export const createVoiceUpgrade = ({ bots, checkToken }: VoiceUpgradeOptions): VoiceUpgrade => {
+export const createVoiceUpgrade = ({
+  bots,
+  checkToken,
+  grantStands,
+  grantCheckMs = GRANT_CHECK_MS,
+}: VoiceUpgradeOptions): VoiceUpgrade => {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_VOICE_MESSAGE_BYTES })
+
+  /** Close `ws` once the grant central admitted it by is revoked. */
+  const closeOnRevoke = (request: IncomingMessage, ws: WebSocket) => {
+    const { [ACTOR_HEADER]: userId, [GRANT_HEADER]: grantId } = request.headers
+    if (grantStands === undefined || typeof userId !== 'string' || typeof grantId !== 'string')
+      return
+    const checks = setInterval(async () => {
+      if ((await grantStands(grantId, userId)) === false)
+        ws.close(REVOKED_CODE, 'This agent was revoked.')
+    }, grantCheckMs)
+    ws.once('close', () => clearInterval(checks))
+  }
 
   const admit = async (request: IncomingMessage, credential: string, botId: string) => {
     // The path and query only: central already checked the host.
@@ -97,6 +130,7 @@ export const createVoiceUpgrade = ({ bots, checkToken }: VoiceUpgradeOptions): V
         if (admitted instanceof Response) return refuseUpgrade(socket, admitted)
         sockets.handleUpgrade(request, socket, head, (ws) => {
           const { voice, guildId, format } = admitted
+          closeOnRevoke(request, ws)
           if (!voice.attach(guildId, ws, format)) ws.close(1000, 'The bot left the voice channel.')
         })
       },
