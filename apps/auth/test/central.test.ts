@@ -6,10 +6,16 @@ import { Redacted } from 'effect'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
+  answerConsent,
+  beginLogin,
   community,
   discordOAuth,
+  finishLogin,
+  grantOf,
   login,
   loginConfig,
+  redeem,
+  returnFromDiscord,
 } from '../../../packages/login/test/fake-discord.ts'
 import { bundle, plain } from './workerd.ts'
 
@@ -20,6 +26,7 @@ import { bundle, plain } from './workerd.ts'
  */
 const ORIGIN = 'https://staging.textile.test'
 const HUMAN = '234567890123456789'
+const SOMEONE = '222222222222222222'
 const SECRET = 'a-bot-host-secret-of-at-least-32-characters'
 const ACCESS = { clientId: 'access-id.access', clientSecret: 'access-secret' }
 
@@ -129,7 +136,7 @@ const central = {
   },
 }
 
-/** An agent's MCP request, signed in, as `bot`. */
+/** An agent's MCP request, signed in, as `bot`; `headers` may name another login. */
 const mcp = (token: string, headers: Record<string, string> = {}) =>
   central.fetch(
     new Request(`${ORIGIN}/mcp`, {
@@ -145,11 +152,11 @@ const mcp = (token: string, headers: Record<string, string> = {}) =>
   )
 
 /** An agent's voice socket, signed in, as `token`. */
-const voice = async (token: string, query = '?codec=opus') =>
+const voice = async (token: string, query = '?codec=opus', login = accessToken) =>
   mf.dispatchFetch(`${ORIGIN}/voice${query}`, {
     headers: {
       upgrade: 'websocket',
-      authorization: `Bearer ${accessToken}`,
+      authorization: `Bearer ${login}`,
       'x-discord-bot-token': token,
     },
   })
@@ -178,7 +185,7 @@ beforeAll(async () => {
             DISCORD_OAUTH_CLIENT_ID: loginConfig.clientId,
             DISCORD_OAUTH_CLIENT_SECRET: Redacted.value(loginConfig.clientSecret),
             OAUTH_ENCRYPTION_KEY: Redacted.value(loginConfig.encryptionKey),
-            DISCORD_OAUTH_ALLOWED_USER_IDS: HUMAN,
+            DISCORD_OAUTH_ALLOWED_USER_IDS: `${HUMAN},${SOMEONE}`,
             DISCORD_COMMUNITY_GUILD_ID: community.guildId,
             DISCORD_COMMUNITY_BOT_TOKEN: Redacted.value(community.botToken),
             DISCORD_COMMUNITY_WAITLIST_ROLE_ID: community.waitlistRoleId,
@@ -424,5 +431,139 @@ describe('central on the auth Worker', () => {
 
     expect((await dashboard()).status).toBe(401)
     expect((await dashboard({ ...signedIn, origin: ORIGIN })).status).toBe(403)
+  })
+})
+
+describe('connected agents', () => {
+  const bearer = (token: string) => ({ authorization: `Bearer ${token}` })
+  /** The dashboard's agents for whoever `token` signs in. */
+  const agents = async (token: string) => {
+    const response = await central.fetch(
+      new Request(`${ORIGIN}/api/dashboard/agents`, { headers: bearer(token) }),
+    )
+    expect(response.status).toBe(200)
+    return ((await response.json()) as { agents: Array<Record<string, unknown>> }).agents
+  }
+  const revoke = (token: string, id: unknown) =>
+    central.fetch(
+      new Request(`${ORIGIN}/api/dashboard/agents/${id}/revoke`, {
+        method: 'POST',
+        headers: bearer(token),
+      }),
+    )
+  /** The site signing `userId` in, by its own callback. */
+  const siteSession = async (userId = HUMAN) => {
+    oauth.state.userId = userId
+    const { params } = await finishLogin(
+      central,
+      await beginLogin(central, ORIGIN, `${ORIGIN}/auth/callback`),
+    )
+    const redeemed = await redeem(central, params, ORIGIN)
+    expect(redeemed.status).toBe(200)
+    return ((await redeemed.json()) as { access_token: string }).access_token
+  }
+  /** Connects an agent named `name`, resolving its credentials and the ID it's listed by. */
+  const connect = async (site: string, name: string) => {
+    const started = await beginLogin(central, ORIGIN, undefined, name)
+    const { params } = await finishLogin(central, started)
+    const id = (await agents(site)).find((agent) => agent.name === name)?.id
+    return { params, id, clientId: started.clientId }
+  }
+
+  it('lists an agent once connected, with the bots it used, and never the site itself', async () => {
+    const site = await siteSession()
+    const { params } = await connect(site, 'Lister')
+    const listed = async () => (await agents(site)).filter(({ name }) => name === 'Lister')
+    expect(await listed()).toEqual([
+      {
+        id: expect.any(String),
+        name: 'Lister',
+        connectedAt: expect.any(String),
+        lastUsedAt: null,
+        bots: [],
+      },
+    ])
+    const redeemed = await redeem(central, params, ORIGIN)
+    const { access_token } = (await redeemed.json()) as { access_token: string }
+    expect((await mcp(SERVING.token, bearer(access_token))).status).toBe(202)
+    expect(await listed()).toMatchObject([{ lastUsedAt: expect.any(String), bots: [SERVING.id] }])
+
+    // Signing in to the site connected no agent, and its session can't act as one nobody could revoke.
+    expect((await agents(site)).map(({ name }) => name)).not.toContain('Textile')
+    expect((await mcp(SERVING.token, bearer(site))).status).toBe(403)
+  })
+
+  it("refuses a revoked agent's very next request, voice socket, and refresh, and leaves the rest", async () => {
+    const site = await siteSession()
+    const { params, id, clientId } = await connect(site, 'Revoked')
+    const redeemed = await redeem(central, params, ORIGIN)
+    const tokens = (await redeemed.json()) as { access_token: string; refresh_token: string }
+    expect((await mcp(SERVING.token, bearer(tokens.access_token))).status).toBe(202)
+
+    expect((await revoke(site, id)).status).toBe(200)
+    const refused = await mcp(SERVING.token, bearer(tokens.access_token))
+    expect(refused.status).toBe(401)
+    expect(refused.headers.get('www-authenticate')).toContain('invalid_token')
+    expect((await voice(SERVING.token, undefined, tokens.access_token)).status).toBe(401)
+    const refresh = await redeem(
+      central,
+      {
+        grant_type: 'refresh_token',
+        refresh_token: tokens.refresh_token,
+        client_id: clientId,
+        resource: `${ORIGIN}/mcp`,
+      },
+      ORIGIN,
+    )
+    expect(refresh.status).toBe(400)
+    expect(await refresh.json()).toMatchObject({ error: 'invalid_grant' })
+    expect((await agents(site)).map((agent) => agent.id)).not.toContain(id)
+    // Another agent of the same person carries on.
+    expect((await mcp(SERVING.token)).status).toBe(202)
+  })
+
+  it('redeems no code for an agent revoked first, not even one from answering its consent again', async () => {
+    const site = await siteSession()
+    const started = await beginLogin(central, ORIGIN, undefined, 'Hasty')
+    const { response } = await returnFromDiscord(central, started)
+    const consent = grantOf(await response.text())
+    /** Presses Connect on the one consent page, and redeems the code it gives. */
+    const answer = async () => {
+      const connected = await answerConsent(central, started, consent, 'allow')
+      const code = new URL(connected.headers.get('location') ?? '').searchParams.get('code') ?? ''
+      return () =>
+        redeem(
+          central,
+          {
+            grant_type: 'authorization_code',
+            code,
+            code_verifier: started.verifier,
+            client_id: started.clientId,
+            redirect_uri: started.redirect,
+            resource: `${ORIGIN}/mcp`,
+          },
+          ORIGIN,
+        )
+    }
+    const redeemFirst = await answer()
+    const hasty = (await agents(site)).filter(({ name }) => name === 'Hasty')
+    expect(hasty).toHaveLength(1)
+    expect((await revoke(site, hasty[0]?.id)).status).toBe(200)
+    expect((await redeemFirst()).status).toBe(400)
+    expect((await (await answer())()).status).toBe(400)
+    expect((await agents(site)).filter(({ name }) => name === 'Hasty')).toEqual([])
+  })
+
+  it("shows and revokes nobody else's agents", async () => {
+    const site = await siteSession()
+    const { params, id } = await connect(site, 'Private')
+    const redeemed = await redeem(central, params, ORIGIN)
+    const { access_token } = (await redeemed.json()) as { access_token: string }
+
+    const stranger = await siteSession(SOMEONE)
+    expect(await agents(stranger)).toEqual([])
+    expect((await revoke(stranger, id)).status).toBe(404)
+    oauth.state.userId = HUMAN
+    expect((await mcp(SERVING.token, bearer(access_token))).status).toBe(202)
   })
 })

@@ -144,6 +144,7 @@ const WORKFLOWS = {
       revision,
       publishedBy: revision === 3 ? '999999999999999999' : VIEWER,
       publishedAt: '2026-12-11T16:05:00.000Z',
+      client: null,
     })),
     runs: [
       {
@@ -178,6 +179,7 @@ const WORKFLOWS = {
       revision: 2,
       publishedBy: VIEWER,
       publishedAt: '2026-12-11T16:05:00.000Z',
+      client: null,
       source: "client.on('messageCreate', greet)",
       packages: ['ms@2.1.3'],
       events: ['messageCreate'],
@@ -617,4 +619,60 @@ describe("a bot's database", () => {
 it("isn't there where the auth server has no dashboard", async () => {
   authServer(BOTS)
   expect((await request('/dashboard', { headers: await signedIn() })).status).toBe(404)
+})
+
+describe('the agents page', () => {
+  const AGENTS = {
+    agents: [
+      {
+        id: 'grant-1',
+        name: 'Claude <b>Code</b>',
+        connectedAt: '2026-12-11T16:05:00.000Z',
+        lastUsedAt: '2026-12-12T09:30:00.000Z',
+        // The second is one the person doesn't manage anymore, so only its ID is known.
+        bots: [SOLUM.id, '999999999999999999'],
+      },
+      {
+        id: 'grant-2',
+        name: 'Codex',
+        connectedAt: '2026-12-11T16:05:00.000Z',
+        lastUsedAt: null,
+        bots: [],
+      },
+    ],
+  }
+  const page = async () =>
+    (await request('/dashboard/agents', { headers: await signedIn() })).text()
+
+  it('lists each agent with the bots it used and when, its own name never read as markup', async () => {
+    env.DASHBOARD = 'on'
+    authServer(BOTS, { agents: AGENTS })
+    const html = await page()
+    expect(html).toContain('Claude &lt;b>Code&lt;/b>')
+    expect(html).toContain('Solum, 999999999999999999')
+    expect(html).toContain('Dec 12, 09:30 UTC')
+    expect(html).toContain('Never')
+  })
+
+  it('tells someone with no agents how to connect one', async () => {
+    env.DASHBOARD = 'on'
+    authServer(BOTS, { agents: { agents: [] } })
+    const html = await page()
+    expect(html).toContain('No agents yet')
+    expect(html).toContain('href="/docs/connecting/"')
+  })
+
+  it('asks before revoking an agent, by name, then revokes that one', async () => {
+    env.DASHBOARD = 'on'
+    authServer(BOTS, { agents: AGENTS, 'agents/grant-2/revoke': { done: 'revoke-agent' } })
+    const text = (await page()).replace(/<!--.*?-->|<[^>]+>/g, '')
+    expect(text).toContain('Revoke Codex?')
+    const revoked = await request('/dashboard/agents?/revoke', {
+      method: 'POST',
+      headers: { ...(await signedIn()), origin: 'https://textile.cx', accept: 'text/html' },
+      body: new URLSearchParams({ id: 'grant-2', name: 'Codex' }),
+    })
+    expect(await revoked.text()).toContain('Codex is revoked.')
+    expect(changes).toEqual([{ path: 'agents/grant-2/revoke', body: {} }])
+  })
 })

@@ -1,8 +1,9 @@
 import { ConfigurationError } from '@textile/core'
-import { ConfigProvider, Effect } from 'effect'
-import { decodeProtectedHeader } from 'jose'
+import { ConfigProvider, Effect, Redacted } from 'effect'
+import { decodeProtectedHeader, EncryptJWT, jwtDecrypt } from 'jose'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  type ClientGrant,
   communityConfig,
   createDiscordLogin,
   type LoginConfig,
@@ -371,6 +372,101 @@ describe('Discord login', () => {
       )
     expect((await register(16_384)).status).toBe(201)
     expect((await register(16_385)).status).toBe(400)
+  })
+})
+
+describe('Client grants', () => {
+  /** A grant store in memory, which can be down, and what it recorded. */
+  const grantStore = () => {
+    const recorded: Array<ClientGrant> = []
+    const state = { down: false }
+    const up = () => {
+      if (state.down) throw new Error('Storage is down')
+    }
+    return {
+      state,
+      recorded,
+      store: {
+        create: async (grant: ClientGrant) => {
+          up()
+          recorded.push(grant)
+        },
+        use: async (id: string, userId: string) => {
+          up()
+          return recorded.some((grant) => grant.id === id && grant.userId === userId)
+        },
+      },
+    }
+  }
+  const refresh = (
+    server: ReturnType<typeof signIn>,
+    { clientId, tokens }: Awaited<ReturnType<typeof login>>,
+    refreshToken = tokens.refresh_token,
+  ) =>
+    redeem(server, {
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+      client_id: clientId,
+      resource: 'https://relay.test/mcp',
+    })
+
+  it('refuses a credential from before client grants, access and refresh alike, as signed out', async () => {
+    const server = signIn(discordOAuth(), { grants: grantStore().store })
+    const signedIn = await login(server)
+    /** `token` as a login from before client grants sealed it: the same claims, but no grant's ID. */
+    const legacy = async (token: string) => {
+      const key = Buffer.from(Redacted.value(loginConfig.encryptionKey), 'base64')
+      const { payload, protectedHeader } = await jwtDecrypt(token, key)
+      const { grantId, ...claims } = payload
+      expect(grantId).toEqual(expect.any(String))
+      return new EncryptJWT(claims).setProtectedHeader(protectedHeader).encrypt(key)
+    }
+    expect(await server.status(signedIn.tokens.access_token)).toBe('authorized')
+    const refused = await server.check(await legacy(signedIn.tokens.access_token))
+    // The challenge is what has an MCP client sign in again.
+    expect(refused instanceof Response && refused.status).toBe(401)
+    expect(refused instanceof Response && refused.headers.get('www-authenticate')).toContain(
+      'invalid_token',
+    )
+    const refreshed = await refresh(server, signedIn, await legacy(signedIn.tokens.refresh_token))
+    expect(refreshed.status).toBe(400)
+    expect(await refreshed.json()).toMatchObject({ error: 'invalid_grant' })
+  })
+
+  it('answers 503 to retry while grants can’t be read, spending no credential', async () => {
+    const { state, store } = grantStore()
+    const server = signIn(discordOAuth(), { grants: store, log: () => {} })
+    const signedIn = await login(server)
+    const { params } = await finishLogin(server, await beginLogin(server))
+
+    state.down = true
+    const checked = await server.check(signedIn.tokens.access_token)
+    for (const response of [
+      checked,
+      await refresh(server, signedIn),
+      await redeem(server, params),
+    ]) {
+      if (!(response instanceof Response)) throw new Error('Let in without checking its grant')
+      expect(response.status).toBe(503)
+      expect(response.headers.get('retry-after')).toBe('1')
+      expect(response.headers.get('www-authenticate')).toBeNull()
+    }
+    // Connecting then fails at the client, which can start over, rather than with no grant recorded.
+    const { destination } = await finishLogin(server, await beginLogin(server))
+    expect(destination.searchParams.get('error')).toBe('temporarily_unavailable')
+
+    state.down = false
+    expect(await server.status(signedIn.tokens.access_token)).toBe('authorized')
+    expect((await refresh(server, signedIn)).status).toBe(200)
+    expect((await redeem(server, params)).status).toBe(200)
+  })
+
+  it('keeps a client’s name to one line, without characters that hide or reorder text', async () => {
+    const { recorded, store } = grantStore()
+    const server = signIn(discordOAuth(), { grants: store })
+    for (const name of ['Claude\n\u202e  Code\u200b', ' \u200b '])
+      await finishLogin(server, await beginLogin(server, undefined, undefined, name))
+    expect(recorded.map(({ clientName }) => clientName)).toEqual(['Claude Code', 'MCP client'])
   })
 })
 

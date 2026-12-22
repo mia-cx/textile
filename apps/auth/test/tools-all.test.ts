@@ -404,15 +404,19 @@ describe("the dashboard's workflows", () => {
     expect(counter.status).toBe(200)
     expect(counter.body).toMatchObject({
       revisions: [
-        { revision: 2, publishedBy: HUMAN },
-        { revision: 1, publishedBy: HUMAN },
+        { revision: 2, publishedBy: HUMAN, client: 'Test MCP client' },
+        { revision: 1, publishedBy: HUMAN, client: 'Test MCP client' },
       ],
       runs: [],
     })
 
     const first = await dashboard(`bots/${BOT.id}/workflows/counter/revisions/1`)
     expect(first.body).toMatchObject({
-      revision: { revision: 1, source: "client.on('messageCreate', () => {})" },
+      revision: {
+        revision: 1,
+        source: "client.on('messageCreate', () => {})",
+        client: 'Test MCP client',
+      },
     })
     // Runs need only the bundle; the page never gets it.
     expect(first.body.revision).not.toHaveProperty('bundle')
