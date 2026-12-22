@@ -44,11 +44,16 @@ afterNavigate(() => {
               </li>
             {/each}
             <li class="menu-add"><a href="/dashboard#add-bot">Add a bot</a></li>
+            <!-- On a phone, where the bar has room for the switcher alone. -->
+            <li class="menu-account"><a href="/docs/">Docs</a></li>
+            <li class="menu-account">
+              <form method="POST" action="/logout"><button type="submit">Sign out</button></form>
+            </li>
           </ul>
         </details>
       {/if}
     </nav>
-    <nav class="account" aria-label="Account">
+    <nav class="account" class:in-menu={page.params.bot !== undefined} aria-label="Account">
       <a href="/docs/">Docs</a>
       <form method="POST" action="/logout">
         <button type="submit">Sign out</button>
@@ -161,7 +166,8 @@ afterNavigate(() => {
     background: var(--surface);
     box-shadow: 0 12px 32px -12px rgb(0 0 0 / 0.35);
   }
-  .menu a {
+  .menu a,
+  .menu button {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
@@ -173,6 +179,7 @@ afterNavigate(() => {
     text-decoration: none;
   }
   .menu a:hover,
+  .menu button:hover,
   .menu a[aria-current="page"] {
     background: var(--sunken);
   }
@@ -193,6 +200,9 @@ afterNavigate(() => {
     display: flex;
     color: var(--accent-text);
   }
+  .menu-account {
+    display: none;
+  }
   .account a,
   .account button {
     display: inline-flex;
@@ -208,6 +218,44 @@ afterNavigate(() => {
   .account button:hover {
     background: var(--sunken);
     color: var(--ink);
+  }
+  /* On a phone the menu spans the bar and takes the account links, and everything in both is a finger tall. */
+  @media (max-width: 40rem) {
+    .bar {
+      position: relative;
+      gap: 0.5rem;
+    }
+    .trail {
+      gap: 0;
+    }
+    .switcher {
+      position: static;
+    }
+    .switcher summary,
+    .menu a,
+    .menu button,
+    .account a,
+    .account button {
+      min-height: 2.75rem;
+    }
+    .menu {
+      top: calc(100% - 0.25rem);
+      right: var(--console-gutter);
+      left: var(--console-gutter);
+      width: auto;
+      max-width: none;
+    }
+    .menu button {
+      width: 100%;
+      text-align: left;
+      cursor: pointer;
+    }
+    .menu-account {
+      display: block;
+    }
+    .account.in-menu {
+      display: none;
+    }
   }
   /* The bar, the tabs, and every page line up on one column, 78rem at most, centred on a wide screen. Its percentage
      resolves against the full-width block it pads. */

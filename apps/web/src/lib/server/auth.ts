@@ -19,6 +19,9 @@ export interface Flow {
 /** Where a sign-in that didn't finish lands: nobody turned the person away, so `/access` asks them to try again. */
 export const FAILED = '/access?failed'
 
+/** Where someone signed in belongs: the dashboard where this site has one, else the page that says they have access. */
+export const home = (env: Env) => (env.DASHBOARD === 'on' ? '/dashboard' : '/access')
+
 /** The auth server sends the person back here: `https://textile.cx/auth/callback`, or the same path on another origin. */
 export const callbackUrl = (origin: string) => `${origin}/auth/callback`
 

@@ -369,6 +369,58 @@
     text-align: right;
     white-space: nowrap;
   }
+  /* On a phone each row stacks: its first cell and `.side` share a line, and the rest run on under them. A cell whose
+     value needs its column's name carries it in `data-label`. The whole row opens its `.row-link`. */
+  @media (max-width: 40rem) {
+    .facts,
+    .facts tbody {
+      display: block;
+    }
+    .facts thead {
+      display: none;
+    }
+    .facts tr {
+      position: relative;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.125rem 0.75rem;
+      padding: 0.625rem 1rem;
+      border-bottom: 1px solid var(--rule);
+    }
+    .facts tbody tr:last-child {
+      border-bottom: none;
+    }
+    .facts tr::before {
+      content: "";
+      order: 2;
+      flex-basis: 100%;
+    }
+    .facts td {
+      order: 3;
+      min-width: 0;
+      padding: 0;
+      border-bottom: none;
+      font-size: 0.8125rem;
+      overflow-wrap: anywhere;
+    }
+    .facts td:first-child {
+      flex: 1 1 0;
+      order: 0;
+      font-size: inherit;
+    }
+    .facts .side {
+      order: 1;
+      font-size: 0.875rem;
+    }
+    .facts td[data-label]::before {
+      content: attr(data-label) " ";
+    }
+    .facts .row-link::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+    }
+  }
   @media (prefers-reduced-motion: reduce) {
     .next-link::after {
       transition: none;

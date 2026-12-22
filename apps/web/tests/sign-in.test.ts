@@ -97,6 +97,7 @@ afterEach(() => {
   delete env.AUTH
   delete env.ACCESS_CLIENT_ID
   delete env.ACCESS_CLIENT_SECRET
+  delete env.DASHBOARD
 })
 
 describe('Sign in through the auth server', () => {
@@ -148,6 +149,21 @@ describe('Sign in through the auth server', () => {
       expect(auth.access).toEqual([null, null])
     },
   )
+
+  it('takes someone signed in straight to the dashboard, where the site has one', async () => {
+    env.DASHBOARD = 'on'
+    const { authorize, cookie } = await start(fakeAuthServer())
+    const response = await callback(cookie, {
+      code: 'the-code',
+      state: authorize.searchParams.get('state') ?? '',
+      iss: AUTH_ORIGIN,
+    })
+    expect(response.headers.get('location')).toBe('/dashboard')
+    const signedIn = { headers: { cookie: cookiesOf(response) } }
+    expect((await request('/login', signedIn)).headers.get('location')).toBe('/dashboard')
+    expect((await request('/access', signedIn)).headers.get('location')).toBe('/dashboard')
+    expect(await (await request('/access?waitlist')).text()).toContain("You're on the waitlist")
+  })
 
   // Staging's auth server is central behind Cloudflare Access, which admits the site by service token.
   it('sends the Access service token on every request to the auth server when one is set', async () => {

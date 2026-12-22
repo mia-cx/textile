@@ -19,9 +19,36 @@ const here = $derived.by(() => {
   const rest = page.url.pathname.slice(base.length).replace(/\/$/, '')
   return TABS.find(({ path }) => path !== '' && rest.startsWith(path))?.path ?? ''
 })
+
+let tabs: HTMLElement
+/** Whether tabs are scrolled out of sight before and after those showing, where the row fades. */
+let before = $state(false)
+let after = $state(false)
+
+function measure() {
+  before = tabs.scrollLeft > 1
+  after = tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 1
+}
+
+// On a phone the row scrolls, so the current tab is brought into it.
+$effect(() => {
+  const current = tabs.querySelector<HTMLElement>(`[href="${base}${here}"]`)
+  if (current !== null)
+    tabs.scrollLeft = current.offsetLeft - (tabs.clientWidth - current.offsetWidth) / 2
+  measure()
+})
 </script>
 
-<nav class="tabs" aria-label={data.bot.name ?? 'Bot'}>
+<svelte:window onresize={measure} />
+
+<nav
+  class="tabs"
+  class:before
+  class:after
+  aria-label={data.bot.name ?? 'Bot'}
+  bind:this={tabs}
+  onscroll={measure}
+>
   {#each TABS as tab (tab.path)}
     <a href="{base}{tab.path}" aria-current={tab.path === here ? 'page' : undefined}>{tab.label}</a>
   {/each}
@@ -37,12 +64,28 @@ const here = $derived.by(() => {
 <style>
   /* Under the bar, ruled off from the page; scrolls sideways on a phone rather than wrapping. */
   .tabs {
+    --fade-before: 0px;
+    --fade-after: 0px;
+    position: relative;
     display: flex;
     gap: 0.25rem;
     padding-inline: calc(var(--console-inset) - 0.625rem);
     border-bottom: 1px solid var(--rule);
     overflow-x: auto;
     scrollbar-width: none;
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 var(--fade-before),
+      #000 calc(100% - var(--fade-after)),
+      transparent
+    );
+  }
+  .tabs.before {
+    --fade-before: 3rem;
+  }
+  .tabs.after {
+    --fade-after: 3rem;
   }
   .tabs a {
     position: relative;

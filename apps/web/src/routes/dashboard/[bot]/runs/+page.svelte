@@ -35,11 +35,11 @@ const base = $derived(`/dashboard/${data.bot.id}`)
         <tbody>
           {#each data.runs as run (run.id)}
             <tr>
-              <td><a class="mono name" href="{base}/workflows/{run.workflowName}">{run.workflowName}</a></td>
-              <td class="muted">{run.revision}</td>
+              <td><a class="mono name row-link" href="{base}/workflows/{run.workflowName}">{run.workflowName}</a></td>
+              <td class="muted" data-label="Revision">{run.revision}</td>
               <td class="mono muted">{run.event}</td>
-              <td class="nowrap" data-failed={run.outcome !== 'completed' || undefined}>
-                {OUTCOMES[run.outcome]}
+              <td class="nowrap side" data-failed={run.outcome !== 'completed' || undefined}>
+                <span class="outcome">{OUTCOMES[run.outcome]}</span>
                 {#if run.error !== null}<span class="error">{run.error}</span>{/if}
               </td>
               <td class="end muted">{took(run.receivedAt, run.finishedAt)}</td>
@@ -82,5 +82,19 @@ const base = $derived(`/dashboard/${data.bot.id}`)
     font-family: var(--font-code);
     font-size: 0.8125rem;
     text-overflow: ellipsis;
+  }
+  /* On a phone the error takes a line of its own, under the run's facts. */
+  @media (max-width: 40rem) {
+    .side {
+      display: contents;
+    }
+    .outcome {
+      order: 1;
+    }
+    .error {
+      flex-basis: 100%;
+      order: 4;
+      max-width: 100%;
+    }
   }
 </style>

@@ -33,7 +33,10 @@ $effect(() => {
 </svelte:head>
 
 <div class="console-page">
-  <h1 class="console-title">Bots</h1>
+  <div class="heading">
+    <h1 class="console-title">Bots</h1>
+    <a class="button button-secondary button-compact" href="/docs/connecting/">Connect an agent</a>
+  </div>
   <p class="console-lede">
     The bots you manage: those you or your agents brought to Textile, and those whose Discord team you're on.
   </p>
@@ -42,7 +45,6 @@ $effect(() => {
     {#if data.bots.length === 0}
       <p class="panel-empty">
         No bots yet. A bot shows up here once your agent calls Textile with its token, or once you add it below.
-        <a href="/docs/connecting/">Connect an agent</a>
       </p>
     {:else}
       <div class="scroll">
@@ -54,7 +56,7 @@ $effect(() => {
             {#each data.bots as bot (bot.id)}
               <tr>
                 <td>
-                  <a class="bot" href="/dashboard/{bot.id}">
+                  <a class="bot row-link" href="/dashboard/{bot.id}">
                     <img class="avatar" src={bot.avatarUrl} alt="" width="32" height="32" />
                     <span class="who">
                       <span class="name">{bot.name ?? 'Unnamed bot'}</span>
@@ -62,7 +64,7 @@ $effect(() => {
                     </span>
                   </a>
                 </td>
-                <td><BotState running={bot.running} refused={bot.refused} /></td>
+                <td class="side"><BotState running={bot.running} refused={bot.refused} /></td>
                 <td class="muted">{bot.role === 'manage' ? 'Manage' : 'Read-only'}</td>
               </tr>
             {/each}
@@ -104,6 +106,12 @@ $effect(() => {
 </div>
 
 <style>
+  .heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+  }
   .panel {
     margin-top: 1.5rem;
   }
