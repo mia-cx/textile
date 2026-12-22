@@ -88,8 +88,11 @@ export const createVoiceUpgrade = ({
     if (grantStands === undefined || typeof userId !== 'string' || typeof grantId !== 'string')
       return
     const checks = setInterval(async () => {
-      if ((await grantStands(grantId, userId)) === false)
-        ws.close(REVOKED_CODE, 'This agent was revoked.')
+      if ((await grantStands(grantId, userId)) !== false) return
+      // An agent may leave the close unanswered, so its audio stops here, not once the socket ends.
+      ws.removeAllListeners('message')
+      ws.resume()
+      ws.close(REVOKED_CODE, 'This agent was revoked.')
     }, grantCheckMs)
     ws.once('close', () => clearInterval(checks))
   }

@@ -275,6 +275,28 @@ describe('the voice socket', () => {
     expect([code, String(reason)]).toEqual([1008, 'This agent was revoked.'])
   })
 
+  it("plays nothing more from a revoked agent that doesn't answer the close", async () => {
+    const { callTool, openAsCentral, voiceServer, storage, storageState } = await start()
+    const userId = '234567890123456789'
+    const agent = { userId, clientId: 'client', clientName: 'Talker' }
+    await storage.createClientGrant({ ...agent, id: 'grant' })
+    await callTool('discord_voice_join', { guildId: GUILD_ID, channelId: FAKE_VOICE_CHANNEL_ID })
+    const socket = await openAsCentral(`guild_id=${GUILD_ID}&codec=opus`, userId, 'grant')
+    if (typeof socket === 'number') throw new Error(`refused with ${socket}`)
+    const played = () => voiceServer.packets.filter((packet) => !packet.equals(SILENCE)).length
+    socket.send(Buffer.from([0xfc, 0xff, 0xfe, 0]))
+    await vi.waitFor(() => expect(played()).toBe(1))
+
+    // Paused, it never reads the close, so the socket stays half open while it keeps sending.
+    socket.pause()
+    await storage.revokeClientGrant(userId, 'grant')
+    const before = storageState.checks
+    await vi.waitFor(() => expect(storageState.checks).toBeGreaterThan(before + 1))
+    for (let index = 0; index < 5; index++) socket.send(Buffer.from([0xfc, 0xff, 0xfe, index]))
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(played()).toBe(1)
+  })
+
   it('refuses a socket without credentials, before joining, or with an unknown codec', async () => {
     const { callTool, openSocket, upgradeWithBadUrls } = await start()
     // Neither tier may crash on them, so the requests below still get answers.
