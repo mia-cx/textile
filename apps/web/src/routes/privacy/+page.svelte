@@ -4,28 +4,47 @@ import LegalDocument from '$lib/components/LegalDocument.svelte'
 const email = 'hello@mia.cx'
 </script>
 
-<LegalDocument path="/privacy" title="Privacy policy" effective="2026-11-22">
+<LegalDocument path="/privacy" title="Privacy policy" effective="2026-12-22">
   <p>
     Mia Riezebos, based in the Netherlands, operates Textile and is responsible for the personal data processing
     described here. Contact <a href="mailto:{email}">{email}</a> for privacy questions or requests. This policy covers
-    the Textile Discord application, the hosted Discord MCP relay at
-    <a href="https://discord.mia.cx/mcp">discord.mia.cx/mcp</a>, the website at <a href="https://textile.cx">textile.cx</a>
-    including its sign-in and waitlist, and these policy pages. Independently hosted copies have their own operators and
-    policies.
+    the Textile Discord application, Textile at <a href="https://textile.cx">textile.cx</a> including its sign-in,
+    waitlist, dashboard, and bot hosting, the earlier Discord MCP relay at
+    <a href="https://discord.mia.cx/mcp">discord.mia.cx/mcp</a>, and these policy pages. Independently hosted copies have
+    their own operators and policies.
   </p>
 
-  <h2>Discord login</h2>
+  <h2>Your account</h2>
   <p>
-    We use Discord OAuth with the <code>identify</code> scope. Discord supplies your user ID and basic profile
+    Your Textile account is your Discord account. We use Discord OAuth with the <code>identify</code> scope. Discord supplies your user ID and basic profile
     information, such as username and avatar. We use your user ID, authorisation status, and grant expiry to
-    authenticate requests. MCP relay login does not request your email address, server list, or messages. Signing in on
-    textile.cx also requests the <code>email</code> and <code>guilds.join</code> scopes for the waitlist, described
-    below. We never ask for your Discord password or personal account token.
+    authenticate requests. We do not request your server list or messages. Signing in on textile.cx also requests the
+    <code>email</code> and <code>guilds.join</code> scopes for the waitlist, described below. We never ask for your Discord password or personal account token.
   </p>
   <p>
-    The relay processes Discord's OAuth access token and wraps it in an encrypted credential held by your MCP client. It
-    rechecks the Discord grant when authenticating requests. There is no server-side account or profile database. Each
-    credential lasts at most seven days. Your client also receives an encrypted refresh credential that renews access.
+    We store these things about your account, under your Discord user ID:
+  </p>
+  <ul>
+    <li>Whether you have access to Textile.</li>
+    <li>The bots you brought to Textile, and when.</li>
+    <li>The bots you manage because Discord says you own them or are on their team, and your role there.</li>
+    <li>
+      The agents you connected: each one's name, when you connected it, when it last used Textile, and whether you
+      revoked it.
+    </li>
+    <li>
+      The changes you or your agents made to a bot: what changed, when, and whether an agent or the dashboard made the
+      change. We never record the value of a secret or a stored value there.
+    </li>
+  </ul>
+  <p>
+    We use them to show you your bots and agents, to decide who may manage each bot, and to show a bot's managers who
+    changed it. A bot's other managers can see your Discord user ID beside the changes you made. We keep them until you
+    ask us to delete them.
+  </p>
+  <p>
+    We do not store Discord's OAuth access token. We wrap it in an encrypted credential held by your MCP client, and
+    recheck the Discord grant when authenticating requests. Each credential lasts at most seven days. Your client also receives an encrypted refresh credential that renews access.
     Each renewal replaces it, and an unused one expires after thirty days. Revoking Textile in Discord's Authorised Apps
     stops renewal.
   </p>
@@ -43,18 +62,40 @@ const email = 'hello@mia.cx'
     now shares a different one. We do not use the address for newsletters or marketing, or share it with anyone else.
   </p>
 
-  <h2>Bot tokens and Discord content</h2>
+  <h2>Bots we host</h2>
   <p>
-    Your client sends a separate bot token in <code>X-Discord-Bot-Token</code> with each MCP request. The relay
-    validates it with Discord and uses it for that request. The relay application does not save bot tokens or cache
-    authentication results. HTTPS protects transport, but the relay must read credentials in memory to use them. This is
-    not end-to-end encryption.
+    When you or your agent brings a bot to Textile, we store its token, encrypted. We use it to act as the bot when you
+    or your agent asks, and to keep the bot online and run its workflows and voice while your agent is offline. Your
+    client also sends the token in <code>X-Discord-Bot-Token</code> with each MCP request. We must read the token in
+    memory to use it, so this is not end-to-end encryption. The dashboard never shows a token again. We keep it until
+    you replace it, or until you ask us to delete the bot.
   </p>
+  <p>
+    For each bot we also store what you or your agent gives it: its workflows' code, files, and schedules, the values
+    and database its workflows save, and its secrets, encrypted. We keep a log of each workflow run, including anything
+    the workflow printed and any error, for seven days. We keep the rest until you or your agent deletes it, or until
+    you ask us to delete the bot. You decide what your workflows save about other people, so you are responsible for
+    that data, and we process it for you.
+  </p>
+  <p>
+    While a bot is online, Discord sends us the events it subscribes to, which can include messages and member details.
+    We pass them to the bot's workflows and do not store them ourselves.
+  </p>
+  <p>
+    When an agent uses voice, we relay audio between Discord and your agent and never store it. If someone opts out of
+    being heard, we store their Discord user ID, and the bot and server they opted out in, so that we can respect it.
+  </p>
+  <p>
+    The earlier relay at discord.mia.cx does not save bot tokens. It validates the token your client sends with Discord
+    and uses it for that request only.
+  </p>
+
+  <h2>Discord content</h2>
   <p>
     Depending on the requested operation and the bot's permissions, we process Discord IDs, messages, member or server
     details, attachments metadata, and other API request or response data. This can include information about people
     who never sign in to Textile. We receive it from your client or Discord, relay it to its requested destination, and
-    do not maintain a message archive or Discord-response cache. We do not monitor Discord in the background.
+    do not maintain a message archive or Discord-response cache.
   </p>
   <p>
     OAuth login does not limit a bot to your personal server permissions. Only send requests and share data that you are
@@ -91,7 +132,8 @@ const email = 'hello@mia.cx'
 
   <h2>Why we process data</h2>
   <p>
-    We process your login and requested operations to provide the service under our <a href="/terms">terms</a>. We keep
+    We process your account, your bots, and requested operations to provide the service under our
+    <a href="/terms">terms</a>. We keep
     your waitlist details because you asked to join the waitlist, to take that step at your request. We rely
     on legitimate interests to operate an authorised relay, protect it from abuse, troubleshoot failures, and respond to
     support requests. This includes handling other people's data only as needed for authorised Discord operations, with
@@ -111,23 +153,27 @@ const email = 'hello@mia.cx'
     providers or settings that train models on Discord message content without Discord's express permission.
   </p>
   <p>
-    The relay runs on our Kubernetes infrastructure. Cloudflare hosts the website, its sign-in, and these policy pages,
-    processes website connection data, and stores the waitlist in a database located in eastern North America. Infrastructure providers process data needed to deliver their services. We may disclose data where
+    Cloudflare hosts the website, its sign-in, the dashboard, and these policy pages, runs your workflows, and stores
+    account, bot, and waitlist data in databases located in eastern North America. Google Cloud runs the servers that
+    keep bots online and carry voice, in the eastern United States. The earlier relay at discord.mia.cx runs on our own
+    servers. Infrastructure providers process data needed to deliver their services. We may disclose data where
     legally required or necessary to address abuse or security incidents. Access is limited to people and providers who
     need it for these purposes.
   </p>
   <p>
-    Discord, Cloudflare, and your chosen client or AI provider may process data outside your country, including outside
+    Discord, Cloudflare, Google, and your chosen client or AI provider may process data outside your country, including outside
     the European Economic Area. Their processing follows their own policies. Where we arrange an international transfer,
     we must use the safeguards required by applicable law. Contact us for information about applicable providers and
-    safeguards. See <a href="https://discord.com/privacy">Discord's privacy policy</a> and
-    <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare's privacy policy</a>.
+    safeguards. See <a href="https://discord.com/privacy">Discord's privacy policy</a>,
+    <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare's privacy policy</a>, and the
+    <a href="https://cloud.google.com/terms/cloud-privacy-notice">Google Cloud privacy notice</a>.
   </p>
 
   <h2>Your choices and rights</h2>
   <p>
-    Stop future access by disconnecting your client and revoking Textile in Discord's Authorised Apps settings. Reset
-    your bot token in Discord to invalidate that credential. Changes to messages or server settings persist in Discord
+    Stop an agent's access by revoking it in the dashboard, or every agent's by revoking Textile in Discord's Authorised
+    Apps settings. Reset your bot token in Discord to take the bot offline and make the token we store useless. To delete
+    your account or a bot, email <a href="mailto:{email}">{email}</a>. Changes to messages or server settings persist in Discord
     until someone with permission changes them. Your client or AI provider controls any copies it retains; contact it
     separately for deletion.
   </p>
