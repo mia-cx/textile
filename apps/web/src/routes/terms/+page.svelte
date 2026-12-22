@@ -4,10 +4,11 @@ import LegalDocument from '$lib/components/LegalDocument.svelte'
 const email = 'hello@mia.cx'
 </script>
 
-<LegalDocument path="/terms" title="Terms of service" effective="2026-10-19">
+<LegalDocument path="/terms" title="Terms of service" effective="2026-12-22">
   <p>
-    Textile is operated by Mia Riezebos in the Netherlands. These terms cover the Textile Discord application and the
-    hosted Discord MCP service at <a href="https://discord.mia.cx/mcp">discord.mia.cx/mcp</a>. Using the service means
+    Textile is operated by Mia Riezebos in the Netherlands. These terms cover the Textile Discord application, Textile at
+    <a href="https://textile.cx">textile.cx</a>, and the earlier Discord MCP service at
+    <a href="https://discord.mia.cx/mcp">discord.mia.cx/mcp</a>. Using the service means
     you agree to these terms. If you do not agree, do not use it.
   </p>
 
@@ -17,6 +18,10 @@ const email = 'hello@mia.cx'
     through Discord OAuth and supply a Discord bot token with each MCP request. The relay sends the requested operation
     to Discord and returns Discord's response to your client. Textile is independent of Discord and is not endorsed by
     Discord.
+  </p>
+  <p>
+    Textile at textile.cx also hosts bots. It stores each bot's token, encrypted, and uses it while your agent is
+    offline to keep the bot online and to run the workflows and voice you or your agent set up.
   </p>
   <p>
     Discord login identifies you. It does not prove that you own the supplied bot. Requests act with the bot's
@@ -77,7 +82,8 @@ const email = 'hello@mia.cx'
   <h2>Stopping access and changes</h2>
   <p>
     You can stop using Textile at any time. Revoke Textile under Discord's Authorised Apps settings and remove saved
-    credentials from your client. Reset a bot token through Discord if you need to invalidate it. We may restrict or
+    credentials from your client. Reset a bot token through Discord to invalidate it, which also stops Textile from
+    running that bot. To have a hosted bot deleted, email <a href="mailto:{email}">{email}</a>. We may restrict or
     suspend access to address misuse, security risks, legal obligations, or operational problems. We may change or
     discontinue the service.
   </p>
