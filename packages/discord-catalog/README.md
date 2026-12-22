@@ -5,7 +5,7 @@ a resolver for a member's effective permissions. Runs in Node and in Cloudflare
 Workers without `nodejs_compat`.
 
 ```sh
-pnpm add @mia-cx/discord-catalog@0.2.0 effect@4.0.0-beta.107
+pnpm add @mia-cx/discord-catalog@0.2.0 effect@4.2.1
 ```
 
 ## Check a person's permissions

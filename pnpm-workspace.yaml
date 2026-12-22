@@ -42,6 +42,8 @@ overrides:
   '@svartz/plugins>minimatch': 11.0.19
   '@svartz/plugins>sharp': 0.35.6
   '@tailwindcss/typography>postcss-selector-parser': 6.1.5
+  'hast-util-from-html>parse5': 8.1.1
+  'hast-util-raw>parse5': 8.1.1
   'mermaid>katex': 0.18.10
   'micromark-extension-math>katex': 0.18.10
   'rehype-katex>katex': 0.18.10
