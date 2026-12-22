@@ -2,6 +2,7 @@
 # apps/auth/wrangler.jsonc's `env.production` BOT_HOSTS, central's; change both together.
 # A JSON patch keeps the variables' order, which BOT_HOST_URL needs: Kubernetes expands $(POD_NAME)
 # only when POD_NAME comes first. Each `test` fails the build if a variable moved.
+# No BUNDLER_URL: central publishes workflows itself (TOOLS_ON_WORKER), through its service binding.
 - op: test
   path: /spec/template/spec/containers/0/env/5/name
   value: BOT_HOSTS
@@ -21,20 +22,14 @@
   path: /spec/template/spec/containers/0/env/7/value
   value: https://storage.textile.cx
 - op: test
-  path: /spec/template/spec/containers/0/env/8/name
-  value: BUNDLER_URL
-- op: replace
-  path: /spec/template/spec/containers/0/env/8/value
-  value: https://bundler.textile.cx
-- op: test
-  path: /spec/template/spec/containers/0/env/10/name
+  path: /spec/template/spec/containers/0/env/9/name
   value: WORKFLOW_DISPATCH_URL
 - op: replace
-  path: /spec/template/spec/containers/0/env/10/value
+  path: /spec/template/spec/containers/0/env/9/value
   value: https://dispatch.textile.cx
 - op: test
-  path: /spec/template/spec/containers/0/env/11/name
+  path: /spec/template/spec/containers/0/env/10/name
   value: ACTIVITY_HOST
 - op: replace
-  path: /spec/template/spec/containers/0/env/11/value
+  path: /spec/template/spec/containers/0/env/10/value
   value: activities.textile.cx

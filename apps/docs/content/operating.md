@@ -289,16 +289,20 @@ answers the same bundle or the same validation errors either way. Bot hosts call
 in-process, as in local development. Set it up from `apps/bundler`:
 
 1. Generate the secret once and keep it in your deployment's secret store. Put it in the Worker,
-   and give bot hosts the same value as `BUNDLER_SECRET`:
+   and give each of its callers the same value as `BUNDLER_SECRET`:
 
    ```sh
    BUNDLER_SECRET=$(openssl rand -base64 32)
    printf %s "$BUNDLER_SECRET" | pnpm exec wrangler secret put BUNDLER_SECRET --env production
    ```
 
-2. Set `env.production.routes` in `wrangler.jsonc` to the bundler hostname on your domain, build
-   its shared package with `pnpm exec tsc --build`, and deploy:
-   `pnpm exec wrangler deploy --env production`. Bot hosts then take
+2. As committed, `env.production` has no hostname, which is enough when central runs with
+   `TOOLS_ON_WORKER` set to `all`: central and the dispatch Worker then call it through service
+   bindings, and bot hosts never do. When bot hosts publish, add `env.production.routes` to
+   `wrangler.jsonc` with a bundler hostname on your domain. Keep that hostname outside Cloudflare
+   Access: bot hosts send it only `BUNDLER_SECRET`, not an Access service token. Build its shared
+   package with `pnpm exec tsc --build`, and deploy:
+   `pnpm exec wrangler deploy --env production`. With a hostname, bot hosts then take
    `BUNDLER_URL=https://<that hostname>`.
 
 The Worker holds a workflow's packages in memory, so their tarballs and unpacked files together

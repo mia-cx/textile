@@ -72,9 +72,6 @@ spec:
               value: '' # Set by the environment.
             - name: STORAGE_URL
               value: '' # Set by the environment.
-            # Publishing bundles on Cloudflare, so bot hosts never build user code.
-            - name: BUNDLER_URL
-              value: '' # Set by the environment.
             # Seal bot tokens and workflow secrets under the keys derived from TOKEN_VAULT_KEY,
             # which the broker on Cloudflare opens; each host re-seals old envelopes as it starts.
             - name: TOKEN_VAULT_DERIVED_KEYS

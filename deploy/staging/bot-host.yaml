@@ -20,12 +20,13 @@
 - op: replace
   path: /spec/template/spec/containers/0/env/7/value
   value: https://staging-storage.textile.cx
-- op: test
-  path: /spec/template/spec/containers/0/env/8/name
-  value: BUNDLER_URL
-- op: replace
-  path: /spec/template/spec/containers/0/env/8/value
-  value: https://staging-bundler.textile.cx
+# Only staging's bot hosts have a bundling Worker to call. Publishing bundles there, so they never
+# build user code.
+- op: add
+  path: /spec/template/spec/containers/0/env/8
+  value:
+    name: BUNDLER_URL
+    value: https://staging-bundler.textile.cx
 - op: test
   path: /spec/template/spec/containers/0/env/10/name
   value: WORKFLOW_DISPATCH_URL
