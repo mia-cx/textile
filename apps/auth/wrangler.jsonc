@@ -1,8 +1,8 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  // The auth server. workers.dev and preview URLs are off; only `env.production` has routes, on textile.cx beside the
-  // site (apps/web), which owns every other path there. A route runs before the site's custom domain, so these paths
-  // reach this Worker first.
+  // The auth server, and central in both environments. workers.dev and preview URLs are off; only `env.production` has
+  // routes here, on textile.cx beside the site (apps/web), which owns every other path there. A route runs before the
+  // site's custom domain, so these paths reach this Worker first.
   "name": "textile-auth",
   // Not later than the workerd bundled with the pinned wrangler, as apps/web's.
   "compatibility_date": "2026-10-01",
@@ -108,20 +108,41 @@
         ]
       }
     },
+    // textile.cx's central. A release deploys it after storage, the bundler, the broker, and the dispatch Worker, which
+    // its bindings name (.github/workflows/deploy.yml).
     "production": {
       "workers_dev": false,
       "preview_urls": false,
-      // Route patterns match the query string too, so the paths that carry one end in `*`.
+      // Route patterns match the query string too, so the paths that carry one end in `*`. The dispatch Worker takes
+      // `/workflows/*` (apps/dispatch).
       "routes": [
         { "pattern": "textile.cx/register", "zone_name": "textile.cx" },
         { "pattern": "textile.cx/token", "zone_name": "textile.cx" },
         { "pattern": "textile.cx/authorize*", "zone_name": "textile.cx" },
-        { "pattern": "textile.cx/auth/discord/callback*", "zone_name": "textile.cx" },
+        { "pattern": "textile.cx/auth/discord/*", "zone_name": "textile.cx" },
         {
           "pattern": "textile.cx/.well-known/oauth-authorization-server*",
           "zone_name": "textile.cx"
-        }
+        },
+        {
+          "pattern": "textile.cx/.well-known/oauth-protected-resource*",
+          "zone_name": "textile.cx"
+        },
+        { "pattern": "textile.cx/mcp", "zone_name": "textile.cx" },
+        { "pattern": "textile.cx/voice*", "zone_name": "textile.cx" },
+        { "pattern": "textile.cx/health/*", "zone_name": "textile.cx" }
       ],
+      // Environments don't inherit bindings either.
+      "services": [
+        { "binding": "STORAGE", "service": "textile-storage-production" },
+        { "binding": "BUNDLER", "service": "textile-bundler-production" },
+        { "binding": "DISPATCH", "service": "textile-dispatch-production" }
+      ],
+      "durable_objects": {
+        "bindings": [
+          { "name": "BOT", "class_name": "Bot", "script_name": "textile-broker-production" }
+        ]
+      },
       "vars": {
         // The issuer, and the origin of the Discord redirect, `https://textile.cx/auth/discord/callback`.
         "PUBLIC_BASE_URL": "https://textile.cx",
@@ -132,9 +153,17 @@
         // The role they join it with.
         "DISCORD_COMMUNITY_WAITLIST_ROLE_ID": "1569097252096446476",
         // The roles they also get: the server's Levels, Notifications, and Pronouns dividers.
-        "DISCORD_COMMUNITY_DEFAULT_ROLE_IDS": "1573974013250764880,1573980050297065551,1573981503334121505"
+        "DISCORD_COMMUNITY_DEFAULT_ROLE_IDS": "1573974013250764880,1573980050297065551,1573981503334121505",
+        // As staging's.
+        "TOOLS_ON_WORKER": "all",
+        "ACTIVITY_HOST": "activities.textile.cx",
+        // Each bot host's name, exactly as deploy/production/bot-host.yaml's BOT_HOSTS lists it, mapped to its own Tunnel
+        // hostname. Change both together.
+        "BOT_HOSTS": {
+          "http://textile-bot-host-0.textile-bot-host.textile.svc.cluster.local:3000": "https://bot-host-0.textile.cx",
+          "http://textile-bot-host-1.textile-bot-host.textile.svc.cluster.local:3000": "https://bot-host-1.textile.cx"
+        }
       },
-      // Environments don't inherit bindings either.
       "d1_databases": [
         {
           "binding": "WAITLIST",
@@ -144,13 +173,19 @@
           "migrations_dir": "migrations"
         }
       ],
-      // Environments don't inherit secrets, so they repeat here.
+      // Environments don't inherit secrets, so they repeat here. A deploy without one of them is refused.
       "secrets": {
         "required": [
           "OAUTH_ENCRYPTION_KEY",
           "DISCORD_OAUTH_CLIENT_SECRET",
           "DISCORD_OAUTH_ALLOWED_USER_IDS",
-          "DISCORD_COMMUNITY_BOT_TOKEN"
+          "DISCORD_COMMUNITY_BOT_TOKEN",
+          "BOT_HOST_SECRET",
+          "BOT_HOST_ACCESS_CLIENT_ID",
+          "BOT_HOST_ACCESS_CLIENT_SECRET",
+          "STORAGE_SECRET",
+          "BUNDLER_SECRET",
+          "DISPATCH_SECRET"
         ]
       }
     }

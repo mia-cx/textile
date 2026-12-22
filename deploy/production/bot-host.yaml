@@ -1,0 +1,40 @@
+# Production's hostnames for the bot hosts in deploy/base/bot-host.yaml. BOT_HOSTS must match the names in
+# apps/auth/wrangler.jsonc's `env.production` BOT_HOSTS, central's; change both together.
+# A JSON patch keeps the variables' order, which BOT_HOST_URL needs: Kubernetes expands $(POD_NAME)
+# only when POD_NAME comes first. Each `test` fails the build if a variable moved.
+- op: test
+  path: /spec/template/spec/containers/0/env/5/name
+  value: BOT_HOSTS
+- op: replace
+  path: /spec/template/spec/containers/0/env/5/value
+  value: http://textile-bot-host-0.textile-bot-host.textile.svc.cluster.local:3000,http://textile-bot-host-1.textile-bot-host.textile.svc.cluster.local:3000
+- op: test
+  path: /spec/template/spec/containers/0/env/6/name
+  value: BOT_HOST_URL
+- op: replace
+  path: /spec/template/spec/containers/0/env/6/value
+  value: http://$(POD_NAME).textile-bot-host.textile.svc.cluster.local:3000
+- op: test
+  path: /spec/template/spec/containers/0/env/7/name
+  value: STORAGE_URL
+- op: replace
+  path: /spec/template/spec/containers/0/env/7/value
+  value: https://storage.textile.cx
+- op: test
+  path: /spec/template/spec/containers/0/env/8/name
+  value: BUNDLER_URL
+- op: replace
+  path: /spec/template/spec/containers/0/env/8/value
+  value: https://bundler.textile.cx
+- op: test
+  path: /spec/template/spec/containers/0/env/10/name
+  value: WORKFLOW_DISPATCH_URL
+- op: replace
+  path: /spec/template/spec/containers/0/env/10/value
+  value: https://dispatch.textile.cx
+- op: test
+  path: /spec/template/spec/containers/0/env/11/name
+  value: ACTIVITY_HOST
+- op: replace
+  path: /spec/template/spec/containers/0/env/11/value
+  value: activities.textile.cx

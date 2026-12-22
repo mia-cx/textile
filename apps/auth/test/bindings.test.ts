@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { Redacted } from 'effect'
 import { expect, it } from 'vitest'
@@ -52,4 +53,73 @@ it.each(['staging', 'production'])(
 it('serves issuer metadata with an explicitly empty allowlist', async () => {
   const origin = 'http://localhost:8788'
   expect(await issuer({ ...env(origin), DISCORD_OAUTH_ALLOWED_USER_IDS: '' })).toBe(origin)
+})
+
+const configOf = (worker: string, environment: string) =>
+  unstable_readConfig({
+    config: fileURLToPath(new URL(`../../../${worker}/wrangler.jsonc`, import.meta.url)),
+    env: environment,
+  })
+
+// Both sides hash these names to pick each bot's owner, so a name on one side alone sends bots to the wrong host.
+it.each(['staging', 'production'])('names the same bot hosts as GKE on %s', (environment) => {
+  const { BOT_HOSTS } = configOf('apps/auth', environment).vars as { BOT_HOSTS: object }
+  const patch = readFileSync(
+    new URL(`../../../deploy/${environment}/bot-host.yaml`, import.meta.url),
+    'utf8',
+  )
+  const [, listed] = patch.match(/value: BOT_HOSTS\n[^-]*- op: replace\n.*\n\s+value: (\S+)/) ?? []
+  expect(Object.keys(BOT_HOSTS)).toEqual(listed?.split(','))
+})
+
+it.each([
+  'apps/auth',
+  'apps/web',
+  'apps/broker',
+  'apps/dispatch',
+  'apps/bundler',
+  'packages/storage',
+])("binds nothing of staging's in production's %s", (worker) => {
+  const { name, vars, routes, services, d1_databases, durable_objects, dispatch_namespaces } =
+    configOf(worker, 'production')
+  const production = JSON.stringify([
+    name,
+    vars,
+    routes,
+    services,
+    d1_databases,
+    durable_objects,
+    dispatch_namespaces,
+  ])
+  expect(name).toMatch(/-production$/)
+  expect(production).not.toContain('staging')
+})
+
+// A path without a route falls through to the site, which answers 404.
+it('takes every path central serves on textile.cx', () => {
+  const patterns = ['apps/auth', 'apps/dispatch'].flatMap((worker) =>
+    (configOf(worker, 'production').routes ?? []).map((route) =>
+      typeof route === 'string' ? route : route.pattern,
+    ),
+  )
+  const routed = (url: string) =>
+    patterns.some((pattern) =>
+      pattern.endsWith('*') ? url.startsWith(pattern.slice(0, -1)) : url === pattern,
+    )
+  for (const path of [
+    '/register',
+    '/token',
+    '/authorize?client_id=x',
+    '/auth/discord/callback?code=x',
+    '/.well-known/oauth-authorization-server',
+    '/.well-known/oauth-protected-resource/mcp',
+    '/mcp',
+    '/voice?guild_id=1',
+    '/health/ready',
+    '/workflows/1/name',
+  ])
+    expect(routed(`textile.cx${path}`), path).toBe(true)
+  // The site's own.
+  for (const path of ['/', '/auth/callback?code=x', '/dashboard', '/docs'])
+    expect(routed(`textile.cx${path}`), path).toBe(false)
 })
