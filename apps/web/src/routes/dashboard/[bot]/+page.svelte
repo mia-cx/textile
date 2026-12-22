@@ -63,8 +63,8 @@ const lastRun = $derived(data.runs[0])
           {#each data.workflows as workflow (workflow.name)}
             {@const fired = triggers(workflow)}
             <tr>
-              <td><a class="mono name" href="{base}/workflows/{workflow.name}">{workflow.name}</a></td>
-              <td class="nowrap">
+              <td><a class="mono name row-link" href="{base}/workflows/{workflow.name}">{workflow.name}</a></td>
+              <td class="nowrap side">
                 {#if workflow.enabled === null}
                   <span class="muted">Disabled</span>
                 {:else}
@@ -97,9 +97,9 @@ const lastRun = $derived(data.runs[0])
           <tbody>
             {#each data.runs.slice(0, RUNS_SHOWN) as run (run.id)}
               <tr>
-                <td><a class="mono name" href="{base}/workflows/{run.workflowName}">{run.workflowName}</a></td>
+                <td><a class="mono name row-link" href="{base}/workflows/{run.workflowName}">{run.workflowName}</a></td>
                 <td class="mono muted">{run.event}</td>
-                <td class="nowrap" data-failed={run.outcome !== 'completed' || undefined}>{OUTCOMES[run.outcome]}</td>
+                <td class="nowrap side" data-failed={run.outcome !== 'completed' || undefined}>{OUTCOMES[run.outcome]}</td>
                 <td class="end muted">{took(run.receivedAt, run.finishedAt)}</td>
                 <td class="end muted"><time datetime={run.receivedAt}>{when(run.receivedAt)}</time></td>
               </tr>
@@ -196,6 +196,21 @@ const lastRun = $derived(data.runs[0])
   }
   .stats dd[data-failed] .of {
     color: var(--muted);
+  }
+  @media (max-width: 40rem) {
+    .stats {
+      grid-template-columns: 1fr 1fr;
+    }
+    .stats > div {
+      padding: 0.75rem 1rem;
+    }
+    .stats dd {
+      margin-top: 0;
+      font-size: 1.25rem;
+    }
+    .stats dd.when {
+      line-height: 1.875rem;
+    }
   }
   section.panel {
     margin-top: 1.5rem;

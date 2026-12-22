@@ -16,9 +16,6 @@ let { data }: PageProps = $props()
     <p class="page-lede">You have access to the Textile alpha. Connect your agent to start.</p>
     <div class="mt-10 flex flex-wrap gap-3">
       <a class="button button-primary" href="/docs/connecting/">Connect an agent</a>
-      {#if data.dashboard}
-        <a class="button button-secondary" href="/dashboard">Open your dashboard</a>
-      {/if}
     </div>
     <form method="POST" action="/logout" class="mt-16 border-t border-rule pt-4">
       <button class="text-action" type="submit">Sign out</button>

@@ -1,5 +1,5 @@
 import { redirect } from '@sveltejs/kit'
-import { FAILED, FLOW_COOKIE, type Flow, redeem, signInConfig } from '$lib/server/auth'
+import { FAILED, FLOW_COOKIE, type Flow, home, redeem, signInConfig } from '$lib/server/auth'
 import { cookieOptions, unseal, writeSession } from '$lib/server/session'
 import type { RequestHandler } from './$types'
 
@@ -31,5 +31,5 @@ export const GET: RequestHandler = async ({ url, cookies, locals }) => {
   })
   if (redeemed === undefined) redirect(303, FAILED)
   await writeSession(cookies, sessionKey, { token: redeemed.token }, redeemed.seconds)
-  redirect(303, '/access')
+  redirect(303, home(locals.env))
 }
