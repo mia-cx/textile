@@ -85,6 +85,7 @@ export interface CentralSettings {
         token: string,
         actorId: string | undefined,
         verified: boolean,
+        grantId: string | undefined,
       ) => Promise<void>)
     | undefined
   /**
@@ -116,6 +117,8 @@ export interface Admitted {
   readonly token: string
   readonly botId: string
   readonly actorId: string | undefined
+  /** The client grant of the agent that sent it, where the login keeps them. */
+  readonly grantId: string | undefined
   /** Call once Discord has accepted the token, to record the call as checked. */
   readonly verified?: () => void
 }
@@ -139,6 +142,9 @@ export const toolCalled = (body: string): string | undefined => {
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   Response.json(body, { status, headers: { 'cache-control': 'no-store', ...headers } })
+
+/** The site's session on an agent's path: it's no agent, so nobody could see or revoke it there. */
+const siteSession = () => json(403, { error: 'site_session' })
 
 const invalidBot = () =>
   json(403, {
@@ -211,7 +217,8 @@ const forwardable = (headers: Headers) => {
  * Records a call with a bot's token in storage, which keeps the bot online: bot hosts follow
  * storage, so central never asks one to. The token goes along sealed for bot hosts, in case one
  * must bring the bot online with it. The call also links the bot to its actor, which lists it in
- * their dashboard while the token stays stored. Rejects when storage can't record it.
+ * their dashboard while the token stays stored, and to the agent that made it, by its client grant.
+ * Rejects when storage can't record it.
  */
 export const callRecorder = (
   storage: () => Promise<Pick<Storage, 'useBot' | 'linkBot'>>,
@@ -227,6 +234,7 @@ export const callRecorder = (
     actorId: string | undefined,
     verified = false,
     via: ChangeSource = 'agent',
+    grantId?: string,
   ) => {
     const [mark, handoff, stored] = await Promise.all([
       tokenMark(token),
@@ -236,7 +244,7 @@ export const callRecorder = (
     const by = actorId === undefined ? undefined : { actorId, via }
     await Promise.all([
       stored.useBot(botId, mark, handoff, Date.now() + IDLE_TIMEOUT_MS, verified, by),
-      actorId === undefined ? undefined : stored.linkBot(actorId, botId, mark),
+      actorId === undefined ? undefined : stored.linkBot(actorId, botId, mark, grantId),
     ])
   }
 }
@@ -244,9 +252,15 @@ export const callRecorder = (
 /** Records each agent call as `callRecorder` does, logging a failure, never failing the call. */
 export const recordAgentCalls =
   (record: ReturnType<typeof callRecorder>, log: (message: string) => void) =>
-  async (botId: string, token: string, actorId: string | undefined, verified = false) => {
+  async (
+    botId: string,
+    token: string,
+    actorId: string | undefined,
+    verified = false,
+    grantId?: string,
+  ) => {
     try {
-      await record(botId, token, actorId, verified)
+      await record(botId, token, actorId, verified, 'agent', grantId)
     } catch (cause) {
       log(
         `Recording an agent call for bot ${botId} failed: ${cause instanceof Error ? cause.message : String(cause)}`,
@@ -275,12 +289,18 @@ export const createCentral = ({
       authenticated.headers.set('cache-control', 'no-store')
       return authenticated
     }
+    if (authenticated.extra?.site === true) return siteSession()
     const token = request.headers.get('x-discord-bot-token')
     if (token === null || !/^\S+$/.test(token)) return invalidBot()
     const botId = botIdFromToken(token)
     if (botId === undefined) return invalidBot()
-    const actorId = authenticated.extra?.discordUserId
-    return { token, botId, actorId: typeof actorId === 'string' ? actorId : undefined }
+    const { discordUserId, grantId } = authenticated.extra ?? {}
+    return {
+      token,
+      botId,
+      actorId: typeof discordUserId === 'string' ? discordUserId : undefined,
+      grantId: typeof grantId === 'string' ? grantId : undefined,
+    }
   }
 
   /** `headers` as the owner of the bot takes them: central's secret, and the checked actor. */
@@ -320,7 +340,8 @@ export const createCentral = ({
     const recordAs = (verified: boolean) => {
       // A team read that fails leaves the team as it was; it never fails the call.
       if (refreshTeam !== undefined) waitUntil(refreshTeam(admitted.botId).catch(() => {}))
-      return record?.(admitted.botId, admitted.token, admitted.actorId, verified)
+      const { botId, token, actorId, grantId } = admitted
+      return record?.(botId, token, actorId, verified, grantId)
     }
     // Read only when some tool runs here, since which message it is decides where it runs.
     const body =

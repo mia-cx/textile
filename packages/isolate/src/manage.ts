@@ -70,6 +70,8 @@ export interface WorkflowCaller {
   readonly actorId: string
   /** Where the call came from, which the bot's change log records with each change. */
   readonly via: ChangeSource
+  /** The client grant of the agent that made the call, recorded with a revision it publishes. */
+  readonly grantId?: string | undefined
 }
 
 export interface WorkflowListing {
@@ -384,6 +386,7 @@ export const makeWorkflowManager = ({
         ...(checked === undefined ? {} : { activity: checked.files }),
         actorId: caller.actorId,
         via: caller.via,
+        grantId: caller.grantId,
       })
     },
 

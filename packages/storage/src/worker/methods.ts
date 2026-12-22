@@ -6,11 +6,13 @@ import type {
   BotRole,
   ChangeLogEntry,
   ChangeSource,
+  ClientGrant,
   DueSchedule,
   EnabledRevision,
   Fence,
   Lease,
   LinkedBot,
+  NewClientGrant,
   OnlineBot,
   PublishWorkflow,
   RecordedWorkflowRun,
@@ -67,6 +69,13 @@ const call =
 const UNSTORED_LINK_MS = 24 * 60 * 60 * 1000
 /** How often a repeated call refreshes its link's time, so most calls write nothing. */
 const LINK_REFRESH_MS = 60 * 60 * 1000
+/** How often a client grant's use is written, so most requests write nothing. */
+const GRANT_USE_MS = 60 * 1000
+/**
+ * How long an unused client grant lasts: a day past the 30 its refresh token does
+ * (`REFRESH_SECONDS` in packages/login), after which nothing it issued works anymore.
+ */
+const GRANT_IDLE_MS = 31 * 24 * 60 * 60 * 1000
 
 /** A bot's enabled workflows keep it online. */
 const HELD = `EXISTS (
@@ -111,6 +120,10 @@ const ENABLED_COLUMNS = `w.id AS workflow_id, w.bot_id, w.name, r.revision, r.pa
   r.events, r.intents, r.route, r.schedules, r.secrets, r.database, r.activity, r.published_by,
   r.published_at`
 const REVISION_COLUMNS = `${ENABLED_COLUMNS}, r.source`
+/** The name of the agent that published revision `r`, when its client grant was recorded. */
+const PUBLISHED_CLIENT = `(
+  SELECT client_name FROM client_grants WHERE id = r.published_grant
+) AS client`
 
 interface EnabledRow {
   workflow_id: string
@@ -416,8 +429,17 @@ export const methods = (env: Env) => {
         tokenMark: row.token_mark,
       }
     },
-    linkBot: async (userId: string, botId: string, tokenMark: string) => {
+    linkBot: async (userId: string, botId: string, tokenMark: string, grantId?: string) => {
       const now = Date.now()
+      // Only onto the person's own grant, and nothing once it's recorded.
+      if (typeof grantId === 'string')
+        await db
+          .prepare(
+            `INSERT OR IGNORE INTO client_grant_bots (grant_id, bot_id)
+             SELECT id, ? FROM client_grants WHERE id = ? AND user_id = ?`,
+          )
+          .bind(botId, grantId, userId)
+          .run()
       // A repeat refreshes its time once an hour, so a token still being retried keeps its grace.
       const linked = await changed(
         db
@@ -439,6 +461,81 @@ export const methods = (env: Env) => {
            AND token_mark IS NOT (SELECT token_mark FROM bots WHERE id = ?)`,
         )
         .bind(userId, botId, now - UNSTORED_LINK_MS, botId)
+        .run()
+    },
+    createClientGrant: async ({ id, userId, clientId, clientName }: NewClientGrant) => {
+      await db
+        .prepare(
+          `INSERT INTO client_grants (id, user_id, client_id, client_name, created_at)
+           VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+        )
+        .bind(id, userId, clientId, clientName, Date.now())
+        .run()
+    },
+    useClientGrant: async (id: string, userId: string) => {
+      const grant = await db
+        .prepare(
+          'SELECT last_used_at FROM client_grants WHERE id = ? AND user_id = ? AND revoked_at IS NULL',
+        )
+        .bind(id, userId)
+        .first<{ last_used_at: number | null }>()
+      if (grant === null) return false
+      const now = Date.now()
+      const stale = now - GRANT_USE_MS
+      if (grant.last_used_at === null || grant.last_used_at <= stale)
+        await db
+          .prepare(
+            `UPDATE client_grants SET last_used_at = ?
+             WHERE id = ? AND (last_used_at IS NULL OR last_used_at <= ?)`,
+          )
+          .bind(now, id, stale)
+          .run()
+      return true
+    },
+    clientGrants: async (userId: string): Promise<ReadonlyArray<ClientGrant>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT id, client_name, created_at, last_used_at, (
+             SELECT json_group_array(bot_id) FROM client_grant_bots WHERE grant_id = client_grants.id
+           ) AS bots
+           FROM client_grants WHERE user_id = ? AND revoked_at IS NULL
+           AND coalesce(last_used_at, created_at) >= ?
+           ORDER BY coalesce(last_used_at, created_at) DESC, id`,
+        )
+        .bind(userId, Date.now() - GRANT_IDLE_MS)
+        .all<{
+          id: string
+          client_name: string
+          created_at: number
+          last_used_at: number | null
+          bots: string
+        }>()
+      return results.map((row) => ({
+        id: row.id,
+        clientName: row.client_name,
+        createdAt: new Date(row.created_at),
+        lastUsedAt: row.last_used_at === null ? null : new Date(row.last_used_at),
+        bots: JSON.parse(row.bots),
+      }))
+    },
+    revokeClientGrant: (userId: string, id: string) =>
+      changed(
+        db
+          .prepare(
+            `UPDATE client_grants SET revoked_at = coalesce(revoked_at, ?)
+             WHERE id = ? AND user_id = ?`,
+          )
+          .bind(Date.now(), id, userId)
+          .run(),
+      ),
+    pruneClientGrants: async () => {
+      await db
+        .prepare(
+          `DELETE FROM client_grants WHERE coalesce(last_used_at, created_at) < ? AND NOT EXISTS (
+             SELECT 1 FROM workflow_revisions WHERE published_grant = client_grants.id
+           )`,
+        )
+        .bind(Date.now() - GRANT_IDLE_MS)
         .run()
     },
     linkedBots: async (
@@ -647,6 +744,7 @@ export const methods = (env: Env) => {
     publishWorkflow: async ({
       actorId,
       via,
+      grantId,
       botId,
       name,
       secrets = [],
@@ -679,8 +777,8 @@ export const methods = (env: Env) => {
           .prepare(
             `INSERT INTO workflow_revisions (workflow_id, revision, source, packages, grants,
              events, intents, route, schedules, secrets, database, activity, published_by,
-             published_at)
-             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
+             published_grant, published_at)
+             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
           )
           .bind(
             published.source,
@@ -694,6 +792,7 @@ export const methods = (env: Env) => {
             database ? 1 : 0,
             activity.length > 0 ? 1 : 0,
             actorId,
+            grantId ?? null,
             publishedAt,
             botId,
             name,
@@ -764,13 +863,13 @@ export const methods = (env: Env) => {
     loadRevisionSource: async (botId: string, name: string, number: number) => {
       const row = await db
         .prepare(
-          `SELECT ${REVISION_COLUMNS} FROM workflow_revisions r
+          `SELECT ${REVISION_COLUMNS}, ${PUBLISHED_CLIENT} FROM workflow_revisions r
            JOIN workflows w ON w.id = r.workflow_id
            WHERE w.bot_id = ? AND w.name = ? AND r.revision = ?`,
         )
         .bind(botId, name, number)
-        .first<RevisionRow>()
-      return row === null ? undefined : { ...revision(row), source: row.source }
+        .first<RevisionRow & { client: string | null }>()
+      return row === null ? undefined : { ...revision(row), source: row.source, client: row.client }
     },
     setEnabledRevision: async (
       botId: string,
@@ -838,16 +937,23 @@ export const methods = (env: Env) => {
     ): Promise<ReadonlyArray<RevisionSummary>> => {
       const { results } = await db
         .prepare(
-          `SELECT r.revision, r.published_by, r.published_at FROM workflow_revisions r
+          `SELECT r.revision, r.published_by, r.published_at, ${PUBLISHED_CLIENT}
+           FROM workflow_revisions r
            JOIN workflows w ON w.id = r.workflow_id
            WHERE w.bot_id = ? AND w.name = ? ORDER BY r.revision DESC`,
         )
         .bind(botId, name)
-        .all<{ revision: number; published_by: string; published_at: number }>()
+        .all<{
+          revision: number
+          published_by: string
+          published_at: number
+          client: string | null
+        }>()
       return results.map((row) => ({
         revision: row.revision,
         publishedBy: row.published_by,
         publishedAt: new Date(row.published_at),
+        client: row.client,
       }))
     },
     // For callers from before `changeLog`, which know workflow changes only: they read these until

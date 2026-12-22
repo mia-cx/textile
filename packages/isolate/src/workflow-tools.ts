@@ -28,24 +28,29 @@ import { GrantsInput, resolveGrants } from './script-tool.ts'
 import { SECRET_VALUE_LIMIT_BYTES } from './secrets.ts'
 
 /**
- * The workflows a request's bot has, wherever they're managed, and the Discord user whose relay
- * login made this request.
+ * The workflows a request's bot has, wherever they're managed, the Discord user whose relay login
+ * made this request, and the client grant of the agent that sent it, where the relay keeps them.
  */
 export class Workflows extends Context.Service<
   Workflows,
-  { readonly host: WorkflowManager; readonly actorId: string }
+  {
+    readonly host: WorkflowManager
+    readonly actorId: string
+    readonly grantId?: string | undefined
+  }
 >()('isolate/Workflows') {}
 
 /** The host and the caller: the bot this request's token belongs to, and the acting human. */
 const access = Effect.gen(function* () {
-  const { host, actorId } = yield* Workflows
+  const { host, actorId, grantId } = yield* Workflows
   const rest = yield* DiscordRest
   const bot = (yield* rest.request({
     method: 'GET',
     route: '/users/@me',
     operationFamily: 'user',
   })) as { readonly id: string }
-  return { host, rest, caller: { botId: bot.id, botUser: bot, actorId, via: 'agent' as const } }
+  const caller = { botId: bot.id, botUser: bot, actorId, via: 'agent' as const, grantId }
+  return { host, rest, caller }
 })
 
 /** The host's validation errors are the agent's to fix; anything else is a defect. */

@@ -12,6 +12,8 @@
  * - `GET bots/<bot>/workflows/<name>/values?after=<key>`: its stored values, a page at a time.
  * - `GET bots/<bot>/database`: `{ tables, more }`, its tables and their SQL, the first 2,000.
  * - `GET bots/<bot>/database/tables/<table>?offset=<n>`: `{ rows, more }`, a page of its rows.
+ * - `GET agents`: the agents they connected: each one's name, when it was connected and last used,
+ *   and the IDs of the bots it used.
  * - `POST bots/<bot>/database/query` (`{ sql, previewToken }`): SQL as `discord_database_query`
  *   runs it, a read at once and a write only with the token its preview answered.
  *
@@ -25,6 +27,7 @@
  * - `bots/<bot>/secrets/set` (`{ name, value }`), `bots/<bot>/secrets/delete` (`{ name }`)
  * - `tokens` (`{ token, bot }`): bring a bot's token, adding the bot or replacing its token, once
  *   Discord says it's the bot's own; with `bot`, only that bot's. Needs no access beforehand.
+ * - `agents/<id>/revoke`: refuse one of the person's agents from its next request on.
  *
  * A refused change answers 422 with why, in the tools' words.
  */
@@ -245,6 +248,8 @@ export const createDashboard = ({
       | 'listWorkflowValues'
       | 'listSecrets'
       | 'pendingSchedules'
+      | 'clientGrants'
+      | 'revokeClientGrant'
     >
   >
   /** The bot's own Discord user, through its broker, which holds its token. Without a broker, none. */
@@ -418,6 +423,29 @@ export const createDashboard = ({
     return 'refused' in brought ? json(422, { error: brought.refused }) : json(200, brought)
   }
 
+  /** `agents`: the person's connected agents. `POST agents/<id>/revoke`: revoke one of them. */
+  const agents = async (writing: boolean, rest: ReadonlyArray<string>, userId: string) => {
+    const [id, what] = rest
+    if (!writing) {
+      if (id !== undefined) return notFound()
+      const connected = await (await storage()).clientGrants(userId)
+      return json(200, {
+        agents: connected.map(({ id, clientName, createdAt, lastUsedAt, bots }) => ({
+          id,
+          name: clientName,
+          connectedAt: createdAt,
+          lastUsedAt,
+          bots,
+        })),
+      })
+    }
+    if (id === undefined || what !== 'revoke' || rest.length !== 2) return notFound()
+    // Someone else's agent isn't there, as far as this person can tell.
+    return (await (await storage()).revokeClientGrant(userId, id))
+      ? json(200, { done: 'revoke-agent' })
+      : notFound()
+  }
+
   /** A change to a managed bot, `rest` its path after `bots/<bot>/`. */
   const write = async (
     request: Request,
@@ -470,6 +498,7 @@ export const createDashboard = ({
       const url = new URL(request.url)
       const path = segmentsOf(url.pathname)
       if (path === undefined) return notFound()
+      if (path[0] === 'agents') return agents(writing, path.slice(1), userId)
       const [root, botId, ...rest] = path
       if (root === 'tokens' && writing && rest.length === 0 && botId === undefined) {
         return tokens(request, userId)
