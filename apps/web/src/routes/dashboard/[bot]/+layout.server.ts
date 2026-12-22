@@ -11,5 +11,13 @@ export const load: LayoutServerLoad = async ({ locals, cookies, params }) => {
     cookies,
     `bots/${encodeURIComponent(params.bot)}/workflows`,
   )
-  return { bot, workflows: workflows.workflows, changes: workflows.changes, runs, secrets, viewer }
+  // Staging can deploy the site ahead of central, which until then answers without runs.
+  return {
+    bot,
+    workflows: workflows.workflows,
+    changes: workflows.changes,
+    runs: runs ?? [],
+    secrets,
+    viewer,
+  }
 }

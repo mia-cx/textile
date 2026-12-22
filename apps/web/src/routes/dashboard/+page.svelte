@@ -32,7 +32,7 @@ $effect(() => {
   <title>Bots | Textile</title>
 </svelte:head>
 
-<div class="console-page">
+<main class="console-page" id="content" tabindex="-1">
   <div class="heading">
     <h1 class="console-title">Bots</h1>
     <a class="button button-secondary button-compact" href="/docs/connecting/">Connect an agent</a>
@@ -103,7 +103,7 @@ $effect(() => {
       </form>
     </div>
   </section>
-</div>
+</main>
 
 <style>
   .heading {

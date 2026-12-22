@@ -37,10 +37,10 @@ const canChange = $derived(data.bot.role === 'manage')
       <tbody>
         {#each data.secrets as secret (secret.name)}
           <tr>
-            <td class="mono">{secret.name}</td>
+            <td class="mono name">{secret.name}</td>
             <td class="muted"><time datetime={secret.setAt}>{when(secret.setAt)}</time></td>
             {#if canChange}
-              <td class="end">
+              <td class="end side">
                 <form method="POST" action="?/deleteSecret" use:enhance={changes.submit}>
                   <input type="hidden" name="name" value={secret.name} />
                   <button class="button button-danger button-compact" disabled={changes.busy} aria-label="Delete {secret.name}">Delete</button>
@@ -88,6 +88,9 @@ const canChange = $derived(data.bot.role === 'manage')
   }
   .set .input {
     width: 100%;
+  }
+  .name {
+    overflow-wrap: anywhere;
   }
   .name-input {
     font-family: var(--font-code);
