@@ -4,6 +4,7 @@ import {
   FAILED,
   FLOW_COOKIE,
   FLOW_SECONDS,
+  home,
   signInConfig,
   startFlow,
 } from '$lib/server/auth'
@@ -12,7 +13,7 @@ import type { RequestHandler } from './$types'
 
 /** Sends the person to the auth server to sign in, unless they already are. The flow waits in a short sealed cookie. */
 export const GET: RequestHandler = async ({ url, cookies, locals }) => {
-  if (locals.session) redirect(303, '/access')
+  if (locals.session) redirect(303, home(locals.env))
   const { issuer, sessionKey } = signInConfig(locals.env)
   // An auth server that can't register the sign-in leaves nothing to send the person to. The log names the stage only:
   // never the URL, cookies, or the error, which may quote the request.

@@ -1,4 +1,9 @@
-import { communityConfig, createDiscordLogin, type WaitlistStore } from '@textile/login'
+import {
+  type ClientGrantStore,
+  communityConfig,
+  createDiscordLogin,
+  type WaitlistStore,
+} from '@textile/login'
 import { connectStorage, type Storage } from '@textile/storage'
 import { Config, ConfigProvider, Effect } from 'effect'
 import { type AgentBroker, botOf } from './broker.ts'
@@ -46,7 +51,10 @@ export interface CentralEnv {
   readonly BOT_HOST_ACCESS_CLIENT_SECRET?: string
   /** Comma-separated browser origins, besides this one, that may call `/mcp` and `/voice`. */
   readonly ALLOWED_ORIGINS?: string
-  /** The storage Worker, where agent calls are recorded so bot hosts bring bots online. */
+  /**
+   * The storage Worker, where agent calls are recorded so bot hosts bring bots online, and each
+   * client a person connects is kept, so they can revoke it.
+   */
   readonly STORAGE?: Fetcher
   readonly STORAGE_SECRET?: string
   /**
@@ -113,7 +121,13 @@ const csv = (value: string) =>
     .map((part) => part.trim())
     .filter(Boolean)
 
-const loginFor = (env: Env) =>
+/** Client grants kept in storage, beside what each agent did with them. */
+const storedGrants = (storage: () => Promise<Storage>): ClientGrantStore => ({
+  create: async (grant) => (await storage()).createClientGrant(grant),
+  use: async (id, userId) => (await storage()).useClientGrant(id, userId),
+})
+
+const loginFor = (env: Env, storage: (() => Promise<Storage>) | undefined) =>
   Effect.gen(function* () {
     const { allowed, ...settings } = yield* Config.all({
       publicBaseUrl: Config.string('PUBLIC_BASE_URL'),
@@ -131,6 +145,8 @@ const loginFor = (env: Env) =>
       allowedUserIds: csv(allowed),
       ...(community === undefined ? {} : { community }),
       ...(env.WAITLIST === undefined ? {} : { waitlistStore: d1Waitlist(env.WAITLIST) }),
+      // Without storage, as where this only signs people in, no client has a grant to check.
+      ...(storage === undefined ? {} : { grants: storedGrants(storage) }),
       log,
     })
   }).pipe(
@@ -230,7 +246,11 @@ const localToolsFor = (env: Env, storage: (() => Promise<Storage>) | undefined) 
 }
 
 /** Central, when `BOT_HOSTS` names any bot host. A missing secret throws, and the logs name it. */
-const centralFor = (env: Env, login: ReturnType<typeof loginFor>) => {
+const centralFor = (
+  env: Env,
+  login: ReturnType<typeof loginFor>,
+  storage: (() => Promise<Storage>) | undefined,
+) => {
   const hosts = env.BOT_HOSTS ?? {}
   if (Object.keys(hosts).length === 0) return undefined
   if (!env.BOT_HOST_SECRET) throw new Error('BOT_HOSTS is set, so BOT_HOST_SECRET must be too.')
@@ -240,10 +260,6 @@ const centralFor = (env: Env, login: ReturnType<typeof loginFor>) => {
     throw new Error('BOT_HOST_ACCESS_CLIENT_ID and BOT_HOST_ACCESS_CLIENT_SECRET go together.')
   if ((env.STORAGE === undefined) !== !env.STORAGE_SECRET)
     throw new Error('STORAGE and STORAGE_SECRET go together.')
-  const storage =
-    env.STORAGE !== undefined && env.STORAGE_SECRET
-      ? storageFor(env.STORAGE, env.STORAGE_SECRET)
-      : undefined
   const local = localToolsFor(env, storage)
   const bots = env.BOT
   // Discord's record of who manages each bot, read through its broker with its stored token.
@@ -320,8 +336,12 @@ const servingOf = (env: Env) => {
     current?.settings !== settings ||
     current.bindings.some((binding, at) => binding !== bindings[at])
   ) {
-    const login = loginFor(env)
-    current = { settings, bindings, login, central: centralFor(env, login) }
+    const storage =
+      env.STORAGE !== undefined && env.STORAGE_SECRET
+        ? storageFor(env.STORAGE, env.STORAGE_SECRET)
+        : undefined
+    const login = loginFor(env, storage)
+    current = { settings, bindings, login, central: centralFor(env, login, storage) }
   }
   return current
 }

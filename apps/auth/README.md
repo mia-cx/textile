@@ -44,7 +44,7 @@ Central's settings, all optional; `BOT_HOSTS` turns central on:
 | `BOT_HOST_SECRET` | secret | Required with `BOT_HOSTS`: the secret bot hosts check central's requests by. |
 | `BOT_HOST_ACCESS_CLIENT_ID`, `BOT_HOST_ACCESS_CLIENT_SECRET` | secret | Together: the Cloudflare Access service token guarding the bot hosts' Tunnel hostnames. |
 | `ALLOWED_ORIGINS` | var | Comma-separated browser origins, besides `PUBLIC_BASE_URL`'s, that may call `/mcp` and `/voice`. |
-| `STORAGE`, `STORAGE_SECRET` | service binding, secret | Together: the storage Worker, where each agent call is recorded so bot hosts bring its bot online. |
+| `STORAGE`, `STORAGE_SECRET` | service binding, secret | Together: the storage Worker, where each agent call is recorded so bot hosts bring its bot online, and each agent a person connects is kept, so they can revoke it. Setting them has every agent and site session signed in before sign in once more. |
 | `TOOLS_ON_WORKER` | var | Which MCP messages run in this Worker rather than on the bot's owner. `api`: a `tools/call` for a Discord API tool. `all`: every message but a voice tool's call, scripts and workflows included. `off`, or unset: none. |
 | `BOT` | Durable Object binding | Required unless `TOOLS_ON_WORKER` is `off`: the broker's `Bot` class (`apps/broker`), one object per bot, which checks the agent's token with Discord, makes the tools' calls on the bot's rate limiter, and seals workflow secrets. |
 | `BUNDLER`, `BUNDLER_SECRET` | service binding, secret | Required with `TOOLS_ON_WORKER` all: the bundling Worker (`apps/bundler`), which compiles scripts and bundles and scans workflows. |

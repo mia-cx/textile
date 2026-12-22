@@ -71,6 +71,7 @@ Before upgrading, the relay answers 401 or 403 for bad credentials, 400 for a ba
 | 1001 | The bot went offline, or the server is shutting down. |
 | 1003 | A text message arrived; send audio as binary messages. |
 | 1007 | A message was not valid audio for the codec. |
+| 1008 | The agent was revoked on the dashboard. The bot host checks once a minute. |
 | 1009 | A message was larger than 256 KiB. |
 | 4000 | A newer socket for the same server replaced this one. |
 

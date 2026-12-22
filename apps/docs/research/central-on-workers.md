@@ -115,7 +115,9 @@ reaching no pod answers 502 in HTML. Bot hosts answer every error in JSON and ne
 either header, or a 5xx in anything but JSON is the hop's, and `/mcp` maps it the same way. A
 workflow route passes on what the workflow's fetch handler answered, which may be a JSON 530 of
 its own, so there only the headers or a 5xx in anything but JSON count. Close codes pass both
-ways, so a bot going offline still closes the agent's socket with 1001.
+ways, so a bot going offline still closes the agent's socket with 1001. Central can't see a joined
+socket again, so it sends the agent's client grant along (`X-Discord-MCP-Grant`), and the bot host
+checks it in storage once a minute and closes a revoked agent's socket with 1008.
 
 **Addressing.** Each bot host gets a public hostname on the Tunnel, such as
 `staging-bot-host-0.textile.cx`, pointing at its own pod

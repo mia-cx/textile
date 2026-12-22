@@ -1803,6 +1803,17 @@ describe('the hourly sweep of user Workers', () => {
     return (await deletions()).slice(before)
   }
 
+  it('forgets agents whose sign-in lapsed, on the hour', async () => {
+    for (const id of ['lapsed', 'current'])
+      await storage.createClientGrant({ id, userId: HUMAN, clientId: 'client', clientName: id })
+    await server.sql(
+      "UPDATE client_grants SET created_at = ? WHERE id = 'lapsed'",
+      Date.now() - 32 * 24 * HOUR_MS,
+    )
+    await cron()
+    expect(await server.sql('SELECT id FROM client_grants')).toEqual([{ id: 'current' }])
+  })
+
   it("deletes a deleted or disabled workflow's user Workers, an earlier revision's, and an earlier runtime's, keeping the enabled one and a fresh upload", async () => {
     const deleted = await enable('swept-deleted', LISTENER, LISTENER_GRANTS)
     const disabled = await enable('swept-disabled', LISTENER, LISTENER_GRANTS)

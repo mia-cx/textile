@@ -65,7 +65,34 @@ export interface SealedEnvelopes {
 export type EnabledRevision = Omit<WorkflowRevision, 'source' | 'bundle'>
 
 /** A kept revision as a workflow's history lists it. */
-export type RevisionSummary = Pick<WorkflowRevision, 'revision' | 'publishedBy' | 'publishedAt'>
+export interface RevisionSummary
+  extends Pick<WorkflowRevision, 'revision' | 'publishedBy' | 'publishedAt'> {
+  /**
+   * The name of the agent that published it, as its client registered it, so untrusted; null when
+   * no client grant was recorded with it.
+   */
+  readonly client: string | null
+}
+
+/** An agent a person connected: the client they consented to, by the grant its credentials carry. */
+export interface ClientGrant {
+  readonly id: string
+  /** What the client called itself when it registered, so untrusted. */
+  readonly clientName: string
+  readonly createdAt: Date
+  /** To the minute; null before the client's first request. */
+  readonly lastUsedAt: Date | null
+  /** The bots it called Textile as, by ID. */
+  readonly bots: ReadonlyArray<string>
+}
+
+/** A consent to record as a client grant. */
+export interface NewClientGrant {
+  readonly id: string
+  readonly userId: string
+  readonly clientId: string
+  readonly clientName: string
+}
 
 export interface WorkflowSummary {
   readonly name: string
@@ -220,6 +247,8 @@ export interface PublishWorkflow {
   readonly actorId: string
   /** Where the publish came from, recorded with it; unrecorded when omitted. */
   readonly via?: ChangeSource
+  /** The client grant of the agent that published it, recorded with it; none when omitted. */
+  readonly grantId?: string | undefined
 }
 
 /** One static file of a revision's Discord Activity. */
@@ -316,8 +345,32 @@ export interface Storage {
    */
   readonly resealToken: (botId: string, from: string, to: string) => Promise<void>
   readonly loadBot: (botId: string) => Promise<StoredBot | undefined>
-  /** Record that `userId` called with the bot's token marked `tokenMark`, replacing their older link. */
-  readonly linkBot: (userId: string, botId: string, tokenMark: string) => Promise<void>
+  /**
+   * Record that `userId` called with the bot's token marked `tokenMark`, replacing their older link,
+   * and, with `grantId`, that their agent holding that client grant used the bot.
+   */
+  readonly linkBot: (
+    userId: string,
+    botId: string,
+    tokenMark: string,
+    grantId?: string,
+  ) => Promise<void>
+  /** Record a consent. One already recorded stays as it is, revoked or not. */
+  readonly createClientGrant: (grant: NewClientGrant) => Promise<void>
+  /**
+   * Whether client grant `id` is `userId`'s and not revoked, recording its use, at most once a
+   * minute, when it is.
+   */
+  readonly useClientGrant: (id: string, userId: string) => Promise<boolean>
+  /** The agents `userId` connected that can still act, most recently used first. */
+  readonly clientGrants: (userId: string) => Promise<ReadonlyArray<ClientGrant>>
+  /** Revoke `userId`'s client grant `id`, if it isn't already. False when they have none by that ID. */
+  readonly revokeClientGrant: (userId: string, id: string) => Promise<boolean>
+  /**
+   * Delete client grants, revoked or not, unused for so long that their credentials have lapsed,
+   * keeping those a kept workflow revision names.
+   */
+  readonly pruneClientGrants: () => Promise<void>
   /**
    * The bots `userId` may see in the dashboard, in ID order, each with their role: those they
    * linked with the token it still has stored, and those Discord named them owner or team member
@@ -418,7 +471,7 @@ export interface Storage {
     botId: string,
     name: string,
     revision: number,
-  ) => Promise<Omit<WorkflowRevision, 'bundle'> | undefined>
+  ) => Promise<(Omit<WorkflowRevision, 'bundle'> & RevisionSummary) | undefined>
   /** A revision, or the latest when `revision` is omitted. */
   readonly loadWorkflowRevision: (
     botId: string,
@@ -723,6 +776,11 @@ const REMOTE = {
   loadBot: true,
   linkBot: true,
   linkedBots: true,
+  createClientGrant: true,
+  useClientGrant: true,
+  clientGrants: true,
+  revokeClientGrant: true,
+  pruneClientGrants: true,
   setBotTeam: true,
   botTeamCheckedAt: true,
   teamsToCheck: true,

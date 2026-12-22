@@ -3,6 +3,10 @@
 # from the environment; bot hosts reach the Worker on port 8789. See apps/docs/content/operating.md.
 FROM node:24.22.1-bookworm-slim
 
+# workerd refuses to start without the system CA bundle.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
 RUN corepack enable
 
 ENV CI=true

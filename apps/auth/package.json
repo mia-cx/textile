@@ -9,7 +9,7 @@
   },
   "dependencies": {
     "@mia-cx/discord-catalog": "workspace:*",
-    "@modelcontextprotocol/server": "2.3.1",
+    "@modelcontextprotocol/server": "2.6.0",
     "@textile/bot-host": "workspace:*",
     "@textile/core": "workspace:*",
     "@textile/discord-api": "workspace:*",
@@ -19,10 +19,10 @@
     "@textile/workflow-bundle": "workspace:*",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
-    "effect": "4.0.0-beta.101"
+    "effect": "4.0.0-beta.107"
   },
   "devDependencies": {
-    "miniflare": "5.20261001.0-alpha",
-    "wrangler": "4.147.0"
+    "miniflare": "5.20261216.0",
+    "wrangler": "4.176.0"
   }
 }

@@ -69,7 +69,8 @@ const serve = async () => {
 
 /**
  * Central in front of the one bot host that owns the bot, each on a local port, with bot hosting
- * on fake Discord. Agents reach only central.
+ * on fake Discord. Agents reach only central. The host checks an open socket's client grant every
+ * few milliseconds, and `storageState.down` has it unable to.
  */
 const start = async () => {
   const storage = await inMemoryStorage()
@@ -91,12 +92,21 @@ const start = async () => {
     })
   const rest = { timeoutMs: 1000, retries: 0, maxRateLimitWaitMs: 1000 }
 
+  const storageState = { down: false, checks: 0 }
   const host = await serve()
   const members = { hosts: [host.url], secret: SECRET }
   host.use(
     createBotHost({ ...members, self: host.url }, executor(restLayer, { bots }), {
       bots,
-      upgrade: createVoiceUpgrade({ bots, checkToken: createTokenCheck({ rest, restLayer }) }),
+      upgrade: createVoiceUpgrade({
+        bots,
+        checkToken: createTokenCheck({ rest, restLayer }),
+        grantStands: async (grantId, userId) => {
+          storageState.checks++
+          return storageState.down ? undefined : storage.useClientGrant(grantId, userId)
+        },
+        grantCheckMs: 20,
+      }),
     }),
   )
   const central = await serve()
@@ -141,9 +151,13 @@ const start = async () => {
   }
 
   /** Open the voice socket the way an agent does; resolves with the socket or the refusal. */
-  const openSocket = (query: string, socketHeaders: Record<string, string> = headers) =>
+  const openSocket = (
+    query: string,
+    socketHeaders: Record<string, string> = headers,
+    port = central.port,
+  ) =>
     new Promise<WebSocket | number>((resolve) => {
-      const socket = new WebSocket(`ws://127.0.0.1:${central.port}/voice?${query}`, {
+      const socket = new WebSocket(`ws://127.0.0.1:${port}/voice?${query}`, {
         headers: socketHeaders,
       })
       socket.on('open', () => resolve(socket))
@@ -169,7 +183,28 @@ const start = async () => {
     await upgradeMalformed(host.port, '//[', 'localhost')
   }
 
-  return { callTool, openSocket, upgradeWithBadUrls, voiceServer }
+  /** Open the voice socket on the bot host as central on Cloudflare does, for `userId`'s agent. */
+  const openAsCentral = (query: string, userId: string, grantId: string) =>
+    openSocket(
+      query,
+      {
+        authorization: `Bearer ${SECRET}`,
+        'x-discord-bot-token': TOKEN,
+        'x-discord-mcp-actor': userId,
+        'x-discord-mcp-grant': grantId,
+      },
+      host.port,
+    )
+
+  return {
+    callTool,
+    openSocket,
+    openAsCentral,
+    upgradeWithBadUrls,
+    voiceServer,
+    storage,
+    storageState,
+  }
 }
 
 describe('the voice socket', () => {
@@ -213,6 +248,53 @@ describe('the voice socket', () => {
       left: true,
     })
     expect(((await closed) as [number])[0]).toBe(1000)
+  })
+
+  it("closes a revoked agent's open socket, but not one whose revocation storage can't tell yet", async () => {
+    const { callTool, openAsCentral, storage, storageState } = await start()
+    const userId = '234567890123456789'
+    const agent = { userId, clientId: 'client', clientName: 'Listener' }
+    await storage.createClientGrant({ ...agent, id: 'grant' })
+    await callTool('discord_voice_join', { guildId: GUILD_ID, channelId: FAKE_VOICE_CHANNEL_ID })
+    const socket = await openAsCentral(`guild_id=${GUILD_ID}&codec=opus`, userId, 'grant')
+    if (typeof socket === 'number') throw new Error(`refused with ${socket}`)
+    const closed = once(socket, 'close')
+    /** Resolves once the host has checked the grant twice more. */
+    const checked = async () => {
+      const before = storageState.checks
+      await vi.waitFor(() => expect(storageState.checks).toBeGreaterThan(before + 1))
+    }
+
+    await checked()
+    storageState.down = true
+    await storage.revokeClientGrant(userId, 'grant')
+    await checked()
+    expect(socket.readyState).toBe(WebSocket.OPEN)
+    storageState.down = false
+    const [code, reason] = (await closed) as [number, Buffer]
+    expect([code, String(reason)]).toEqual([1008, 'This agent was revoked.'])
+  })
+
+  it("plays nothing more from a revoked agent that doesn't answer the close", async () => {
+    const { callTool, openAsCentral, voiceServer, storage, storageState } = await start()
+    const userId = '234567890123456789'
+    const agent = { userId, clientId: 'client', clientName: 'Talker' }
+    await storage.createClientGrant({ ...agent, id: 'grant' })
+    await callTool('discord_voice_join', { guildId: GUILD_ID, channelId: FAKE_VOICE_CHANNEL_ID })
+    const socket = await openAsCentral(`guild_id=${GUILD_ID}&codec=opus`, userId, 'grant')
+    if (typeof socket === 'number') throw new Error(`refused with ${socket}`)
+    const played = () => voiceServer.packets.filter((packet) => !packet.equals(SILENCE)).length
+    socket.send(Buffer.from([0xfc, 0xff, 0xfe, 0]))
+    await vi.waitFor(() => expect(played()).toBe(1))
+
+    // Paused, it never reads the close, so the socket stays half open while it keeps sending.
+    socket.pause()
+    await storage.revokeClientGrant(userId, 'grant')
+    const before = storageState.checks
+    await vi.waitFor(() => expect(storageState.checks).toBeGreaterThan(before + 1))
+    for (let index = 0; index < 5; index++) socket.send(Buffer.from([0xfc, 0xff, 0xfe, index]))
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(played()).toBe(1)
   })
 
   it('refuses a socket without credentials, before joining, or with an unknown codec', async () => {

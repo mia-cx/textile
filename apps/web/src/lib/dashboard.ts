@@ -1,4 +1,5 @@
 /** Formatting the dashboard shares between its pages. Times render on the server, so they say UTC. */
+import type { Change, Run, WorkflowSummary } from '$lib/server/dashboard'
 
 const WHEN = new Intl.DateTimeFormat('en', {
   month: 'short',
@@ -26,3 +27,47 @@ export const by = (publisher: string, viewer: string) => (publisher === viewer ?
 /** What a page says to someone whose role on the bot only lets them look. */
 export const VIEW_ONLY =
   'You can look at this bot but not change it: its Discord team gives you the Read-only role.'
+
+/** What sets a running workflow off: its events, schedules, and route. */
+export const triggers = ({ enabled }: WorkflowSummary) =>
+  enabled === null
+    ? []
+    : [
+        ...enabled.events,
+        ...enabled.schedules.map((cron) => `cron ${cron}`),
+        ...(enabled.route === null ? [] : ['HTTP route']),
+      ]
+
+/** What each change did, after who did it. A subject is a name, never a value. */
+const DID: { readonly [action in Change['action']]: (change: Change) => string } = {
+  publish: ({ revision, workflowName }) => `published revision ${revision} of ${workflowName}`,
+  enable: ({ revision, workflowName }) => `enabled revision ${revision} of ${workflowName}`,
+  disable: ({ workflowName }) => `disabled ${workflowName}`,
+  delete: ({ workflowName }) => `deleted ${workflowName}`,
+  'set-secret': ({ subject }) => `set secret ${subject}`,
+  'delete-secret': ({ subject }) => `deleted secret ${subject}`,
+  'set-value': ({ subject, workflowName }) => `set value ${subject} in ${workflowName}`,
+  'delete-value': ({ subject, workflowName }) => `deleted value ${subject} in ${workflowName}`,
+  'cancel-schedule': ({ subject, workflowName }) =>
+    `cancelled a scheduled call to ${subject} in ${workflowName}`,
+  'write-database': ({ subject }) => `ran ${subject} in the database`,
+  'set-token': () => 'set the token',
+}
+
+const FROM = { agent: ' through an agent', dashboard: ' from the dashboard' } as const
+
+/** A change in words: "You enabled revision 2 of standup from the dashboard", or a user ID in place of "You". */
+export const described = (change: Change, viewer: string) => {
+  const who = by(change.actorId, viewer)
+  const from = change.via === null ? '' : FROM[change.via]
+  return `${who === 'you' ? 'You' : who} ${DID[change.action](change)}${from}`
+}
+
+/** How each run ended, in words; only a run that didn't complete is flagged. */
+export const OUTCOMES: { readonly [outcome in Run['outcome']]: string } = {
+  completed: 'Completed',
+  threw: 'Threw',
+  timed_out: 'Timed out',
+  crashed: 'Crashed',
+  skipped: 'Skipped',
+}

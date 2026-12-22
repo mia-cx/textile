@@ -28,116 +28,123 @@ $effect(() => {
 })
 </script>
 
-<!-- Per person, and only where the auth server serves it, so it isn't one of the site's listed pages. -->
 <svelte:head>
-  <title>Your bots | Textile</title>
-  <meta name="robots" content="noindex" />
+  <title>Bots | Textile</title>
 </svelte:head>
 
-<section class="page dashboard">
-  <h1 class="page-title">Your bots</h1>
-  {#if data.bots.length === 0}
-    <p class="page-lede">
-      No bots yet. A bot shows up here once your agent calls Textile with its token, or once you add it below.
-    </p>
-    <div class="mt-10">
-      <a class="button button-primary" href="/docs/connecting/">Connect an agent</a>
-    </div>
-  {:else}
-    <p class="page-lede">
-      The bots you manage: those you or your agents brought to Textile, and those whose Discord team you're on.
-    </p>
-    <ul class="rows" aria-label="Bots">
-      {#each data.bots as bot (bot.id)}
-        <li>
-          <a class="row bot" href="/dashboard/{bot.id}">
-            <img class="avatar" src={bot.avatarUrl} alt="" width="48" height="48" />
-            <span class="who">
-              <span class="name">{bot.name ?? 'Unnamed bot'}</span>
-              <span class="id">{bot.id}</span>
-            </span>
-            <BotState running={bot.running} refused={bot.refused} />
-          </a>
-        </li>
-      {/each}
-    </ul>
-  {/if}
-
-  <h2 class="heading" id="add">Add a bot</h2>
-  <p class="add-lede">
-    Paste a bot's token from the Discord Developer Portal. Textile checks with Discord that it's a bot's, stores it,
-    and brings the bot online, as your agent's first call with it would. If you reset a bot's token, paste the new
-    one here too.
+<main class="console-page" id="content" tabindex="-1">
+  <h1 class="console-title">Bots</h1>
+  <p class="console-lede">
+    The bots you manage: those you or your agents brought to Textile, and those whose Discord team you're on.
   </p>
-  {#if form !== null && 'refused' in form}
-    <p class="notice" data-refused role="alert">{form.refused}</p>
-  {:else if form !== null && 'done' in form}
-    <!-- A bot already listed can be opened now; a new one lists here in a moment. -->
-    <p class="notice" role="status">
-      {#if !waiting}
-        Discord accepted the token. <a href="/dashboard/{form.added}">Open the bot</a>.
-      {:else}
-        {form.done}
-      {/if}
-    </p>
-  {/if}
-  <form method="POST" action="?/addBot" class="add" use:enhance={changes.submit}>
-    <div class="grow">
-      <label class="field-label" for="token">Bot token</label>
-      <input class="input" id="token" name="token" type="password" required autocomplete="off" spellcheck="false" />
-    </div>
-    <button class="button button-primary button-compact" disabled={changes.busy}>Add bot</button>
-  </form>
 
-  <form method="POST" action="/logout" class="mt-16 border-t border-rule pt-4">
-    <button class="text-action" type="submit">Sign out</button>
-  </form>
-</section>
+  <section class="panel" aria-label="Bots">
+    {#if data.bots.length === 0}
+      <p class="panel-empty">
+        No bots yet. <a href="/docs/connecting/">Connect an agent</a>, and a bot shows up here once the agent calls
+        Textile with the bot's token. Or add one below.
+      </p>
+    {:else}
+      <div class="scroll">
+        <table class="facts">
+          <thead>
+            <tr><th scope="col">Bot</th><th scope="col">Status</th><th scope="col">Your role</th></tr>
+          </thead>
+          <tbody>
+            {#each data.bots as bot (bot.id)}
+              <tr>
+                <td>
+                  <a class="bot row-link" href="/dashboard/{bot.id}">
+                    <img class="avatar" src={bot.avatarUrl} alt="" width="32" height="32" />
+                    <span class="who">
+                      <span class="name">{bot.name ?? 'Unnamed bot'}</span>
+                      <span class="mono muted">{bot.id}</span>
+                    </span>
+                  </a>
+                </td>
+                <td class="side"><BotState running={bot.running} refused={bot.refused} /></td>
+                <td class="muted role">{bot.role === 'manage' ? 'Manage' : 'Read-only'}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
+  </section>
+
+  <section class="panel" aria-labelledby="add" id="add-bot">
+    <div class="panel-head"><h2 class="panel-title" id="add">Add a bot</h2></div>
+    <div class="panel-body">
+      <p class="lede">
+        Paste a bot's token from the Discord Developer Portal. Textile checks with Discord that it's a bot's, stores it,
+        and brings the bot online, as your agent's first call with it would. If you reset a bot's token, paste the new
+        one here too.
+      </p>
+      {#if form !== null && 'refused' in form}
+        <p class="notice" data-refused role="alert">{form.refused}</p>
+      {:else if form !== null && 'done' in form}
+        <!-- A bot already listed can be opened now; a new one lists here in a moment. -->
+        <p class="notice" role="status">
+          {#if !waiting}
+            Discord accepted the token. <a href="/dashboard/{form.added}">Open the bot</a>.
+          {:else}
+            {form.done}
+          {/if}
+        </p>
+      {/if}
+      <form method="POST" action="?/addBot" class="add" use:enhance={changes.submit}>
+        <div class="grow">
+          <label class="field-label" for="token">Bot token</label>
+          <input class="input" id="token" name="token" type="password" required autocomplete="off" spellcheck="false" />
+        </div>
+        <button class="button button-primary button-compact" disabled={changes.busy}>Add bot</button>
+      </form>
+    </div>
+  </section>
+</main>
 
 <style>
+  .panel {
+    margin-top: 1.5rem;
+  }
+  .scroll {
+    overflow-x: auto;
+  }
   .bot {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    display: flex;
     align-items: center;
-    gap: 1rem;
+    gap: 0.75rem;
+    color: inherit;
+    text-decoration: none;
+  }
+  .bot:hover .name {
+    text-decoration: underline;
   }
   .avatar {
-    width: 3rem;
-    height: 3rem;
+    flex: none;
+    width: 2rem;
+    height: 2rem;
     border-radius: 50%;
     background: var(--sunken);
   }
   .who {
     display: flex;
     flex-direction: column;
+    min-width: 0;
   }
   .name {
     color: var(--ink);
-    font-size: 1.125rem;
-    font-weight: 600;
+    font-weight: 550;
     overflow-wrap: anywhere;
   }
-  .id {
-    color: var(--muted);
-    font-family: var(--font-code);
-    font-size: 0.875rem;
-  }
-  /* On a narrow phone the state goes under the name, so a long ID never runs into it. */
-  @media (max-width: 26.5rem) {
-    .bot {
-      grid-template-columns: auto minmax(0, 1fr);
-      row-gap: 0.25rem;
-    }
-    .avatar {
-      grid-row: span 2;
-    }
-    .bot > :global(.state) {
-      grid-column: 2;
+  /* On a phone, under the name rather than the avatar. */
+  @media (max-width: 40rem) {
+    .role {
+      padding-left: 2.75rem;
     }
   }
-  .add-lede {
-    margin-top: 0.5rem;
-    max-width: 40rem;
+  .lede {
+    max-width: 44rem;
     color: var(--text);
   }
   .add {
@@ -145,7 +152,7 @@ $effect(() => {
     flex-wrap: wrap;
     align-items: flex-end;
     gap: 0.75rem;
-    margin-top: 1.5rem;
+    margin-top: 1rem;
   }
   .add .grow {
     flex: 1 1 16rem;

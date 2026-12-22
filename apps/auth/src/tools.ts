@@ -362,7 +362,7 @@ export const localTools = (
     return called === undefined || !VOICE_TOOL_NAMES.has(called)
   },
 
-  run: async (request, { botId, token, actorId, verified: accepted }: Admitted) => {
+  run: async (request, { botId, token, actorId, grantId, verified: accepted }: Admitted) => {
     const bot = botOf(bots, botId)
     const verified = await bot.verifyAgent(botId, token).catch(() => undefined)
     if (verified === undefined) {
@@ -378,7 +378,7 @@ export const localTools = (
         Layer.succeed(DiscordRest)(remoteDiscordRest((call) => bot.agent(botId, token, call))),
         workflows === undefined || actorId === undefined
           ? Layer.empty
-          : Layer.succeed(Workflows)({ host: workflows, actorId }),
+          : Layer.succeed(Workflows)({ host: workflows, actorId, grantId }),
       ),
     )
     const tools: ReadonlyArray<AnyToolDef> =

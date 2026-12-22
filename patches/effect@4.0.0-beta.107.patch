@@ -1,0 +1,13 @@
+diff --git a/dist/Schema.d.ts b/dist/Schema.d.ts
+index 9547bd05cb7b91e5e5decc43b64c10a47a86186a..9c002804f855e685d1c7c88f6f6c462f03329a41 100644
+--- a/dist/Schema.d.ts
++++ b/dist/Schema.d.ts
+@@ -10812,7 +10812,7 @@ export declare namespace Annotations {
+          *
+          * Reserved to internal use only.
+          */
+-        readonly "~sentinels"?: ReadonlyArray<SchemaAST.Sentinel> | undefined;
++        readonly "~sentinels"?: ReadonlyArray<{ readonly key: PropertyKey; readonly literal: SchemaAST.LiteralValue | symbol }> | undefined;
+     }
+     /**
+      * Annotations for filter schema nodes (created via `Schema.filter`). Extends

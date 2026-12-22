@@ -5,8 +5,9 @@
  * a throwaway pnpm workspace that knows nothing of this one. There it typechecks `smoke/worker.ts`,
  * bundles it with Wrangler with `nodejs_compat` off, and runs it in workerd.
  *
- * The peer is pinned to one Effect beta because the betas and 4.0 rename APIs this package uses,
- * such as `Schema.TaggedErrorClass`. Widen it only after this script passes on the new version.
+ * The peer names one Effect beta, which this workspace runs and tests, because the betas rename APIs
+ * this package uses. It also takes 4.x stable, the version this script installs. Widen it only after
+ * this script passes on the new version.
  */
 import { execFileSync } from 'node:child_process'
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
@@ -82,6 +83,9 @@ writeFileSync(
 
 run(consumer, 'pnpm', ['install', '--no-frozen-lockfile'])
 run(consumer, 'pnpm', ['exec', 'tsc', '--project', 'tsconfig.json'])
+// Again with library checks on, as a consumer without `skipLibCheck` sees this package's and Effect's declarations.
+const STRICT = '--ignoreConfig --noEmit --strict --module nodenext --target esnext --lib esnext,dom'
+run(consumer, 'pnpm', ['exec', 'tsc', ...STRICT.split(' '), 'worker.ts'])
 run(consumer, 'pnpm', ['exec', 'wrangler', 'deploy', '--dry-run', '--outdir', 'out'])
 
 // Wrangler already fails on a bare builtin it cannot resolve; a `node:` specifier it may leave

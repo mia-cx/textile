@@ -48,7 +48,10 @@ and serialise refreshes with a lock file, and every other machine signs in separ
 ## Architecture
 
 - **The auth server** (a Cloudflare Worker) is the OAuth server for MCP clients and the website:
-  client registration, Discord sign-in, relay tokens, and the allowlist. Logins keep no state.
+  client registration, Discord sign-in, relay tokens, and the allowlist. A sign-in in progress keeps
+  no state. With storage, each agent a person connects has a client grant there, which its relay
+  tokens name and every request is checked against, so a person can revoke one agent at once. An
+  unreadable grant answers 503, never as signed out.
   Signing in also puts the person on the waitlist: the Waitlist role in the Textile server, and
   their email in D1, kept only to send one email when they get access. It runs on `textile.cx`
   before the rest of the platform, so the waitlist opens without bot hosts.
@@ -237,9 +240,10 @@ recovery decision. `PLAN.md` describes that historical design.
   holds real bot tokens: people sign in through Access, MCP clients and the website send an
   Access service token, and only workflow routes bypass it, as their handlers authenticate their
   own callers. Discord sign-in and the allowlist still apply behind it.
-- The website at `textile.cx`: one SvelteKit app on Cloudflare Workers for marketing, docs, and
-  later the dashboard, where humans manage their bots and workflows beside the agents that do so
-  over MCP. Every page has a Markdown twin, served to agents by `Accept` or user agent and at
+- The website at `textile.cx`: one SvelteKit app on Cloudflare Workers for marketing, docs, and the
+  dashboard, where humans manage their bots and workflows beside the agents that do so over MCP.
+  The dashboard is a hosting console in the manner of Cloudflare's or Vercel's, not a bot's settings
+  page, and signing in lands on it. Every page has a Markdown twin, served to agents by `Accept` or user agent and at
   `<page>.md`, indexed in `/llms.txt`, with Copy page and View as Markdown controls.
 - A closed alpha, then paid plans and a free tier through Discord's own billing.
 - Later: bot dashboards in three tiers. Textile hosts a SvelteKit template of its default
