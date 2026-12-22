@@ -179,35 +179,6 @@
   .next-link:hover::after {
     translate: 0.2rem 0;
   }
-  /* The dashboard's pages: reading pages with room below, since their lists end them. */
-  .dashboard {
-    padding-bottom: clamp(3rem, 8vw, 7rem);
-  }
-  /* A list of things between rules, each row a link to its own page. */
-  /* The rows reach a little past the text on both sides, so a hovered row's band frames it. */
-  .rows {
-    margin: 2.5rem -0.75rem 0;
-    border-top: 1px solid var(--rule);
-  }
-  .row {
-    display: block;
-    padding: 1rem 0.75rem;
-    border-bottom: 1px solid var(--rule);
-    color: inherit;
-    text-decoration: none;
-    transition: background-color var(--duration-quick) var(--ease-out);
-  }
-  a.row:hover {
-    background: color-mix(in srgb, var(--ink) 4%, transparent);
-    text-decoration: none;
-  }
-  .dashboard .heading {
-    margin-top: 3.5rem;
-    color: var(--ink);
-    font-size: 1.5rem;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-  }
   /* What the last change did, or why it was refused, in words, ruled green or red. */
   .notice {
     margin-top: 1rem;
@@ -332,6 +303,54 @@
   .panel-empty {
     padding: 1.5rem 1rem;
     color: var(--muted);
+  }
+  .panel-body {
+    padding: 1rem;
+  }
+  /* A list to pick from beside what is picked, such as a workflow's revisions beside one's source. */
+  .split {
+    display: grid;
+    gap: 1.5rem;
+    margin-top: 1.5rem;
+  }
+  @media (min-width: 64rem) {
+    .split {
+      grid-template-columns: 16rem minmax(0, 1fr);
+      align-items: start;
+    }
+  }
+  .pick-list {
+    max-height: 14rem;
+    overflow-y: auto;
+  }
+  @media (min-width: 64rem) {
+    .pick-list {
+      max-height: 40rem;
+    }
+  }
+  .pick-list a {
+    display: block;
+    min-height: 2.75rem;
+    padding: 0.625rem 1rem;
+    border-bottom: 1px solid var(--rule);
+    color: var(--text);
+    overflow-wrap: anywhere;
+    text-decoration: none;
+  }
+  .pick-list li:last-child a {
+    border-bottom: none;
+  }
+  .pick-list a:hover {
+    background: color-mix(in srgb, var(--ink) 3%, transparent);
+  }
+  /* The one picked is barred, not only shaded. */
+  .pick-list a[aria-current="page"] {
+    background: var(--sunken);
+    box-shadow: inset 2px 0 0 var(--accent);
+    color: var(--ink);
+  }
+  .pick-list a:focus-visible {
+    outline-offset: -2px;
   }
   /* A table of facts inside a panel: a quiet header, rows between rules, the last one open. */
   .facts {

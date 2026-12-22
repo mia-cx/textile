@@ -26,7 +26,7 @@ const changes = pending()
 {#if data.bot.role === 'manage'}
   <section class="panel" aria-labelledby="token">
     <div class="panel-head"><h2 class="panel-title" id="token">Token</h2></div>
-    <div class="body">
+    <div class="panel-body">
       <p class="lede">
         After resetting the bot's token in the Discord Developer Portal, paste the new one here. Textile checks with
         Discord that it's this bot's, stores it in place of the old one, and brings the bot back online with it. Anyone
@@ -54,10 +54,15 @@ const changes = pending()
   }
   .facts-list > div {
     display: grid;
-    grid-template-columns: minmax(8rem, 14rem) minmax(0, 1fr);
+    grid-template-columns: minmax(6.5rem, 14rem) minmax(0, 1fr);
     gap: 1rem;
     padding: 0.75rem 1rem;
     border-bottom: 1px solid var(--rule);
+  }
+  @media (max-width: 40rem) {
+    .facts-list > div {
+      grid-template-columns: 6.5rem minmax(0, 1fr);
+    }
   }
   .facts-list > div:last-child {
     border-bottom: none;
@@ -72,9 +77,6 @@ const changes = pending()
   .mono {
     font-family: var(--font-code);
     font-size: 0.875rem;
-  }
-  .body {
-    padding: 1rem;
   }
   .lede {
     max-width: 44rem;

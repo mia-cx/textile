@@ -23,58 +23,50 @@ in with Discord or read the docs. The landing page answers in the order they ask
 
 Demos that look like actions say they are simulations. The MCP tool table lives in the docs, at `/docs/tools/`.
 
-Sign-in is one action, not a page: `/login` goes to central, which returns to `/access`, which shows one of three states
-(signed out, no access yet, you're in) in the same place.
+Sign-in is one action, not a page: `/login` goes to central, which returns to the dashboard where the site has one
+(`DASHBOARD=on`). `/access` shows everyone else where they stand in the same place: signed out, on the waitlist, turned
+away, sign-in that didn't finish, or, on a site without a dashboard, you're in.
 
-Where the auth server is central too (`DASHBOARD=on`, staging today), signed-in people get `/dashboard`, the bots they
-manage, as rows of avatar, name, ID, and state, with Sign out under them, and the header's pill becomes Dashboard. The
-state says what Textile does with the bot (Running, Stopped, Token refused), not whether Discord shows it connected.
-It's a working page, not a showcase: no threads, the reading page's measure, and plain rows between rules.
+## The console
 
-Each bot opens `/dashboard/<bot>`: its workflows as rows of name, the revision running (or Disabled, and any newer one
-not enabled), and what sets it off. Each workflow opens `/dashboard/<bot>/<workflow>`: its kept revisions as pills,
-the one shown ringed (`?revision=<n>`, by default the one running), that revision's source in a code panel with who
-published it, and its newest runs, each a disclosure of outcome, event, revision, time, and duration that opens on its
-error and logs. A back link above each title leads up. Times render on the server, in UTC, and say so.
+`/dashboard` is a hosting console, closer to Cloudflare's or Vercel's than to a bot's settings page: a person should see
+what runs, what failed, and what changed before they see a form. It isn't a page of the site, so it has a bar of its own
+instead of the site's header and footer, no threads, and denser type (15px, `.console-*` in `app.css`).
 
-A workflow's controls sit where their subject is: Disable beside the revision running; on a revision that isn't
-running, one filled pill to run it, named Roll back when it's older; and at the page's end, a disclosure, "Delete this
-workflow", that says what deleting removes before its ruled red button. What a change did, or why it was refused in
-the auth server's own words, shows in the section the change came from, ruled green or red and said in words, and a
-refused form keeps what was typed. Every control is a plain form, so it works without JavaScript; with it, a pending
-change disables its buttons. Compact pills (44px) are for these working controls, `button-danger` for anything that
-destroys.
+**Shell.** The bar reads `textile / <bot>`; the bot's name opens a switcher of every bot with its state, and Add a bot.
+Under it, one row of tabs per bot: Overview, Runs, Database, Secrets, Activity, Settings. A workflow's page sits under
+Overview, where workflows are listed. Bar, tabs, and page line up on one column, 78rem at most (`--console-inset`).
 
-A workflow's data follows its runs. Its HTTP route's public URL sits under its status. Scheduled lists what it queued
-with `schedule()`, each with Cancel, and never shows a payload, only its size, since a payload can carry a secret.
-Stored values are rows of key and a one-line preview, each a disclosure that opens on its value as pretty JSON to edit,
-with Save and Delete; Store a value adds one, and pages run 50 keys at a time. A bot's secrets are listed by name and
-when each was set, with a form to set one whose value field is a password field; no value is ever sent back to the
-page.
+**Panels.** A group of facts is one `.panel`: a raised surface with a rule, a head holding its name and at most one
+action, and rows between rules. Panels never nest; code and result tables inside one lose their own frame. Tables use
+`.facts`. A list to pick from sits beside what is picked (`.split`, `.pick-list`): a workflow's revisions beside one's
+source, a database's tables beside one's rows. The one picked is barred, not only shaded.
 
-A bot's database opens at `/dashboard/<bot>/database`: its tables as pills, the one shown ringed, with a disclosure of
-the SQL that made it and its rows in a bordered table, 50 at a time, every column in mono and NULL said in words. A
-console below runs SQL. A read answers at once with its rows and what it read, wrote, and took. A write answers with
-its preview instead, ruled red: the exact SQL that will run, the database it runs against, and a ruled red button to
-run it until the preview expires. Nothing changes until that button is pressed, and it runs the previewed SQL, not
-whatever the console holds by then.
+**Phone.** Below 40rem a table row stacks: its name and state share a line, the rest runs on under them, muted, and the
+whole row opens its link. Docs and Sign out move into the switcher, whose menu spans the bar. The tabs scroll, fading at
+an edge that hides more, with the current one brought into view. Nothing scrolls the page sideways, and every target is
+44px tall.
 
-Someone whose role on a bot is `view`, as its Discord team's Read-only members are, sees every page with no control
-that changes anything: no Disable, Run, Delete, Save, Cancel, Store, or Set secret, and stored values as plain JSON. A
-note under each title says why, ruled grey (`data-info`), since it is neither a change's success nor its refusal. The
-database console still runs reads.
+**State.** Words first, colour second. A bot's state says what Textile does with it (Running, Stopped, Token refused),
+not whether Discord shows it connected. A failed run and a refused token are red. Times render on the server, in UTC, and
+say so.
 
-A bot's page ends with its recent changes, to workflows, secrets, stored values, schedules, the database, and the
-token, as sentences that end with where each came from ("You enabled revision 2 of standup from the dashboard", "You set
-secret WEBHOOK_KEY through an agent", or a user ID in place of "You"). They name what changed, never a value; a
-database write is named by its statement and table. Each has its time to the right. For those who manage the bot, the
-page then has a Token section: a password field
-for the token reset in the Developer Portal, and Replace token. The page says what replacing does before the field,
-and the token never comes back to the page, not even when Discord refuses it.
+**Changes.** Every control is a plain form beside its subject, so it works without JavaScript; with it, a pending change
+disables its buttons. What a change did, or why it was refused in the auth server's own words, shows in the panel it came
+from, ruled green or red and said in words, and a refused form keeps what was typed. Compact pills (44px) are for these
+controls, `button-danger` for anything that destroys, which says what goes before its button.
 
-The bot list ends with Add a bot: a password field for a bot's token and Add bot, which, once Discord says it's a
-bot's, says the bot lists once Textile brings it online, with a link when it's listed already. Holding a token is
-managing its bot, so this is also how someone whose access lapsed with a reset token gets it back.
+**What is never shown.** A token or a secret's value never comes back to the page, not even when Discord refuses it. A
+scheduled call shows its payload's size, since a payload can carry a secret. Activity names what changed, never a value,
+as sentences that end with where each came from ("You enabled revision 2 of standup from the dashboard").
+
+**Database writes.** A read answers at once with its rows and what it read, wrote, and took. A write answers with the
+exact SQL that will run, the database it runs against, and a red button to run it until the preview expires. It runs the
+previewed SQL, not whatever the field holds by then.
+
+**View only.** Someone whose role on a bot is `view`, as its Discord team's Read-only members are, sees every page with
+no control that changes anything, and one note under the tabs that says why, ruled grey (`data-info`). Queries that only
+read still run.
 
 ## Type
 
