@@ -87,7 +87,7 @@ const canChange = $derived(data.bot.role === 'manage')
       {/if}
     </div>
     <p class="published">
-      Published by {by(data.revision.publishedBy, data.viewer)} on <time datetime={data.revision.publishedAt}>{when(data.revision.publishedAt)}</time>{#if data.revision.packages.length > 0}, with
+      Published by {by(data.revision.publishedBy, data.viewer)}{#if data.revision.client !== null}{' '}through <bdi>{data.revision.client}</bdi>{/if} on <time datetime={data.revision.publishedAt}>{when(data.revision.publishedAt)}</time>{#if data.revision.packages.length > 0}, with
         <span class="packages">{data.revision.packages.join(', ')}</span>{/if}.
     </p>
     <Code source={data.revision.source} label="Revision {data.revision.revision}'s source" />

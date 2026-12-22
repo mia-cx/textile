@@ -179,7 +179,7 @@ const WORKFLOWS = {
       revision: 2,
       publishedBy: VIEWER,
       publishedAt: '2026-12-11T16:05:00.000Z',
-      client: null,
+      client: 'Claude Code',
       source: "client.on('messageCreate', greet)",
       packages: ['ms@2.1.3'],
       events: ['messageCreate'],
@@ -279,7 +279,7 @@ it("shows a workflow's running revision's source, who published each revision, a
   // The running revision is the one shown, ringed among the kept ones.
   expect(html).toMatch(/aria-current="page"[^>]*>\s*Revision 2/)
   expect(html).toContain('href="?revision=3"')
-  expect(html).toContain('Published by you on')
+  expect(html).toMatch(/Published by you(?:<!--\S*-->)? through <bdi>Claude Code<\/bdi>/)
   expect(html).toContain('ms@2.1.3')
   expect(html).toContain('greet')
   expect(html).toContain('Threw')
@@ -666,8 +666,7 @@ describe('the agents page', () => {
   it('asks before revoking an agent, by name, then revokes that one', async () => {
     env.DASHBOARD = 'on'
     authServer(BOTS, { agents: AGENTS, 'agents/grant-2/revoke': { done: 'revoke-agent' } })
-    const text = (await page()).replace(/<!--.*?-->|<[^>]+>/g, '')
-    expect(text).toContain('Revoke Codex?')
+    expect(await page()).toMatch(/Revoke <bdi>Codex<\/bdi>\?/)
     const revoked = await request('/dashboard/agents?/revoke', {
       method: 'POST',
       headers: { ...(await signedIn()), origin: 'https://textile.cx', accept: 'text/html' },

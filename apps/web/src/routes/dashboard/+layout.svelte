@@ -2,12 +2,19 @@
 import { afterNavigate } from '$app/navigation'
 import { page } from '$app/state'
 import BotState from '$lib/components/BotState.svelte'
+import ConsoleTabs from '$lib/components/ConsoleTabs.svelte'
 
 let { data, children } = $props()
 
 /** The bot the page is about, which the switcher names; none on the bot list. */
 const current = $derived(data.bots.find((bot) => bot.id === page.params.bot))
 let switching = $state(false)
+
+/** Where the console starts: a person's bots, and the agents they connected. */
+const HOME_TABS = [
+  { href: '/dashboard', label: 'Bots' },
+  { href: '/dashboard/agents', label: 'Agents' },
+]
 
 // The switcher's list closes once it has taken someone to another bot.
 afterNavigate(() => {
@@ -44,6 +51,7 @@ afterNavigate(() => {
               </li>
             {/each}
             <li class="menu-add"><a href="/dashboard#add-bot">Add a bot</a></li>
+            <li><a href="/dashboard/agents">Agents</a></li>
             <!-- On a phone, where the bar has room for the switcher alone. -->
             <li class="menu-account"><a href="/docs/">Docs</a></li>
             <li class="menu-account">
@@ -60,6 +68,9 @@ afterNavigate(() => {
       </form>
     </nav>
   </header>
+  {#if page.params.bot === undefined}
+    <ConsoleTabs label="Bots and agents" tabs={HOME_TABS} here={page.url.pathname.replace(/\/$/, '')} />
+  {/if}
   {@render children()}
 </div>
 

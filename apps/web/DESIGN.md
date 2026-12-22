@@ -33,9 +33,10 @@ away, sign-in that didn't finish, or, on a site without a dashboard, you're in.
 what runs, what failed, and what changed before they see a form. It isn't a page of the site, so it has a bar of its own
 instead of the site's header and footer, no threads, and denser type (15px, `.console-*` in `app.css`).
 
-**Shell.** The bar reads `textile / <bot>`; the bot's name opens a switcher of every bot with its state, and Add a bot.
-Under it, one row of tabs per bot: Overview, Runs, Database, Secrets, Activity, Settings. A workflow's page sits under
-Overview, where workflows are listed. Bar, tabs, and page line up on one column, 78rem at most (`--console-inset`).
+**Shell.** The console opens on two tabs, Bots and Agents. A bot's pages have a bar that reads `textile / <bot>`; the
+bot's name opens a switcher of every bot with its state, Add a bot, and Agents. Under it, one row of tabs per bot:
+Overview, Runs, Database, Secrets, Activity, Settings. A workflow's page sits under Overview, where workflows are listed.
+Both rows are `ConsoleTabs`. Bar, tabs, and page line up on one column, 78rem at most (`--console-inset`).
 
 **Panels.** A group of facts is one `.panel`: a raised surface with a rule, a head holding its name and at most one
 action, and rows between rules. Panels never nest; code and result tables inside one lose their own frame. Tables use
@@ -46,6 +47,10 @@ source, a database's tables beside one's rows. The one picked is barred, not onl
 whole row opens its link. Docs and Sign out move into the switcher, whose menu spans the bar. The tabs scroll, fading at
 an edge that hides more, with the current one brought into view. Nothing scrolls the page sideways, and every target is
 44px tall.
+
+**Agents.** One table of the agents a person connected: name, bots used, connected, last used, Revoke. An agent picks its
+own name, so it's set in `<bdi>` and never stands for who made it. A bot the person doesn't manage shows by its ID. Revoke
+asks first in a small dialog that names the agent and opens on Cancel. The dialog is a popover, so it needs no JavaScript.
 
 **State.** Words first, colour second. A bot's state says what Textile does with it (Running, Stopped, Token refused),
 not whether Discord shows it connected. A failed run and a refused token are red. Times render on the server, in UTC, and

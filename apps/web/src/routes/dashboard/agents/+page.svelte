@@ -17,7 +17,7 @@ const named = (ids: ReadonlyArray<string>) =>
   <title>Agents | Textile</title>
 </svelte:head>
 
-<div class="console-page">
+<main class="console-page" id="content" tabindex="-1">
   <div class="heading">
     <h1 class="console-title">Agents</h1>
     {#if data.agents.length > 0}
@@ -76,7 +76,7 @@ const named = (ids: ReadonlyArray<string>) =>
       </table>
     {/if}
   </section>
-</div>
+</main>
 
 <style>
   .heading {
