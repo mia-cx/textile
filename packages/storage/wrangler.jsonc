@@ -39,9 +39,8 @@
         {
           "binding": "DB",
           "database_name": "textile-storage",
-          // Create with `wrangler d1 create textile-storage --location enam` and put its ID here (ops/production.md). Until
-          // then a release stops before it changes anything.
-          "database_id": "00000000-0000-0000-0000-000000000000",
+          // Created with `wrangler d1 create textile-storage --location enam` (ops/production.md).
+          "database_id": "81fe3ecf-900d-4cb0-b1fc-c82a243373bf",
           "migrations_dir": "migrations"
         }
       ],

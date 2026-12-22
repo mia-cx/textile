@@ -109,7 +109,8 @@ dispatch Worker, reaches every D1 on the account directly, since D1 Edit is gran
 an account that staging and production share, either of staging's tokens reaches production's
 databases. Bot tokens and workflow secrets are sealed there.
 
-<!-- Owner's decision on sharing the account goes here. -->
+The owner accepts that: production and staging share the account, and staging's two tokens are guarded
+as production's own.
 
 **When.** On enable, the host asks the dispatch Worker to deploy the revision (`POST /deploy` with
 its bot, workflow ID, name, and number) and waits for it, before storage points at it. So an

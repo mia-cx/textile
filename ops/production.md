@@ -43,9 +43,8 @@ Production runs what [staging](#staging) runs, and the first release after this 
 it. These steps create what that release needs. Do them in order: each hostname gets its Cloudflare
 Access application before anything makes it resolve.
 
-Nothing here changes what `textile.cx` serves, and no release can ship before step 8. Until then
-storage's `database_id` is a row of zeros, so a release fails at `Check D1 access`, before it changes
-anything.
+Nothing here changes what `textile.cx` serves. Merge no release before the last step: a deploy stops
+partway where a Worker's required secret is missing.
 
 | Hostname | Goes to | Guarded by | Made by |
 | --- | --- | --- | --- |
@@ -67,7 +66,8 @@ so they reach production's while the two environments share it:
 Bot tokens and workflow secrets are sealed in storage's database, under keys no database holds.
 Everything else there, and in bots' own databases, is readable.
 
-<!-- Owner's decision on sharing the account goes here, before anyone starts step 2. -->
+The owner accepts this: production and staging share the account. So guard staging's two tokens as
+production's own, and keep them only on staging's dispatch Worker.
 
 ### 2. Prepare a shell
 
@@ -309,9 +309,9 @@ Note the versions live now, which [rolling back](#rolling-back) the first releas
 for app in apps/auth apps/web; do (cd "$app" && pnpm exec wrangler deployments status --env production); done
 ```
 
-Then put step 6's `database_id` in `env.production.d1_databases` in `packages/storage/wrangler.jsonc`
-and merge that pull request into `main`. It deploys nothing to production by itself. The next release
-does: merge the release pull request as [Releasing](#releasing) describes, then
+Then check that `env.production.d1_databases` in `packages/storage/wrangler.jsonc` names step 6's
+`database_id`, and change it in a pull request into `main` if not. That deploys nothing to production by
+itself. The next release does: merge the release pull request as [Releasing](#releasing) describes, then
 [check production](#checking-production).
 
 `CLOUDFLARE_API_TOKEN` in this repository needs nothing new: CI already deploys the same six Workers
