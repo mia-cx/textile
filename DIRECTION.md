@@ -179,13 +179,15 @@ the broker, and the storage, bundling and dispatch Workers on Cloudflare (`--env
 `--env staging`), and only bot hosts and `cloudflared` on GKE, in namespaces `textile` and
 `textile-staging`. Agent code runs as user Workers on Workers for Platforms, in a dispatch namespace
 per environment, with the broker as its outbound Worker. Central reaches bot hosts through a
-Cloudflare Tunnel the cluster dials out. Cloudflare Access guards every hostname only Textile's own
-parts call; staging's site is behind it too, and `textile.cx` is public. Every push to `main` deploys
+Cloudflare Tunnel the cluster dials out. Cloudflare Access guards the
+hostnames of storage, the bot hosts, and the dispatch Worker's endpoints for them; staging's site is
+behind it too, and `textile.cx` is public. Every push to `main` deploys
 staging from CI, and a release deploys production's Workers, then its bot hosts, from one commit.
 Both sign in to GKE through Workload Identity Federation with no key; `ops/production.md` has the
 setup. Production serves the platform from the first release after that setup; until then
 `textile.cx` has only the site, sign-in and the waitlist. The two environments share a Cloudflare
-account but no secret, database, or namespace, and a bot belongs to one of them at a time. Olympus no
+account and the Discord application people sign in with, but no database, namespace, or key of
+Textile's own, and a bot belongs to one of them at a time. Olympus no
 longer runs Textile staging; its retired copy keeps only its data.
 Bot hosts hold long-lived Gateway connections and voice over UDP, which Workers can't, so they run
 on Google Cloud in `us-east1`, next to Discord: GKE Autopilot for the pods, scaled by replica

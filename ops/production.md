@@ -61,7 +61,8 @@ anything.
 makes this a condition for production running workflows. Staging's namespace token must not be able
 to bind a database outside its namespace. Run
 [the test on staging](#workflow-routes-on-workers-for-platforms) (step 7 there) and write its result
-in that step:
+in that step. The token on staging's dispatch Worker can't be read back, so if nobody saved it, make
+another with the same role and scope, and delete it afterwards:
 
 - Cloudflare refuses the upload: continue.
 - Cloudflare accepts it: stop. The design then puts production's namespace and data in an account of
