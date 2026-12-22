@@ -1,5 +1,5 @@
 <script lang="ts">
-import { CALLS, WORKFLOW, WORKFLOW_NAME } from '$lib/landing'
+import { CALLS, WORKFLOW, WORKFLOW_NAME } from '#lib/landing.ts'
 import Code from '../Code.svelte'
 import Tabs from '../Tabs.svelte'
 

@@ -1,5 +1,5 @@
-import { docsPages } from '$lib/server/docs'
-import { ORIGIN, PAGES } from '$lib/site'
+import { docsPages } from '#lib/server/docs.ts'
+import { ORIGIN, PAGES } from '#lib/site.ts'
 import type { RequestHandler } from './$types'
 
 /** Indexable pages: the site's public pages, then every docs note. The access page is per person, so it stays out. */

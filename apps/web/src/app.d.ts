@@ -1,16 +1,13 @@
 // See https://svelte.dev/docs/kit/types#app.d.ts
 /// <reference types="@webgpu/types" />
-import type { Session } from '$lib/server/session'
+import type { Session } from '#lib/server/session.ts'
 
 declare global {
   namespace App {
     interface Locals {
-      /** Who the session cookie names, if anyone (see `$lib/server/session.ts`). */
+      /** Who the session cookie names, if anyone (see `#lib/server/session.ts`). */
       session?: Session
-      /** The Worker's bindings, which `hooks.server.ts` takes from the platform once for every route. */
-      env: Env
-    }
-    interface Platform {
+      /** The Worker's bindings, which `hooks.server.ts` reads once for every route. */
       env: Env
     }
   }

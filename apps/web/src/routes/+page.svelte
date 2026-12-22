@@ -1,18 +1,18 @@
 <script lang="ts">
-import DiscordLogo from '$lib/components/DiscordLogo.svelte'
-import Publish from '$lib/components/demos/Publish.svelte'
-import Schedule from '$lib/components/demos/Schedule.svelte'
-import Script from '$lib/components/demos/Script.svelte'
-import Slash from '$lib/components/demos/Slash.svelte'
-import Voice from '$lib/components/demos/Voice.svelte'
-import Webhook from '$lib/components/demos/Webhook.svelte'
-import Message from '$lib/components/discord/Message.svelte'
-import Window from '$lib/components/discord/Window.svelte'
-import Section from '$lib/components/Section.svelte'
-import Seo from '$lib/components/Seo.svelte'
-import { CRON, ROUTE, STANDUP_POST, standupReply } from '$lib/landing'
-import { GITHUB_URL, ORIGIN, page } from '$lib/site'
-import { CORD_RADIUS } from '$lib/threads/cord'
+import DiscordLogo from '#lib/components/DiscordLogo.svelte'
+import Publish from '#lib/components/demos/Publish.svelte'
+import Schedule from '#lib/components/demos/Schedule.svelte'
+import Script from '#lib/components/demos/Script.svelte'
+import Slash from '#lib/components/demos/Slash.svelte'
+import Voice from '#lib/components/demos/Voice.svelte'
+import Webhook from '#lib/components/demos/Webhook.svelte'
+import Message from '#lib/components/discord/Message.svelte'
+import Window from '#lib/components/discord/Window.svelte'
+import Section from '#lib/components/Section.svelte'
+import Seo from '#lib/components/Seo.svelte'
+import { CRON, ROUTE, STANDUP_POST, standupReply } from '#lib/landing.ts'
+import { GITHUB_URL, ORIGIN, page } from '#lib/site.ts'
+import { CORD_RADIUS } from '#lib/threads/cord.ts'
 import {
   type Field,
   type Label,
@@ -21,9 +21,9 @@ import {
   reach,
   type Seam,
   seamOf,
-} from '$lib/threads/geometry'
-import ThreadField from '$lib/threads/ThreadField.svelte'
-import Weave from '$lib/threads/Weave.svelte'
+} from '#lib/threads/geometry.ts'
+import ThreadField from '#lib/threads/ThreadField.svelte'
+import Weave from '#lib/threads/Weave.svelte'
 
 /** What the page shows, as schema.org data. No offers or ratings: Textile has neither yet. */
 const structuredData = JSON.stringify({

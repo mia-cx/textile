@@ -1,4 +1,4 @@
-import { type AgentsAnswer, dashboardApi, dashboardChange } from '$lib/server/dashboard'
+import { type AgentsAnswer, dashboardApi, dashboardChange } from '#lib/server/dashboard.ts'
 import type { Actions, PageServerLoad } from './$types'
 
 /** The agents the signed-in person connected. The layout has the bots they used, by name. */

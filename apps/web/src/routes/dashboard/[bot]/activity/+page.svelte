@@ -1,5 +1,5 @@
 <script lang="ts">
-import { described, when } from '$lib/dashboard'
+import { described, when } from '#lib/dashboard.ts'
 import type { PageProps } from './$types'
 
 let { data }: PageProps = $props()

@@ -1,5 +1,5 @@
 import { fail } from '@sveltejs/kit'
-import { type BotAnswer, dashboardApi, dashboardQuery } from '$lib/server/dashboard'
+import { type BotAnswer, dashboardApi, dashboardQuery } from '#lib/server/dashboard.ts'
 import type { Actions, PageServerLoad } from './$types'
 
 /** A table as the page lists it: its name and the SQL that made it. */

@@ -1,5 +1,5 @@
 import { fail } from '@sveltejs/kit'
-import { dashboardQuery } from '$lib/server/dashboard'
+import { dashboardQuery } from '#lib/server/dashboard.ts'
 import type { Actions } from './$types'
 
 /**

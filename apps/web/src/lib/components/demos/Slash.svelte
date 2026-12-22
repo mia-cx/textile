@@ -1,5 +1,5 @@
 <script lang="ts">
-import { standupReply } from '$lib/landing'
+import { standupReply } from '#lib/landing.ts'
 import Message from '../discord/Message.svelte'
 import { today } from '../discord/time'
 import Window from '../discord/Window.svelte'

@@ -1,5 +1,5 @@
 <script lang="ts">
-import { SCRIPT } from '$lib/landing'
+import { SCRIPT } from '#lib/landing.ts'
 import Code from '../Code.svelte'
 import Message from '../discord/Message.svelte'
 import Window from '../discord/Window.svelte'

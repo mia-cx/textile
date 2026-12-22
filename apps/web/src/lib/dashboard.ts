@@ -1,5 +1,5 @@
 /** Formatting the dashboard shares between its pages. Times render on the server, so they say UTC. */
-import type { Change, Run, WorkflowSummary } from '$lib/server/dashboard'
+import type { Change, Run, WorkflowSummary } from '#lib/server/dashboard.ts'
 
 const WHEN = new Intl.DateTimeFormat('en', {
   month: 'short',

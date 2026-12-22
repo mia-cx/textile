@@ -1,4 +1,4 @@
-import type { SubmitFunction } from '@sveltejs/kit'
+import type { SubmitFunction } from '$app/forms'
 
 /**
  * A page's changes in flight, for `use:enhance={changes.submit}`: while one is, `busy` holds, so its buttons can't be

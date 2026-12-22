@@ -1,5 +1,5 @@
 import { error, fail, redirect } from '@sveltejs/kit'
-import { signInConfig } from '$lib/server/auth'
+import { signInConfig } from '#lib/server/auth.ts'
 import {
   type BotAnswer,
   dashboardApi,
@@ -7,7 +7,7 @@ import {
   type RevisionAnswer,
   type ValuesAnswer,
   type WorkflowAnswer,
-} from '$lib/server/dashboard'
+} from '#lib/server/dashboard.ts'
 import type { Actions, PageServerLoad } from './$types'
 
 /** The API path of the page's workflow. */

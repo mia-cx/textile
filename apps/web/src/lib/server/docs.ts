@@ -1,4 +1,4 @@
-import { pageOf } from '$lib/markdown-paths'
+import { pageOf } from '#lib/markdown-paths.ts'
 
 /** Where the docs site (apps/docs) is mounted; its `paths.base` is the same. */
 export const DOCS_BASE = '/docs'

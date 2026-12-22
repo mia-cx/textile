@@ -1,7 +1,7 @@
 <script lang="ts">
+import ConsoleTabs from '#lib/components/ConsoleTabs.svelte'
+import { VIEW_ONLY } from '#lib/dashboard.ts'
 import { page } from '$app/state'
-import ConsoleTabs from '$lib/components/ConsoleTabs.svelte'
-import { VIEW_ONLY } from '$lib/dashboard'
 
 let { data, children } = $props()
 
