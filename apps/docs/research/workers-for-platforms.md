@@ -333,9 +333,9 @@ a custodian of every token. Agent code never holds one."
 | --- | --- | --- |
 | Account | `492214885e7a580ccc1d141dfdb4dc5f` | same |
 | Dispatch namespace | `textile-staging` (`9b414247-a1f9-4129-87a6-c3e451482cc4`) | `textile`, to create |
-| Dispatch Worker | `textile-dispatch-staging` at `staging-dispatch.textile.cx` and `staging.textile.cx/workflows/*` | `textile-dispatch` at `dispatch.textile.cx` and `textile.cx/workflows/*` |
-| Broker | `textile-broker-staging`, no routes | `textile-broker`, no routes |
-| Storage binding | `textile-storage-staging` | `textile-storage` |
+| Dispatch Worker | `textile-dispatch-staging` at `staging-dispatch.textile.cx` and `staging.textile.cx/workflows/*` | `textile-dispatch-production` at `dispatch.textile.cx` and `textile.cx/workflows/*` |
+| Broker | `textile-broker-staging`, no routes | `textile-broker-production`, no routes |
+| Storage binding | `textile-storage-staging` | `textile-storage-production` |
 
 Each Worker deploys from CI as `staging-storage` does: on every push to `main` for staging, and by
 release for production. The broker deploys before the dispatch Worker, whose binding names it.

@@ -12,8 +12,17 @@ the values and steps for Textile's own deployment.
 | --- | --- |
 | Cloudflare account | `492214885e7a580ccc1d141dfdb4dc5f` |
 | Cloudflare zone | `textile.cx` |
-| Auth server Worker | `textile-auth-production` (`apps/auth`, `env.production`) |
-| Site Worker | `textile-web-production` (`apps/web`, `env.production`) |
+| Central, with the auth server | `textile-auth-production` (`apps/auth`, `env.production`) |
+| Site Worker | `textile-web-production` (`apps/web`, `env.production`), the dashboard included |
+| Storage Worker | `textile-storage-production` (`packages/storage`) at `https://storage.textile.cx`, D1 `textile-storage` |
+| Bundling Worker | `textile-bundler-production` (`apps/bundler`) at `https://bundler.textile.cx` |
+| Broker | `textile-broker-production` (`apps/broker`), no hostname |
+| Dispatch Worker | `textile-dispatch-production` (`apps/dispatch`) at `https://dispatch.textile.cx`, `https://activities.textile.cx`, and `textile.cx/workflows/*`, with dispatch namespace `textile` |
+| Bot hosts and cloudflared | `deploy/production/`, on GKE cluster `textile`, project `textile-515510`, region `us-east1`, namespace `textile` |
+| Pod service account | `textile-bot-host`, as `textile-bot-host@textile-515510.iam.gserviceaccount.com` |
+| Tunnel | `textile-production`, remotely managed, to each bot host at `bot-host-0.textile.cx` and `bot-host-1.textile.cx` |
+| Bot hosts' secrets | Secret Manager, `projects/textile-515510/secrets/textile-*`, without `textile-staging-*` |
+| Deployer | `textile-deployer@textile-515510.iam.gserviceaccount.com`, only from `deploy.yml` on `main` |
 | Waitlist database | D1 `textile-waitlist`, ID `6e6f6d22-462b-42bf-aa32-6cef24e83d5f`, location `enam` |
 | Discord application | `1162037890742759424` |
 | Textile Discord server | `1354453764391702748` |
@@ -21,50 +30,351 @@ the values and steps for Textile's own deployment.
 | Default roles | `1573974013250764880`, `1573980050297065551`, `1573981503334121505`: the Levels, Notifications, and Pronouns dividers |
 
 The Discord IDs are `env.production.vars` in `apps/auth/wrangler.jsonc`, and the database is its
-`env.production.d1_databases`. The auth server takes its OAuth paths on `textile.cx` with routes.
-The site owns every other path as a custom domain, and reaches the auth server through its `AUTH`
-service binding to `textile-auth-production`.
+`env.production.d1_databases`. Central takes its paths on `textile.cx` with routes, and the dispatch
+Worker takes `/workflows/*`. Both lists are in their `wrangler.jsonc`, so a release sets them, and a
+route changed in the dashboard lasts only until the next one. The site owns every other path as a
+custom domain, and reaches central through its `AUTH` service binding to `textile-auth-production`.
 The site also owns `www.textile.cx` as a custom domain; its Worker returns a 301 to `textile.cx`,
 keeping the path and query without a dashboard redirect rule.
 
-## First deploy
+## One-time setup
 
-These steps set up production once. Run them from the repository root.
+Production runs what [staging](#staging) runs, and the first release after this setup deploys all of
+it. These steps create what that release needs. Do them in order: each hostname gets its Cloudflare
+Access application before anything makes it resolve.
 
-1. Check `env.production.vars` in `apps/auth/wrangler.jsonc` against the table above.
-2. In the Discord Developer Portal, add `https://textile.cx/auth/discord/callback` to the
-   application's OAuth2 redirects. Set up its bot in the Textile server as
-   [the operating guide](../apps/docs/content/operating.md#community-server-and-waitlist) describes.
-3. Build: `corepack pnpm install --frozen-lockfile && corepack pnpm build && corepack pnpm site:build`.
-4. Create the waitlist database, which saves everyone who signs in with the email Discord gives:
-   ```sh
-   cd apps/auth
-   pnpm exec wrangler d1 create textile-waitlist --location enam
-   ```
-   Put the `database_id` it prints in `env.production.d1_databases` in `wrangler.jsonc`, then set up
-   its table:
-   ```sh
-   pnpm exec wrangler d1 migrations apply textile-waitlist --remote --env production
-   ```
-5. Put the auth server's secrets, still in `apps/auth`. Each command prompts for the value; the
-   first offers to create the Worker.
-   ```sh
-   openssl rand -base64 32 | pnpm exec wrangler secret put OAUTH_ENCRYPTION_KEY --env production
-   pnpm exec wrangler secret put DISCORD_OAUTH_CLIENT_SECRET --env production
-   pnpm exec wrangler secret put DISCORD_OAUTH_ALLOWED_USER_IDS --env production
-   pnpm exec wrangler secret put DISCORD_COMMUNITY_BOT_TOKEN --env production
-   ```
-6. Deploy the auth server, still in `apps/auth`: `pnpm exec wrangler deploy --env production`.
-7. Put the site's secret and deploy it, which needs the auth server live for its service binding:
-   ```sh
-   cd ../web
-   openssl rand -base64 32 | pnpm exec wrangler secret put SESSION_KEY --env production
-   pnpm exec wrangler deploy --env production
-   ```
-8. Open `https://textile.cx/login` and sign in.
+Nothing here changes what `textile.cx` serves, and no release can ship before step 8. Until then
+storage's `database_id` is a row of zeros, so a release fails at `Check D1 access`, before it changes
+anything.
 
-After that, every release applies new migrations in `apps/auth/migrations/` and deploys both
-Workers; see [Releasing](#releasing).
+| Hostname | Goes to | Guarded by | Made by |
+| --- | --- | --- | --- |
+| `textile.cx` central paths, `textile.cx/workflows/*` | central, the dispatch Worker | the allowlist; each workflow's own checks | the release (Worker routes) |
+| `storage.textile.cx`, `dispatch.textile.cx` | storage, the dispatch Worker | Access, bot hosts' service token, and each Worker's secret | the release (custom domains) |
+| `bot-host-0.textile.cx`, `bot-host-1.textile.cx` | bot hosts, through the Tunnel | Access, central's service token, and `BOT_HOST_SECRET` | step 5 |
+| `bundler.textile.cx` | the bundling Worker | `BUNDLER_SECRET` | the release (custom domain) |
+| `activities.textile.cx` | the dispatch Worker, Activities only | public: each request carries the user's Discord token | the release (custom domain) |
+
+### 1. Decide whether production can share this Cloudflare account
+
+[The design](../apps/docs/research/workers-for-platforms.md#publishing-a-revision-as-a-user-worker)
+makes this a condition for production running workflows. Staging's namespace token must not be able
+to bind a database outside its namespace. Run
+[the test on staging](#workflow-routes-on-workers-for-platforms) (step 7 there) and write its result
+in that step:
+
+- Cloudflare refuses the upload: continue.
+- Cloudflare accepts it: stop. The design then puts production's namespace and data in an account of
+  their own, which changes the account ID in every step below. Mia decides.
+
+The test covers only the namespace token. The dispatch Workers also hold a `CLOUDFLARE_D1_TOKEN`
+with D1 Edit, which is granted per account. Staging's can therefore read and write production's
+databases while both share this account. Bot tokens and workflow secrets are sealed there, under
+keys D1 never holds.
+
+### 2. Prepare a shell
+
+Sign in with `gcloud auth login` as a project owner and with `pnpm exec wrangler login`. Create a
+Cloudflare API token for this setup, and delete it after step 5, with these permissions:
+
+- Account `492214885e7a580ccc1d141dfdb4dc5f`: Access: Apps and Policies, Edit; Access: Service
+  Tokens, Edit; Cloudflare Tunnel, Edit.
+- Zone `textile.cx`: Zone, Read; DNS, Edit.
+
+From the root of a checkout of `main`, after `pnpm install --frozen-lockfile && pnpm build`, define
+these in one shell and keep it open. No command below prints a secret.
+
+```sh
+export CLOUDFLARE_ACCOUNT_ID=492214885e7a580ccc1d141dfdb4dc5f
+API=https://api.cloudflare.com/client/v4
+printf 'Setup token: '; read -rs SETUP_TOKEN; echo
+cf() { curl -sS --fail-with-body -H "Authorization: Bearer $SETUP_TOKEN" -H 'Content-Type: application/json' "$@"; }
+# Reads a value on stdin into production's Secret Manager secret textile-<name>.
+keep() { gcloud secrets versions add "textile-$1" --project textile-515510 --data-file=-; }
+# Writes textile-<name>'s value to stdout, for a pipe.
+secret() { gcloud secrets versions access latest --secret "textile-$1" --project textile-515510; }
+```
+
+Check that none of the secrets has a value yet. Step 3 replaces any that does, and a replaced vault
+key makes every stored bot token unreadable:
+
+```sh
+for name in token-vault-key bot-host-secret storage-secret bundler-secret dispatch-secret; do
+  echo "$name: $(gcloud secrets versions list "textile-$name" --project textile-515510 --format='value(name)' | wc -l)"   # 0
+done
+```
+
+### 3. Make the fresh secrets
+
+These five are new. Never copy staging's: a shared value would let one environment into the other.
+
+```sh
+for name in token-vault-key bot-host-secret storage-secret bundler-secret dispatch-secret; do
+  openssl rand -base64 32 | tr -d '\n' | keep "$name"
+done
+```
+
+Save the vault key in the password manager as "Textile production TOKEN_VAULT_KEY". Losing it loses
+every stored bot token, workflow secret, and Gateway session. `secret token-vault-key` prints it, so
+run that only in your own terminal.
+
+Then list who may use Textile, as comma-separated Discord user IDs with no spaces. Step 7 replaces
+central's current list with this one, so include everyone already on it. The current list can't be
+read back:
+
+```sh
+printf 'User IDs: '; read -r ids; printf %s "$ids" | keep allowed-user-ids; unset ids
+```
+
+### 4. Put Access in front of the machine hostnames
+
+Two service tokens: one for bot hosts to reach storage and the dispatch Worker, and one for central
+to reach bot hosts. Cloudflare shows a token's secret once, so each goes straight to Secret Manager.
+They don't expire, because an expired one would cut production off with no warning.
+
+```sh
+service_token() {   # <name> <secret prefix>: prints only the token's ID
+  made="$(cf -X POST "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/access/service_tokens" \
+    --data "$(jq -n --arg name "$1" '{name: $name, duration: "forever"}')")" || { printf '%s\n' "$made" >&2; return 1; }
+  printf %s "$made" | jq -j .result.client_id | keep "$2-client-id" >&2
+  printf %s "$made" | jq -j .result.client_secret | keep "$2-client-secret" >&2
+  printf %s "$made" | jq -r .result.id
+  unset made
+}
+access_app() {   # <name> <service token ID> <hostname> <hostname>
+  cf -X POST "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/access/apps" --data "$(
+    jq -n --arg name "$1" --arg token "$2" --arg first "$3" --arg second "$4" '{
+      name: $name, type: "self_hosted", domain: $first,
+      destinations: [{type: "public", uri: $first}, {type: "public", uri: $second}],
+      policies: [{name: $name, decision: "non_identity", precedence: 1,
+        include: [{service_token: {token_id: $token}}]}]
+    }')" | jq '.result | {id, destinations, policies: [.policies[] | {decision, include}]}'
+}
+bot_hosts_token="$(service_token textile-production-bot-hosts storage-access)"
+central_token="$(service_token textile-production-central central-access)"
+access_app textile-production-storage "$bot_hosts_token" storage.textile.cx dispatch.textile.cx
+access_app textile-production-bot-hosts "$central_token" bot-host-0.textile.cx bot-host-1.textile.cx
+```
+
+Each `access_app` must print both hostnames and one `non_identity` policy naming its token. Don't go
+on until both do.
+
+### 5. Create the Tunnel
+
+The Tunnel gives each bot host a hostname. Its DNS records come last:
+
+```sh
+tunnel="$(cf -X POST "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/cfd_tunnel" \
+  --data '{"name":"textile-production","config_src":"cloudflare"}' | jq -r .result.id)"
+cf "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/cfd_tunnel/$tunnel/token" | jq -j .result | keep tunnel-token
+cf -X PUT "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/cfd_tunnel/$tunnel/configurations" --data '{"config":{"ingress":[
+  {"hostname":"bot-host-0.textile.cx","service":"http://textile-bot-host-0.textile-bot-host.textile.svc.cluster.local:3000"},
+  {"hostname":"bot-host-1.textile.cx","service":"http://textile-bot-host-1.textile-bot-host.textile.svc.cluster.local:3000"},
+  {"service":"http_status:404"}]}}' | jq .success
+zone="$(cf "$API/zones?name=textile.cx" | jq -r '.result[0].id')"
+for host in bot-host-0 bot-host-1; do
+  cf -X POST "$API/zones/$zone/dns_records" --data "$(jq -n --arg name "$host.textile.cx" \
+    --arg target "$tunnel.cfargotunnel.com" '{type: "CNAME", name: $name, content: $target, proxied: true}')" | jq .success
+done
+```
+
+Access must already answer for both, before any bot host runs:
+
+```sh
+for host in bot-host-0 bot-host-1; do
+  curl -s -o /dev/null -w "$host %{http_code}\n" "https://$host.textile.cx/mcp"   # 403
+done
+```
+
+If either answers anything else, delete its DNS record and fix the application. Then delete the setup
+token in the dashboard and run `unset SETUP_TOKEN`.
+
+### 6. Create the database, the namespace, and the dispatch Worker's tokens
+
+```sh
+(cd packages/storage && pnpm exec wrangler d1 create textile-storage --location enam)
+(cd apps/dispatch && pnpm exec wrangler dispatch-namespace create textile)
+```
+
+Keep the `database_id` for step 8. If the first command offers to add the database to the config,
+decline.
+
+In the dashboard, under Manage Account, Account API Tokens, create two tokens of production's own:
+
+- `textile-production-namespace`: the role **Workers Namespace Editor**, scoped to Specified
+  Namespaces: `textile`. It uploads and deletes user Workers there.
+- `textile-production-d1`: the permission **D1 Edit** on this account. It creates and queries bots'
+  databases.
+
+### 7. Put the Workers' secrets
+
+`wrangler secret put` creates each Worker that doesn't exist yet as an empty draft with no hostname,
+which holds its secrets until the release. On `textile-auth-production`, which is live, each put
+takes effect at once. The code running there ignores all of them but the allowlist.
+
+| Worker | Secret | Value |
+| --- | --- | --- |
+| `textile-storage-production` (`packages/storage`) | `STORAGE_SECRET` | `textile-storage-secret` |
+| `textile-bundler-production` (`apps/bundler`) | `BUNDLER_SECRET` | `textile-bundler-secret` |
+| `textile-broker-production` (`apps/broker`) | `STORAGE_SECRET` | `textile-storage-secret` |
+| | `BOT_TOKEN_KEY`, `WORKFLOW_SECRET_KEY` | derived from `textile-token-vault-key` |
+| `textile-dispatch-production` (`apps/dispatch`) | `STORAGE_SECRET` | `textile-storage-secret` |
+| | `BUNDLER_SECRET` | `textile-bundler-secret` |
+| | `DISPATCH_SECRET` | `textile-dispatch-secret` |
+| | `CLOUDFLARE_NAMESPACE_TOKEN`, `CLOUDFLARE_D1_TOKEN` | step 6's tokens |
+| `textile-auth-production` (`apps/auth`) | `BOT_HOST_SECRET` | `textile-bot-host-secret` |
+| | `BOT_HOST_ACCESS_CLIENT_ID`, `BOT_HOST_ACCESS_CLIENT_SECRET` | `textile-central-access-client-id`, `textile-central-access-client-secret` |
+| | `STORAGE_SECRET` | `textile-storage-secret` |
+| | `BUNDLER_SECRET` | `textile-bundler-secret` |
+| | `DISPATCH_SECRET` | `textile-dispatch-secret` |
+| | `DISCORD_OAUTH_ALLOWED_USER_IDS` | `textile-allowed-user-ids` |
+
+```sh
+# <directory> <variable>, with the value on stdin.
+put() { (cd "$1" && pnpm exec wrangler secret put "$2" --env production); }
+secret storage-secret | put packages/storage STORAGE_SECRET
+secret bundler-secret | put apps/bundler BUNDLER_SECRET
+secret storage-secret | put apps/broker STORAGE_SECRET
+for key in BOT_TOKEN_KEY WORKFLOW_SECRET_KEY; do
+  secret token-vault-key | node packages/bot-host/scripts/broker-key.ts "$key" | put apps/broker "$key"
+done
+secret storage-secret | put apps/dispatch STORAGE_SECRET
+secret bundler-secret | put apps/dispatch BUNDLER_SECRET
+secret dispatch-secret | put apps/dispatch DISPATCH_SECRET
+put apps/dispatch CLOUDFLARE_NAMESPACE_TOKEN   # asks for step 6's token
+put apps/dispatch CLOUDFLARE_D1_TOKEN          # asks for step 6's token
+secret bot-host-secret | put apps/auth BOT_HOST_SECRET
+secret central-access-client-id | put apps/auth BOT_HOST_ACCESS_CLIENT_ID
+secret central-access-client-secret | put apps/auth BOT_HOST_ACCESS_CLIENT_SECRET
+secret storage-secret | put apps/auth STORAGE_SECRET
+secret bundler-secret | put apps/auth BUNDLER_SECRET
+secret dispatch-secret | put apps/auth DISPATCH_SECRET
+secret allowed-user-ids | put apps/auth DISCORD_OAUTH_ALLOWED_USER_IDS
+```
+
+`broker-key.ts` derives each of the broker's keys from the vault key with HKDF, as bot hosts do with
+`TOKEN_VAULT_DERIVED_KEYS` on, so the broker opens bot tokens and workflow secrets but never Gateway
+sessions. Put both again whenever the vault key changes.
+
+Bot hosts and cloudflared read theirs from Secret Manager, as `deploy/production/secrets.yaml` lists:
+the five from step 3, `textile-allowed-user-ids`, `textile-storage-access-client-id` and `-secret`,
+and `textile-tunnel-token`. Each needs a value before the release, or the pods never start.
+
+**Keep these four.** They are already on production's Workers and can't be read back, so leave them
+alone. Nothing mounts `textile-oauth-encryption-key`, `textile-oauth-client-secret`, or the
+`textile-community-*` secrets in Secret Manager, so those stay empty.
+
+| Worker | Secret | Replacing it |
+| --- | --- | --- |
+| `textile-auth-production` | `OAUTH_ENCRYPTION_KEY` | Voids every relay token, client registration, and sign-in in progress. Every MCP client signs in again, and so does everyone on the dashboard, whose session holds such a token. |
+| `textile-web-production` | `SESSION_KEY` | Signs everyone out of the site. MCP clients keep working. |
+| `textile-auth-production` | `DISCORD_OAUTH_CLIENT_SECRET` | Discord issues a new one only by resetting it, which stops staging's sign-in too until staging's copies change. |
+| `textile-auth-production` | `DISCORD_COMMUNITY_BOT_TOKEN` | The same, for adding people to the Textile server. |
+
+Check each Worker holds what its config requires. This lists names, not values:
+
+```sh
+for app in packages/storage apps/bundler apps/broker apps/dispatch apps/auth apps/web; do
+  echo "$app: $(cd "$app" && pnpm exec wrangler secret list --env production --format json | jq -c '[.[].name]')"
+done
+```
+
+### 8. Allow the release
+
+Note the versions live now, which [rolling back](#rolling-back) the first release needs:
+
+```sh
+for app in apps/auth apps/web; do (cd "$app" && pnpm exec wrangler deployments status --env production); done
+```
+
+Then put step 6's `database_id` in `env.production.d1_databases` in `packages/storage/wrangler.jsonc`
+and merge that pull request into `main`. It deploys nothing to production by itself. The next release
+does: merge the release pull request as [Releasing](#releasing) describes, then
+[check production](#checking-production).
+
+`CLOUDFLARE_API_TOKEN` in this repository needs nothing new: CI already deploys the same six Workers
+to staging with it. Google Cloud needs nothing new either: `textile-deployer`, namespace `textile`,
+and access to its secrets come from `terraform/textile-gcp` in mia-cx/yggdrasil-spec.
+
+## Checking production
+
+After the release's `Deploy to GKE` job succeeds:
+
+```sh
+code() { curl -s -o /dev/null -w "%{http_code} $*\n" "$@"; }
+code https://textile.cx/health/ready                                    # 200
+code https://textile.cx/.well-known/oauth-protected-resource/mcp        # 200
+code -X POST https://textile.cx/mcp                                     # 401
+code https://textile.cx/workflows/1/none                                # 404
+code https://activities.textile.cx/                                     # 404
+code -X POST https://bundler.textile.cx/                                # 401
+# Access turns away anyone without a service token.
+for host in storage dispatch bot-host-0 bot-host-1; do code "https://$host.textile.cx/"; done   # 403
+gcloud container clusters get-credentials textile --project=textile-515510 --location=us-east1 --dns-endpoint
+kubectl -n textile get pods   # two bot hosts and cloudflared, all ready
+```
+
+With their service tokens, each hostname answers, and asks for its own secret. These use `secret`
+from [step 2](#2-prepare-a-shell):
+
+```sh
+with_token() { curl -s -o /dev/null -w '%{http_code}\n' -H "CF-Access-Client-Id: $(secret "$1-client-id")" \
+  -H "CF-Access-Client-Secret: $(secret "$1-client-secret")" "${@:2}"; }
+with_token storage-access -X POST https://storage.textile.cx/          # 401
+with_token storage-access https://dispatch.textile.cx/runs             # 401
+with_token central-access -X POST https://bot-host-0.textile.cx/mcp    # 401
+with_token central-access -X POST https://bot-host-1.textile.cx/mcp    # 401
+```
+
+Then use it as a person would, with a test bot that isn't on staging
+([why](#one-bot-one-environment)):
+
+1. Run staging's [end to end check](#central-on-cloudflare) with `https://textile.cx` for
+   `https://staging.textile.cx`, leaving out the two `CF-Access` headers.
+2. Publish a workflow with a route and `database: true`, enable it, call its route, and read the run
+   with `discord_workflow_logs`.
+3. Send a message it listens for, and check that run too. This proves the way from bot hosts to the
+   dispatch Worker.
+4. Open `https://textile.cx/dashboard`, which should list the bot.
+
+## One bot, one environment
+
+Never use a bot's token on both staging and production. Each environment keeps its own leases, in its
+own storage, so nothing in Textile notices the other. Discord allows two sessions for one shard, so
+both stay connected:
+
+- Each environment gets every event, so workflows enabled on both run twice. Both also answer each
+  interaction, and Discord refuses the second answer.
+- Joining voice from one environment takes the voice connection from the other.
+- Both spend the bot's daily Identify limit. Each bot host reserves at most half of what is left, so
+  this alone doesn't make Discord reset the token.
+
+To move a bot, delete its workflows on staging and stop using its token there. It goes offline 24
+hours after its last call.
+
+## Inviting someone
+
+Central checks the allowlist on every request, so a person gets in as soon as central's copy names
+them. Secret Manager holds the copy you can read, so change that one first:
+
+```sh
+printf 'Discord user ID: '; read -r id
+list="$(gcloud secrets versions access latest --secret textile-allowed-user-ids --project textile-515510)" \
+  && printf '%s,%s' "$list" "$id" \
+  | gcloud secrets versions add textile-allowed-user-ids --project textile-515510 --data-file=-
+unset list id
+gcloud secrets versions access latest --secret textile-allowed-user-ids --project textile-515510 \
+  | (cd apps/auth && CLOUDFLARE_ACCOUNT_ID=492214885e7a580ccc1d141dfdb4dc5f \
+    pnpm exec wrangler secret put DISCORD_OAUTH_ALLOWED_USER_IDS --env production)
+```
+
+Bot hosts need no restart: they read the list only to check that one is set. They pick up the new
+version the next time they start.
+
+Then tell the person to sign in at `https://textile.cx/login` and to connect their agent to
+`https://textile.cx/mcp`. To remove someone, add a version without their ID and put it the same way.
+Their next request is refused, but a bot they brought online stays up until it has been idle for 24
+hours, or for as long as its workflows are enabled.
 
 ## Releasing
 
@@ -72,14 +382,14 @@ Workers; see [Releasing](#releasing).
 open on `main`. The workflows are `.github/workflows/ci.yml` (images and staging),
 `release.yml` (the release pull request and tags), and `deploy.yml` (production).
 
-### One-time setup
+### Setting up the workflows
 
 1. Create a Cloudflare API token in the dashboard under My Profile, API Tokens. Give it these
    permissions:
    - Account `492214885e7a580ccc1d141dfdb4dc5f`: Workers Scripts, Edit.
    - Account `492214885e7a580ccc1d141dfdb4dc5f`: D1, Edit.
    - Zone `textile.cx`: Workers Routes, Edit.
-   - Zone `textile.cx`: Zone, Read. Wrangler lists zones to find the auth server routes'
+   - Zone `textile.cx`: Zone, Read. Wrangler lists zones to find central's routes'
      `zone_name`, so without it the deploy fails after the migrations have applied.
 2. Save it in this repository as the Actions secret `CLOUDFLARE_API_TOKEN`
    (Settings, Secrets and variables, Actions).
@@ -94,7 +404,7 @@ open on `main`. The workflows are `.github/workflows/ci.yml` (images and staging
 1. In a pull request into `main`, run `pnpm changeset` for each app the change ships
    ([`.changeset/README.md`](../.changeset/README.md)).
 2. Merge it. CI publishes `ghcr.io/mia-cx/textile/server` and `ghcr.io/mia-cx/textile/web`
-   tagged `sha-<commit>`, and deploys [staging](#staging): its two Workers to Cloudflare and its
+   tagged `sha-<commit>`, and deploys [staging](#staging): its Workers to Cloudflare and its
    server image to GKE. Each staging deploy ships `main`'s newest commit, so re-running an older CI
    run never moves staging back.
 3. The Release workflow opens or updates `chore(release): version apps`, which bumps each app's
@@ -104,8 +414,10 @@ open on `main`. The workflows are `.github/workflows/ci.yml` (images and staging
    then merge it after CI passes. GitHub holds CI for approval because Actions itself pushed the
    pull request.
 5. The merge deploys. The deploy checks the code unless CI already passed that exact tree on the
-   release pull request. Then it applies the `textile-waitlist` migrations, deploys the auth
-   server, and deploys the site. Each app version the release bumped gets a `<app>-v<version>`
+   release pull request, and waits for CI to publish the release commit's server image. Only then
+   does it change anything, in this order: storage's migrations and Worker, the bundling Worker,
+   the broker, the dispatch Worker, the `textile-waitlist` migrations, central, the site, then the
+   bot hosts on GKE, pinned to that image's digest. Each app version the release bumped gets a `<app>-v<version>`
    tag on its merge commit, such as `auth-v0.2.0`.
 
 Releases deploy one at a time, checks included. Each deploy ships the newest release merge on
@@ -113,22 +425,41 @@ Releases deploy one at a time, checks included. Each deploy ships the newest rel
 The run's summary names the commit it deployed. Tagging then covers every release up to that
 commit, including the ones a newer release deployed for.
 
-If an automatic deploy fails, re-run its failed jobs from the run's page. The re-run resolves the
+If an automatic deploy fails, choose Re-run all jobs on the run's page. The re-run resolves the
 newest release again, so it deploys whatever is newest by then, and checks it unless the release
-pull request already passed that exact tree.
+pull request already passed that exact tree. Re-run all jobs even when only `Deploy to GKE` failed:
+that job refuses to run without a fresh deploy of the Workers, because another release may have
+shipped its own since. When only `Tag released apps` failed, re-run that job alone.
 
-To deploy one specific release, run the Release workflow by hand with `retry_release_commit` set
-to its full merge commit SHA. A retry deploys that commit as it is, so retrying an older release
-rolls production back to it. A retry is the only way to deploy a release older than the newest
-one. Re-running a failed retry deploys the same pinned commit again, even if a newer release has
-gone live since. That is what a rollback wants, so re-run a retry only while you still want that
-commit live.
+A deploy that stops partway leaves the Workers before the failed step on the new release and the rest
+on the old one, so each release must work beside the one before it. Migrations only add, for the same
+reason.
 
-The server image has no production deploy yet. Its `server-v<version>` tag names the release
-commit, whose image is `sha-<commit>`. The tag job tags the Workers first, then waits for CI to
-publish each server image. A missing image fails only the server tag. CI builds every commit on
-`main` in its own run, so if one failed, re-run that commit's CI run, then re-run the tag job. Bot
-hosts on GKE will deploy from `deploy.yml` after the Workers.
+A server tag, `server-v<version>`, names the release commit, whose image is `sha-<commit>`. The tag
+job tags the Workers first, then waits for CI to publish each server image, including those of
+releases a newer one deployed for. A missing image fails only the server tag. CI builds every commit
+on `main` in its own run, so if one failed, re-run that commit's CI run, then re-run the tag job.
+
+### Rolling back
+
+Run the Release workflow by hand with `retry_release_commit` set to the full merge commit SHA of the
+release you want. It deploys that commit as it is, Workers and bot hosts both, so naming an older
+release rolls production back to it. This is the only way to deploy a release older than the newest.
+Database migrations stay applied. Re-running a retry deploys the same pinned commit again, even if a
+newer release has gone live since, so re-run one only while you still want that commit live.
+
+The first release has no earlier one. To take it back, return central and the site to the versions
+noted in [step 8](#8-allow-the-release), then stop the bot hosts:
+
+```sh
+(cd apps/auth && pnpm exec wrangler rollback <version ID> --env production)
+(cd apps/web && pnpm exec wrangler rollback <version ID> --env production)
+kubectl -n textile scale statefulset/textile-bot-host --replicas=0
+```
+
+Sign-in and the waitlist then work as before, and `/mcp` answers 404. The dispatch Worker keeps
+running workflows' routes and schedules until you delete its route and cron trigger in the
+dashboard. The next release puts all of it back.
 
 ## Staging
 
@@ -139,7 +470,7 @@ describes.
 | What | Value |
 | --- | --- |
 | GKE cluster | `textile`, Autopilot, project `textile-515510`, region `us-east1`, namespace `textile-staging` |
-| Manifests | `deploy/staging/`: two bot hosts and cloudflared |
+| Manifests | `deploy/staging/`: two bot hosts and cloudflared, from `deploy/base/`, which production shares |
 | Pod service account | `textile-bot-host`, as `textile-staging-bot-host@textile-515510.iam.gserviceaccount.com` |
 | Secrets | Secret Manager, `projects/textile-515510/secrets/textile-staging-*` |
 | Central | `textile-auth-staging` (`apps/auth`, `env.staging`), on routes for central's paths |
@@ -349,7 +680,8 @@ Worker (step 6), route requests still reach bot hosts through the Tunnel. Do the
    enabled workflow's route, then check its run with `discord_workflow_logs`. The first request
    to each revision uploads its user Worker, so it takes a second or two longer. To switch back,
    point the route at no Worker again.
-7. Test the namespace token's reach: upload, with the token from step 1, a user Worker that
+7. Not recorded as run yet; write the result here.
+   Test the namespace token's reach: upload, with the token from step 1, a user Worker that
    binds D1 `textile-storage-staging`. If Cloudflare accepts it, the token reaches data outside
    the namespace, and production's namespace and data need an account of their own:
    ```sh
@@ -462,9 +794,6 @@ Do these once, after the switches above:
 4. Check it: publish a workflow with an `activity` holding `index.html`, enable it, and open
    `https://staging-activities.textile.cx/<bot ID>/<name>/`, which should serve the file. Then
    follow "Discord Activities" in the workflows docs with a test application.
-
-Production repeats these for `activities.textile.cx` once production runs workflows on Workers for
-Platforms.
 
 ### Central on Cloudflare
 

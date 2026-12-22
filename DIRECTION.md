@@ -174,20 +174,25 @@ ships by release, as Caelestis and Svartz do: Changesets keeps a release PR open
 merging it deploys that exact commit to production. Feature work branches from `main` and merges
 back through reviewed PRs.
 
-Staging runs where production will: the website, central, the broker and the storage Worker on
-Cloudflare (`--env staging`), and only bot hosts and `cloudflared` on GKE in namespace
-`textile-staging`. Central reaches bot hosts through a Cloudflare Tunnel the cluster dials out,
-behind Cloudflare Access. Every push to `main` deploys all of it from CI, signing in to GKE through
-Workload Identity Federation with no key; `ops/production.md` has the setup. Olympus no longer
-runs Textile staging; its retired copy keeps only its data. Production at `textile.cx` runs on Cloudflare: the
-site and the auth server are Workers, and Workers for Platforms (bought) is planned to run agent
-code as user Workers, with an outbound Worker as the broker and central as the dispatch Worker.
+Production and staging run the same architecture from the same config files: the website, central,
+the broker, and the storage, bundling and dispatch Workers on Cloudflare (`--env production` and
+`--env staging`), and only bot hosts and `cloudflared` on GKE, in namespaces `textile` and
+`textile-staging`. Agent code runs as user Workers on Workers for Platforms, in a dispatch namespace
+per environment, with the broker as its outbound Worker. Central reaches bot hosts through a
+Cloudflare Tunnel the cluster dials out. Cloudflare Access guards every hostname only Textile's own
+parts call; staging's site is behind it too, and `textile.cx` is public. Every push to `main` deploys
+staging from CI, and a release deploys production's Workers, then its bot hosts, from one commit.
+Both sign in to GKE through Workload Identity Federation with no key; `ops/production.md` has the
+setup. Production serves the platform from the first release after that setup; until then
+`textile.cx` has only the site, sign-in and the waitlist. The two environments share a Cloudflare
+account but no secret, database, or namespace, and a bot belongs to one of them at a time. Olympus no
+longer runs Textile staging; its retired copy keeps only its data.
 Bot hosts hold long-lived Gateway connections and voice over UDP, which Workers can't, so they run
 on Google Cloud in `us-east1`, next to Discord: GKE Autopilot for the pods, scaled by replica
 count with no nodes to manage. Their state lives on Cloudflare (see Storage), so the cluster holds
 no database. GKE won over EKS on cost at launch (no $73 control-plane fee) and sits on Discord's
-own cloud; only plain Kubernetes is used, so moving stays a GitOps change. The dispatch Worker
-reaches bot hosts through Cloudflare Tunnel, so nothing on GCP takes inbound traffic. Cloudflare
+own cloud; only plain Kubernetes is used, so moving stays a GitOps change. Nothing on GCP
+takes inbound traffic. Cloudflare
 for SaaS (custom hostnames) needs an enterprise sales contact and is deferred.
 
 Today's public relay on olympus is the earlier stateless relay, still serving real users from
@@ -201,8 +206,8 @@ recovery decision. `PLAN.md` describes that historical design.
 
 ## Next
 
-- Agent code on Workers for Platforms in production, in place of self-hosted runners and their
-  isolation work (gVisor, NetworkPolicy, per-bot cgroup limits).
+- Removing the self-hosted runners from bot hosts, which run none of production's or staging's agent
+  code, in place of isolating them further (gVisor, NetworkPolicy, per-bot cgroup limits).
 - Bot hosts shrink to keeping bots online and forwarding events, plus voice, which Workers can't
   carry. They hold the Gateway sockets, leases, and resume state, and send only the events a bot's
   workflows subscribe to, as HTTP, to the dispatch Worker, which runs them as user Workers.
