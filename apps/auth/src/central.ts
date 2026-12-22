@@ -410,7 +410,7 @@ export const createCentral = ({
    * The voice socket: the same checks as `/mcp`, then the owner's answer to the upgrade is
    * returned as it is, so its WebSocket joins the agent's and no frame passes through JavaScript.
    */
-  const voice = async (request: Request) => {
+  const voice = async (request: Request, waitUntil: WaitUntil) => {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
       return json(426, { error: 'upgrade_required' }, { upgrade: 'websocket' })
     }
@@ -431,8 +431,14 @@ export const createCentral = ({
     } catch {
       return moving('bot_host_unavailable')
     }
-    // The handshake completed: the response carries the host's WebSocket.
-    if (response.status === SWITCHING_PROTOCOLS) return response
+    // The handshake completed: the host checked the token with Discord, and the response carries its
+    // WebSocket. An agent that only uses voice makes no other call, so this one is recorded.
+    if (response.status === SWITCHING_PROTOCOLS) {
+      const { botId, token, actorId, grantId } = admitted
+      const recorded = record?.(botId, token, actorId, true, grantId)
+      if (recorded !== undefined) waitUntil(recorded)
+      return response
+    }
     if (response.status === 401) {
       await response.body?.cancel()
       return rejectedCentral()
@@ -505,7 +511,7 @@ export const createCentral = ({
       }
       if (pathname !== MCP_PATH && pathname !== VOICE_PATH) return undefined
       if (!allowedOrigin(request, allowedOrigins)) return json(403, { error: 'invalid_origin' })
-      if (pathname === VOICE_PATH) return voice(request)
+      if (pathname === VOICE_PATH) return voice(request, waitUntil)
       const response = await mcp(request, waitUntil)
       const origin = request.headers.get('origin')
       if (origin === null) return response

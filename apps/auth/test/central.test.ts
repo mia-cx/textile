@@ -496,6 +496,20 @@ describe('connected agents', () => {
     expect((await mcp(SERVING.token, bearer(site))).status).toBe(403)
   })
 
+  it('lists the bot an agent used through its voice socket alone', async () => {
+    const site = await siteSession()
+    const { params } = await connect(site, 'Voice only')
+    const { access_token } = (await (await redeem(central, params, ORIGIN)).json()) as {
+      access_token: string
+    }
+    const socket = (await voice(SERVING.token, undefined, access_token)).webSocket
+    socket?.accept()
+    await expect
+      .poll(async () => (await agents(site)).find(({ name }) => name === 'Voice only')?.bots)
+      .toHaveLength(1)
+    socket?.close()
+  })
+
   it("refuses a revoked agent's very next request, voice socket, and refresh, and leaves the rest", async () => {
     const site = await siteSession()
     const { params, id, clientId } = await connect(site, 'Revoked')
