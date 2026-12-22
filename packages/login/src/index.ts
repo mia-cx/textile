@@ -4,7 +4,7 @@
  * serves them too where it runs alone, and checks the relay tokens on `/mcp`. Everything here runs
  * in Node and in workerd with `nodejs_compat`.
  */
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import {
   type AuthInfo,
   bearerAuthChallengeResponse,
@@ -31,6 +31,13 @@ const challenge = (value: string) => createHash('sha256').update(value).digest('
 const now = () => Math.floor(Date.now() / 1000)
 /** What the consent page calls a client that registered without a name. */
 const DEFAULT_CLIENT_NAME = 'MCP client'
+/**
+ * What pages and the dashboard call a client: the name it registered on one line, without control or
+ * invisible formatting characters, which could reorder or hide the text around it.
+ */
+const shownName = (name: unknown) =>
+  (typeof name === 'string' && name.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim()) ||
+  DEFAULT_CLIENT_NAME
 const text = (value: unknown) => {
   if (typeof value !== 'string' || value.length === 0) throw new Error('Missing value')
   return value
@@ -144,6 +151,22 @@ export const communityConfig = Effect.gen(function* () {
  */
 export type WaitlistStore = (discordUserId: string, email: string | null) => Promise<void>
 
+/** A client a person consented to, whose ID every credential issued for that consent carries. */
+export interface ClientGrant {
+  readonly id: string
+  readonly userId: string
+  readonly clientId: string
+  readonly clientName: string
+}
+
+/** Where client grants are kept, so a person can see the clients they connected and revoke one. */
+export interface ClientGrantStore {
+  /** Record a consent. One already recorded stays as it is, revoked or not. */
+  readonly create: (grant: ClientGrant) => Promise<void>
+  /** Whether grant `id` is `userId`'s and not revoked. Records its use. */
+  readonly use: (id: string, userId: string) => Promise<boolean>
+}
+
 export interface LoginConfig {
   readonly publicBaseUrl: string
   readonly clientId: string
@@ -156,6 +179,12 @@ export interface LoginConfig {
   readonly community?: Community
   /** Set, sign-in asks for `email` and saves everyone who signs in here. Unset, it saves nothing. */
   readonly waitlistStore?: WaitlistStore
+  /**
+   * Set, each consent is recorded here, and every request, refresh, and code redemption by its
+   * client is checked against it. A credential with no grant, from before grants or a login without
+   * them, is refused, so its client signs in again. The site's own session has none and is let by.
+   */
+  readonly grants?: ClientGrantStore
   /** Reports failures sign-in carries on through, such as a failed join. Defaults to stderr. */
   readonly log?: (message: string) => void
 }
@@ -180,6 +209,11 @@ class DiscordUnavailable extends Error {
   }
 }
 class DiscordAccessDenied extends Error {}
+/** The client grant couldn't be checked: worth a retry, and no reason to sign in again. */
+class GrantsUnavailable extends Error {}
+/** 503 for a `GrantsUnavailable`, as `/mcp` and the OAuth routes answer it. */
+const grantsUnavailable = () =>
+  json(503, { error: 'temporarily_unavailable' }, { 'retry-after': '1' })
 const safeRedirect = (value: string) => {
   const url = new URL(value)
   const loopback = ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
@@ -471,17 +505,41 @@ export const createDiscordLogin = (
     }
     return tokens
   }
-  const issue = async (tokens: typeof TokenResponse.Type, clientId: string, subject: string) => {
+  /**
+   * What a credential's claims say it was issued for: a consent, by its grant's ID, or the site's
+   * own sign-in. Copied from the code onto both tokens, and from each refresh token onto the next.
+   */
+  const issuedFor = ({ site, grantId }: JWTPayload) => (site === true ? { site } : { grantId })
+  const reason = (error: unknown) => (error instanceof Error ? error.message : 'unknown error')
+  /** Refuses a client's credential unless its grant stands. Fails closed when that can't be read. */
+  const checkGrant = async (claims: JWTPayload) => {
+    if (config.grants === undefined || claims.site === true) return
+    let stands = false
+    if (typeof claims.grantId === 'string')
+      try {
+        stands = await config.grants.use(claims.grantId, text(claims.sub))
+      } catch (error) {
+        log(`Couldn't check a client grant: ${reason(error)}`)
+        throw new GrantsUnavailable()
+      }
+    if (!stands) throw new OAuthError(OAuthErrorCode.InvalidToken, 'Log in with Discord again.')
+  }
+  const issue = async (
+    tokens: typeof TokenResponse.Type,
+    clientId: string,
+    subject: string,
+    claims: JWTPayload,
+  ) => {
     const expiresIn = Math.min(ACCESS_SECONDS, Math.floor(tokens.expires_in))
     return json(200, {
       access_token: await seal(
         'access',
-        { sub: subject, clientId, discordToken: tokens.access_token },
+        { sub: subject, clientId, discordToken: tokens.access_token, ...issuedFor(claims) },
         expiresIn,
       ),
       refresh_token: await seal(
         'refresh',
-        { sub: subject, clientId, discordRefresh: tokens.refresh_token },
+        { sub: subject, clientId, discordRefresh: tokens.refresh_token, ...issuedFor(claims) },
         REFRESH_SECONDS,
       ),
       token_type: 'Bearer',
@@ -501,6 +559,7 @@ export const createDiscordLogin = (
         } catch {
           throw new OAuthError(OAuthErrorCode.InvalidToken, 'Log in with Discord again.')
         }
+        await checkGrant(claims)
         const subject = await identity(text(claims.discordToken), text(claims.sub))
         return {
           token,
@@ -508,7 +567,7 @@ export const createDiscordLogin = (
           scopes: ['mcp'],
           expiresAt: claims.exp ?? 0,
           resource: new URL(resource),
-          extra: { discordUserId: subject },
+          extra: { discordUserId: subject, ...issuedFor(claims) },
         }
       },
     },
@@ -574,8 +633,7 @@ export const createDiscordLogin = (
       'prompt',
       {
         clientId,
-        // A client may register with an empty name, which earlier versions sealed as is.
-        clientName: (typeof client.name === 'string' && client.name) || DEFAULT_CLIENT_NAME,
+        clientName: shownName(client.name),
         redirect,
         state: params.get('state') ?? '',
         challenge: params.get('code_challenge'),
@@ -643,7 +701,10 @@ export const createDiscordLogin = (
         'set-cookie': setCookie,
       },
     })
-  /** The authorization code for a confirmed grant: single-use, as it encloses Discord's refresh token. */
+  /**
+   * The authorization code for a confirmed grant: single-use, as it encloses Discord's refresh token.
+   * One for the site's own callback is marked as the site's, since nobody consented to a client.
+   */
   const codeFor = async (grant: JWTPayload) => ({
     code: await seal(
       'code',
@@ -653,6 +714,7 @@ export const createDiscordLogin = (
         challenge: grant.challenge,
         sub: text(grant.sub),
         discordRefresh: grant.discordRefresh,
+        ...issuedFor({ site: grant.redirect === firstPartyRedirect, grantId: grant.grantId }),
       },
       CODE_SECONDS,
     ),
@@ -713,6 +775,9 @@ export const createDiscordLogin = (
       nonce: flow.nonce,
       sub: user.id,
       discordRefresh: tokens.refresh_token,
+      clientName: flow.clientName,
+      // Named now, so answering one page twice is one consent.
+      grantId: randomUUID(),
     }
     // The site gets its code at once. Its callback is on this origin, so a code sent there reaches
     // only the site, which redeems it only for a sign-in this browser started there: it checks the
@@ -735,9 +800,10 @@ export const createDiscordLogin = (
   }
 
   /**
-   * The person's answer on the consent page. Connect issues the code; Cancel returns
-   * `access_denied`. A replayed answer can mint a second code, but both enclose the same Discord
-   * refresh token, so Discord honours only the first one redeemed.
+   * The person's answer on the consent page. Connect records the client grant and issues the code;
+   * Cancel returns `access_denied`. A replayed answer can mint a second code, but both carry the same
+   * client grant and enclose the same Discord refresh token, so Discord honours only the first one
+   * redeemed.
    */
   const authorizeConsent = async (request: Request) => {
     if (request.headers.get('origin') !== issuer) throw new Error('Invalid origin')
@@ -745,6 +811,18 @@ export const createDiscordLogin = (
     const grant = await open('grant', text(params.get('grant')))
     checkBrowser(request, grant)
     if (params.get('decision') !== 'allow') return toClient(grant, { error: 'access_denied' })
+    const consent = {
+      id: text(grant.grantId),
+      userId: text(grant.sub),
+      clientId: text(grant.clientId),
+      clientName: text(grant.clientName),
+    }
+    try {
+      await config.grants?.create(consent)
+    } catch (error) {
+      log(`Couldn't record a client grant: ${reason(error)}`)
+      return toClient(grant, { error: 'temporarily_unavailable' })
+    }
     return toClient(grant, await codeFor(grant))
   }
 
@@ -763,12 +841,14 @@ export const createDiscordLogin = (
         code.challenge !== challenge(verifier)
       )
         throw new Error('Wrong code binding')
+      // Before Discord rotates, so a grant that can't be checked spends nothing.
+      await checkGrant(code)
       // Redeeming rotates the sealed Discord refresh token, so a replayed code fails at Discord.
       const tokens = await exchange({
         grant_type: 'refresh_token',
         refresh_token: text(code.discordRefresh),
       })
-      return issue(tokens, clientId, await identity(tokens.access_token, text(code.sub)))
+      return issue(tokens, clientId, await identity(tokens.access_token, text(code.sub)), code)
     }
     if (params.get('grant_type') === 'refresh_token') {
       // The sealed client ID was a live registration at sign-in, so a chain outlives its expiry.
@@ -776,11 +856,12 @@ export const createDiscordLogin = (
       const grant = await open('refresh', text(params.get('refresh_token')))
       if (grant.clientId !== clientId || !['mcp', null].includes(params.get('scope')))
         throw new Error('Wrong refresh binding')
+      await checkGrant(grant)
       const tokens = await exchange({
         grant_type: 'refresh_token',
         refresh_token: text(grant.discordRefresh),
       })
-      return issue(tokens, clientId, await identity(tokens.access_token, text(grant.sub)))
+      return issue(tokens, clientId, await identity(tokens.access_token, text(grant.sub)), grant)
     }
 
     return json(400, { error: 'unsupported_grant_type' })
@@ -807,7 +888,11 @@ export const createDiscordLogin = (
   }
 
   return {
-    /** Checks the relay credential and rechecks the enclosed Discord grant on every MCP request. */
+    /**
+     * Checks the relay credential, its client grant, and the enclosed Discord grant on every
+     * request. `extra` has the person's `discordUserId`, and the client's `grantId` or, for the
+     * site's own session, `site: true`.
+     */
     authorize: async (request: Request) => {
       try {
         return await verifyBearerToken(request.headers.get('authorization'), bearerOptions)
@@ -815,6 +900,7 @@ export const createDiscordLogin = (
         if (error instanceof DiscordAccessDenied) {
           return json(403, { error: 'access_denied', error_description: error.message })
         }
+        if (error instanceof GrantsUnavailable) return grantsUnavailable()
         if (error instanceof DiscordUnavailable)
           return json(
             error.status,
@@ -845,6 +931,7 @@ export const createDiscordLogin = (
       try {
         return await route(request)
       } catch (error) {
+        if (error instanceof GrantsUnavailable) return grantsUnavailable()
         if (error instanceof DiscordUnavailable)
           return json(
             error.status,

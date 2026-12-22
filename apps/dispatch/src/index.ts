@@ -76,13 +76,17 @@ export default {
         sweepRetired(env, scheduledTime).catch((error: unknown) =>
           log(`Deleting replaced user Workers failed; the hourly sweep will: ${String(error)}`),
         ),
-        // Once an hour, delete the user Workers nothing runs anymore.
+        // Once an hour, delete the user Workers nothing runs anymore, and the agents whose sign-in
+        // lapsed: where this Worker runs workflows, bot hosts delete those only as they start.
         ...(new Date(scheduledTime).getUTCMinutes() === 0
           ? [
               sweepScripts(env, scheduledTime),
               sweepUserWorkers(env, scheduledTime).catch((error: unknown) =>
                 log(`Sweeping user Workers failed: ${String(error)}`),
               ),
+              storageOf(env)
+                .then((storage) => storage.pruneClientGrants())
+                .catch((error: unknown) => log(`Pruning client grants failed: ${String(error)}`)),
             ]
           : []),
       ]),

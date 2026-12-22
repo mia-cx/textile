@@ -632,7 +632,10 @@ export const makeWorkflowHost = ({
   }
 
   let prunedAt = Number.NEGATIVE_INFINITY
-  /** Delete expired run records, at most once an interval. Every bot host does, harmlessly. */
+  /**
+   * Delete expired run records and lapsed client grants, at most once an interval. Every bot host
+   * does, harmlessly.
+   */
   const prune = () => {
     const at = now()
     if (at - prunedAt < PRUNE_INTERVAL_MS) return
@@ -640,6 +643,9 @@ export const makeWorkflowHost = ({
     storage
       .pruneWorkflowRuns(new Date(at - RUN_RETENTION_MS))
       .catch((error: unknown) => log(`Pruning workflow runs failed: ${String(error)}`))
+    storage
+      .pruneClientGrants()
+      .catch((error: unknown) => log(`Pruning client grants failed: ${String(error)}`))
   }
 
   /**

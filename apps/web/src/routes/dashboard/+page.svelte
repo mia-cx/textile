@@ -33,10 +33,7 @@ $effect(() => {
 </svelte:head>
 
 <main class="console-page" id="content" tabindex="-1">
-  <div class="heading">
-    <h1 class="console-title">Bots</h1>
-    <a class="button button-secondary button-compact" href="/docs/connecting/">Connect an agent</a>
-  </div>
+  <h1 class="console-title">Bots</h1>
   <p class="console-lede">
     The bots you manage: those you or your agents brought to Textile, and those whose Discord team you're on.
   </p>
@@ -44,7 +41,8 @@ $effect(() => {
   <section class="panel" aria-label="Bots">
     {#if data.bots.length === 0}
       <p class="panel-empty">
-        No bots yet. A bot shows up here once your agent calls Textile with its token, or once you add it below.
+        No bots yet. <a href="/docs/connecting/">Connect an agent</a>, and a bot shows up here once the agent calls
+        Textile with the bot's token. Or add one below.
       </p>
     {:else}
       <div class="scroll">
@@ -106,12 +104,6 @@ $effect(() => {
 </main>
 
 <style>
-  .heading {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-  }
   .panel {
     margin-top: 1.5rem;
   }

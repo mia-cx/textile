@@ -142,7 +142,8 @@ under the same OS account; its bridges share the login and take turns refreshing
 
 - Expired or revoked login: run the login command again with `--replace`.
   The bridge renews a login while you use it. A login lapses after 30 days unused,
-  when you revoke the app in Discord, or when another machine refreshed a copy of it.
+  when you revoke the app in Discord, when you revoke the agent on the dashboard's Agents page,
+  or when another machine refreshed a copy of it.
 - `access_denied` or an allowlist error: ask the operator for access. Signing in
   repeatedly does not add your account to the allowlist.
 - Bot-token rejection: fix `bot.env` or the bot's permissions. Another OAuth login does not fix the bot.
