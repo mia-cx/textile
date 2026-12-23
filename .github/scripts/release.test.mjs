@@ -1028,8 +1028,7 @@ test("staging's central Worker deploys main's head after its checks, the broker,
 
 test('every third-party action is pinned to a full commit SHA', () => {
   const directory = fileURLToPath(new URL('../workflows/', import.meta.url))
-  // Pullfrog's installer owns its workflow file.
-  for (const name of readdirSync(directory).filter((file) => file !== 'pullfrog.yml')) {
+  for (const name of readdirSync(directory)) {
     const source = readFileSync(join(directory, name), 'utf8')
     for (const [, ref] of source.matchAll(/uses: ([^\s#]+)/g)) {
       if (ref.startsWith('./')) continue
