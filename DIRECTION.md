@@ -190,8 +190,10 @@ Both sign in to GKE through Workload Identity Federation with no key; `ops/produ
 setup. Production serves the platform from the first release after that setup; until then
 `textile.cx` has only the site, sign-in and the waitlist. The two environments share a Cloudflare
 account and the Discord application people sign in with, but no database, namespace, or key of
-Textile's own, and a bot belongs to one of them at a time. Olympus no
-longer runs Textile staging; its retired copy keeps only its data.
+Textile's own, and a bot belongs to one of them at a time.
+Google suspended the account that owns the GKE cluster on 2026-12-23. Until that is settled, staging's
+bot hosts run on the owner's home cluster, olympus (`deploy/staging-home`), deployed by hand, and
+production waits, because its release deploys to the same Google project.
 Bot hosts hold long-lived Gateway connections and voice over UDP, which Workers can't, so they run
 on Google Cloud in `us-east1`, next to Discord: GKE Autopilot for the pods, scaled by replica
 count with no nodes to manage. Their state lives on Cloudflare (see Storage), so the cluster holds
