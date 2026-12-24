@@ -723,7 +723,7 @@ test("each main commit builds on its own, and GKE staging always moves to main's
   assert.match(staging, /\n {4}needs: \[manifest, staging-storage\]\n/)
   assert.match(
     staging,
-    /\n {4}if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'\n/,
+    /\n {4}if: vars.STAGING_ON_GKE == 'true' && github.event_name == 'push' && github.ref == 'refs\/heads\/main'\n/,
   )
   assert.match(staging, /concurrency:\n\s+group: staging-gke\n\s+cancel-in-progress: false/)
   assert.match(

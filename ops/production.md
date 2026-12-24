@@ -508,11 +508,35 @@ describes.
 | Storage Worker | `textile-storage-staging` (`packages/storage`, `env.staging`) at `https://staging-storage.textile.cx`, D1 `textile-storage-staging` |
 | CI deployer | `textile-staging-deployer@textile-515510.iam.gserviceaccount.com`, through Workload Identity Federation provider `projects/248969293116/locations/global/workloadIdentityPools/github/providers/textile` |
 
-Every push to `main` runs three deploys in `ci.yml`, each one at a time and each shipping `main`'s
+While staging runs on GKE, every push to `main` runs three deploys in `ci.yml`, each one at a time and each shipping `main`'s
 newest commit: `staging-storage` applies the storage migrations and deploys that Worker,
 `staging-web` builds and deploys the site, and `staging-gke` applies `deploy/staging` with the
 commit's server image digest and waits for the rollouts. The deployer can only be assumed from
 `ci.yml` on `main`, and edits only `textile-staging`.
+
+### Staging on the home cluster
+
+Since 2026-12-24, staging's bot hosts and cloudflared run on the owner's home cluster, because Google
+suspended the account that owns `textile-515510`. The rest of staging is unchanged on Cloudflare.
+`deploy/staging-home` is `deploy/staging` with the same namespace and names, reading two Kubernetes
+Secrets in `textile-staging` in place of Secret Manager: `textile-bot-host` and `cloudflared`, with
+the keys `deploy/staging/secrets.yaml` lists. Every one was replaced in the move except
+`TOKEN_VAULT_KEY`, whose other copy is in the owner's Bitwarden, so the GKE pods and Secret Manager's
+old values no longer reach storage, the dispatch Worker, or the tunnel.
+
+CI can't reach this cluster, so `staging-gke` is skipped and a push to `main` deploys only the
+Workers. When a commit changes the server, roll the bot hosts to its image by hand, after its CI
+run deployed the storage Worker. Put the digest of `ghcr.io/mia-cx/textile/server:sha-<commit>` in
+`deploy/staging-home/kustomization.yaml`, then:
+
+```sh
+kubectl --context default apply -k deploy/staging-home
+kubectl --context default -n textile-staging rollout status statefulset/textile-bot-host
+```
+
+To go back to GKE, delete the workloads here first, so two sets of bot hosts never compete for the
+same bots. Then copy the two Secrets' values into Secret Manager, set the repository variable
+`STAGING_ON_GKE` to `true`, and re-run `main`'s CI.
 
 Central's paths, `/mcp`, `/voice*`, `/register`, `/authorize*`, `/token`, `/auth/discord/*`,
 `/.well-known/*`, `/workflows/*` and `/health/*`, have Worker routes to `textile-auth-staging`,

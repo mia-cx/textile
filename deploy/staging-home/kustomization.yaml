@@ -1,0 +1,59 @@
+# Staging's bot hosts and tunnel on the owner's home cluster, while Google Cloud is unavailable. The
+# same workloads, namespace and names as deploy/staging, so central, the tunnel's ingress and BOT_HOSTS
+# need no change; only the secrets differ. They are two Kubernetes Secrets, `textile-bot-host` and
+# `cloudflared`, put by hand with the keys deploy/staging/secrets.yaml lists. Applied by hand:
+# CI can't reach this cluster.
+#
+#   kubectl --context default apply -k deploy/staging-home
+#
+# Never run it beside GKE's: two deployments with the same bots would compete for their shards.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../staging
+patches:
+  - target:
+      kind: SecretProviderClass
+    patch: |
+      $patch: delete
+      apiVersion: secrets-store.csi.x-k8s.io/v1
+      kind: SecretProviderClass
+      metadata:
+        name: all
+  - target:
+      kind: ServiceAccount
+      name: textile-bot-host
+    patch: |
+      - op: remove
+        path: /metadata/annotations
+  # Each volume keeps its name and mount, so /secrets holds the same files as on GKE.
+  - target:
+      kind: StatefulSet
+      name: textile-bot-host
+    patch: |
+      - op: test
+        path: /spec/template/spec/volumes/0/name
+        value: secrets
+      - op: replace
+        path: /spec/template/spec/volumes/0
+        value:
+          name: secrets
+          secret:
+            secretName: textile-bot-host
+  - target:
+      kind: Deployment
+      name: cloudflared
+    patch: |
+      - op: test
+        path: /spec/template/spec/volumes/0/name
+        value: secrets
+      - op: replace
+        path: /spec/template/spec/volumes/0
+        value:
+          name: secrets
+          secret:
+            secretName: cloudflared
+images:
+  # main at 1d78e7e.
+  - name: ghcr.io/mia-cx/textile/server
+    digest: sha256:e91d83d3a927247ecd19aecd2920a9c0bf43521929735830e9f86a448abc3e2d
