@@ -1,6 +1,6 @@
 {
   "name": "@textile/bundler",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "The bundling Worker: installs a published workflow's npm dependencies and bundles it with esbuild-wasm, on Cloudflare Workers",
   "type": "module",

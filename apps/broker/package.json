@@ -1,6 +1,6 @@
 {
   "name": "@textile/broker",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "The broker: the outbound Worker of the workflows' dispatch namespace, and a Durable Object per bot that holds its token and rate limiter and checks grants",
   "type": "module",
