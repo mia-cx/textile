@@ -545,7 +545,10 @@ export const createBotRuntimes = ({
     known?.cancel()
     let cancelled = false
     let cancelRetry = () => {}
-    const { promise: gate, resolve } = Promise.withResolvers<IdentifyGate>()
+    let resolve = (_gate: IdentifyGate) => {}
+    const gate = new Promise<IdentifyGate>((settle) => {
+      resolve = settle
+    })
     const ask = () =>
       gatewayBot(token).then(
         (gateway) => {
