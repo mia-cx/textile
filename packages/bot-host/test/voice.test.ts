@@ -102,15 +102,16 @@ const start = async ({
         if (lease.holder === holder) claims.push({ name, at })
         return lease
       },
-      renewLeases: async (...args) => {
+      checkIn: async (...args) => {
         if (!renewing) {
           refusedRenewal()
           throw new Error('Connection refused')
         }
-        const renewed = await storage.renewLeases(...args)
+        const found = await storage.checkIn(...args)
         const lost = taken
         taken = undefined
-        return lost === undefined ? renewed : renewed.filter((name) => !name.startsWith(lost))
+        if (lost === undefined) return found
+        return { ...found, renewed: found.renewed.filter((name) => !name.startsWith(lost)) }
       },
       voiceOptedOut: async (...lookup) => {
         await held

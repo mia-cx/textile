@@ -150,6 +150,16 @@ export class State {
         )
         .toArray()
         .map(({ name }) => name),
+    /** Both of the above, so a bot host's pass makes one request here. */
+    checkIn: (
+      fences: ReadonlyArray<Fence>,
+      now: number,
+      ttlMs: number,
+      prefixes: ReadonlyArray<string>,
+    ): { renewed: string[]; live: string[] } => ({
+      renewed: this.methods.renewLeases(fences, now, ttlMs),
+      live: prefixes.flatMap((prefix) => this.methods.liveLeases(prefix, now)),
+    }),
     storeSealedSession: (botId: string, shardId: number, sealedSession: string, fence: Fence) => {
       if (!this.admits(botId, shardId, fence)) return
       const [save] = this.sql

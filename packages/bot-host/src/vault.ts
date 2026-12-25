@@ -1,5 +1,13 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto'
-import type { BotGateway, BotOnline, BotRanAs, Fence, Storage, StoredBot } from '@textile/storage'
+import type {
+  BotGateway,
+  BotOnline,
+  BotRanAs,
+  Fence,
+  OnlineBot,
+  Storage,
+  StoredBot,
+} from '@textile/storage'
 import type { ShardSession } from './shard.ts'
 
 const ALGORITHM = 'aes-256-gcm'
@@ -36,10 +44,14 @@ export interface VaultBot extends Omit<StoredBot, 'sealedToken'> {
   readonly token: string
 }
 
-/** An online bot, its token and the sessions its shards left resumable opened. */
-export interface OnlineVaultBot extends BotOnline, BotGateway {
+/** An online bot, its token opened. */
+export interface KnownBot extends BotOnline, BotGateway {
   readonly botId: string
   readonly token: string
+}
+
+/** An online bot, its token and the sessions its shards left resumable opened. */
+export interface OnlineVaultBot extends KnownBot {
   readonly sessions: ReadonlyMap<number, ShardSession>
 }
 
@@ -75,6 +87,8 @@ export interface TokenVault {
   readonly clearSession: (botId: string, shardId: number, fence: Fence) => Promise<void>
   /** Every online bot. Throws when the vault key differs from the one that sealed it. */
   readonly loadOnline: () => Promise<ReadonlyArray<OnlineVaultBot>>
+  /** The online bots a check-in read, opened. Throws as `loadOnline` does. */
+  readonly openOnline: (bots: ReadonlyArray<Omit<OnlineBot, 'sessions'>>) => ReadonlyArray<KnownBot>
 }
 
 /**
@@ -311,6 +325,8 @@ export const createTokenVault = (
         fence,
       ),
     clearSession: (botId, shardId, fence) => storage.deleteSession(botId, shardId, fence),
+    openOnline: (bots) =>
+      bots.map(({ sealedToken, ...bot }) => ({ ...bot, token: opened(bot.botId, sealedToken) })),
     loadOnline: async () =>
       (await storage.loadOnlineBots()).map(({ sealedToken, sessions: shards, ...bot }) => {
         const token = opened(bot.botId, sealedToken)

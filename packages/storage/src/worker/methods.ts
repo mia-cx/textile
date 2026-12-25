@@ -6,6 +6,7 @@ import type {
   BotRole,
   ChangeLogEntry,
   ChangeSource,
+  CheckIn,
   ClientGrant,
   DueSchedule,
   EnabledRevision,
@@ -114,6 +115,29 @@ const online = (
   row.shard_count === null || row.gateway_url === null || row.online_until === null
     ? undefined
     : { shardCount: row.shard_count, gatewayUrl: row.gateway_url, until: row.online_until }
+
+const ONLINE_BOTS = `SELECT ${BOT_COLUMNS} FROM bots WHERE online_until IS NOT NULL`
+/** The bots in `ONLINE_BOTS`' rows, without their sessions, which the State object holds. */
+const onlineBots = (rows: ReadonlyArray<BotRow>): ReadonlyArray<Omit<OnlineBot, 'sessions'>> =>
+  rows.flatMap((row) => {
+    const bot = online(row)
+    if (bot === undefined) return []
+    return [
+      {
+        botId: row.id,
+        sealedToken: row.sealed_token,
+        intents: row.intents,
+        held: row.held === 1,
+        presence: row.presence,
+        ...bot,
+      },
+    ]
+  })
+/**
+ * How long a check-in waits for D1. A host hears that its leases were extended only once it's
+ * answered, and gives them up 10 seconds after the last time it heard.
+ */
+const CHECK_IN_READ_MS = 3_000
 
 /** A revision's columns but its source, which `enabledRevisions` leaves out with the bundle. */
 const ENABLED_COLUMNS = `w.id AS workflow_id, w.bot_id, w.name, r.revision, r.packages, r.grants,
@@ -699,30 +723,17 @@ export const methods = (env: Env) => {
       return true
     },
     loadOnlineBots: async (): Promise<ReadonlyArray<OnlineBot>> => {
-      const { results } = await db
-        .prepare(`SELECT ${BOT_COLUMNS} FROM bots WHERE online_until IS NOT NULL`)
-        .all<BotRow>()
+      const bots = onlineBots((await db.prepare(ONLINE_BOTS).all<BotRow>()).results)
       const sessions = await inState(
         'sessions',
-        results.map(({ id }) => id),
+        bots.map(({ botId }) => botId),
       )
-      return results.flatMap((row) => {
-        const bot = online(row)
-        if (bot === undefined) return []
-        return [
-          {
-            botId: row.id,
-            sealedToken: row.sealed_token,
-            intents: row.intents,
-            held: row.held === 1,
-            presence: row.presence,
-            ...bot,
-            sessions: sessions
-              .filter((session) => session.botId === row.id)
-              .map(({ shardId, sealedSession }) => ({ shardId, sealedSession })),
-          },
-        ]
-      })
+      return bots.map((bot) => ({
+        ...bot,
+        sessions: sessions
+          .filter(({ botId }) => botId === bot.botId)
+          .map(({ shardId, sealedSession }) => ({ shardId, sealedSession })),
+      }))
     },
     storeSealedSession: (botId: string, shardId: number, sealedSession: string, fence: Fence) =>
       inState('storeSealedSession', botId, shardId, sealedSession, fence),
@@ -735,6 +746,36 @@ export const methods = (env: Env) => {
       ttlMs: number,
       hold: string | null,
     ): Promise<Lease> => inState('claimLease', name, holder, now, ttlMs, hold ?? null),
+    checkIn: async (
+      fences: ReadonlyArray<Fence>,
+      now: number,
+      ttlMs: number,
+      prefixes: ReadonlyArray<string>,
+    ): Promise<CheckIn> => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const slow = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`D1 took over ${CHECK_IN_READ_MS} ms`)),
+          CHECK_IN_READ_MS,
+        )
+      })
+      const read = db.batch<BotRow>([
+        db.prepare(ONLINE_BOTS),
+        db.prepare('SELECT bot_id AS id FROM bot_requests LIMIT 1'),
+      ])
+      const [leases, bots] = await Promise.all([
+        inState('checkIn', fences, now, ttlMs, prefixes),
+        Promise.race([read, slow])
+          .then(([online, requests]) => ({
+            online: onlineBots(online?.results ?? []),
+            requested: (requests?.results ?? []).length > 0,
+          }))
+          .catch((error) => ({ failed: error instanceof Error ? error.message : String(error) }))
+          .finally(() => clearTimeout(timer)),
+      ])
+      return { ...leases, bots }
+    },
+    // Bot hosts from before `checkIn` call this one.
     renewLeases: (fences: ReadonlyArray<Fence>, now: number, ttlMs: number) =>
       inState('renewLeases', fences, now, ttlMs),
     releaseLease: (fence: Fence) => inState('releaseLease', fence),
