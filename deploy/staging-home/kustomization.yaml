@@ -54,6 +54,6 @@ patches:
           secret:
             secretName: cloudflared
 images:
-  # main at 1d78e7e.
+  # main at 0aba15f.
   - name: ghcr.io/mia-cx/textile/server
-    digest: sha256:e91d83d3a927247ecd19aecd2920a9c0bf43521929735830e9f86a448abc3e2d
+    digest: sha256:d74409a47a4b3a3736c24fa67cf6277293994f558c58f789141aaef5c09b6988
