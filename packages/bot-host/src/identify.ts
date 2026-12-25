@@ -51,8 +51,8 @@ export interface SharedTurns {
   /** How long each turn lasts: Discord's five seconds and some to spare. */
   readonly ms: number
   /**
-   * Take a bucket's turn. Resolves 0 once taken, or the milliseconds until the current turn
-   * ends. Never rejects.
+   * Take a bucket's turn. Resolves 0 once taken, or the milliseconds from this call until the
+   * current turn ends. Never rejects.
    */
   readonly claim: (bucket: number) => Promise<number>
 }
@@ -99,7 +99,7 @@ export const createIdentifyGate = (
     void turns.claim(key).then((waitMs) => {
       bucket.claiming = false
       if (waitMs === 0) return identify(key, bucket)
-      bucket.freeAt = clock.now() + waitMs
+      bucket.freeAt = now + waitMs
       drain(key, bucket)
     })
   }

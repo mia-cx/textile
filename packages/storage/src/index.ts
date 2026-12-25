@@ -443,6 +443,17 @@ export interface Storage {
     ttlMs: number,
     hold?: string,
   ) => Promise<Lease>
+  /**
+   * Everything a bot host's pass reads, in one request: hosts make one every few seconds, busy or
+   * not. Extends the live holds among `fences`, and reads the live leases that start with any of
+   * `prefixes`, and the online bots.
+   */
+  readonly checkIn: (
+    fences: ReadonlyArray<Fence>,
+    now: number,
+    ttlMs: number,
+    prefixes: ReadonlyArray<string>,
+  ) => Promise<CheckIn>
   /** Extend the live holds among `fences`, resolving their lease names. */
   readonly renewLeases: (
     fences: ReadonlyArray<Fence>,
@@ -725,6 +736,23 @@ export interface OnlineBot extends BotOnline, BotGateway {
   readonly sessions: ReadonlyArray<{ readonly shardId: number; readonly sealedSession: string }>
 }
 
+export interface CheckIn {
+  /** The names of the leases extended. */
+  readonly renewed: ReadonlyArray<string>
+  /** The names of the live leases asked for. */
+  readonly live: ReadonlyArray<string>
+  /**
+   * The online bots, without their sessions, and whether requests wait for `takeBotRequests`. When
+   * they couldn't be read, why: the leases above are extended all the same.
+   */
+  readonly bots:
+    | {
+        readonly online: ReadonlyArray<Omit<OnlineBot, 'sessions'>>
+        readonly requested: boolean
+      }
+    | { readonly failed: string }
+}
+
 export interface Lease {
   readonly holder: string
   /** This hold of the lease: the same while its holder extends it, new each time it is taken. */
@@ -792,6 +820,7 @@ const REMOTE = {
   storeSealedSession: true,
   deleteSession: true,
   claimLease: true,
+  checkIn: true,
   renewLeases: true,
   releaseLease: true,
   releaseLeases: true,
