@@ -697,6 +697,9 @@ export const createBotRuntimes = ({
         online.set(bot.botId, bot)
       } else if (await storage.setBotOffline(bot.botId, { idleAt: now })) {
         log(`Bot ${bot.botId} went offline after 24 hours without an agent call.`)
+      } else {
+        // Used since the check-in read it, as by a voice socket here or a call on another host.
+        online.set(bot.botId, bot)
       }
     }
     return online

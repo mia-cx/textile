@@ -491,12 +491,17 @@ describe('voice', () => {
 
   it('keeps a bot with an open voice socket online past the idle timeout', async () => {
     // Heartbeats are proven in the shard suite; keep them out of this 48-hour window.
-    const { voice, gateway, clock } = await start({ heartbeatIntervalMs: 100 * HOUR })
+    const { storage, voice, gateway, clock } = await start({ heartbeatIntervalMs: 100 * HOUR })
     await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID)
     const { agent, socket } = await agentSocket()
     voice.attach(GUILD_ID, socket, { codec: 'opus' })
 
+    // The pass that starts the timer over read the bot when its time had run out.
     clock.advance(24 * HOUR)
+    await vi.waitFor(async () =>
+      expect((await storage.loadBot(BOT_ID))?.online?.until).toBe(48 * HOUR),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 100))
     expect(voice.joined(GUILD_ID)).toBe(true)
 
     agent.close()
