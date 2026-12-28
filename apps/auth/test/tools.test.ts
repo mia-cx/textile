@@ -286,9 +286,11 @@ describe('Discord API tools on central', () => {
       })
       const before = (await calls()).arrived
       // Central stops reading at the limit, so the upload may be cut off before its 413 arrives,
-      // or while its body is read.
+      // or while its body is read. The client sees EPIPE when it writes to the closed connection first.
       const cutOff = (error: unknown) =>
-        expect(error).toMatchObject({ cause: { code: 'ECONNRESET' } })
+        expect(error).toMatchObject({
+          cause: { code: expect.stringMatching(/^(ECONNRESET|EPIPE)$/) },
+        })
       const response = await mf
         .dispatchFetch(`${ORIGIN}/mcp`, {
           method: 'POST',
