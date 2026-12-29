@@ -45,6 +45,8 @@ interface DiscordCall {
 
 const oauth = discordOAuth()
 const discordCalls: DiscordCall[] = []
+/** What Discord waits for before it answers a post, when a test holds it up. */
+let held: Promise<void> | undefined
 /** Discord for the bot's own token, and the sign-in fake for the rest. */
 const network = async (request: Request): Promise<Response> => {
   const url = new URL(request.url)
@@ -60,6 +62,7 @@ const network = async (request: Request): Promise<Response> => {
   if (route.endsWith('/typing')) return new Response(null, { status: 204 })
   const body = text === '' ? undefined : JSON.parse(text)
   discordCalls.push({ method: request.method, route, body })
+  await held
   return Response.json({ id: String(900000000000000000n + BigInt(discordCalls.length)), ...body })
 }
 
@@ -176,7 +179,12 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  for (const child of running.splice(0)) child.kill()
+  await Promise.all(
+    running.splice(0).map(async (child) => {
+      if (child.exitCode !== null || !child.kill()) return
+      await new Promise((resolve) => child.once('exit', resolve))
+    }),
+  )
   await rm(directory, { recursive: true, force: true })
 })
 
@@ -308,6 +316,22 @@ describe('an agent connected with scripts/agent.mjs', () => {
     expect(await click(HUMAN)).toBe('refused')
   })
 
+  it('drops a question when stopped before it was asked', async () => {
+    await start('helper')
+    let release = () => {}
+    held = new Promise((resolve) => {
+      release = resolve
+    })
+    await deliver('helper', message('ask'))
+    // What the agent said before its question is on its way, and the question waits for it.
+    await posted(1)
+    expect(await deliver('helper', message('stop'))).toBe('taken')
+    release()
+    held = undefined
+    const [, answer] = await posted(2)
+    expect(answer?.body.content).toBe('Outcome: {"outcome":"cancelled"}')
+  })
+
   it('splits a long answer, keeping its code block whole in each message', async () => {
     await start('helper')
     await deliver('helper', message('long'))
@@ -353,6 +377,7 @@ describe('an agent connected with scripts/agent.mjs', () => {
     for (const link of links) link.destroy()
     await vi.waitFor(() => expect(agent.said.match(/Connected as/g)).toHaveLength(2), 10_000)
     expect(await deliver('helper', message('hello'))).toBe('taken')
+    await posted(1)
   })
 
   it('gives its name to an agent that connects after it', async () => {
@@ -361,6 +386,7 @@ describe('an agent connected with scripts/agent.mjs', () => {
     expect(await first.exited).toBe(1)
     expect(first.said).toContain('Another agent connected as helper')
     expect(await deliver('helper', message('hello'))).toBe('taken')
+    await posted(1)
   })
 
   it('stops hearing from the bot once its login is revoked', async () => {

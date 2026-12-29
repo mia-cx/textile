@@ -183,6 +183,8 @@ const onPermission = async ({ toolCall, options }) => {
   const details = detailsOf(toolCall)
   log(`  asks: ${toolCall.title ?? 'permission'}\n${JSON.stringify(toolCall.rawInput ?? {})}`)
   await flush()
+  // Stopped while Discord took what was said before the question, which nobody has seen yet.
+  if (turn.cancelled) return undefined
   const buttons = options.map((option, index) => ({
     type: BUTTON.action,
     style: option.kind?.startsWith('reject') ? BUTTON.reject : BUTTON.allow,
@@ -223,7 +225,7 @@ let agent
 const answerNext = async () => {
   if (turn !== undefined || queue.length === 0) return
   const message = queue.shift()
-  turn = { message, text: '', answered: false, posting: Promise.resolve() }
+  turn = { message, text: '', answered: false, cancelled: false, posting: Promise.resolve() }
   log(`${message.author.name}: ${message.content}`)
   const typing = () => {
     // While a question waits, it's the person's turn.
@@ -256,6 +258,7 @@ const answerNext = async () => {
 }
 
 const cancelTurn = () => {
+  turn.cancelled = true
   for (const { resolve } of questions.values()) resolve(undefined)
   agent.cancel()
 }
