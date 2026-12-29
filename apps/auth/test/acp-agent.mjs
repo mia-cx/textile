@@ -14,33 +14,33 @@ const say = (text, messageId) =>
   })
 let cancelled
 
+/** Ask permission for a tool call with `rawInput`, then say how it was answered. */
+const ask = async (rawInput) => {
+  say('I need to check something.', 'a')
+  const outcome = await new Promise((resolve) => {
+    waiting.set('ask', resolve)
+    send({
+      id: 'ask',
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'session-1',
+        toolCall: { toolCallId: 'call-1', title: 'Run a command', rawInput },
+        options: [
+          { optionId: 'yes', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'no', name: 'Reject', kind: 'reject_once' },
+        ],
+      },
+    })
+  })
+  say(`Outcome: ${JSON.stringify(outcome)}`, 'b')
+}
+
 const PROMPTS = {
   // A code block longer than one Discord message takes.
   long: async () =>
     say(`Here it is:\n\`\`\`js\n${'const line = 1\n'.repeat(200)}\`\`\`\nDone.`, 'a'),
-  ask: async () => {
-    say('I need to check something.', 'a')
-    const outcome = await new Promise((resolve) => {
-      waiting.set('ask', resolve)
-      send({
-        id: 'ask',
-        method: 'session/request_permission',
-        params: {
-          sessionId: 'session-1',
-          toolCall: {
-            toolCallId: 'call-1',
-            title: 'Run a command',
-            rawInput: { command: 'rm -r build' },
-          },
-          options: [
-            { optionId: 'yes', name: 'Allow', kind: 'allow_once' },
-            { optionId: 'no', name: 'Reject', kind: 'reject_once' },
-          ],
-        },
-      })
-    })
-    say(`Outcome: ${JSON.stringify(outcome)}`, 'b')
-  },
+  ask: () => ask({ command: 'rm -r build' }),
+  'ask without details': () => ask(null),
   wait: () =>
     new Promise((resolve) => {
       cancelled = () => resolve('cancelled')

@@ -66,6 +66,9 @@ if (values.allow.some((id) => !/^\d{17,20}$/.test(id))) stop('--allow takes a Di
 
 const log = (message) => process.stderr.write(`${message}\n`)
 
+/** Discord turned a call down, so it certainly did nothing. */
+class RefusedError extends Error {}
+
 /** One Discord call as the bot, through the relay's own tools. */
 const discord = async (operationId, path, body) => {
   const [answer] = await mcpRequest(
@@ -80,10 +83,10 @@ const discord = async (operationId, path, body) => {
     },
     PROTOCOL,
   )
-  if (answer?.error || answer?.result?.isError)
-    throw new RelayError(
-      answer.error?.message ?? answer.result.content?.[0]?.text ?? 'Discord refused the call.',
-    )
+  if (answer?.error || answer?.result?.isError) {
+    const reason = answer.error?.message ?? answer.result.content?.[0]?.text ?? 'No reason given.'
+    throw /permission|HTTP 4\d\d/i.test(reason) ? new RefusedError(reason) : new Error(reason)
+  }
   return answer?.result?.structuredContent?.data
 }
 
@@ -121,7 +124,7 @@ const detailsOf = ({ title, rawInput }) => {
   const given =
     typeof rawInput?.command === 'string'
       ? rawInput.command
-      : rawInput === undefined || Object.keys(rawInput).length === 0
+      : Object.keys(rawInput ?? {}).length === 0
         ? ''
         : JSON.stringify(rawInput, null, 2)
   const all = [title ?? 'Use a tool', given === title ? '' : given].filter(Boolean).join('\n\n')
@@ -130,8 +133,11 @@ const detailsOf = ({ title, rawInput }) => {
     : `${all.slice(0, DETAILS_LIMIT)}\n\n(${all.length - DETAILS_LIMIT} more characters, shown in the terminal)`
 }
 
-/** Who may talk to the agent: the person signed in here, once the relay says who that is. */
-const allowed = new Set(values.allow)
+/** The person signed in here, whom the relay names on each connection, since a login can change. */
+let owner
+/** Whether `userId` may talk to the agent and answer its questions. */
+const isAllowed = (userId) =>
+  userId !== undefined && (userId === owner || values.allow.includes(userId))
 const queue = []
 const seen = new Set()
 const questions = new Map()
@@ -141,16 +147,25 @@ let turn
 /** Post `text` in the turn's channel, the first piece as a reply to its message. */
 const post = async (text) => {
   for (const content of pieces(text)) {
-    const reply = turn.answered
-      ? {}
-      : { message_reference: { message_id: turn.message.id, fail_if_not_exists: false } }
+    const first = !turn.answered
     turn.answered = true
     // The agent's text never pings anyone but the person it answers.
-    await discord(
-      'create_message',
-      { channel_id: turn.message.channelId },
-      { content, allowed_mentions: { parse: [], replied_user: true }, ...reply },
-    )
+    const send = (more) =>
+      discord(
+        'create_message',
+        { channel_id: turn.message.channelId },
+        { content, allowed_mentions: { parse: [], replied_user: true }, ...more },
+      )
+    if (!first) {
+      await send()
+      continue
+    }
+    const reply = { message_id: turn.message.id, fail_if_not_exists: false }
+    await send({ message_reference: reply }).catch((error) => {
+      // A reply needs Read Message History, which a channel can deny the bot; a message doesn't.
+      if (!(error instanceof RefusedError)) throw error
+      return send()
+    })
   }
 }
 
@@ -265,7 +280,7 @@ const cancelTurn = () => {
 
 /** Whether the agent takes `event`: only from an allowed person, and a click only while asked. */
 const take = (event) => {
-  if (!allowed.has(event?.author?.id)) return false
+  if (!isAllowed(event?.author?.id)) return false
   if (event.kind === 'choice') {
     const asked = questions.get(event.question)
     const option = asked?.options[event.option]
@@ -331,7 +346,7 @@ const connected = async () => {
       const { id, event, ready, ended } = JSON.parse(data)
       if (ended !== undefined) stop(ENDED[ended] ?? 'The relay ended the connection.')
       else if (ready !== undefined) {
-        allowed.add(ready.userId)
+        owner = ready.userId
         log(`Connected as ${name}. Message your bot, or mention it, to talk to the agent.`)
       } else socket.send(JSON.stringify({ id, taken: take(event) }))
     })

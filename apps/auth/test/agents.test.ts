@@ -47,6 +47,8 @@ const oauth = discordOAuth()
 const discordCalls: DiscordCall[] = []
 /** What Discord waits for before it answers a post, when a test holds it up. */
 let held: Promise<void> | undefined
+/** Whether the channel denies the bot Read Message History, which a reply needs. */
+let repliesRefused = false
 /** Discord for the bot's own token, and the sign-in fake for the rest. */
 const network = async (request: Request): Promise<Response> => {
   const url = new URL(request.url)
@@ -61,6 +63,14 @@ const network = async (request: Request): Promise<Response> => {
   const text = await request.text()
   if (route.endsWith('/typing')) return new Response(null, { status: 204 })
   const body = text === '' ? undefined : JSON.parse(text)
+  if (repliesRefused && body.message_reference !== undefined)
+    return Response.json(
+      {
+        message: 'You cannot reply to a message without permission to read message history',
+        code: 160002,
+      },
+      { status: 400 },
+    )
   discordCalls.push({ method: request.method, route, body })
   await held
   return Response.json({ id: String(900000000000000000n + BigInt(discordCalls.length)), ...body })
@@ -116,7 +126,7 @@ beforeAll(async () => {
             DISCORD_OAUTH_CLIENT_ID: loginConfig.clientId,
             DISCORD_OAUTH_CLIENT_SECRET: Redacted.value(loginConfig.clientSecret),
             OAUTH_ENCRYPTION_KEY: Redacted.value(loginConfig.encryptionKey),
-            DISCORD_OAUTH_ALLOWED_USER_IDS: HUMAN,
+            DISCORD_OAUTH_ALLOWED_USER_IDS: `${HUMAN},${STRANGER}`,
             DISCORD_COMMUNITY_GUILD_ID: community.guildId,
             DISCORD_COMMUNITY_BOT_TOKEN: Redacted.value(community.botToken),
             DISCORD_COMMUNITY_WAITLIST_ROLE_ID: community.waitlistRoleId,
@@ -157,9 +167,10 @@ afterAll(async () => {
   proxy?.close()
 })
 
-beforeEach(async () => {
-  discordCalls.length = 0
+/** Sign in as `userId` on the agent's machine, in place of whoever was. */
+const signIn = async (userId: string) => {
   oauth.state.scope = 'identify guilds.join'
+  oauth.state.userId = userId
   const central = {
     fetch: async (request: Request) => {
       const response = await mf.dispatchFetch(request.url, {
@@ -170,11 +181,17 @@ beforeEach(async () => {
     },
   }
   accessToken = (await login(central, origin)).tokens.access_token
-  directory = await mkdtemp(join(tmpdir(), 'textile-agent-'))
   await writeFile(
     join(directory, 'login.json'),
     JSON.stringify({ resource: `${origin}/mcp`, access_token: accessToken }),
   )
+}
+
+beforeEach(async () => {
+  discordCalls.length = 0
+  repliesRefused = false
+  directory = await mkdtemp(join(tmpdir(), 'textile-agent-'))
+  await signIn(HUMAN)
   await writeFile(join(directory, 'bot.env'), `DISCORD_BOT_TOKEN=${TOKEN}\n`)
 })
 
@@ -287,6 +304,32 @@ describe('an agent connected with scripts/agent.mjs', () => {
     expect(await deliver('open', message('hello', STRANGER))).toBe('taken')
     // Only the allowed agent answered.
     await posted(1)
+  })
+
+  it('follows the login on its machine, and stops taking the person before', async () => {
+    const agent = await start('helper')
+    await signIn(STRANGER)
+    for (const link of links) link.destroy()
+    await vi.waitFor(() => expect(agent.said.match(/Connected as/g)).toHaveLength(2), 10_000)
+    expect(await deliver('helper', message('hello', HUMAN))).toBe('refused')
+    expect(await deliver('helper', message('hello', STRANGER))).toBe('taken')
+    await posted(1)
+  })
+
+  it('answers with a plain message where the bot may not reply', async () => {
+    repliesRefused = true
+    await start('helper')
+    await deliver('helper', message('hello'))
+    const [answer] = await posted(1)
+    expect(answer?.body.content).toMatch(/^You said/)
+  })
+
+  it('asks about a tool call that carries no details', async () => {
+    await start('helper')
+    await deliver('helper', message('ask without details'))
+    const [, question] = await posted(2)
+    expect(question?.body.content).toContain('Run a command')
+    expect(question?.body.components).toHaveLength(1)
   })
 
   it('asks in Discord before acting, and only an allowed click answers', async () => {

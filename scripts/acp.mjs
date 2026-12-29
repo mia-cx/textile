@@ -16,7 +16,13 @@ export class AgentError extends Error {}
  * or undefined when its turn was cancelled first. `exited` resolves once the harness is gone.
  */
 export const startAgent = async ({ command, args, cwd, session, onUpdate, onPermission }) => {
-  const child = spawn(command, args, { cwd, stdio: ['pipe', 'pipe', 'inherit'] })
+  // Windows runs npx and other script launchers only through its shell, which gets one quoted line.
+  const windows = process.platform === 'win32'
+  const child = spawn(
+    windows ? [command, ...args].map((part) => `"${part}"`).join(' ') : command,
+    windows ? [] : args,
+    { cwd, stdio: ['pipe', 'pipe', 'inherit'], shell: windows },
+  )
   const waiting = new Map()
   let nextId = 0
   let loading = true
@@ -118,6 +124,10 @@ export const startAgent = async ({ command, args, cwd, session, onUpdate, onPerm
     prompt: async (prompt) => (await request('session/prompt', { sessionId, prompt })).stopReason,
     /** End the current turn, which then ends as `cancelled`. */
     cancel: () => send({ method: 'session/cancel', params: { sessionId } }),
-    stop: () => child.kill(),
+    /** End the harness, by its input too, for one started through a launcher or a shell. */
+    stop: () => {
+      child.stdin.end()
+      child.kill()
+    },
   }
 }
