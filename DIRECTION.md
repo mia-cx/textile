@@ -128,6 +128,12 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   always posts a notice first, whose buttons let anyone opt out here or from every Textile bot;
   without the notice, a session only sends audio. Discord does not support bots receiving voice, so
   receive is best-effort. Textile never stores audio.
+- **Connected agents.** A person starts an agent on their own computer with `scripts/agent.mjs`,
+  which speaks the Agent Client Protocol, so any harness works and none is special. It holds a
+  WebSocket to the bot's broker object, and a workflow hands it messages by name with
+  `agents.connect`; it answers in Discord through the MCP tools. The script itself takes messages
+  only from the person signed in there, since they steer an agent on that computer. Textile stores
+  none, so a message for an agent that's away is refused, not kept.
 
 Every cataloged operation carries hand-maintained Discord permission metadata cited from
 Discord's docs, and `spec:check` fails on a missing entry. `@mia-cx/discord-catalog` is the

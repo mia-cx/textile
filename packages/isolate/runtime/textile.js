@@ -149,6 +149,81 @@ exports.secrets = {
   },
 }
 
+const AGENTS_URL = 'https://agents.textile.internal/'
+/** A connected agent's name, as the broker checks it (`AGENT_NAME` in src/broker.ts). */
+const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/
+/** Where a button names the agent it answers: `textile-agent:<name>:<question>:<option>`. */
+const AGENT_PREFIX = 'textile-agent:'
+
+/** Hand `event` to agent `name`: `taken`, `refused`, or `offline` when it isn't connected. */
+const deliver = async (name, event) => {
+  const response = await fetch(AGENTS_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name, event }),
+  })
+  const answer = await response.json()
+  if (!response.ok) throw new Error(answer.message)
+  return answer.delivery
+}
+
+/** The agents people keep running on their own machine, connected with Textile's agent script. */
+exports.agents = {
+  /**
+   * Let people talk to agent `name` through this bot: it gets each direct message to the bot and
+   * each message that mentions the bot, and answers in the same channel by itself. Its questions
+   * come with buttons, whose clicks go back to it. It takes only what the person running it lets
+   * through, themselves unless they allow others, and the bot says so when it isn't connected.
+   */
+  connect(client, name) {
+    if (typeof name !== 'string' || !AGENT_NAME.test(name)) {
+      throw new TypeError("An agent's name takes 1 to 32 lowercase letters, digits, and dashes.")
+    }
+    const away = `**${name}** isn't connected right now.`
+
+    client.on('messageCreate', async (message) => {
+      if (message.author.bot) return
+      if (message.guildId !== null && !message.mentions.users.has(client.user.id)) return
+      const content = message.content.replaceAll(`<@${client.user.id}>`, '').trim()
+      const files = [...message.attachments.values()].map((file) => ({
+        name: file.name,
+        url: file.url,
+        type: file.contentType,
+      }))
+      if (content === '' && files.length === 0) return
+      const delivery = await deliver(name, {
+        kind: 'message',
+        id: message.id,
+        channelId: message.channelId,
+        author: { id: message.author.id, name: message.author.username },
+        content,
+        files,
+      })
+      if (delivery === 'offline')
+        await message.reply({ content: away, allowedMentions: { parse: [] } })
+    })
+
+    client.on('interactionCreate', async (interaction) => {
+      const prefix = `${AGENT_PREFIX}${name}:`
+      if (!interaction.isButton() || !interaction.customId.startsWith(prefix)) return
+      const [question, option] = interaction.customId.slice(prefix.length).split(':')
+      // Discord waits three seconds, and the agent may take longer to confirm.
+      await interaction.deferUpdate()
+      const delivery = await deliver(name, {
+        kind: 'choice',
+        question,
+        option: Number(option),
+        author: { id: interaction.user.id, name: interaction.user.username },
+      })
+      if (delivery === 'taken') return
+      await interaction.followUp({
+        content: delivery === 'offline' ? away : 'This question is closed, or not yours to answer.',
+        flags: EPHEMERAL,
+      })
+    })
+  },
+}
+
 // Settings: a feature's per-server configuration, which people change from inside Discord with
 // the feature's own slash command, instead of an agent changing the workflow's source.
 

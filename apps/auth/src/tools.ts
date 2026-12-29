@@ -345,6 +345,25 @@ export const dashboardWorkflowsOn = async (
   }
 }
 
+/** Whose agent is connecting, as JSON, which only the bot's `Bot` object reads (apps/broker). */
+const CONNECTED_HEADER = 'x-textile-connected'
+
+/** Why Discord refuses the bot token a request brought, or undefined once it's checked. */
+const checked = async (
+  bots: DurableObjectNamespace<AgentBroker>,
+  { botId, token, verified: accepted }: Admitted,
+) => {
+  const verified = await botOf(bots, botId)
+    .verifyAgent(botId, token)
+    .catch(() => undefined)
+  if (verified === undefined) {
+    return json(503, { error: 'broker_unavailable' }, { 'retry-after': '1' })
+  }
+  if (!verified.ok) return refusal(verified.error)
+  accepted?.()
+  return undefined
+}
+
 /**
  * The tools central runs itself, through `bots`, and with `code`, scripts and workflows too.
  * Each request runs as the bot its token names, as on a bot host: Discord checks the token first.
@@ -362,14 +381,28 @@ export const localTools = (
     return called === undefined || !VOICE_TOOL_NAMES.has(called)
   },
 
-  run: async (request, { botId, token, actorId, grantId, verified: accepted }: Admitted) => {
-    const bot = botOf(bots, botId)
-    const verified = await bot.verifyAgent(botId, token).catch(() => undefined)
-    if (verified === undefined) {
-      return json(503, { error: 'broker_unavailable' }, { 'retry-after': '1' })
+  connect: async (request, name, admitted) => {
+    const { botId, actorId, grantId } = admitted
+    const refused = await checked(bots, admitted)
+    if (refused !== undefined) return refused
+    if (actorId === undefined) return json(403, { error: 'no_discord_user' })
+    // After the checks, so a plain request tells the agent script why it can't connect.
+    if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+      return json(426, { error: 'upgrade_required' }, { upgrade: 'websocket' })
     }
-    if (!verified.ok) return refusal(verified.error)
-    accepted?.()
+    return botOf(bots, botId).fetch(`https://bot.internal/agents/${name}`, {
+      headers: {
+        upgrade: 'websocket',
+        [CONNECTED_HEADER]: JSON.stringify({ userId: actorId, grantId }),
+      },
+    })
+  },
+
+  run: async (request, admitted) => {
+    const { botId, token, actorId, grantId } = admitted
+    const refused = await checked(bots, admitted)
+    if (refused !== undefined) return refused
+    const bot = botOf(bots, botId)
     const workflows =
       code === undefined || actorId === undefined ? undefined : await workflowsOn(code, bots)
     const runtime = ManagedRuntime.make(

@@ -130,6 +130,7 @@
         },
         { "pattern": "textile.cx/mcp", "zone_name": "textile.cx" },
         { "pattern": "textile.cx/voice*", "zone_name": "textile.cx" },
+        { "pattern": "textile.cx/agents/*", "zone_name": "textile.cx" },
         { "pattern": "textile.cx/health/*", "zone_name": "textile.cx" }
       ],
       // Environments don't inherit bindings either.

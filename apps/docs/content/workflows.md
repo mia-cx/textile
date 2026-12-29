@@ -682,6 +682,12 @@ they encrypt bot tokens with, so storage holds only ciphertext. No tool returns 
 `discord_secret_list` shows each secret's name and when it was set, and `discord_secret_delete`
 removes one. A value a run reads is redacted from its logs and errors.
 
+### Connected agents
+
+`agents.connect(client, 'helper')`, with `agents` from `textile`, passes direct messages to the bot
+and messages that mention it to an agent running on someone's own computer, which answers in
+Discord by itself. [Talk to your agent](agents.md) sets it up.
+
 ### Discord Activities
 
 A workflow can carry a [Discord Activity](https://docs.discord.com/developers/activities/overview):

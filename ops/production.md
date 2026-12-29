@@ -517,8 +517,8 @@ commit's server image digest and waits for the rollouts. The deployer can only b
 If Google Cloud is ever unavailable, the same workloads run on any Kubernetes cluster with two
 Kubernetes Secrets in place of Secret Manager. Commit `6e8e1ad` (#248) has the overlay and the steps.
 
-Central's paths, `/mcp`, `/voice*`, `/register`, `/authorize*`, `/token`, `/auth/discord/*`,
-`/.well-known/*`, `/workflows/*` and `/health/*`, have Worker routes to `textile-auth-staging`,
+Central's paths, `/mcp`, `/voice*`, `/agents/*`, `/register`, `/authorize*`, `/token`,
+`/auth/discord/*`, `/.well-known/*`, `/workflows/*` and `/health/*`, have Worker routes to `textile-auth-staging`,
 pointed there by hand. Route patterns match the query string too, so `/voice` and `/authorize`,
 which carry one, end in `*`. Everything else goes to the site, which signs people in through central's OAuth on the
 same hostname: its calls to `/register` and `/token` go to `textile-auth-staging` through its `AUTH`
@@ -874,7 +874,7 @@ Worker. Signing in at `https://staging.textile.cx/access` registers a client and
 through the Worker, by the site's `AUTH` binding.
 
 Central's routes on `staging.textile.cx` point at `textile-auth-staging`: `/mcp`, `/voice*`,
-`/register`, `/authorize*`, `/token`, `/auth/discord/*`, `/.well-known/*`, `/health/*`, and
+`/agents/*`, `/register`, `/authorize*`, `/token`, `/auth/discord/*`, `/.well-known/*`, `/health/*`, and
 `/workflows/*`, until [the dispatch switch](#workflow-routes-on-workers-for-platforms) points
 that last one at `textile-dispatch-staging`. `staging.textile.cx` is a proxied `AAAA` record to
 `100::`, the Tunnel carries only the bot hosts' hostnames, bot hosts admit only `cloudflared` and

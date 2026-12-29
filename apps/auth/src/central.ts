@@ -7,6 +7,7 @@
  * design.
  */
 import {
+  AGENT_NAME,
   handleRoute,
   ROUTE_PREFIX,
   readBody,
@@ -21,6 +22,8 @@ import { botIdFromToken, handoffSealer, ownerOf, tokenMark } from './hosts.ts'
 /** Where agents open the voice WebSocket, on the same origin as `/mcp`. */
 export const VOICE_PATH = '/voice'
 const MCP_PATH = '/mcp'
+/** Where a person's own agent connects to its bot, as `/agents/<name>` (scripts/agent.mjs). */
+const AGENTS_PREFIX = '/agents/'
 const HEALTH_PATHS = ['/health/live', '/health/ready']
 const SWITCHING_PROTOCOLS = 101
 const SERVER_ERROR = 500
@@ -115,6 +118,8 @@ export interface LocalTools {
    */
   readonly serves: (body: string | undefined) => boolean
   readonly run: (request: Request, admitted: Admitted) => Promise<Response>
+  /** Open the socket that connects the agent `name` to its bot, whose workflows then reach it. */
+  readonly connect: (request: Request, name: string, admitted: Admitted) => Promise<Response>
 }
 
 /** An MCP request central let in: the bot its token names, and the person whose login it is. */
@@ -407,6 +412,24 @@ export const createCentral = ({
   }
 
   /**
+   * A person's own agent connecting: the same checks as `/mcp`, then a socket to the bot's broker
+   * object. Only where this Worker runs tools itself, since the broker holds the sockets.
+   */
+  const agent = async (request: Request, name: string, waitUntil: WaitUntil) => {
+    if (tools === undefined || !AGENT_NAME.test(name)) return json(404, { error: 'not_found' })
+    const admitted = await admit(request)
+    if (admitted instanceof Response) return admitted
+    const { botId, token, actorId, grantId } = admitted
+    return (await tools()).connect(request, name, {
+      ...admitted,
+      verified: () => {
+        const recorded = record?.(botId, token, actorId, true, grantId)
+        if (recorded !== undefined) waitUntil(recorded)
+      },
+    })
+  }
+
+  /**
    * The voice socket: the same checks as `/mcp`, then the owner's answer to the upgrade is
    * returned as it is, so its WebSocket joins the agent's and no frame passes through JavaScript.
    */
@@ -509,8 +532,10 @@ export const createCentral = ({
         if (request.headers.has('origin')) return json(403, { error: 'invalid_origin' })
         return dashboardApi(request, dashboard)
       }
-      if (pathname !== MCP_PATH && pathname !== VOICE_PATH) return undefined
+      const connecting = pathname.startsWith(AGENTS_PREFIX)
+      if (pathname !== MCP_PATH && pathname !== VOICE_PATH && !connecting) return undefined
       if (!allowedOrigin(request, allowedOrigins)) return json(403, { error: 'invalid_origin' })
+      if (connecting) return agent(request, pathname.slice(AGENTS_PREFIX.length), waitUntil)
       if (pathname === VOICE_PATH) return voice(request, waitUntil)
       const response = await mcp(request, waitUntil)
       const origin = request.headers.get('origin')
