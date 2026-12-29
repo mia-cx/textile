@@ -11,6 +11,13 @@ const AUTH_REQUIRED = -32000
 export class AgentError extends Error {}
 
 /**
+ * `part` as one argument on a Windows command line, where a quote needs a backslash, and the
+ * backslashes just before a quote need doubling.
+ */
+const quoted = (part) =>
+  `"${part.replace(/(\\*)"/g, String.raw`$1$1\"`).replace(/(\\+)$/, '$1$1')}"`
+
+/**
  * Start `command` and open a session in `cwd`, or continue the saved `session`. `onUpdate` gets each
  * `session/update`, and `onPermission` resolves the ID of the option chosen for a permission request,
  * or undefined when its turn was cancelled first. `exited` resolves once the harness is gone.
@@ -19,7 +26,7 @@ export const startAgent = async ({ command, args, cwd, session, onUpdate, onPerm
   // Windows runs npx and other script launchers only through its shell, which gets one quoted line.
   const windows = process.platform === 'win32'
   const child = spawn(
-    windows ? [command, ...args].map((part) => `"${part}"`).join(' ') : command,
+    windows ? [command, ...args].map(quoted).join(' ') : command,
     windows ? [] : args,
     { cwd, stdio: ['pipe', 'pipe', 'inherit'], shell: windows },
   )
