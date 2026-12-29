@@ -48,8 +48,24 @@ export interface BrokerOptions {
   readonly kv?: KvStore
   /** The workflow's scheduled work. Without it, `schedule()` and `unschedule()` are refused. */
   readonly schedules?: ScheduleStore
+  /** The agents people keep connected to the bot. Without it, `agents` calls are refused. */
+  readonly agents?: ConnectedAgents
   readonly onDenied: (denial: Denial) => void
 }
+
+/**
+ * What became of a message for a connected agent: it took it, it refused it, as from someone who
+ * may not reach it, or no agent of that name is connected.
+ */
+export type AgentDelivery = 'taken' | 'refused' | 'offline'
+
+/** The agents connected to a bot, by the name each was started with (scripts/agent.mjs). */
+export interface ConnectedAgents {
+  readonly deliver: (name: string, event: unknown) => Promise<AgentDelivery>
+}
+
+/** A connected agent's name. */
+export const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/
 
 /** A workflow's scheduled work, as its runs add and cancel it (`storedSchedules`). */
 export interface ScheduleStore {
@@ -129,6 +145,8 @@ const KV_HOST = 'kv.textile.internal'
  * `unschedule()`, as a DELETE naming the schedule in the `id` query parameter.
  */
 const SCHEDULES_HOST = 'schedules.textile.internal'
+/** Where the `textile` module sends messages for a connected agent, as a POST of `{ name, event }`. */
+const AGENTS_HOST = 'agents.textile.internal'
 const PRESENCE_UPDATE = 3
 const STATUSES = new Set(['online', 'idle', 'dnd', 'invisible'])
 /** Playing, Streaming, Listening, Watching, Custom, Competing. */
@@ -452,9 +470,30 @@ export const makeBroker = (options: BrokerOptions): Broker => {
     }
   }
 
+  const agents = async (request: Request, connected: ConnectedAgents) => {
+    const body = await readBody(request)
+    if ('refusal' in body) return discordError(400, body.refusal)
+    const { name, event } = (body.body ?? {}) as Record<string, unknown>
+    if (typeof name !== 'string' || !AGENT_NAME.test(name)) {
+      return discordError(
+        400,
+        "An agent's name takes 1 to 32 lowercase letters, digits, and dashes.",
+      )
+    }
+    return Response.json({ delivery: await connected.deliver(name, event) })
+  }
+
   return async (request) => {
     const url = new URL(request.url)
     if (url.hostname === GATEWAY_HOST) return gateway(request)
+    if (url.hostname === AGENTS_HOST) {
+      return options.agents === undefined
+        ? refuse(
+            request,
+            'Connected agents are available only to workflows on Workers for Platforms.',
+          )
+        : agents(request, options.agents)
+    }
     if (url.hostname === SCHEDULES_HOST) {
       return options.schedules === undefined
         ? refuse(request, 'schedule() is available to workflows only.')

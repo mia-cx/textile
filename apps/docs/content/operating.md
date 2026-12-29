@@ -1,7 +1,7 @@
 ---
 title: Operating the relay
 description: Run your own relay from source or containers, call it with curl, recover from failures, and keep its access list.
-order: 6
+order: 7
 ---
 
 Configure one relay-owned Discord OAuth application as described in the
@@ -362,8 +362,8 @@ Set it up once:
    as the bot hosts' `BOT_HOSTS` lists it, to its tunnel hostname, a `STORAGE` service binding, and
    its secrets. Its `global_fetch_strictly_public` flag sends its requests to those hostnames in
    through Cloudflare's front door, so Access checks them; a Worker's fetch to its own zone would
-   otherwise skip Access. Give it Worker routes on `<your domain>` for `/mcp`, `/voice*`, `/register`,
-   `/authorize*`, `/token`, `/auth/discord/*`, `/.well-known/*`, `/workflows/*`, and `/health/*`.
+   otherwise skip Access. Give it Worker routes on `<your domain>` for `/mcp`, `/voice*`, `/agents/*`,
+   `/register`, `/authorize*`, `/token`, `/auth/discord/*`, `/.well-known/*`, `/workflows/*`, and `/health/*`.
    Route patterns match the query string too, so the paths that carry one end in `*`.
 6. Deploy the site's Worker on `<your domain>/*` as a route, with `AUTH_URL` set to
    `https://<your domain>`, the `AUTH` binding to central's Worker, and the Access service token, as

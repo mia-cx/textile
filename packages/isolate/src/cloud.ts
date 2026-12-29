@@ -11,8 +11,11 @@ export {
   activityOf,
 } from './activities.ts'
 export {
+  AGENT_NAME,
+  type AgentDelivery,
   type Broker,
   type BrokerOptions,
+  type ConnectedAgents,
   type Denial,
   EgressBlockedError,
   type KvStore,

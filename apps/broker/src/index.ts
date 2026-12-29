@@ -12,6 +12,7 @@ import type { RemoteAnswer, RemoteCall } from '@textile/discord-api/remote'
 import { createRateLimiter, DiscordRest } from '@textile/discord-api/rest'
 import {
   ACTIVITY_CLIENT_SECRET,
+  AGENT_NAME,
   type BrokerOptions,
   DENIALS_REPORTED,
   type Denial,
@@ -28,6 +29,7 @@ import { connectStorage } from '@textile/storage'
 import { Effect, Redacted } from 'effect'
 import { activitySignIn, type SignInAnswer, type TokenOwner } from './activity.ts'
 import { agentCalls } from './agent.ts'
+import { agentSockets } from './agent-sockets.ts'
 import { importKey, openEnvelope, sealEnvelope } from './envelope.ts'
 import { previewTokens } from './previews.ts'
 import { servedValues } from './served.ts'
@@ -95,6 +97,8 @@ const REST = { timeoutMs: 15_000, retries: 2, maxRateLimitWaitMs: 10_000 }
  * event's 30 seconds, so a record written late still finds them.
  */
 const SERVED_TTL_MS = 10 * 60 * 1000
+/** Whose agent central connects, as JSON (`Connected` in agent-sockets.ts). */
+const CONNECTED_HEADER = 'x-textile-connected'
 const UNAUTHORIZED = 401
 const UNAVAILABLE = 503
 
@@ -197,8 +201,35 @@ export class Bot extends DurableObject<Env> {
   /** Agents' calls through central, on the same buckets as the bot's workflows. */
   readonly #agent = agentCalls(this.#limiter, REST)
   readonly #turns = botTurns()
+  /** The agents people keep connected to the bot, which its workflows reach by name. */
+  readonly #connected = agentSockets(this.ctx, async (grantId, userId) =>
+    (await this.#storage.get()).useClientGrant(grantId, userId),
+  )
   /** The bot's Activity sign-in: its OAuth2 budget, and whom tokens belong to, kept briefly. */
   #activitySignIn: ReturnType<typeof activitySignIn> | undefined
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env)
+    // Answered without waking the object, so an agent can tell a dead connection by itself.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'))
+  }
+
+  /**
+   * Open an agent's WebSocket at `/agents/<name>`, for the person central names in
+   * `CONNECTED_HEADER`. Only central's binding reaches it, once it checked their login and the
+   * bot's token.
+   */
+  fetch(request: Request): Response {
+    const connected = request.headers.get(CONNECTED_HEADER)
+    const name = new URL(request.url).pathname.split('/').at(-1) ?? ''
+    if (connected === null || !AGENT_NAME.test(name)) return new Response(null, { status: 404 })
+    return this.#connected.accept(name, JSON.parse(connected))
+  }
+
+  /** Called by workerd, for a message on any agent's socket. */
+  webSocketMessage(_socket: WebSocket, data: string | ArrayBuffer): void {
+    this.#connected.confirmed(data)
+  }
 
   /** Each object serves the bot it is named for, which every call names too. */
   #serving(botId: string) {
@@ -330,6 +361,7 @@ export class Bot extends DurableObject<Env> {
             },
             kv: storedKv(storage, run.workflowId),
             schedules: storedSchedules(storage, run.workflowId),
+            agents: this.#connected,
           }),
       egress: egress(this.env.PLATFORM_ZONE, deadline),
       onDenied: (denial) => {

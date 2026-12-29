@@ -21,6 +21,23 @@ declare module '*.txt' {
 
 interface DurableObjectState {
   waitUntil(promise: Promise<unknown>): void
+  /** Take a WebSocket that stays open while the object hibernates, found again by its tags. */
+  acceptWebSocket(socket: WorkerWebSocket, tags?: ReadonlyArray<string>): void
+  getWebSockets(tag?: string): WorkerWebSocket[]
+  setWebSocketAutoResponse(pair: WebSocketRequestResponsePair): void
+}
+
+/** A WebSocket a Durable Object holds, with what it keeps about it through hibernation. */
+interface WorkerWebSocket extends WebSocket {
+  serializeAttachment(value: unknown): void
+  deserializeAttachment(): unknown
+}
+
+declare const WebSocketPair: new () => { 0: WebSocket; 1: WorkerWebSocket }
+
+/** An answer workerd gives to a message by itself, without waking the object. */
+declare class WebSocketRequestResponsePair {
+  constructor(request: string, response: string)
 }
 
 interface DurableObjectId {
@@ -32,6 +49,9 @@ type DurableObjectStub<T> = {
   [K in keyof T]: T[K] extends (...args: infer A) => infer R
     ? (...args: A) => Promise<Awaited<R>>
     : never
+} & {
+  /** The object's own `fetch`, the one way to hand it a WebSocket upgrade. */
+  fetch(url: string, init?: RequestInit): Promise<Response>
 }
 
 interface DurableObjectNamespace<T> {
