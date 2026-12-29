@@ -101,7 +101,9 @@ const watchRenewals = (storage: Storage) => {
         return found
       },
     } satisfies Storage,
-    renewed: (at: number) => vi.waitFor(() => expect(renewedAt).toContain(at)),
+    /** Resolve once storage answered a renewal made at `at` or later. */
+    renewed: (at: number) =>
+      vi.waitFor(() => expect(Math.max(...renewedAt)).toBeGreaterThanOrEqual(at)),
   }
 }
 
@@ -536,6 +538,10 @@ it('stops the shards of a host that cannot renew its leases before another host 
   await hosts[0]?.use(BOT_ID, 'private-token-a')
   clock.advance(TURN_MS)
   await vi.waitFor(() => expect(identified(gateway)).toHaveLength(4))
+  // Both hosts hear that the first pass renewed their leases, which the second would else outlast.
+  const firstPass = clock.date() - TURN_MS + RECONCILE_MS
+  await a.renewed(firstPass)
+  await b.renewed(firstPass)
   // On to the second pass.
   clock.advance(2 * RECONCILE_MS - TURN_MS)
   // That pass renewed every shard's lease, even one queued behind a pass storage's feed started.
