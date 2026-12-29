@@ -103,7 +103,10 @@ const start = async () => {
         checkToken: createTokenCheck({ rest, restLayer }),
         grantStands: async (grantId, userId) => {
           storageState.checks++
-          return storageState.down ? undefined : storage.useClientGrant(grantId, userId)
+          if (storageState.down) return undefined
+          // Undefined when storage can't answer, as bin.ts has it: a check can outlast the storage
+          // a test ends with.
+          return storage.useClientGrant(grantId, userId).catch(() => undefined)
         },
         grantCheckMs: 20,
       }),
