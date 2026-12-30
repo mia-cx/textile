@@ -96,19 +96,18 @@ it("ends a bot's sessions as it comes online, but those its running shards saved
   await storage.close()
 })
 
-it('reshards an online bot only from the count and token it still has, ending its sessions', async () => {
-  const { storage, session } = await setup()
-  const { hold } = await storage.claimLease(LEASE, 'host-a', 0, 1e15)
-  await storage.storeSealedSession(BOT_ID, 0, 'before', { lease: LEASE, hold })
+it('reshards an online bot only from the count and token it still has', async () => {
+  const { storage } = await setup()
   const to = { shardCount: 2, gatewayUrl: 'wss://new' }
 
   expect(await storage.reshardBot(BOT_ID, 'v1.replaced-token', 1, to)).toBe(false)
   expect(await storage.reshardBot(BOT_ID, TOKEN, 3, to)).toBe(false)
-  expect(await session()).toMatchObject({ sealedSession: 'before' })
+  expect(await storage.loadBot(BOT_ID)).toMatchObject({ online: { shardCount: 1 } })
 
   expect(await storage.reshardBot(BOT_ID, TOKEN, 1, to)).toBe(true)
   expect(await storage.loadBot(BOT_ID)).toMatchObject({ online: { ...to, until: 1e15 } })
-  expect(await session()).toBeUndefined()
+  // A bot host from before `reshardBot` still says the old count is refused.
+  expect(await storage.setBotOffline(BOT_ID, { ranAs: { shardCount: 1 } })).toBe(false)
   await storage.close()
 })
 

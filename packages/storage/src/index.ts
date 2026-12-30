@@ -402,8 +402,9 @@ export interface Storage {
    */
   readonly setBotOnline: (botId: string, sealedToken: string, online: BotOnline) => Promise<boolean>
   /**
-   * Give an online bot that runs `from` shards the shard count and Gateway URL of `to`, ending its
-   * sessions, if its token is still `sealedToken`. It stays online. Resolves whether it changed.
+   * Give an online bot that runs `from` shards the shard count and Gateway URL of `to`, if its
+   * token is still `sealedToken`. It stays online, and bot hosts resume no session of the old
+   * count. Resolves whether it changed.
    */
   readonly reshardBot: (
     botId: string,
@@ -418,8 +419,8 @@ export interface Storage {
   /**
    * Take a bot offline and end its sessions. With `idleAt`, only if it has no enabled workflows
    * and its time online ended by then; with `rejectedCode`, it stays offline until its token is stored again;
-   * with `sealedToken`, only if that is still its token; with `ranAs`, only while its
-   * enabled workflows have the intents given there. Resolves whether it changed.
+   * with `sealedToken`, only if that is still its token; with `ranAs`, only while it is online
+   * with the shard count and workflow intents given there. Resolves whether it changed.
    */
   readonly setBotOffline: (
     botId: string,
@@ -691,8 +692,10 @@ export interface BotOnline {
   readonly until: number
 }
 
-/** What an online bot ran with, as a shard Discord closed saw it, which must still hold if given. */
+/** What an online bot ran with, as a shard Discord closed saw it. Each given part must still hold. */
 export interface BotRanAs {
+  /** Sent only by bot hosts from before `reshardBot`, which can still run during a deploy. */
+  readonly shardCount?: number
   /** Its enabled workflows' intents. */
   readonly intents?: number
 }

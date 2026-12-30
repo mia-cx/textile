@@ -207,9 +207,11 @@ interface Running {
   ready: boolean
   /**
    * Discord closed the shard for good with `rejectedCode`, and what of the bot's state it refused
-   * (`ranAs`): a refused token is refused however the bot runs. A refused shard count isn't fatal.
+   * (`ranAs`): a refused token is refused however the bot runs.
    */
   fatal?: { readonly rejectedCode: number; readonly ranAs: BotRanAs }
+  /** Discord closed the shard over its shard count, so it stays closed until `reshard` ends it. */
+  resharding?: true
 }
 
 const reason = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
@@ -580,6 +582,11 @@ export const createBotRuntimes = ({
     return gate
   }
 
+  const forgetGate = (botId: string) => {
+    gates.get(botId)?.cancel()
+    gates.delete(botId)
+  }
+
   /**
    * Give the bot of `run`, a shard Discord closed over its shard count, the count Discord advises
    * now. The bot stays online in storage, and each host's next pass ends its shards of the old
@@ -628,7 +635,7 @@ export const createBotRuntimes = ({
       intents: intentsOf(bot),
       identifies: () => identifies(botId, token),
       ...(session && { session }),
-      onSession: (next) => saveSession(botId, shardId, next && { ...next, madeWith }),
+      onSession: (next) => saveSession(botId, shardId, next && { ...next, madeWith, shardCount }),
       onReady: () => {
         run.ready = true
         log(`Bot ${botId} is online on shard ${shardId} of ${shardCount}.`)
@@ -652,6 +659,7 @@ export const createBotRuntimes = ({
           log(
             `Bot ${botId} needs another shard count than ${shardCount}: Discord closed shard ${shardId} with code ${code}.`,
           )
+          run.resharding = true
           return void reshard(name, run)
         }
         const intents = INTENT_CLOSE_CODES.has(code)
@@ -684,6 +692,8 @@ export const createBotRuntimes = ({
 
   /** Give a running shard the intents and presence storage has for its bot. */
   const update = (run: Running, bot: KnownBot) => {
+    // New intents would have it identify again with the count Discord refused.
+    if (run.resharding) return
     if (run.intents !== bot.intents) run.shard.setIntents(intentsOf(bot))
     if (run.presence !== bot.presence && bot.presence !== null) {
       run.shard.updatePresence(JSON.parse(bot.presence))
@@ -945,15 +955,15 @@ export const createBotRuntimes = ({
           update(run, bot)
           return []
         }
+        // Every shard of a new count identifies, so ask Discord afresh how many Identifies are left.
+        if (bot !== undefined && bot.shardCount !== run.shardCount) forgetGate(run.botId)
         // Offline, a new token, or a new shard count end the session; a move hands it over.
         return [leave(name, run, !current)]
       }),
     )
     await takeOver(assigned)
-    for (const [botId, { cancel }] of gates) {
-      if ([...running.values()].some((run) => run.botId === botId)) continue
-      cancel()
-      gates.delete(botId)
+    for (const botId of gates.keys()) {
+      if (![...running.values()].some((run) => run.botId === botId)) forgetGate(botId)
     }
   }
 

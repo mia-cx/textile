@@ -404,8 +404,11 @@ it('asks again each minute while Discord advises the shard count it refused', as
   await vi.waitFor(() =>
     expect(log).toHaveBeenCalledWith(expect.stringContaining('still advises 1')),
   )
-  // Not even an agent call identifies with the refused count again.
+  // Neither an agent call nor a workflow's new intents identify with the refused count again.
   await bots.use(BOT_ID, 'private-token-a')
+  await enableWorkflow(storage, 'reactions', 1 << 10)
+  clock.advance(RECONCILE_MS)
+  await new Promise((resolve) => setTimeout(resolve, 200))
   expect(gateway.connections).toHaveLength(1)
 
   shards = 2
@@ -414,6 +417,34 @@ it('asks again each minute while Discord advises the shard count it refused', as
     clock.advance(1_000)
     expect(identified(gateway)).toEqual(['0/1', '0/2', '1/2'])
   })
+
+  await bots.close()
+  await gateway.close()
+  await storage.close()
+})
+
+it('spends no more than half the Identifies Discord says are left on a new shard count', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(100 * HOUR)
+  const clock = manualClock()
+  let advice = { shards: 1, remaining: 1000 }
+  const bots = startHost(storage, clock, (input, init) =>
+    gateway.discordFetch({ ...advice, maxConcurrency: 4 })(input, init),
+  )
+  await bots.use(BOT_ID, 'private-token-a')
+  await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/1']))
+
+  // Its other clients spent most of the day's budget since.
+  advice = { shards: 4, remaining: 4 }
+  gateway.connections[0]?.close(4011)
+  const fresh = () => identified(gateway).filter((shard) => shard.endsWith('/4'))
+  await vi.waitFor(() => {
+    clock.advance(1_000)
+    expect(fresh()).toHaveLength(2)
+  })
+  clock.advance(10 * TURN_MS)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect(fresh()).toHaveLength(2)
 
   await bots.close()
   await gateway.close()

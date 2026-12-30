@@ -218,6 +218,33 @@ it('stores shard sessions that only the vault key can read, alongside their toke
   await storage.close()
 })
 
+it('leaves out a session made under another shard count than the bot has now', async () => {
+  const storage = await inMemoryStorage()
+  const vault = createTokenVault(Buffer.alloc(32, 1), storage)
+  const { shardCount } = ONLINE
+  const session = {
+    sessionId: 'old-count',
+    resumeGatewayUrl: 'wss://resume.discord.test',
+    sequence: 42,
+    intents: 0,
+    madeWith: tokenMark('private-bot-token'),
+    shardCount,
+  }
+  await vault.store(BOT_ID, 'private-bot-token')
+  await vault.setOnline(BOT_ID, 'private-bot-token', ONLINE)
+  const { hold } = await storage.claimLease(LEASE, 'host-a', 0, 1_000)
+  await vault.storeSession(BOT_ID, 0, session, { lease: LEASE, hold })
+  expect((await vault.loadOnline())[0]?.sessions.size).toBe(1)
+
+  // A host that hasn't heard of the new count saves its shard once more.
+  const to = { shardCount: shardCount + 1, gatewayUrl: 'wss://new' }
+  expect(await vault.reshard(BOT_ID, 'private-bot-token', shardCount, to)).toBe(true)
+  await vault.storeSession(BOT_ID, 0, { ...session, sequence: 43 }, { lease: LEASE, hold })
+
+  expect((await vault.loadOnline())[0]?.sessions).toEqual(new Map())
+  await storage.close()
+})
+
 it('keeps a shard’s session from a host that no longer holds its lease', async () => {
   const storage = await inMemoryStorage()
   const vault = createTokenVault(Buffer.alloc(32, 1), storage)

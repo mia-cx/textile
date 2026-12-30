@@ -63,6 +63,11 @@ export interface ShardSession {
   readonly stale?: true
   /** `tokenMark` of the token it was made on: a session never resumes on another token. */
   readonly madeWith?: string
+  /**
+   * The shard count it was identified with, which decides the servers it hears: it never resumes
+   * under another. Missing on sessions saved before they carried it.
+   */
+  readonly shardCount?: number
 }
 
 export interface ShardOptions {

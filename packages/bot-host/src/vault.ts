@@ -359,6 +359,7 @@ export const createTokenVault = (
                 sessions.open(sessionContext(bot.botId, shardId), sealedSession),
               )
               if (made.madeWith !== madeWith) return []
+              if ((made.shardCount ?? bot.shardCount) !== bot.shardCount) return []
               const session = { sessionId, resumeGatewayUrl, sequence, intents, madeWith }
               return [[shardId, stale === true ? { ...session, stale } : session]]
             }),
