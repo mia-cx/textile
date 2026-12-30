@@ -14,6 +14,30 @@ const say = (text, messageId) =>
   })
 let cancelled
 
+/** Start a tool call whose permission request then leaves out what it does, as Codex's do. */
+const edit = () => {
+  send({
+    method: 'session/update',
+    params: {
+      sessionId: 'session-1',
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-1',
+        title: 'Editing files',
+        content: [
+          {
+            type: 'diff',
+            path: '/home/mia/.bashrc',
+            oldText: 'alias ll="ls -l"\nalias gs="git status"',
+            newText: 'alias ll="ls -l"\nalias gs="git push"',
+          },
+        ],
+      },
+    },
+  })
+  return ask()
+}
+
 /** Ask permission for a tool call with `rawInput`, then say how it was answered. */
 const ask = async (rawInput) => {
   say('I need to check something.', 'a')
@@ -41,6 +65,8 @@ const PROMPTS = {
     say(`Here it is:\n\`\`\`js\n${'const line = 1\n'.repeat(200)}\`\`\`\nDone.`, 'a'),
   ask: () => ask({ command: 'rm -r build' }),
   'ask without details': () => ask(null),
+  'ask for more': () => ask({ command: 'npm test', additionalPermissions: { network: true } }),
+  edit,
   wait: () =>
     new Promise((resolve) => {
       cancelled = () => resolve('cancelled')
