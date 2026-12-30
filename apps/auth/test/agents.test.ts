@@ -359,6 +359,13 @@ describe('an agent connected with scripts/agent.mjs', () => {
     expect(await click(HUMAN)).toBe('refused')
   })
 
+  it('acts without asking when it was started with full access', async () => {
+    await start('helper', ['--full-access'])
+    await deliver('helper', message('ask'))
+    const [, answer] = await posted(2)
+    expect(answer?.body.content).toBe('Outcome: {"outcome":"selected","optionId":"yes"}')
+  })
+
   it('drops a question when stopped before it was asked', async () => {
     await start('helper')
     let release = () => {}

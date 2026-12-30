@@ -59,7 +59,8 @@ permission rules.
 - Its answers come as the bot's messages, split where they're longer than Discord allows. They ping
   nobody but the person they answer.
 - A question shows the command or the details of what the agent wants to do, with a button for each
-  choice. The agent waits until you pick one, or send `stop`.
+  choice. The agent waits until you pick one, or send `stop`. To let it act without asking, start it
+  with `--full-access`.
 - When the agent isn't connected, the bot says so. Textile doesn't keep the message.
 - The script connects again by itself after a lost connection. Starting another agent with the same
   name replaces the first.
@@ -81,7 +82,8 @@ and button clicks only from the Discord account you signed in with, and refuses 
 checks this itself, on your computer.
 
 To let someone else in, start it with `--allow` and their Discord user ID. They can then make the
-agent do anything it may do, and answer its questions.
+agent do anything it may do, and answer its questions. With `--full-access`, that means running any
+command on your computer.
 
 Whoever has the bot's token can publish a workflow that hands your agent messages in your name, so
 use a bot whose token only you hold. Revoking the agent on the dashboard's Agents page disconnects
