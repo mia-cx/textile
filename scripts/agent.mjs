@@ -8,14 +8,15 @@ import { parseArgs } from 'node:util'
 import { AgentError, startAgent } from './acp.mjs'
 import { mcpRequest, RelayError, signedIn } from './relay.mjs'
 
-const USAGE = `Usage: node scripts/agent.mjs <name> [--session ID] [--allow USER_ID]... -- <command> [arguments]
+const USAGE = `Usage: node scripts/agent.mjs <name> [options] -- <command> [arguments]
 
 Connects an agent that speaks the Agent Client Protocol to your Discord bot, as <name>.
 For example: node scripts/agent.mjs helper -- gemini --acp
 
   --session ID     Continue this saved session of the agent instead of starting one.
+  --full-access    Allow everything the agent asks to do, without asking in Discord.
   --allow USER_ID  Also take messages from this Discord user. Anyone who can message the agent
-                   can steer it on this machine, and answer its questions.
+                   can steer it on this machine, and answer its questions. Repeat it for more.
 `
 const PROTOCOL = '2025-06-18'
 const UPGRADE_REQUIRED = 426
@@ -46,6 +47,7 @@ const { values, positionals } = (() => {
       allowPositionals: true,
       options: {
         session: { type: 'string' },
+        'full-access': { type: 'boolean' },
         allow: { type: 'string', multiple: true, default: [] },
         help: { type: 'boolean' },
       },
@@ -192,11 +194,23 @@ const onUpdate = (update) => {
   }
 }
 
-/** Ask in Discord, with a button per option, and wait for an allowed person's click. */
+/** The option that allows an action, for this time only where the harness offers that. */
+const allowing = (options) =>
+  options.find(({ kind }) => kind === 'allow_once') ??
+  options.find(({ kind }) => kind === 'allow_always')
+
+/**
+ * Ask in Discord, with a button per option, and wait for an allowed person's click. With full
+ * access, allow it at once instead, unless its turn was stopped.
+ */
 const onPermission = async ({ toolCall, options }) => {
   const question = randomBytes(8).toString('hex')
   const details = detailsOf(toolCall)
-  log(`  asks: ${toolCall.title ?? 'permission'}\n${JSON.stringify(toolCall.rawInput ?? {})}`)
+  const allowed = values['full-access'] ? allowing(options) : undefined
+  log(
+    `  ${allowed ? 'allowed' : 'asks'}: ${toolCall.title ?? 'permission'}\n${JSON.stringify(toolCall.rawInput ?? {})}`,
+  )
+  if (allowed) return turn?.cancelled ? undefined : allowed.optionId
   await flush()
   // Stopped while Discord took what was said before the question, which nobody has seen yet.
   if (turn.cancelled) return undefined
