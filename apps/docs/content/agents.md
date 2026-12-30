@@ -14,7 +14,8 @@ out to the relay, so it needs no public address or open port.
 
 ## Set it up
 
-First [connect an agent](connecting.md), which saves your login and bot token. Then:
+First [connect an agent](connecting.md), which saves your login and bot token. If you connected one
+before, run `git pull` in your copy of the repository to get the script. Then:
 
 1. Have your agent publish and enable this workflow, with the `message`, `interaction`, and
    `webhook` families granted. `helper` is the name you will give the agent:
@@ -61,6 +62,8 @@ permission rules.
 - A question shows the command or the details of what the agent wants to do, with a button for each
   choice. The agent waits until you pick one, or send `stop`. To let it act without asking, start it
   with `--full-access`.
+- Answers and questions go to the channel you wrote in, with any commands and file contents in them.
+  Everyone who can read that channel sees them, so use a direct message for private work.
 - When the agent isn't connected, the bot says so. Textile doesn't keep the message. If your computer
   sleeps or loses its network, the bot says the agent hasn't confirmed the message. The agent may
   still act on it later, so check before you send it again.
@@ -84,8 +87,8 @@ and button clicks only from the Discord account you signed in with, and refuses 
 checks this itself, on your computer.
 
 To let someone else in, start it with `--allow` and their Discord user ID. They can then make the
-agent do anything it may do, and answer its questions. With `--full-access`, that means running any
-command on your computer.
+agent run any command on your computer, since they can also allow what it asks. With
+`--full-access`, it doesn't ask at all.
 
 Whoever has the bot's token can publish a workflow that hands your agent messages in your name, so
 use a bot whose token only you hold. Revoking the agent on the dashboard's Agents page disconnects

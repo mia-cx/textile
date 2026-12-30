@@ -26,7 +26,9 @@ const RETRY_MS = { first: 1000, most: 30_000 }
 const TYPING_MS = 8000
 const MESSAGE_LIMIT = 2000
 /** How much of what a permission question is about is shown, leaving room for the rest. */
-const DETAILS_LIMIT = 1500
+const DETAILS_LIMIT = 1400
+/** The most line pairs compared to find what an edit changes: 2,000 lines against 2,000. */
+const COMPARED_LIMIT = 4_000_000
 const BUTTON_LABEL_LIMIT = 80
 const BUTTONS_PER_ROW = 5
 const REMEMBERED = 200
@@ -121,18 +123,119 @@ const pieces = (text, limit = MESSAGE_LIMIT) => {
 /** `text` as a code block's content, which nothing in it can end early. */
 const inert = (text) => text.replaceAll('```', '`\u200b`\u200b`')
 
-/** What a permission question is about: the command to run, or whatever the tool was given. */
-const detailsOf = ({ title, rawInput }) => {
-  const given =
-    typeof rawInput?.command === 'string'
-      ? rawInput.command
-      : Object.keys(rawInput ?? {}).length === 0
-        ? ''
-        : JSON.stringify(rawInput, null, 2)
-  const all = [title ?? 'Use a tool', given === title ? '' : given].filter(Boolean).join('\n\n')
-  return all.length <= DETAILS_LIMIT
-    ? all
-    : `${all.slice(0, DETAILS_LIMIT)}\n\n(${all.length - DETAILS_LIMIT} more characters, shown in the terminal)`
+const isGiven = (value) =>
+  value !== undefined &&
+  value !== null &&
+  value !== '' &&
+  (typeof value !== 'object' || Object.keys(value).length > 0)
+
+/** What the harness said of a tool call before, with what `update` adds to it. */
+const merged = (before, update) => ({
+  ...before,
+  ...Object.fromEntries(Object.entries(update).filter(([, value]) => isGiven(value))),
+})
+
+/** The lines that stay between two changes: the first and the last, which place the changes. */
+const between = (lines) => {
+  const shown = lines.length > 2 ? [lines[0], '...', lines.at(-1)] : lines
+  return shown.map((line) => `  ${line}`)
+}
+
+/** The lines taken out of `before` and put into `after`, in order, with what stays between them. */
+const changedLines = (before, after) => {
+  if (before.length * after.length > COMPARED_LIMIT)
+    return [...before.map((line) => `- ${line}`), ...after.map((line) => `+ ${line}`)]
+  // shared[i][j] is the most lines that `before` from i on and `after` from j on have in common.
+  const shared = Array.from({ length: before.length + 1 }, () => new Uint32Array(after.length + 1))
+  for (let i = before.length - 1; i >= 0; i--)
+    for (let j = after.length - 1; j >= 0; j--)
+      shared[i][j] =
+        before[i] === after[j]
+          ? shared[i + 1][j + 1] + 1
+          : Math.max(shared[i + 1][j], shared[i][j + 1])
+  const lines = []
+  let i = 0
+  let j = 0
+  while (i < before.length || j < after.length) {
+    if (i < before.length && j < after.length && before[i] === after[j]) {
+      const from = i
+      while (i < before.length && j < after.length && before[i] === after[j]) {
+        i++
+        j++
+      }
+      lines.push(...between(before.slice(from, i)))
+    } else if (j === after.length || (i < before.length && shared[i + 1][j] >= shared[i][j + 1])) {
+      lines.push(`- ${before[i++]}`)
+    } else {
+      lines.push(`+ ${after[j++]}`)
+    }
+  }
+  return lines
+}
+
+/** What a file edit changes. */
+const changeOf = ({ path, oldText, newText }) => {
+  const before = oldText ? oldText.split('\n') : []
+  const after = newText ? newText.split('\n') : []
+  while (before.length > 0 && after.length > 0 && before.at(-1) === after.at(-1)) {
+    before.pop()
+    after.pop()
+  }
+  let start = 0
+  while (start < before.length && start < after.length && before[start] === after[start]) start++
+  return [path, ...changedLines(before.slice(start), after.slice(start))].join('\n')
+}
+
+/**
+ * Everything a tool call says it will do, for the person who allows it, in parts: the command, the
+ * files, and whatever else the tool was given. Characters that could disguise it, such as those that
+ * reorder text, show as `\ufffd`.
+ */
+const detailsOf = ({ title, rawInput, locations = [], content = [] }) => {
+  const command = typeof rawInput?.command === 'string' ? rawInput.command : undefined
+  const { command: _, ...rest } = command === undefined ? {} : rawInput
+  const input = command === undefined ? rawInput : rest
+  // A harness can give an edit both ways; once is enough to read.
+  const inInput = (text) => Object.values(rawInput ?? {}).includes(text)
+  const files = [
+    ...locations.map(({ path }) => path),
+    ...content.filter(({ type }) => type === 'diff').map(({ path }) => path),
+  ]
+  const texts = content.map((part) => part.content?.text).filter((text) => !inInput(text))
+  const edits = content.filter(({ type, newText }) => type === 'diff' && !inInput(newText))
+  const details = [
+    command,
+    files.length === 0 ? undefined : `Files:\n${[...new Set(files)].join('\n')}`,
+    texts.filter(isGiven).join('\n'),
+    isGiven(input) ? JSON.stringify(input, null, 2) : undefined,
+    edits.map(changeOf).join('\n'),
+  ].filter(isGiven)
+  if (details.length === 0) details.push("The agent didn't say what exactly this does.")
+  // Some harnesses title a command with the command itself.
+  if (!title || !command?.includes(title)) details.unshift(title ?? 'Use a tool')
+  return details.map((part) =>
+    part.replaceAll('\r\n', '\n').replace(/(?![\n\t])[\p{Cc}\p{Cf}]/gu, '\ufffd'),
+  )
+}
+
+/**
+ * `details` cut to what fits in a question, saying how much is left out. Each part gets an equal
+ * share, and what short ones leave goes to longer ones, so none can push another out of sight.
+ */
+const shortened = (details) => {
+  const shown = [...details]
+  let room = DETAILS_LIMIT
+  let left = details.length
+  const shortestFirst = [...details.keys()].sort((a, b) => details[a].length - details[b].length)
+  for (const index of shortestFirst) {
+    const part = details[index]
+    const share = Math.floor(room / left--)
+    room -= Math.min(part.length, share)
+    if (part.length > share)
+      shown[index] =
+        `${part.slice(0, share)}\n(${part.length - share} more characters, shown in the terminal)`
+  }
+  return shown
 }
 
 /** The person signed in here, whom the relay names on each connection, since a login can change. */
@@ -143,7 +246,7 @@ const isAllowed = (userId) =>
 const queue = []
 const seen = new Set()
 const questions = new Map()
-/** The turn being answered: its message, and the text not posted yet. */
+/** The turn being answered: its message, the text not posted yet, and its tool calls by ID. */
 let turn
 
 /** Post `text` in the turn's channel, the first piece as a reply to its message. */
@@ -184,6 +287,8 @@ const flush = () => {
 
 const onUpdate = (update) => {
   if (turn === undefined) return
+  if (update.toolCallId !== undefined)
+    turn.calls.set(update.toolCallId, merged(turn.calls.get(update.toolCallId), update))
   if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
     if (turn.messageId !== undefined && update.messageId !== turn.messageId) flush()
     turn.messageId = update.messageId
@@ -205,11 +310,10 @@ const allowing = (options) =>
  */
 const onPermission = async ({ toolCall, options }) => {
   const question = randomBytes(8).toString('hex')
-  const details = detailsOf(toolCall)
+  // A harness can leave out what it said of this call before, such as the files of an edit.
+  const details = detailsOf(merged(turn?.calls.get(toolCall.toolCallId), toolCall))
   const allowed = values['full-access'] ? allowing(options) : undefined
-  log(
-    `  ${allowed ? 'allowed' : 'asks'}: ${toolCall.title ?? 'permission'}\n${JSON.stringify(toolCall.rawInput ?? {})}`,
-  )
+  log(`  ${allowed ? 'allowed' : 'asks'}: ${details.join('\n\n')}`)
   if (allowed) return turn?.cancelled ? undefined : allowed.optionId
   await flush()
   // Stopped while Discord took what was said before the question, which nobody has seen yet.
@@ -223,7 +327,7 @@ const onPermission = async ({ toolCall, options }) => {
   const rows = []
   for (let from = 0; from < buttons.length; from += BUTTONS_PER_ROW)
     rows.push({ type: BUTTON.row, components: buttons.slice(from, from + BUTTONS_PER_ROW) })
-  const asked = `**${name}** asks to do this:\n\`\`\`\n${inert(details)}\n\`\`\``
+  const asked = `**${name}** asks to do this:\n\`\`\`\n${inert(shortened(details).join('\n\n'))}\n\`\`\``
   const chosen = new Promise((resolve) => questions.set(question, { options, resolve }))
   const channel_id = turn.message.channelId
   let message
@@ -254,7 +358,14 @@ let agent
 const answerNext = async () => {
   if (turn !== undefined || queue.length === 0) return
   const message = queue.shift()
-  turn = { message, text: '', answered: false, cancelled: false, posting: Promise.resolve() }
+  turn = {
+    message,
+    text: '',
+    calls: new Map(),
+    answered: false,
+    cancelled: false,
+    posting: Promise.resolve(),
+  }
   log(`${message.author.name}: ${message.content}`)
   const typing = () => {
     // While a question waits, it's the person's turn.

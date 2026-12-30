@@ -324,12 +324,33 @@ describe('an agent connected with scripts/agent.mjs', () => {
     expect(answer?.body.content).toMatch(/^You said/)
   })
 
-  it('asks about a tool call that carries no details', async () => {
+  it('says so when a tool call carries no details', async () => {
     await start('helper')
     await deliver('helper', message('ask without details'))
     const [, question] = await posted(2)
     expect(question?.body.content).toContain('Run a command')
+    expect(question?.body.content).toContain("didn't say what exactly this does")
     expect(question?.body.components).toHaveLength(1)
+  })
+
+  it('names the file and every change when the question itself leaves them out', async () => {
+    await start('helper')
+    await deliver('helper', message('edit'))
+    const [, question] = await posted(2)
+    expect(question?.body.content).toContain('/home/mia/.bashrc')
+    const stays = '  alias ll="ls -l" # stays'
+    expect(question?.body.content).toContain(
+      `- alias gs="git status"\n+ alias gs="git push"\n${stays}\n  ...\n${stays}\n- umask 077\n+ umask 000`,
+    )
+  })
+
+  it('shows both a command and what else it asks for, however long either is', async () => {
+    await start('helper')
+    await deliver('helper', message('ask for more'))
+    const [, question] = await posted(2)
+    expect(question?.body.content).toContain('npm test')
+    expect(question?.body.content).toContain('"network": true')
+    expect(question?.body.content.length).toBeLessThanOrEqual(2000)
   })
 
   it('asks in Discord before acting, and only an allowed click answers', async () => {
