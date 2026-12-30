@@ -69,9 +69,12 @@ const PROMPTS = {
     say(`Here it is:\n\`\`\`js\n${'const line = 1\n'.repeat(200)}\`\`\`\nDone.`, 'a'),
   ask: () => ask({ command: 'rm -r build' }),
   'ask without details': () => ask(null),
-  // A command too long for a question to show in full.
+  // Each too long for a question to show in full.
   'ask for more': () =>
-    ask({ command: `npm test ${'x'.repeat(2000)}`, additionalPermissions: { network: true } }),
+    ask({
+      command: `npm test ${'x'.repeat(2000)}`,
+      additionalPermissions: { network: true, write: Array(200).fill('/home/mia/project') },
+    }),
   edit,
   wait: () =>
     new Promise((resolve) => {

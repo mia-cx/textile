@@ -338,17 +338,19 @@ describe('an agent connected with scripts/agent.mjs', () => {
     await deliver('helper', message('edit'))
     const [, question] = await posted(2)
     expect(question?.body.content).toContain('/home/mia/.bashrc')
+    const stays = '  alias ll="ls -l" # stays'
     expect(question?.body.content).toContain(
-      '- alias gs="git status"\n+ alias gs="git push"\n...\n- umask 077\n+ umask 000',
+      `- alias gs="git status"\n+ alias gs="git push"\n${stays}\n  ...\n${stays}\n- umask 077\n+ umask 000`,
     )
   })
 
-  it('shows what a command asks for besides itself, however long the command', async () => {
+  it('shows both a command and what else it asks for, however long either is', async () => {
     await start('helper')
     await deliver('helper', message('ask for more'))
     const [, question] = await posted(2)
     expect(question?.body.content).toContain('npm test')
     expect(question?.body.content).toContain('"network": true')
+    expect(question?.body.content.length).toBeLessThanOrEqual(2000)
   })
 
   it('asks in Discord before acting, and only an allowed click answers', async () => {
