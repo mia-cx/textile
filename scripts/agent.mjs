@@ -27,6 +27,8 @@ const TYPING_MS = 8000
 const MESSAGE_LIMIT = 2000
 /** How much of what a permission question is about is shown, leaving room for the rest. */
 const DETAILS_LIMIT = 1500
+/** The most line pairs compared to find what an edit changes: 2,000 lines against 2,000. */
+const COMPARED_LIMIT = 4_000_000
 const BUTTON_LABEL_LIMIT = 80
 const BUTTONS_PER_ROW = 5
 const REMEMBERED = 200
@@ -133,7 +135,36 @@ const merged = (before, update) => ({
   ...Object.fromEntries(Object.entries(update).filter(([, value]) => isGiven(value))),
 })
 
-/** The lines a file edit takes out and puts in, without those around them that stay. */
+/** The lines taken out of `before` and put into `after`, in order, with `...` for those that stay. */
+const changedLines = (before, after) => {
+  if (before.length * after.length > COMPARED_LIMIT)
+    return [...before.map((line) => `- ${line}`), ...after.map((line) => `+ ${line}`)]
+  // shared[i][j] is the most lines that `before` from i on and `after` from j on have in common.
+  const shared = Array.from({ length: before.length + 1 }, () => new Uint32Array(after.length + 1))
+  for (let i = before.length - 1; i >= 0; i--)
+    for (let j = after.length - 1; j >= 0; j--)
+      shared[i][j] =
+        before[i] === after[j]
+          ? shared[i + 1][j + 1] + 1
+          : Math.max(shared[i + 1][j], shared[i][j + 1])
+  const lines = []
+  let i = 0
+  let j = 0
+  while (i < before.length || j < after.length) {
+    if (i < before.length && j < after.length && before[i] === after[j]) {
+      if (lines.at(-1) !== '...') lines.push('...')
+      i++
+      j++
+    } else if (j === after.length || (i < before.length && shared[i + 1][j] >= shared[i][j + 1])) {
+      lines.push(`- ${before[i++]}`)
+    } else {
+      lines.push(`+ ${after[j++]}`)
+    }
+  }
+  return lines
+}
+
+/** What a file edit changes. */
 const changeOf = ({ path, oldText, newText }) => {
   const before = oldText ? oldText.split('\n') : []
   const after = newText ? newText.split('\n') : []
@@ -145,9 +176,7 @@ const changeOf = ({ path, oldText, newText }) => {
     before.pop()
     after.pop()
   }
-  return [path, ...before.map((line) => `- ${line}`), ...after.map((line) => `+ ${line}`)].join(
-    '\n',
-  )
+  return [path, ...changedLines(before, after)].join('\n')
 }
 
 /**
@@ -165,15 +194,18 @@ const detailsOf = ({ title, rawInput, locations = [], content = [] }) => {
     ...locations.map(({ path }) => path),
     ...content.filter(({ type }) => type === 'diff').map(({ path }) => path),
   ]
+  // A long command or edit is cut off, so what else is asked for comes before it.
   const details = [
-    command,
     files.length === 0 ? undefined : `Files:\n${[...new Set(files)].join('\n')}`,
     ...content.map((part) => part.content?.text).filter((text) => !inInput(text)),
     isGiven(input) ? JSON.stringify(input, null, 2) : undefined,
+    command,
     ...content.filter(({ type, newText }) => type === 'diff' && !inInput(newText)).map(changeOf),
   ].filter(isGiven)
   if (details.length === 0) details.push("The agent didn't say what exactly this does.")
-  return [...new Set([title ?? 'Use a tool', ...details])]
+  // Some harnesses title a command with the command itself.
+  if (!title || !command?.includes(title)) details.unshift(title ?? 'Use a tool')
+  return details
     .join('\n\n')
     .replaceAll('\r\n', '\n')
     .replace(/(?![\n\t])[\p{Cc}\p{Cf}]/gu, '\ufffd')

@@ -62,6 +62,8 @@ permission rules.
 - A question shows the command or the details of what the agent wants to do, with a button for each
   choice. The agent waits until you pick one, or send `stop`. To let it act without asking, start it
   with `--full-access`.
+- Answers and questions go to the channel you wrote in, with any commands and file contents in them.
+  Everyone who can read that channel sees them, so use a direct message for private work.
 - When the agent isn't connected, the bot says so. Textile doesn't keep the message.
 - The script connects again by itself after a lost connection. Starting another agent with the same
   name replaces the first.

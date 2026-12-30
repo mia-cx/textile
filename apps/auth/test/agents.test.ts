@@ -333,16 +333,17 @@ describe('an agent connected with scripts/agent.mjs', () => {
     expect(question?.body.components).toHaveLength(1)
   })
 
-  it('names the file and the change when the question itself leaves them out', async () => {
+  it('names the file and every change when the question itself leaves them out', async () => {
     await start('helper')
     await deliver('helper', message('edit'))
     const [, question] = await posted(2)
     expect(question?.body.content).toContain('/home/mia/.bashrc')
-    expect(question?.body.content).toContain('- alias gs="git status"\n+ alias gs="git push"')
-    expect(question?.body.content).not.toContain('alias ll')
+    expect(question?.body.content).toContain(
+      '- alias gs="git status"\n+ alias gs="git push"\n...\n- umask 077\n+ umask 000',
+    )
   })
 
-  it('shows what a command asks for besides itself', async () => {
+  it('shows what a command asks for besides itself, however long the command', async () => {
     await start('helper')
     await deliver('helper', message('ask for more'))
     const [, question] = await posted(2)
