@@ -474,7 +474,7 @@ describe('an agent that is not there', () => {
     expect(await deliver('nobody', message('hello'))).toBe('offline')
   })
 
-  it('is offline when it is connected but confirms nothing, as when its machine sleeps', async () => {
+  it('leaves a message unconfirmed that it says nothing to, as when its machine sleeps', async () => {
     const socket = new WebSocket(`${origin.replace('http', 'ws')}/agents/asleep`, {
       headers: { authorization: `Bearer ${accessToken}`, 'x-discord-bot-token': TOKEN },
     } as never)
@@ -482,7 +482,7 @@ describe('an agent that is not there', () => {
       socket.addEventListener('message', ({ data }) => resolve(String(data)), { once: true }),
     )
     expect(JSON.parse(ready)).toEqual({ ready: { userId: HUMAN } })
-    expect(await deliver('asleep', message('hello'))).toBe('offline')
+    expect(await deliver('asleep', message('hello'))).toBe('unconfirmed')
   })
 
   it('cannot connect without a login, or with a token Discord refuses', async () => {

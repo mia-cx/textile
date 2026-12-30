@@ -151,6 +151,14 @@ describe('agents.connect', () => {
     ])
   })
 
+  it('never calls an agent offline that may still act on the message', async () => {
+    delivery = 'unconfirmed'
+    await run(mentioned)
+    expect(calls).toMatchObject([
+      { body: { content: expect.stringContaining('may still act on it') } },
+    ])
+  })
+
   const click = (custom_id: string): GatewayEvent => ({
     t: 'INTERACTION_CREATE',
     d: {

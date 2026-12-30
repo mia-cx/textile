@@ -22,7 +22,8 @@ const NO_ANSWER = 1011
 type Ended = 'replaced' | 'signedOut'
 /**
  * How long an agent has to confirm a message. One that doesn't is gone without having closed its
- * socket, as a sleeping laptop is. It leaves an interaction's run time to answer.
+ * socket, as a sleeping laptop is, and can still get the message when it wakes. It leaves an
+ * interaction's run time to answer.
  */
 const CONFIRM_MS = 5000
 const TAG = 'agent:'
@@ -73,7 +74,7 @@ export const agentSockets = (
           resolve(delivery)
         }
         const timer = setTimeout(() => {
-          settle('offline')
+          settle('unconfirmed')
           socket.close(NO_ANSWER)
         }, CONFIRM_MS)
         waiting.set(id, settle)

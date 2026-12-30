@@ -55,9 +55,10 @@ export interface BrokerOptions {
 
 /**
  * What became of a message for a connected agent: it took it, it refused it, as from someone who
- * may not reach it, or no agent of that name is connected.
+ * may not reach it, no agent of that name is connected, or it was sent and the agent didn't confirm
+ * it, so it may still act on it.
  */
-export type AgentDelivery = 'taken' | 'refused' | 'offline'
+export type AgentDelivery = 'taken' | 'refused' | 'offline' | 'unconfirmed'
 
 /** The agents connected to a bot, by the name each was started with (scripts/agent.mjs). */
 export interface ConnectedAgents {

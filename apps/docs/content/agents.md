@@ -64,7 +64,9 @@ permission rules.
   with `--full-access`.
 - Answers and questions go to the channel you wrote in, with any commands and file contents in them.
   Everyone who can read that channel sees them, so use a direct message for private work.
-- When the agent isn't connected, the bot says so. Textile doesn't keep the message.
+- When the agent isn't connected, the bot says so. Textile doesn't keep the message. If your computer
+  sleeps or loses its network, the bot says the agent hasn't confirmed the message. The agent may
+  still act on it later, so check before you send it again.
 - The script connects again by itself after a lost connection. Starting another agent with the same
   name replaces the first.
 
