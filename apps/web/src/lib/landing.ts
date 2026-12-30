@@ -9,18 +9,17 @@ export const BOT_ID = '876543210987654321'
 export const WORKFLOW_NAME = 'standup'
 export const ROUTE = `/workflows/${BOT_ID}/${WORKFLOW_NAME}`
 export const CRON = '0 9 * * 1-5'
-/** The webhook's shared secret, as the workflow's source spells it. */
+/** The webhook's shared secret, as its caller sends it. The workflow reads it with `secrets.get`, by SECRET_NAME. */
 export const SECRET = 'replace-with-a-long-random-string'
+const SECRET_NAME = 'WEBHOOK_SECRET'
 /** What the workflow posts on each tick. */
 export const STANDUP_POST = 'What did you ship?'
 
 /** One workflow with all three kinds of trigger: a cron schedule, a slash command, and an HTTP route. */
 export const WORKFLOW = `import { Client, Events } from 'discord.js'
-import { kv } from 'textile'
+import { kv, secrets } from 'textile'
 
 const STANDUP = '123456789012345678' // the #standup channel
-// Shared with the service that calls this workflow's route
-const SECRET = '${SECRET}'
 
 const client = new Client({
   intents: [],
@@ -51,8 +50,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
 // POST /workflows/<bot ID>/${WORKFLOW_NAME}
 export default {
   async fetch(request: Request) {
+    // Shared with the caller, and set with discord_secret_set
+    const secret = await secrets.get('${SECRET_NAME}')
     const auth = request.headers.get('authorization')
-    if (auth !== \`Bearer \${SECRET}\`) {
+    if (auth !== \`Bearer \${secret}\`) {
       return new Response('unauthorized', { status: 401 })
     }
     const { text } = await request.json()
@@ -87,6 +88,7 @@ const revision = (enabled: boolean) =>
     schedules: [CRON],
     grants: GRANTS,
     packages: [],
+    secrets: [SECRET_NAME],
     enabled,
   })
 
@@ -98,6 +100,7 @@ export const CALLS = [
     arguments: json({
       name: WORKFLOW_NAME,
       grants: { families: GRANTS.families },
+      secrets: [SECRET_NAME],
       source: "import { Client, Events } from 'discord.js'…",
     }),
     result: revision(false),
@@ -161,11 +164,13 @@ This example runs a weekday standup. It posts a reminder and saves what each per
 
 ${fence('ts', WORKFLOW)}
 
-Call \`${CALLS[0].tool}\` with the source and grants. This stores a revision and returns:
+Call \`${CALLS[0].tool}\` with the source, its grants and \`secrets: ['${SECRET_NAME}']\`.
+This stores a revision and returns:
 
 ${fence('json', CALLS[0].result)}
 
-Call \`${CALLS[1].tool}\` to start it. Enabled workflows keep the bot online without agent calls.
+Set \`${SECRET_NAME}\` with \`discord_secret_set\`, then call \`${CALLS[1].tool}\` to start the workflow.
+Enabled workflows keep the bot online without agent calls.
 [Read about workflows](${origin}/docs/workflows.md) for grants, supported events and runtime limits.
 
 ## Slash commands
@@ -190,7 +195,7 @@ A crash just before sending can lose that post.
 
 Post a deploy update to Discord from your CI job. The route is public, so your handler must check the sender.
 This handler checks a shared secret and returns \`401 unauthorized\` if it is missing or wrong.
-Replace the example IDs and secret with your own:
+Use your own IDs, and send the secret you set as \`${SECRET_NAME}\`:
 
 ${fence('http', `POST ${ROUTE}\nAuthorization: Bearer ${SECRET}\nContent-Type: application/json\n\n{ "text": "Deployed v2.4.1" }`)}
 
