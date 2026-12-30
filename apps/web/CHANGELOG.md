@@ -1,5 +1,15 @@
 # @textile/web
 
+## 0.2.0
+
+### Minor Changes
+
+- 617caa9: You can message your bot and have the agent on your own computer answer in Discord, with any harness that speaks the Agent Client Protocol. `scripts/agent.mjs` starts the harness and connects it to the bot at `/agents/<name>`, a workflow hands it messages with `agents.connect(client, name)` from `textile`, and its permission questions come with buttons, or `--full-access` lets it act without asking. The agent takes messages only from the person who signed in, unless they allow others, and Textile stores none of them.
+
+### Patch Changes
+
+- 672ec5c: The front page's standup example reads its webhook secret with `secrets.get`, as the docs say to, instead of keeping it in the source.
+
 ## 0.1.0
 
 ### Minor Changes
