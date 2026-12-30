@@ -3,7 +3,7 @@ import { CALLS, WORKFLOW, WORKFLOW_NAME } from '$lib/landing'
 import Code from '../Code.svelte'
 import Tabs from '../Tabs.svelte'
 
-/** The workflow's source beside the two tool calls an agent makes to run it, with what Textile answers to each. */
+/** The workflow's source beside the tool calls an agent makes to run it, with what Textile answers to each. */
 </script>
 
 <div class="frame">

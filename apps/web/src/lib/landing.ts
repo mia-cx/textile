@@ -92,7 +92,7 @@ const revision = (enabled: boolean) =>
     enabled,
   })
 
-/** The agent's two tool calls, each with its arguments and what Textile answers. */
+/** The agent's tool calls in order, each with its arguments and what Textile answers. */
 export const CALLS = [
   {
     tool: 'discord_workflow_publish',
@@ -104,6 +104,11 @@ export const CALLS = [
       source: "import { Client, Events } from 'discord.js'…",
     }),
     result: revision(false),
+  },
+  {
+    tool: 'discord_secret_set',
+    arguments: json({ name: SECRET_NAME, value: SECRET }),
+    result: json({ name: SECRET_NAME, set: true }),
   },
   {
     tool: 'discord_workflow_enable',
@@ -169,7 +174,7 @@ This stores a revision and returns:
 
 ${fence('json', CALLS[0].result)}
 
-Set \`${SECRET_NAME}\` with \`discord_secret_set\`, then call \`${CALLS[1].tool}\` to start the workflow.
+Set \`${SECRET_NAME}\` with \`${CALLS[1].tool}\`, then call \`${CALLS[2].tool}\` to start the workflow.
 Enabled workflows keep the bot online without agent calls.
 [Read about workflows](${origin}/docs/workflows.md) for grants, supported events and runtime limits.
 
