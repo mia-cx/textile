@@ -661,6 +661,17 @@ export const methods = (env: Env) => {
           .run(),
       )
     },
+    reshardBot: (botId: string, sealedToken: string, from: number, to: Omit<BotOnline, 'until'>) =>
+      announced(
+        botId,
+        db
+          .prepare(
+            `UPDATE bots SET shard_count = ?, gateway_url = ?
+             WHERE id = ? AND sealed_token = ? AND shard_count = ?`,
+          )
+          .bind(to.shardCount, to.gatewayUrl, botId, sealedToken, from)
+          .run(),
+      ),
     keepBotOnline: (botId: string, until: number) =>
       changed(
         db

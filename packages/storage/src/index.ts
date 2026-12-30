@@ -401,6 +401,17 @@ export interface Storage {
    * its token is still `sealedToken`. Resolves whether it changed.
    */
   readonly setBotOnline: (botId: string, sealedToken: string, online: BotOnline) => Promise<boolean>
+  /**
+   * Give an online bot that runs `from` shards the shard count and Gateway URL of `to`, if its
+   * token is still `sealedToken`. It stays online, and bot hosts resume no session of the old
+   * count. Resolves whether it changed.
+   */
+  readonly reshardBot: (
+    botId: string,
+    sealedToken: string,
+    from: number,
+    to: Omit<BotOnline, 'until'>,
+  ) => Promise<boolean>
   /** Extend an online bot's time online. Resolves `false` when the bot is offline. */
   readonly keepBotOnline: (botId: string, until: number) => Promise<boolean>
   /** Set an online bot's presence, as JSON. Resolves `false` when the bot is offline. */
@@ -683,6 +694,7 @@ export interface BotOnline {
 
 /** What an online bot ran with, as a shard Discord closed saw it. Each given part must still hold. */
 export interface BotRanAs {
+  /** Sent only by bot hosts from before `reshardBot`, which can still run during a deploy. */
   readonly shardCount?: number
   /** Its enabled workflows' intents. */
   readonly intents?: number
@@ -813,6 +825,7 @@ const REMOTE = {
   botTeamCheckedAt: true,
   teamsToCheck: true,
   setBotOnline: true,
+  reshardBot: true,
   keepBotOnline: true,
   setBotPresence: true,
   setBotOffline: true,

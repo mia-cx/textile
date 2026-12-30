@@ -68,6 +68,13 @@ export interface TokenVault {
    * says nothing about its successor. Resolves whether it changed.
    */
   readonly setOnline: (botId: string, token: string, online: BotOnline) => Promise<boolean>
+  /** `reshardBot`, while `token` is still the bot's stored token. Resolves whether it changed. */
+  readonly reshard: (
+    botId: string,
+    token: string,
+    from: number,
+    to: Omit<BotOnline, 'until'>,
+  ) => Promise<boolean>
   /** `setBotOffline`, while `token` is still the bot's stored token. Resolves whether it changed. */
   readonly setOffline: (
     botId: string,
@@ -313,6 +320,10 @@ export const createTokenVault = (
       const sealedToken = await sealedAs(botId, token)
       return sealedToken !== undefined && storage.setBotOnline(botId, sealedToken, online)
     },
+    reshard: async (botId, token, from, to) => {
+      const sealedToken = await sealedAs(botId, token)
+      return sealedToken !== undefined && storage.reshardBot(botId, sealedToken, from, to)
+    },
     setOffline: async (botId, token, options) => {
       const sealedToken = await sealedAs(botId, token)
       return sealedToken !== undefined && storage.setBotOffline(botId, { ...options, sealedToken })
@@ -348,6 +359,8 @@ export const createTokenVault = (
                 sessions.open(sessionContext(bot.botId, shardId), sealedSession),
               )
               if (made.madeWith !== madeWith) return []
+              // Every bot ran one shard until sessions carried the count.
+              if ((made.shardCount ?? 1) !== bot.shardCount) return []
               const session = { sessionId, resumeGatewayUrl, sequence, intents, madeWith }
               return [[shardId, stale === true ? { ...session, stale } : session]]
             }),
