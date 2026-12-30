@@ -661,6 +661,28 @@ export const methods = (env: Env) => {
           .run(),
       )
     },
+    reshardBot: async (
+      botId: string,
+      sealedToken: string,
+      from: number,
+      to: Omit<BotOnline, 'until'>,
+    ) => {
+      // Marked before the update, as in `setBotOffline`: shards of the new count start after it.
+      const through = await inState('lastSessionSave')
+      const resharded = await changed(
+        db
+          .prepare(
+            `UPDATE bots SET shard_count = ?, gateway_url = ?
+             WHERE id = ? AND sealed_token = ? AND shard_count = ?`,
+          )
+          .bind(to.shardCount, to.gatewayUrl, botId, sealedToken, from)
+          .run(),
+      )
+      if (!resharded) return false
+      await inState('deleteSessions', botId, through)
+      await announce(botId)
+      return true
+    },
     keepBotOnline: (botId: string, until: number) =>
       changed(
         db
@@ -695,10 +717,6 @@ export const methods = (env: Env) => {
       if (sealedToken !== undefined) {
         conditions.push('sealed_token = ?')
         values.push(sealedToken)
-      }
-      if (ranAs?.shardCount !== undefined) {
-        conditions.push('shard_count = ?')
-        values.push(ranAs.shardCount)
       }
       if (ranAs?.intents !== undefined) {
         conditions.push(`${INTENTS} = ?`)

@@ -260,8 +260,8 @@ bot with enabled workflows online.
 A bot runs as many shards as Discord recommends. Shards identify as fast as Discord's
 `max_concurrency` allows, and spend at most half the Identifies Discord says the bot has left
 today, leaving the rest for the bot's other clients. When Discord says the bot needs more
-shards, it goes offline until the next agent call, which brings it back with Discord's new
-count.
+shards, its shards reconnect with Discord's new count by themselves, and the events in between are
+missed.
 
 A restart keeps bots online. Each shard's Gateway session is stored encrypted alongside the
 bot's token, and the next process resumes it, so Discord replays the events sent while the

@@ -68,6 +68,13 @@ export interface TokenVault {
    * says nothing about its successor. Resolves whether it changed.
    */
   readonly setOnline: (botId: string, token: string, online: BotOnline) => Promise<boolean>
+  /** `reshardBot`, while `token` is still the bot's stored token. Resolves whether it changed. */
+  readonly reshard: (
+    botId: string,
+    token: string,
+    from: number,
+    to: Omit<BotOnline, 'until'>,
+  ) => Promise<boolean>
   /** `setBotOffline`, while `token` is still the bot's stored token. Resolves whether it changed. */
   readonly setOffline: (
     botId: string,
@@ -312,6 +319,10 @@ export const createTokenVault = (
     setOnline: async (botId, token, online) => {
       const sealedToken = await sealedAs(botId, token)
       return sealedToken !== undefined && storage.setBotOnline(botId, sealedToken, online)
+    },
+    reshard: async (botId, token, from, to) => {
+      const sealedToken = await sealedAs(botId, token)
+      return sealedToken !== undefined && storage.reshardBot(botId, sealedToken, from, to)
     },
     setOffline: async (botId, token, options) => {
       const sealedToken = await sealedAs(botId, token)

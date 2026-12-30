@@ -206,10 +206,10 @@ interface Running {
   /** Its session has started, with READY or RESUMED, and not dropped since. */
   ready: boolean
   /**
-   * Discord closed the shard for good, with `rejectedCode` when no new shard count can help, and
-   * what of the bot's state it refused (`ranAs`): a refused token is refused however the bot runs.
+   * Discord closed the shard for good with `rejectedCode`, and what of the bot's state it refused
+   * (`ranAs`): a refused token is refused however the bot runs. A refused shard count isn't fatal.
    */
-  fatal?: { readonly rejectedCode?: number; readonly ranAs: BotRanAs }
+  fatal?: { readonly rejectedCode: number; readonly ranAs: BotRanAs }
 }
 
 const reason = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
@@ -252,7 +252,7 @@ export const createBotRuntimes = ({
       readonly cancel: (instead?: IdentifyGate) => void
     }
   >()
-  /** Pending retries of bringing a bot online, by bot. */
+  /** Pending retries of bringing a bot online, by bot, and of `reshard`, by shard lease. */
   const onlineRetries = new Map<string, () => void>()
   /** The online bots as of the last pass, by bot. */
   let known = new Map<string, KnownBot>()
@@ -580,6 +580,40 @@ export const createBotRuntimes = ({
     return gate
   }
 
+  /**
+   * Give the bot of `run`, a shard Discord closed over its shard count, the count Discord advises
+   * now. The bot stays online in storage, and each host's next pass ends its shards of the old
+   * count and starts those of the new one. Asks again each minute while Discord can't say, or
+   * still advises the count it refused.
+   */
+  const reshard = async (name: string, run: Running): Promise<void> => {
+    const { botId, token, shardCount } = run
+    // Another host's answer, or a newer token, may have ended the shard here first.
+    const over = () => closed || running.get(name) !== run
+    await write(lifecycle(botId), async () => {
+      if (over()) return
+      const gateway = await gatewayBot(token)
+      if (over()) return
+      if (gateway === undefined) return void (await reject(botId, token))
+      if (gateway.shards === shardCount) throw new Error(`Discord still advises ${shardCount}`)
+      await vault.reshard(botId, token, shardCount, {
+        shardCount: gateway.shards,
+        gatewayUrl: gateway.url,
+      })
+    }).catch((cause) => {
+      if (over()) return
+      log(`Bot ${botId} has no new shard count yet: ${reason(cause)}. Asking again in a minute.`)
+      onlineRetries.set(
+        name,
+        clock.schedule(() => {
+          onlineRetries.delete(name)
+          void reshard(name, run)
+        }, RETRY_MS),
+      )
+    })
+    await tick()
+  }
+
   const start = (name: string, bot: OnlineVaultBot, shardId: number) => {
     const { botId, token, shardCount } = bot
     // The shard identifies afresh rather than resume a session with other intents, or a stale one.
@@ -614,23 +648,22 @@ export const createBotRuntimes = ({
           `Bot ${botId}'s shard ${shardId} is offline: the bot spent its Gateway Identify budget. Reconnecting in ${Math.ceil(waitMs / 60_000)} minutes.`,
         ),
       onFatal: (code) => {
-        const reshard = RESHARD_CLOSE_CODES.has(code)
+        if (RESHARD_CLOSE_CODES.has(code)) {
+          log(
+            `Bot ${botId} needs another shard count than ${shardCount}: Discord closed shard ${shardId} with code ${code}.`,
+          )
+          return void reshard(name, run)
+        }
+        const intents = INTENT_CLOSE_CODES.has(code)
         log(
-          reshard
-            ? `Bot ${botId} is offline: Discord closed shard ${shardId} with code ${code}, so its shard count is out of date. The next agent call brings it back with Discord's recommended count.`
-            : INTENT_CLOSE_CODES.has(code)
-              ? `Bot ${botId} is offline: Discord refused its Gateway intents with code ${code}. It stays offline until its workflows or its token change.`
-              : `Bot ${botId} is offline: Discord closed its Gateway session with code ${code}. It stays offline until its token changes.`,
+          intents
+            ? `Bot ${botId} is offline: Discord refused its Gateway intents with code ${code}. It stays offline until its workflows or its token change.`
+            : `Bot ${botId} is offline: Discord closed its Gateway session with code ${code}. It stays offline until its token changes.`,
         )
         // The next pass takes the bot offline, and so stops its shards on every host, unless by
-        // then it runs with another shard count or other intents than Discord refused. Recorded
-        // now: a workflow change may update the run before that pass.
-        run.fatal = reshard
-          ? { ranAs: { shardCount: run.shardCount } }
-          : {
-              rejectedCode: code,
-              ranAs: INTENT_CLOSE_CODES.has(code) ? { intents: run.intents } : {},
-            }
+        // then it runs with other intents than Discord refused. Recorded now: a workflow change
+        // may update the run before that pass.
+        run.fatal = { rejectedCode: code, ranAs: intents ? { intents: run.intents } : {} }
         void tick()
       },
     })
