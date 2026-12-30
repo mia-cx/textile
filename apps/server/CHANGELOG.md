@@ -1,5 +1,11 @@
 # @textile/server
 
+## 0.2.1
+
+### Patch Changes
+
+- 540d5e4: A bot that joins more servers than its shards may cover gets Discord's new shard count by itself. It used to stay offline until an agent next called it.
+
 ## 0.2.0
 
 ### Minor Changes
