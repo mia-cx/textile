@@ -155,7 +155,7 @@ const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/
 /** Where a button names the agent it answers: `textile-agent:<name>:<question>:<option>`. */
 const AGENT_PREFIX = 'textile-agent:'
 
-/** Hand `event` to agent `name`: `taken`, `refused`, or `offline` when it isn't connected. */
+/** Hand `event` to agent `name`, and say what became of it (`AgentDelivery` in src/broker.ts). */
 const deliver = async (name, event) => {
   const response = await fetch(AGENTS_URL, {
     method: 'POST',
@@ -179,7 +179,11 @@ exports.agents = {
     if (typeof name !== 'string' || !AGENT_NAME.test(name)) {
       throw new TypeError("An agent's name takes 1 to 32 lowercase letters, digits, and dashes.")
     }
-    const away = `**${name}** isn't connected right now.`
+    /** What the bot says when the agent didn't answer for itself. */
+    const missed = {
+      offline: `**${name}** isn't connected right now.`,
+      unconfirmed: `**${name}** hasn't confirmed it got this, so it may still act on it. Check before you send it again.`,
+    }
 
     client.on('messageCreate', async (message) => {
       if (message.author.bot) return
@@ -199,8 +203,8 @@ exports.agents = {
         content,
         files,
       })
-      if (delivery === 'offline')
-        await message.reply({ content: away, allowedMentions: { parse: [] } })
+      if (missed[delivery] !== undefined)
+        await message.reply({ content: missed[delivery], allowedMentions: { parse: [] } })
     })
 
     client.on('interactionCreate', async (interaction) => {
@@ -217,7 +221,7 @@ exports.agents = {
       })
       if (delivery === 'taken') return
       await interaction.followUp({
-        content: delivery === 'offline' ? away : 'This question is closed, or not yours to answer.',
+        content: missed[delivery] ?? 'This question is closed, or not yours to answer.',
         flags: EPHEMERAL,
       })
     })
