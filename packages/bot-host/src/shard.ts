@@ -65,7 +65,7 @@ export interface ShardSession {
   readonly madeWith?: string
   /**
    * The shard count it was identified with, which decides the servers it hears: it never resumes
-   * under another. Missing on sessions saved before they carried it.
+   * under another. Missing on sessions saved before they carried it, which were all of one shard.
    */
   readonly shardCount?: number
 }

@@ -851,7 +851,7 @@ export const createBotRuntimes = ({
       await Promise.all(
         [...assigned].map(async ([name, { bot, shardId }]) =>
           !running.has(name) && (await leases.claim(name))
-            ? [{ name, botId: bot.botId, shardId }]
+            ? [{ name, botId: bot.botId, shardId, shardCount: bot.shardCount }]
             : [],
         ),
       )
@@ -861,11 +861,12 @@ export const createBotRuntimes = ({
     // this host may be saving one it stopped. Only those bots': another bot's write may be slow.
     await Promise.all([...new Set(claimed.map(({ botId }) => botId))].map(flushSessions))
     const fresh = new Map((await vault.loadOnline()).map((bot) => [bot.botId, bot]))
-    for (const { name, botId, shardId } of claimed) {
+    for (const { name, botId, shardId, shardCount } of claimed) {
       const bot = fresh.get(botId)
       // The read may have outlasted the lease.
       const gone = closed || !leases.holds(name)
-      if (gone || bot === undefined || bot.shardCount <= shardId) {
+      // Resharded since the pass read it: the next one starts the new count, once the old one ended.
+      if (gone || bot === undefined || bot.shardCount !== shardCount) {
         await giveUp(name)
         continue
       }
