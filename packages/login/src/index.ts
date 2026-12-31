@@ -354,12 +354,16 @@ export const createDiscordLogin = (
     if (nonce === undefined || nonce !== claims.nonce) throw new Error('Wrong browser state')
   }
   const discordJson = async (path: string, init: RequestInit = {}) => {
+    // No answer, or half of one, is an outage too, and no reason to sign in again.
+    const unanswered = () => {
+      throw new DiscordUnavailable(502, '1')
+    }
     const response = await discordFetch(`https://discord.com/api/v10${path}`, {
       ...init,
       // workerd refuses `redirect: 'error'`. Discord's API never redirects, so a 3xx is an outage.
       redirect: 'manual',
       signal: AbortSignal.timeout(15_000),
-    })
+    }).catch(unanswered)
     if (response.status === 401 || response.status === 400) {
       throw new OAuthError(
         OAuthErrorCode.InvalidToken,
@@ -373,7 +377,7 @@ export const createDiscordLogin = (
           ? (response.headers.get('retry-after') ?? '1')
           : '1',
       )
-    return response.json() as Promise<unknown>
+    return (response.json() as Promise<unknown>).catch(unanswered)
   }
   /** The Discord user a valid grant for this application belongs to, allowed or not. */
   const discordUser = async (token: string, subject?: string) => {
@@ -395,11 +399,9 @@ export const createDiscordLogin = (
     return auth.user
   }
   const allowed = (userId: string) => allowedUsers === undefined || allowedUsers.has(userId)
-  const identity = async (token: string, subject?: string) => {
-    const userId = (await discordUser(token, subject)).id
+  const checkAllowed = (userId: string) => {
     if (!allowed(userId))
       throw new DiscordAccessDenied('Your Discord account is not allowed to use this relay.')
-    return userId
   }
   const log = config.log ?? ((message: string) => process.stderr.write(`${message}\n`))
   /**
@@ -560,12 +562,20 @@ export const createDiscordLogin = (
       }
     if (!stands) throw new OAuthError(OAuthErrorCode.InvalidToken, 'Log in with Discord again.')
   }
-  const issue = async (
-    tokens: typeof TokenResponse.Type,
-    clientId: string,
-    subject: string,
-    claims: JWTPayload,
-  ) => {
+  /**
+   * Rotates the Discord refresh token sealed in `claims`, a code's or a relay refresh token's, and
+   * issues the client its next tokens. Rotating spends it, so everything that can refuse or fail
+   * comes first, and nothing asks Discord again before the client has the new one. Who it belongs to
+   * was checked before it was sealed, and Discord is asked again on each request.
+   */
+  const rotate = async (clientId: string, claims: JWTPayload) => {
+    const subject = text(claims.sub)
+    await checkGrant(claims)
+    checkAllowed(subject)
+    const tokens = await exchange({
+      grant_type: 'refresh_token',
+      refresh_token: text(claims.discordRefresh),
+    })
     const expiresIn = Math.min(ACCESS_SECONDS, Math.floor(tokens.expires_in))
     return json(200, {
       access_token: await seal(
@@ -602,7 +612,8 @@ export const createDiscordLogin = (
           throw new OAuthError(OAuthErrorCode.InvalidToken, 'Log in with Discord again.')
         }
         await checkGrant(claims)
-        const subject = await identity(text(claims.discordToken), text(claims.sub))
+        const { id: subject } = await discordUser(text(claims.discordToken), text(claims.sub))
+        checkAllowed(subject)
         return {
           token,
           clientId: text(claims.clientId),
@@ -949,14 +960,8 @@ export const createDiscordLogin = (
         code.challenge !== challenge(verifier)
       )
         throw new Error('Wrong code binding')
-      // Before Discord rotates, so a grant that can't be checked spends nothing.
-      await checkGrant(code)
       // Redeeming rotates the sealed Discord refresh token, so a replayed code fails at Discord.
-      const tokens = await exchange({
-        grant_type: 'refresh_token',
-        refresh_token: text(code.discordRefresh),
-      })
-      return issue(tokens, clientId, await identity(tokens.access_token, text(code.sub)), code)
+      return rotate(clientId, code)
     }
     if (params.get('grant_type') === 'refresh_token') {
       // The sealed client ID was a live registration at sign-in, so a chain outlives its expiry.
@@ -964,12 +969,7 @@ export const createDiscordLogin = (
       const grant = await open('refresh', text(params.get('refresh_token')))
       if (grant.clientId !== clientId || !['mcp', null].includes(params.get('scope')))
         throw new Error('Wrong refresh binding')
-      await checkGrant(grant)
-      const tokens = await exchange({
-        grant_type: 'refresh_token',
-        refresh_token: text(grant.discordRefresh),
-      })
-      return issue(tokens, clientId, await identity(tokens.access_token, text(grant.sub)), grant)
+      return rotate(clientId, grant)
     }
 
     return json(400, { error: 'unsupported_grant_type' })

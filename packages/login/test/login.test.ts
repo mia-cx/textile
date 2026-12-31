@@ -176,6 +176,38 @@ describe('Discord login', () => {
     expect((await refresh(next.refresh_token)).status).toBe(200)
   })
 
+  it('keeps a login through a Discord outage, whenever in the refresh it starts', async () => {
+    const oauth = discordOAuth()
+    /** The Discord endpoint that can't be reached now. */
+    let down = 'none'
+    const server = signIn({
+      ...oauth,
+      fetch: async (input, init) => {
+        if (String(input).endsWith(down)) throw new TypeError('fetch failed')
+        return oauth.fetch(input, init)
+      },
+    })
+    const { params } = await finishLogin(server, await beginLogin(server))
+    // Discord fails once it has rotated its token, for the code and for the refresh token alike.
+    down = '/oauth2/@me'
+    const redeemed = await redeem(server, params)
+    expect(redeemed.status).toBe(200)
+    const refresh = async (refresh_token: string) =>
+      redeem(server, { ...params, grant_type: 'refresh_token', refresh_token })
+    const refreshed = await refresh((await redeemed.json()).refresh_token)
+    expect(refreshed.status).toBe(200)
+    const tokens = await refreshed.json()
+
+    // It fails before that: the client may try again with the same token.
+    down = '/oauth2/token'
+    const unanswered = await refresh(tokens.refresh_token)
+    expect(unanswered.status).toBe(502)
+    expect(await unanswered.json()).toEqual({ error: 'temporarily_unavailable' })
+    down = 'none'
+    expect(await server.status(tokens.access_token)).toBe('authorized')
+    expect((await refresh(tokens.refresh_token)).status).toBe(200)
+  })
+
   it('binds refresh to its client, resource and allowlist, and outlives the client registration', async () => {
     const oauth = discordOAuth()
     const server = signIn(oauth)
