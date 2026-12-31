@@ -692,14 +692,17 @@ describe('a bot deployed with the CLI', () => {
     const command = { directory, print: (line: string) => void said.push(line) }
 
     await setSecret({ ...command, name: 'API_KEY', read: async () => 'hunter2-hunter2' })
-    expect(said.splice(0)).toEqual([`Set API_KEY for Welcome Bot (${BOT.id}).`])
+    const acting = `Acting on Welcome Bot (${BOT.id})`
+    expect(said.splice(0)).toEqual([acting, 'Set API_KEY.'])
 
     for (let revision = 1; revision <= 3; revision += 1) expect(await deploy(true)).toBe(true)
     await rollBack({ ...command, name: 'ping', revision: undefined })
     await rollBack({ ...command, name: 'ping', revision: undefined })
     expect(said.splice(0)).toEqual([
+      acting,
       'Enabled ping, revision 2, with these grants:',
       '  families: message',
+      acting,
       'Enabled ping, revision 1, with these grants:',
       '  families: message',
     ])
@@ -723,6 +726,7 @@ describe('a bot deployed with the CLI', () => {
       said.length = 0
       await showLogs({ ...command, name: 'ping', failed: true })
       expect(said).toEqual([
+        acting,
         expect.stringMatching(/^2026-\S+ ping revision 1: MESSAGE_CREATE threw in \d+ ms$/),
         '  hi thereover [redacted]',
         expect.stringMatching(/^ {2}(Error: )?No answer/),
@@ -790,7 +794,7 @@ describe('a bot deployed with the CLI', () => {
       'textile.toml': toml(workflowToml('ping', 'ping.ts'), workflowToml('old', 'ping.ts')),
     })
     await expect(deploy()).rejects.toThrow('textile deploy --yes')
-    expect(lines).toEqual([])
+    expect(lines).toEqual([`Deploying to Welcome Bot (${BOT.id})`])
     await deploy(true)
     expect(asked).toHaveLength(1)
 

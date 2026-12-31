@@ -1,11 +1,22 @@
+import type { Target } from './config.ts'
 import { type ActingAs, RelayError, savedBotToken } from './relay.ts'
 
 const APPLICATION_URL = 'https://discord.com/api/v10/applications/@me'
 const TIMEOUT_MS = 15_000
 
+/** What every command that acts on a bot takes. */
+export interface CommandOptions {
+  /** The project's directory, whose textile.toml names the bot. */
+  readonly directory: string
+  /** The environment whose bot to act on, instead of the project's own. */
+  readonly environment?: string | undefined
+  /** Shows the person a line. */
+  readonly print: (line: string) => void
+}
+
 /** The bot a command acts as. */
 export interface Bot {
-  /** What to call it when telling the person: with its name, where that's known. */
+  /** What to call it when telling the person: its name, where that's known, and its environment. */
   readonly label: string
   readonly acting: ActingAs
 }
@@ -17,8 +28,11 @@ export interface Bot {
  * brings a bot online as soon as it sees its token. A saved token of another bot is left out, since
  * one is saved for every project on the computer; one set for this command is a mistake to report.
  */
-export const findBot = async (applicationId: string): Promise<Bot> => {
-  const byId: Bot = { label: `application ${applicationId}`, acting: { botId: applicationId } }
+export const findBot = async ({ applicationId, suffix }: Target): Promise<Bot> => {
+  const byId: Bot = {
+    label: `application ${applicationId}${suffix}`,
+    acting: { botId: applicationId },
+  }
   const given = process.env.DISCORD_BOT_TOKEN?.trim()
   const botToken = given || (await savedBotToken())
   if (botToken === undefined) return byId
@@ -35,9 +49,9 @@ export const findBot = async (applicationId: string): Promise<Bot> => {
     )
   }
   const { id, name } = (await response.json()) as { readonly id: string; readonly name: string }
-  if (id === applicationId) return { label: `${name} (${id})`, acting: { botToken } }
+  if (id === applicationId) return { label: `${name} (${id})${suffix}`, acting: { botToken } }
   if (!given) return byId
   throw new RelayError(
-    `The bot token belongs to ${name} (${id}), but textile.toml names application ${applicationId}.`,
+    `The bot token belongs to ${name} (${id}), but textile.toml names application ${applicationId}${suffix}.`,
   )
 }
