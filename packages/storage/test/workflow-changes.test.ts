@@ -83,9 +83,10 @@ it('logs a bot’s changes newest first, its own only, a change to the whole bot
       subject: null,
       actorId: HUMAN,
       via: null,
+      commit: null,
       at,
     },
-    { workflowName: null, revision: null, ...secret, at },
+    { workflowName: null, revision: null, ...secret, commit: null, at },
     {
       workflowName: 'greeter',
       action: 'publish',
@@ -93,6 +94,7 @@ it('logs a bot’s changes newest first, its own only, a change to the whole bot
       subject: null,
       actorId: HUMAN,
       via: 'agent',
+      commit: null,
       at,
     },
   ])

@@ -645,14 +645,15 @@ restart_hosts() {
 }
 host_logs() { for n in 0 1; do kubectl -n "$NAMESPACE" logs "textile-bot-host-$n" | grep -E 'vault key|stored tokens and secrets'; done; }
 # How many tokens and secrets are stored under each key, by the ID their envelopes end with. Sealed
-# revisions are under the secrets' key, and count as secrets.
+# revisions and trusted repositories are under the secrets' key, and count as secrets.
 keys_in_use() {
   (cd packages/storage && pnpm exec wrangler d1 execute "$DATABASE" --remote --env "$ENVIRONMENT" --command "
     SELECT kind, CASE WHEN length(sealed) - length(replace(sealed, '.', '')) = 4
       THEN substr(sealed, -8) ELSE 'names no key' END AS key, count(*) AS stored
     FROM (SELECT 'token' AS kind, sealed_token AS sealed FROM bots
           UNION ALL SELECT 'secret', sealed_value FROM workflow_secrets
-          UNION ALL SELECT 'secret', seal FROM workflow_revisions WHERE seal IS NOT NULL)
+          UNION ALL SELECT 'secret', seal FROM workflow_revisions WHERE seal IS NOT NULL
+          UNION ALL SELECT 'secret', seal FROM trusted_repositories)
     GROUP BY 1, 2")
 }
 ```
@@ -708,7 +709,8 @@ keys_in_use   # one key for tokens and one for secrets, with those IDs
 
 If another key still shows, or a host says some are "still not under keys", run `restart_hosts` and look
 again. If one stays, the host's log names the bot, and its token has to be brought again on the
-dashboard, or its secret set again. If it names a workflow's revision, publish that workflow again.
+dashboard, or its secret set again. If it names a workflow's revision, publish that workflow again. If
+it names a trusted repository, someone who manages the bot adds it again on the bot's Deploys tab.
 Leave step 3 until none does.
 
 **Way back:** the same three commands swap the keys again, and the hosts seal everything under the old

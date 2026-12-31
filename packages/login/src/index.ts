@@ -301,6 +301,7 @@ export const createDiscordLogin = (
   discordFetch: typeof fetch = fetch,
 ): {
   authorize: (request: Request) => Promise<AuthInfo | Response>
+  allowed: (userId: string) => boolean
   guilds: (request: Request) => Promise<ReadonlyArray<PersonGuild> | undefined>
   fetch: (request: Request) => Promise<Response | undefined>
 } => {
@@ -1040,6 +1041,8 @@ export const createDiscordLogin = (
           : json(502, { error: 'discord_login_unavailable' })
       }
     },
+    /** Whether the allowlist lets a person in, for work done in their name without their login. */
+    allowed,
     /**
      * The servers the person behind `request`, which `authorize` let in, belongs to, as Discord
      * lists them now, or undefined when they signed in without the `guilds` scope. Rejects when

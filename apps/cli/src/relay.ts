@@ -198,6 +198,52 @@ const refresh = (stale: Login) =>
 export interface ActingAs {
   readonly botToken?: string | undefined
   readonly botId?: string | undefined
+  /** Set in a GitHub Actions deploy, which has no login: its repository proves itself instead. */
+  readonly github?: GithubDeploy | undefined
+}
+
+/** Where a deploy from GitHub Actions goes, and the bot it's for. */
+export interface GithubDeploy {
+  /** The relay's MCP URL. */
+  readonly resource: string
+  readonly botId: string
+}
+
+/** How long GitHub may take to give a token. */
+const GITHUB_TIMEOUT_MS = 15_000
+
+/** A token GitHub signs that says which repository and commit this job runs for, for `audience` only. */
+const githubToken = async (audience: string) => {
+  const { ACTIONS_ID_TOKEN_REQUEST_URL: url, ACTIONS_ID_TOKEN_REQUEST_TOKEN: bearer } = process.env
+  if (!url || !bearer) {
+    throw new RelayError(
+      "This job can't ask GitHub for a token. Give it `id-token: write` under `permissions`.",
+    )
+  }
+  const response = await fetch(`${url}&audience=${encodeURIComponent(audience)}`, {
+    headers: { authorization: `Bearer ${bearer}` },
+    signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
+  }).catch(() => undefined)
+  const answer = (await response?.json().catch(() => undefined)) as { value?: string } | undefined
+  if (response?.ok && typeof answer?.value === 'string') return answer.value
+  throw new RelayError(
+    `GitHub gave this job no token (${response ? `HTTP ${response.status}` : 'no answer'}). Run it again.`,
+  )
+}
+
+/** The response `send` gets as this job's repository. Each token works once, so each request takes one. */
+const asRepository = async (
+  send: (resource: string, headers: Record<string, string>) => Promise<Response>,
+  { resource, botId }: GithubDeploy,
+) => {
+  const token = await githubToken(`${new URL(resource).origin}/bots/${botId}`)
+  const response = await send(resource, {
+    authorization: `Bearer ${token}`,
+    ...(await accessHeaders()),
+  })
+  if (![401, 403, 429, 503].includes(response.status)) return response
+  const { error_description: description } = await refusalOf(response)
+  throw new RelayError(description ?? `Textile refused this deploy (HTTP ${response.status}).`)
 }
 
 /** Why the relay refused with 403, from the code its body names, for the person running the script. */
@@ -223,8 +269,9 @@ const refused = (
  */
 export const signedIn = async (
   send: (resource: string, headers: Record<string, string>) => Promise<Response>,
-  { botToken, botId }: ActingAs = {},
+  { botToken, botId, github }: ActingAs = {},
 ) => {
+  if (github !== undefined) return asRepository(send, github)
   const login = await savedLogin()
   const bot = botId === undefined ? (botToken ?? (await savedBotToken())) : undefined
   const access = await accessHeaders()
@@ -335,7 +382,7 @@ const refusalTo = ({ id }: OutgoingMessage, body: string): McpMessage | undefine
 export const mcpRequest = async (
   message: OutgoingMessage,
   protocol: string,
-  { signal, timeoutMs = REQUEST_TIMEOUT_MS, botToken, botId }: McpRequestOptions = {},
+  { signal, timeoutMs = REQUEST_TIMEOUT_MS, botToken, botId, github }: McpRequestOptions = {},
 ): Promise<ReadonlyArray<McpMessage>> => {
   const response = await signedIn(
     (resource, headers) =>
@@ -351,7 +398,7 @@ export const mcpRequest = async (
         redirect: 'error',
         signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]),
       }),
-    { botToken, botId },
+    { botToken, botId, github },
   )
   const body = await response.text()
   if (!response.ok) {

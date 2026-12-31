@@ -12,6 +12,7 @@ import { pastSignInLimit } from './callers.ts'
 import { callRecorder, createCentral, type LocalTools, recordAgentCalls } from './central.ts'
 import { botChoices } from './consent.ts'
 import { createDashboard } from './dashboard.ts'
+import { createRepositories } from './repositories.ts'
 import { createServers } from './servers.ts'
 import { teamRefresher } from './team.ts'
 import { tokenReplacer } from './token.ts'
@@ -92,6 +93,8 @@ export type Env = {
   readonly SIGN_INS_PER_CALLER: RateLimit
   /** How often one person may ask for their servers, or change settings in one (`servers.ts`). */
   readonly SERVERS_PER_PERSON: RateLimit
+  /** How many deploys of one GitHub repository may be refused before it waits (`repositories.ts`). */
+  readonly REFUSED_PER_REPOSITORY: RateLimit
 } & CentralEnv
 
 /**
@@ -320,6 +323,18 @@ const centralFor = (
   const refreshTeam =
     storage !== undefined && bots !== undefined ? teamsFrom(bots, storage) : undefined
   const recordCall = storage === undefined ? undefined : callRecorder(storage, env.BOT_HOST_SECRET)
+  // A deploy publishes and enables workflows, which only the tools here do.
+  const repositories =
+    storage !== undefined && bots !== undefined && local !== undefined
+      ? createRepositories({
+          publicBaseUrl: env.PUBLIC_BASE_URL,
+          bots,
+          storage,
+          allowed: login.allowed,
+          refusals: env.REFUSED_PER_REPOSITORY,
+          log,
+        })
+      : undefined
   return createCentral({
     hosts,
     secret: env.BOT_HOST_SECRET,
@@ -338,6 +353,7 @@ const centralFor = (
         storage,
         ...(bots !== undefined && { user: async (botId) => botOf(bots, botId).user(botId) }),
         workflows: local?.workflows,
+        repositories,
         refreshTeam,
         ...(bots !== undefined &&
           recordCall !== undefined && {
@@ -364,6 +380,7 @@ const centralFor = (
         }),
       }),
     ...(local !== undefined && { tools: local.tools }),
+    repositories,
   })
 }
 
@@ -407,6 +424,7 @@ const bindingsOf = (env: Env) => [
   env.BUNDLER,
   env.DISPATCH,
   env.SERVERS_PER_PERSON,
+  env.REFUSED_PER_REPOSITORY,
 ]
 
 const servingOf = (env: Env) => {

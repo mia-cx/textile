@@ -16,11 +16,11 @@ import { MIN_SCHEDULE_INTERVAL_MINUTES } from './cron.ts'
 import { DATABASE_ROWS_SHOWN } from './dispatch.ts'
 import { intentNames, SCHEDULE_EVENT, WORKFLOW_EVENTS } from './events.ts'
 import {
+  type DeployManager,
   MAX_SCHEDULES,
   MAX_SECRETS,
   RUN_RETENTION_MS,
   SCHEDULES_LISTED,
-  type WorkflowManager,
 } from './manage.ts'
 import { ROUTE_BODY_LIMIT_BYTES, ROUTE_TIMEOUT_MS, routePath } from './routes.ts'
 import { EVENT_TIMEOUT_MS, RUNS_KEPT } from './runs.ts'
@@ -30,27 +30,30 @@ import { SECRET_VALUE_LIMIT_BYTES } from './secrets.ts'
 
 /**
  * The workflows a request's bot has, wherever they're managed, the Discord user whose relay login
- * made this request, and the client grant of the agent that sent it, where the relay keeps them.
+ * made this request, and the client grant of the agent that sent it, where the relay keeps them. A
+ * deploy from GitHub has its repository and commit instead, and acts as who trusted the repository.
  */
 export class Workflows extends Context.Service<
   Workflows,
   {
-    readonly host: WorkflowManager
+    readonly host: DeployManager
     readonly actorId: string
     readonly grantId?: string | undefined
+    readonly commit?: string | undefined
   }
 >()('isolate/Workflows') {}
 
 /** The host and the caller: the bot this request's token belongs to, and the acting human. */
 const access = Effect.gen(function* () {
-  const { host, actorId, grantId } = yield* Workflows
+  const { host, actorId, grantId, commit } = yield* Workflows
   const rest = yield* DiscordRest
   const bot = (yield* rest.request({
     method: 'GET',
     route: '/users/@me',
     operationFamily: 'user',
   })) as { readonly id: string }
-  const caller = { botId: bot.id, botUser: bot, actorId, via: 'agent' as const, grantId }
+  const via = commit === undefined ? ('agent' as const) : ('github' as const)
+  const caller = { botId: bot.id, botUser: bot, actorId, via, grantId, commit }
   return { host, rest, caller }
 })
 
@@ -77,7 +80,7 @@ const describeRevision = (
     database,
     activity,
   }: WorkflowRevision,
-  host: WorkflowManager,
+  host: DeployManager,
 ) => ({
   name,
   revision,

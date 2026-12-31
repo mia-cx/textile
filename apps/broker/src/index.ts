@@ -32,7 +32,13 @@ import {
   storedSchedules,
   withSecrets,
 } from '@textile/isolate/cloud'
-import { connectStorage, type RevisionTerms, sealContext } from '@textile/storage'
+import {
+  connectStorage,
+  type RevisionTerms,
+  repositoryContext,
+  sealContext,
+  type TrustedRepository,
+} from '@textile/storage'
 import { Effect, Redacted } from 'effect'
 import { activitySignIn, type Caller, type SignInAnswer, type TokenOwner } from './activity.ts'
 import { agentCalls } from './agent.ts'
@@ -463,6 +469,33 @@ export class Bot extends DurableObject<Env> {
     this.#serving(botId)
     const keys = await importKeys(this.env.WORKFLOW_SECRET_KEY)
     const context = sealContext({ botId, workflowId, revision })
+    try {
+      return JSON.parse(await openEnvelope(keys, context, seal, `The seal of ${context}`))
+    } catch (error) {
+      log(String(error))
+      return undefined
+    }
+  }
+
+  /**
+   * Seal a repository a person trusts with the secret key, as entry `id`. Only central's binding
+   * calls it, for someone who manages the bot; no run's request reaches it.
+   */
+  async sealRepository(botId: string, id: string, trusted: TrustedRepository): Promise<string> {
+    this.#serving(botId)
+    const keys = await importKeys(this.env.WORKFLOW_SECRET_KEY)
+    return sealEnvelope(keys, repositoryContext(botId, id), JSON.stringify(trusted))
+  }
+
+  /** The repository in entry `id`'s seal, or undefined when it isn't that entry's. */
+  async openRepository(
+    botId: string,
+    id: string,
+    seal: string,
+  ): Promise<TrustedRepository | undefined> {
+    this.#serving(botId)
+    const keys = await importKeys(this.env.WORKFLOW_SECRET_KEY)
+    const context = repositoryContext(botId, id)
     try {
       return JSON.parse(await openEnvelope(keys, context, seal, `The seal of ${context}`))
     } catch (error) {

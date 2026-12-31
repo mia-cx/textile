@@ -68,6 +68,31 @@ const unread = (encoded: unknown) => {
     : unavailable()
 }
 
+/**
+ * Why `userId` may not act as bot `botId`, as Discord answers its stored token now, or undefined
+ * when they may.
+ */
+export const notManaging = async (
+  bots: DurableObjectNamespace<AgentBroker>,
+  botId: string,
+  userId: string,
+) => {
+  const application = await botOf(bots, botId)
+    .readApplication(botId)
+    .catch(() => undefined)
+  if (application === undefined) return unavailable()
+  if (!application.ok) return unread(application.error)
+  const role = roleOn(application.value, userId)
+  if (role === 'manage') return undefined
+  return refused(
+    403,
+    'not_bot_manager',
+    role === 'view'
+      ? 'You can see this bot but not act as it: its Discord team gives you the Read-only role.'
+      : "Discord doesn't name you as this bot's owner or on its team, so you can't act as it.",
+  )
+}
+
 export const actingBots = (
   bots: DurableObjectNamespace<AgentBroker>,
   storage: () => Promise<Pick<Storage, 'grantedBots'>>,
@@ -124,20 +149,7 @@ export const actingBots = (
               `This client may not act as that bot. It may act as ${choices}. To use another, connect it to Textile again and choose that bot.`,
             )
       }
-      const application = await botOf(bots, botId)
-        .readApplication(botId)
-        .catch(() => undefined)
-      if (application === undefined) return unavailable()
-      if (!application.ok) return unread(application.error)
-      const role = roleOn(application.value, agent.actorId)
-      if (role === 'manage') return { botId }
-      return refused(
-        403,
-        'not_bot_manager',
-        role === 'view'
-          ? 'You can see this bot but not act as it: its Discord team gives you the Read-only role.'
-          : "Discord doesn't name you as this bot's owner or on its team, so you can't act as it.",
-      )
+      return (await notManaging(bots, botId, agent.actorId)) ?? { botId }
     },
   }
 }

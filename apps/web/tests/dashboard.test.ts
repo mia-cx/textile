@@ -61,7 +61,11 @@ const WORKFLOWS = {
             revision: 2,
             events: ['messageCreate'],
             route: `/workflows/${SOLUM.id}/greeter`,
+            activity: null,
             schedules: ['0 9 * * *'],
+            grants: { families: ['message'], operations: [], hosts: ['api.test'], agents: [] },
+            secrets: ['WEBHOOK_KEY'],
+            database: false,
           },
         },
         { name: 'retired', latestRevision: 1, enabled: null },
@@ -184,7 +188,11 @@ const WORKFLOWS = {
       packages: ['ms@2.1.3'],
       events: ['messageCreate'],
       schedules: [],
-      route: false,
+      route: true,
+      activity: false,
+      grants: { families: ['message'], operations: [], hosts: ['api.test'], agents: [] },
+      secrets: ['WEBHOOK_KEY'],
+      database: false,
     },
   },
 }
@@ -343,6 +351,9 @@ it("shows a workflow's running revision's source, who published each revision, a
   expect(html).toContain('href="?revision=3"')
   expect(html).toMatch(/Published by you(?:<!--\S*-->)? through <bdi>Claude Code<\/bdi>/)
   expect(html).toContain('ms@2.1.3')
+  // What sets it off, and that anyone can reach it, for whoever is about to run it.
+  expect(html).toMatch(/Events<\/dt>\s*<dd[^>]*>messageCreate</)
+  expect(html).toMatch(/Public<\/dt>\s*<dd[^>]*>HTTP route</)
   expect(html).toContain('greet')
   expect(html).toContain('Threw')
   expect(html).toContain('MESSAGE_CREATE')
@@ -496,6 +507,61 @@ describe("a workflow's data", () => {
       { path: `bots/${SOLUM.id}/secrets/set`, body: { name: 'API_KEY', value: 'private' } },
     ])
   })
+})
+
+it('lets a repository deploy with at most what is typed, starting from what the bot runs now', async () => {
+  env.DASHBOARD = 'on'
+  const path = `bots/${SOLUM.id}/repositories`
+  const refusal = Response.json({ error: 'Unknown family "massage".' }, { status: 422 })
+  const answers = { ...WORKFLOWS, [path]: { repositories: [], viewer: VIEWER } }
+  authServer(BOTS, { ...answers, [`${path}/trust`]: refusal })
+  const page = `/dashboard/${SOLUM.id}/deploys`
+  const html = await (await request(page, { headers: await signedIn() })).text()
+  expect(html).toMatch(/name="hosts"[^>]*value="api\.test"/)
+  expect(html).toMatch(/name="secrets"[^>]*value="WEBHOOK_KEY"/)
+  // Its running workflow answers an HTTP route.
+  expect(html).toMatch(/name="public" checked/)
+
+  const typed = {
+    repository: 'octo/bot',
+    branch: 'main',
+    workflow: 'deploy.yml',
+    families: 'message, massage',
+    operations: '',
+    hosts: 'api.test',
+    agents: '',
+    secrets: '',
+    database: 'on',
+  }
+  const answer = await request(`${page}?/trust`, {
+    method: 'POST',
+    headers: { ...(await signedIn()), origin: 'https://textile.cx', accept: 'text/html' },
+    body: new URLSearchParams(typed),
+  })
+  const refused = await answer.text()
+  expect(refused).toContain('Unknown family')
+  expect(refused).toMatch(/name="families"[^>]*value="message, massage"/)
+  expect(changes).toEqual([
+    {
+      path: `${path}/trust`,
+      body: {
+        repository: 'octo/bot',
+        branch: 'main',
+        workflow: 'deploy.yml',
+        limit: {
+          grants: {
+            families: ['message', 'massage'],
+            operations: [],
+            hosts: ['api.test'],
+            agents: [],
+          },
+          secrets: [],
+          database: true,
+          public: false,
+        },
+      },
+    },
+  ])
 })
 
 it("lists a bot's recent changes in words, saying who made each and where", async () => {
