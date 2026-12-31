@@ -48,11 +48,11 @@ const DESCRIPTION = 'Discord bot hosting for AI agents. Sign in with Discord to 
     <div class="mt-10">
       <a class="button button-primary" href={COMMUNITY.invite}>Join the Discord server</a>
     </div>
-  {:else if data.state === 'open'}
-    <h1 class="page-title">{data.failed ? "Sign-in didn't finish" : TITLE}</h1>
+  {:else if data.state === 'open' || data.state === 'failed'}
+    <h1 class="page-title">{data.state === 'failed' ? "Sign-in didn't finish" : TITLE}</h1>
     <p class="page-lede">
-      {data.failed
-        ? "Discord didn't finish signing you in. Your invite still works, so try again in a moment."
+      {data.state === 'failed'
+        ? "Discord didn't finish signing you in. Try again in a moment."
         : 'Textile hosts Discord bots for AI agents. Sign in with Discord to join.'}
     </p>
     <div class="mt-10">

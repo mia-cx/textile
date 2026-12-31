@@ -777,10 +777,11 @@ it('signs out someone whose access was taken away, and says so', async () => {
   env.DASHBOARD = 'on'
   authServer(BOTS, { bots: Response.json({ error: 'access_denied' }, { status: 403 }) })
   const response = await request('/dashboard', { headers: await signedIn() })
-  expect(response.headers.get('location')).toBe('/access?denied')
   expect(response.headers.getSetCookie().join()).toMatch(
     new RegExp(`${SESSION_COOKIE}=;.*Max-Age=0`),
   )
+  const landed = await request(response.headers.get('location') ?? '')
+  expect(await landed.text()).toContain('You no longer have access')
 })
 
 describe('the invites page', () => {

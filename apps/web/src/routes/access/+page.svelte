@@ -32,6 +32,12 @@ let { data }: PageProps = $props()
     <p class="mt-16 border-t border-rule pt-4">
       <a class="text-action" href="/login" data-sveltekit-reload>Sign in again</a>
     </p>
+  {:else if data.removed}
+    <h1 class="page-title">You no longer have access</h1>
+    <p class="page-lede">Access to Textile was taken away from your Discord account, so you're signed out.</p>
+    <div class="mt-10">
+      <a class="button button-primary" href={COMMUNITY.invite}>Join the Discord server</a>
+    </div>
   {:else if data.denied}
     <h1 class="page-title">You aren't signed in</h1>
     <p class="page-lede">

@@ -435,11 +435,28 @@ describe('Sign in through the auth server', () => {
       expect(auth.calls).toEqual(['/register', '/token'])
     })
 
-    it('asks someone who tried too many links to wait', async () => {
-      vi.stubGlobal('fetch', async () => new Response(null, { status: 429 }))
+    // The invite may have been its last, spent on this very person before Discord failed.
+    it('offers someone whose sign-in failed another try, not the waitlist, on a used-up link too', async () => {
+      fakeAuthServer({ invite: { code: INVITE, state: 'used-up', letsIn: true } })
+      const html = await (await request(`${PAGE}?failed`)).text()
+      expect(html).toContain("Sign-in didn't finish")
+      expect(html).not.toContain('waitlist')
+      expect(html).not.toContain('still works')
+      expect(new Set(loginsIn(html))).toEqual(new Set([`/login?invite=${INVITE}`]))
+    })
+
+    it.each([
+      ['tried too many links', 429, async () => new Response(null, { status: 429 })],
+      ['came while storage was down', 503, async () => new Response(null, { status: 503 })],
+      ['came while the auth server was', 502, () => Promise.reject(new TypeError('fetch failed'))],
+    ])('keeps the invite of someone who %s', async (_, status, answer) => {
+      vi.stubGlobal('fetch', answer)
       const response = await request(PAGE)
-      expect(response.status).toBe(429)
-      expect(await response.text()).toContain('Too many tries')
+      expect(response.status).toBe(status)
+      expect(response.headers.get('referrer-policy')).toBe('no-referrer')
+      const html = await response.text()
+      expect(html).toMatch(new RegExp(`href="${PAGE}"[^>]*>Try again<`))
+      expect(new Set(loginsIn(html))).toEqual(new Set([`/login?invite=${INVITE}`]))
     })
 
     it.each(['production', 'staging'])('keeps no log of the requests on %s', (environment) => {

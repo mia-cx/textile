@@ -19,6 +19,14 @@ const HEADER_MARK = { ...SMALL_MARK, intensity: SMALL_MARK.intensity * 2 }
 const ALWAYS_DARK = new Set<string | null>(['/', '/access', '/invite/[code]'])
 /** `--paper` in each mode, for the browser's chrome. */
 const PAPER = { light: '#f8f7fb', dark: '#07060c' }
+
+/** Where the header signs people in. On an invite's page, with it, also when the page couldn't load and gave no `login`. */
+const login = $derived(
+  page.data.login ??
+    (page.params.code === undefined
+      ? '/login'
+      : `/login?invite=${encodeURIComponent(page.params.code)}`),
+)
 </script>
 
 <svelte:head>
@@ -47,8 +55,7 @@ const PAPER = { light: '#f8f7fb', dark: '#07060c' }
     {:else if data.signedIn}
       <a class="nav-pill" href="/access">Access</a>
     {:else}
-      <!-- An invite's page signs people in with it from here too. -->
-      <a class="nav-pill" href={page.data.login ?? '/login'} data-sveltekit-reload>Sign in</a>
+      <a class="nav-pill" href={login} data-sveltekit-reload>Sign in</a>
     {/if}
   </nav>
 </header>

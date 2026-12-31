@@ -359,7 +359,7 @@ export async function call(locals: App.Locals, cookies: Cookies, path: string, i
     const refusal = (await response.clone().json()) as { error?: string }
     if (refusal.error === 'access_denied') {
       endSession(cookies)
-      redirect(303, '/access?denied')
+      redirect(303, '/access?removed')
     }
   }
   if (response.status === 404) error(404, 'Not found')

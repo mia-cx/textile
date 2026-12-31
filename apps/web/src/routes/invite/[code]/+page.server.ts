@@ -10,12 +10,15 @@ import type { PageServerLoad } from './$types'
 export const load: PageServerLoad = async ({ params, url, request, locals, setHeaders }) => {
   if (locals.session !== undefined) redirect(303, home(locals.env))
   setHeaders({ 'cache-control': 'private, no-store', 'referrer-policy': 'no-referrer' })
+  const login = `/login?invite=${encodeURIComponent(params.code)}`
+  // The invite may have let them in before the sign-in failed, even as its last one, so its state would say nothing about
+  // them. Signing in again does.
+  if (url.searchParams.has('failed')) return { state: 'failed', login } as const
   const { issuer } = signInConfig(locals.env)
   const state = await inviteState(locals.env, request, issuer, params.code)
   return {
     state: state === 'open' && url.searchParams.has('refused') ? 'refused' : state,
-    failed: url.searchParams.has('failed'),
     /** Where signing in from this page goes, the header's link included: with the invite while it's any use. */
-    login: state === 'open' ? `/login?invite=${encodeURIComponent(params.code)}` : '/login',
+    login: state === 'open' ? login : '/login',
   } as const
 }
