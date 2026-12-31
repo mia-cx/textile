@@ -205,6 +205,7 @@ const start = async () => {
     openAsCentral,
     upgradeWithBadUrls,
     voiceServer,
+    gateway,
     storage,
     storageState,
   }
@@ -212,13 +213,17 @@ const start = async () => {
 
 describe('the voice socket', () => {
   it('relays audio both ways through central after joining, until the bot leaves', async () => {
-    const { callTool, openSocket, voiceServer } = await start()
+    const { callTool, openSocket, voiceServer, gateway } = await start()
     const joined = await callTool('discord_voice_join', {
       guildId: GUILD_ID,
       channelId: FAKE_VOICE_CHANNEL_ID,
       receive: true,
+      notice: 'I transcribe this call.',
     })
     expect(joined.data).toEqual({ socket: `/voice?guild_id=${GUILD_ID}`, receiving: true })
+    expect(gateway.rest).toMatchObject([
+      { body: { content: expect.stringMatching(/^I transcribe this call\.\nYou can opt out/) } },
+    ])
     await vi.waitFor(() =>
       expect(voiceServer.received).toContainEqual({ op: 23, d: { transition_id: 1 } }),
     )

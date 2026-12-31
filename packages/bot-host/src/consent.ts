@@ -24,7 +24,11 @@ type ButtonId = keyof typeof Buttons
 const isButton = (id: string): id is ButtonId => Object.hasOwn(Buttons, id)
 
 const Copy = {
-  notice: "I'm relaying voice in this channel to an AI agent.",
+  /** The notice's first line, unless the bot says itself how it uses the audio. */
+  undescribed:
+    "Audio from this channel is being shared with a bot. The bot does not describe how it's being used. Possibilities include: AI transcriptions, storing as training data, Speech-to-Speech.",
+  /** The notice's last line, whatever comes before it. */
+  optOut: 'You can opt out of having *your* voice shared with the bot below.',
   'opt-out:bot': "I won't relay your voice in this server.",
   'opt-out:all': 'No Textile bot will relay your voice.',
   'undo:bot': 'I can relay your voice in this server again.',
@@ -53,6 +57,15 @@ interface Click {
   readonly data?: { readonly custom_id?: string }
 }
 
+/** Discord's answer to posting the notice: the message, or what is wrong with it. */
+interface MessageAnswer {
+  readonly id?: string
+  readonly message?: string
+  readonly errors?: {
+    readonly content?: { readonly _errors?: ReadonlyArray<{ readonly message?: string }> }
+  }
+}
+
 export interface ConsentOptions {
   readonly storage: Pick<Storage, 'setVoiceOptOut' | 'voiceOptedOut'>
   /** Reaches Discord's REST API. */
@@ -68,12 +81,30 @@ export interface ConsentOptions {
   readonly changed: (change: VoiceOptOutChange) => void
 }
 
+/** A notice that is up, by its message ID, or why it isn't. */
+export type PostedNotice = { readonly messageId: string } | { readonly refused: string }
+
 export interface Consent {
   /**
-   * Post the notice in a voice channel's chat, as the bot. Resolves to why it could not be posted,
-   * or `undefined` once it is up.
+   * Post the notice in a voice channel's chat, as the bot. `use` is how the bot says it uses the
+   * audio, in place of the default first line; the opt-out line and buttons always follow.
    */
-  readonly notice: (botId: string, token: string, channelId: string) => Promise<string | undefined>
+  readonly notice: (
+    botId: string,
+    token: string,
+    channelId: string,
+    use: string | undefined,
+  ) => Promise<PostedNotice>
+  /**
+   * Why a posted notice no longer lets the bot receive: someone deleted it, or the bot may not
+   * look. `undefined` while it is up, and while Discord doesn't say.
+   */
+  readonly noticeGone: (
+    botId: string,
+    token: string,
+    channelId: string,
+    messageId: string,
+  ) => Promise<string | undefined>
   /** Whether a person opted out of relay by this bot in this server, or by every bot. */
   readonly optedOut: (botId: string, guildId: string, userId: string) => Promise<boolean>
   /**
@@ -134,39 +165,76 @@ export const createConsent = ({
     }
   }
 
+  const noticeGone: Consent['noticeGone'] = async (botId, token, channelId, messageId) => {
+    const response = await asBot(botId, `/channels/${channelId}/messages/${messageId}`, {
+      headers: { authorization: `Bot ${token}` },
+    }).catch(() => undefined)
+    if (response?.status === 404) {
+      return "The bot's notice was deleted from the voice channel's chat, so it only sends audio. Join again to post it anew."
+    }
+    if (response?.status === 403) {
+      return "The bot can't check that its notice stays up in the voice channel's chat, so it only sends audio. Receiving needs Read Message History there."
+    }
+    return undefined
+  }
+
   return {
-    notice: async (botId, token, channelId) => {
+    noticeGone,
+    notice: async (botId, token, channelId, use) => {
       // With an Interactions Endpoint URL, Discord sends clicks there, not over the Gateway, so
       // nobody could opt out.
       const application = await asBot(botId, '/applications/@me', {
         headers: { authorization: `Bot ${token}` },
       }).catch(() => undefined)
       if (!application?.ok) {
-        return `The bot couldn't check how Discord delivers its button clicks${application === undefined ? '' : ` (HTTP ${application.status})`}, so it only sends audio. Join again to retry.`
+        return {
+          refused: `The bot couldn't check how Discord delivers its button clicks${application === undefined ? '' : ` (HTTP ${application.status})`}, so it only sends audio. Join again to retry.`,
+        }
       }
       const body = (await application.json().catch(() => undefined)) as
         | { readonly interactions_endpoint_url?: string | null }
         | undefined
       if (body === undefined) {
-        return "The bot couldn't check how Discord delivers its button clicks, so it only sends audio. Join again to retry."
+        return {
+          refused:
+            "The bot couldn't check how Discord delivers its button clicks, so it only sends audio. Join again to retry.",
+        }
       }
       if (body.interactions_endpoint_url) {
-        return "The bot's application has an Interactions Endpoint URL, so Discord sends clicks on the notice's opt-out buttons there and nobody could opt out. It only sends audio; remove the URL in the Developer Portal to receive."
+        return {
+          refused:
+            "The bot's application has an Interactions Endpoint URL, so Discord sends clicks on the notice's opt-out buttons there and nobody could opt out. It only sends audio; remove the URL in the Developer Portal to receive.",
+        }
       }
       const response = await asBot(botId, `/channels/${channelId}/messages`, {
         method: 'POST',
         headers: { authorization: `Bot ${token}`, 'content-type': 'application/json' },
         body: JSON.stringify({
-          content: Copy.notice,
+          content: `${use ?? Copy.undescribed}\n${Copy.optOut}`,
           allowed_mentions: { parse: [] },
           components: [row('opt-out:bot', 'opt-out:all')],
         }),
       }).catch(() => undefined)
-      if (response?.ok) return undefined
-      if (response?.status === 403) {
-        return "The bot couldn't post its notice in the voice channel's chat, so it only sends audio. Receiving needs View Channel and Send Messages there."
+      const answer = (await response?.json().catch(() => undefined)) as MessageAnswer | undefined
+      if (response?.ok && answer?.id !== undefined) {
+        const gone = await noticeGone(botId, token, channelId, answer.id)
+        return gone === undefined ? { messageId: answer.id } : { refused: gone }
       }
-      return `The bot couldn't post its notice in the voice channel's chat${response === undefined ? '' : ` (HTTP ${response.status})`}, so it only sends audio. Join again to retry.`
+      if (response?.status === 403) {
+        return {
+          refused:
+            "The bot couldn't post its notice in the voice channel's chat, so it only sends audio. Receiving needs View Channel and Send Messages there.",
+        }
+      }
+      if (response?.status === 400) {
+        const why = answer?.errors?.content?._errors?.[0]?.message ?? answer?.message
+        return {
+          refused: `Discord refused the notice's text${why === undefined ? '' : ` (${why})`}, so the bot only sends audio. Change the notice and join again.`,
+        }
+      }
+      return {
+        refused: `The bot couldn't post its notice in the voice channel's chat${response === undefined ? '' : ` (HTTP ${response.status})`}, so it only sends audio. Join again to retry.`,
+      }
     },
     optedOut: (botId, guildId, userId) => storage.voiceOptedOut(botId, guildId, userId),
     answer: (botId, interaction) => {

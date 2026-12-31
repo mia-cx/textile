@@ -28,11 +28,17 @@ models: agents bring their own. Voice needs
 ## Receive
 
 With `receive: true`, the bot joins deafened and posts a notice in the voice channel's chat, which
-needs Send Messages there:
+needs Send Messages and Read Message History there:
 
-> I'm relaying voice in this channel to an AI agent.
+> Audio from this channel is being shared with a bot. The bot does not describe how it's being used. Possibilities include: AI transcriptions, storing as training data, Speech-to-Speech.\
+> You can opt out of having *your* voice shared with the bot below.
 
-Its buttons let anyone opt out: **Opt out here** of this bot in this server, or **Opt out of all
+Pass `notice` to `discord_voice_join` to say exactly how the bot uses the audio, such as what it
+records and how long it keeps it. Your text replaces the first line. The opt-out line and buttons
+always follow, and mentions in it ping nobody. Discord takes at most 2,000 characters for the whole
+notice. Joining again with another text posts a new notice.
+
+The notice's buttons let anyone opt out: **Opt out here** of this bot in this server, or **Opt out of all
 Textile bots** of every bot Textile hosts. Each reply is visible only to the person who clicked,
 and offers an undo. Once the notice is up the bot undeafens, and the socket sends:
 
@@ -46,6 +52,10 @@ sends audio. The same happens when the bot's application has an Interactions End
 Discord would send the buttons' clicks there instead of to Textile. Joining the same channel
 again switches receiving on or off. If the bot is moved to another channel, it stops receiving
 until it joins with `receive: true` there.
+
+The bot checks every 15 seconds that its notice is still up. Once someone deletes it, the bot
+deafens and only sends audio, and the socket sends a `leave` event for each person. Joining with
+`receive: true` again posts a new notice.
 
 Once a bot host knows of someone's opt-out, they never appear on it: their audio is dropped before
 it is decrypted. The bot host handling the button click applies the change before confirming it.
