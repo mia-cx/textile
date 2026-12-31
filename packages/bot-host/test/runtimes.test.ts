@@ -977,13 +977,30 @@ it('lets a bot go idle once its last workflow is disabled, even if no host relea
   const storage = await inMemoryStorage()
   const gateway = await fakeGateway(1000 * HOUR)
   const clock = manualClock()
-  const bots = startHost(storage, clock, gateway.discordFetch(), { leaseTtlMs: 1000 * HOUR })
+  let onRead = () => {}
+  const watched: Storage = {
+    ...storage,
+    checkIn: async (...args) => {
+      const heard = onRead
+      const found = await storage.checkIn(...args)
+      heard()
+      return found
+    },
+  }
+  const bots = startHost(watched, clock, gateway.discordFetch(), { leaseTtlMs: 1000 * HOUR })
   await bots.use(BOT_ID, 'private-token-a')
   await enableWorkflow(storage, 'replies', 0)
   await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/1']))
 
   // The owner died between disabling the workflow and releasing the bot.
   await storage.setEnabledRevision(BOT_ID, 'replies', null, ACTOR_ID, new Date())
+  // A pass that read the workflow as enabled, and finished after the clock moved on, would keep the
+  // bot online from then. Passes take turns, so none is left once a later one has read the bots.
+  const read = new Promise<void>((resolve) => {
+    onRead = resolve
+  })
+  clock.advance(RECONCILE_MS)
+  await read
   clock.advance(IDLE_TIMEOUT_MS)
   await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(1000))
 
