@@ -84,6 +84,7 @@ export {
   refuseRoute,
   routePath,
   type ServeRoute,
+  WORKFLOW_NAME,
 } from './routes.ts'
 export {
   causeOf,
@@ -104,7 +105,12 @@ export {
   scheduledCall,
   storedSchedules,
 } from './schedules.ts'
-export { type ScriptModule, scriptModule } from './script-module.ts'
+export {
+  type ScriptModule,
+  scriptModule,
+  USER_WORKER_COMPATIBILITY_DATE,
+  USER_WORKER_COMPATIBILITY_FLAGS,
+} from './script-module.ts'
 export { defineScriptRun, resolveGrants, type ScriptRequest } from './script-tool.ts'
 export { withSecrets } from './secrets.ts'
 export {

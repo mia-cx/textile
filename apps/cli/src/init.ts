@@ -48,7 +48,8 @@ grants = { families = ["message"] }
       skipLibCheck: true,
     },
   }),
-  '.gitignore': 'node_modules\n.env\n',
+  // `textile dev` reads secrets from .env.<environment>, and keeps its database in .textile.
+  '.gitignore': 'node_modules\n.env*\n.textile\n',
 })
 
 /** Write `text` to `path` unless there is a file already. Resolves whether it did. */

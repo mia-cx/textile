@@ -4,18 +4,17 @@
  * apps/docs/research/workers-for-platforms.md.
  */
 import { createHash } from 'node:crypto'
-import { type DispatchedRevision, type ScriptModule, scriptModule } from '@textile/isolate/cloud'
+import {
+  type DispatchedRevision,
+  type ScriptModule,
+  scriptModule,
+  USER_WORKER_COMPATIBILITY_DATE,
+  USER_WORKER_COMPATIBILITY_FLAGS,
+} from '@textile/isolate/cloud'
 import type { ActivityFile, EnabledRevision } from '@textile/storage'
 import runtimeJson from '../.runtime/modules.txt'
 
 export const API = 'https://api.cloudflare.com/client/v4'
-/**
- * The date user Workers run at. The runtime is tested in the workerd that the pinned wrangler
- * bundles, so it is not later than that.
- */
-export const USER_WORKER_COMPATIBILITY_DATE = '2026-10-01'
-/** The runtime's entry imports `node:util`, and discord.js Node's built-ins. */
-export const USER_WORKER_COMPATIBILITY_FLAGS = ['nodejs_compat']
 /** How Cloudflare's upload names each kind of module, as wrangler sends it. */
 const CONTENT_TYPES: Record<ScriptModule['type'], string> = {
   esModule: 'application/javascript+module',

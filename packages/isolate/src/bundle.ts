@@ -6,6 +6,7 @@ import {
   bundleWorkflow as bundleWith,
   compileScript as compileWith,
   type Esbuild,
+  install,
   makeBundler,
   type SourceScan,
   STUBS,
@@ -105,3 +106,20 @@ export const scanSourceIn = (source: string): Promise<SourceScan> => scanSource(
 
 /** Publishing's bundler in this process, installing from `registry`, npm's by default. */
 export const localBundler = (registry?: string): Bundler => makeBundler(esbuild, registry)
+
+/**
+ * The same, for one project built again on every save: packages are installed once, and again only
+ * when what they are pinned to changes.
+ */
+export const projectBundler = (): Bundler => {
+  const installed = new Map<string, ReturnType<typeof install>>()
+  return makeBundler(esbuild, undefined, (wanted, registry) => {
+    const key = JSON.stringify(wanted)
+    const known = installed.get(key)
+    if (known !== undefined) return known
+    const installing = install(wanted, registry)
+    installed.set(key, installing)
+    installing.catch(() => installed.delete(key))
+    return installing
+  })
+}

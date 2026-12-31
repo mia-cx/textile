@@ -15,6 +15,8 @@ interface Run {
   readonly logs: ReadonlyArray<string>
   readonly receivedAt: string
   readonly finishedAt: string
+  /** The code on someone's computer ran, with `textile dev`. */
+  readonly local?: boolean
 }
 
 /** The bot a command acts on, told to the person first. */
@@ -29,7 +31,7 @@ const botOf = async ({ directory, environment, print }: CommandOptions) => {
  * The lines of `text` without terminal control codes. A bot often logs what strangers wrote in
  * Discord, which could otherwise rewrite what the terminal shows.
  */
-const plainLines = (text: string) =>
+export const plainLines = (text: string) =>
   stripVTControlCharacters(text)
     .split(/\r?\n/)
     // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what goes.
@@ -50,9 +52,10 @@ export const showLogs = async ({
   )
   if (runs.length === 0) print(query.failed ? 'No failed runs.' : 'No runs yet.')
   for (const run of runs.toReversed()) {
-    const { workflowName, revision, event, outcome, receivedAt, finishedAt } = run
+    const { workflowName, event, outcome, receivedAt, finishedAt } = run
     const took = Date.parse(finishedAt) - Date.parse(receivedAt)
-    print(`${receivedAt} ${workflowName} revision ${revision}: ${event} ${outcome} in ${took} ms`)
+    const ran = `revision ${run.revision}${run.local ? ', local code' : ''}`
+    print(`${receivedAt} ${workflowName} ${ran}: ${event} ${outcome} in ${took} ms`)
     const said = run.error === null ? run.logs : [...run.logs, run.error]
     for (const line of said.flatMap(plainLines)) print(`  ${line}`)
   }

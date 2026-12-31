@@ -66,6 +66,7 @@ const undeclared = {
     tests: [
       'apps/broker',
       'apps/cli',
+      'apps/dispatch',
       /^scripts\//,
       /^deploy\//,
       /^(apps|packages)\/[^/]+\/(wrangler\.jsonc|\.dev\.vars\.example)$/,

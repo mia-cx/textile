@@ -1,5 +1,5 @@
 <script lang="ts">
-import { OUTCOMES, took, when } from '#lib/dashboard.ts'
+import { OUTCOMES, ranAs, took, when } from '#lib/dashboard.ts'
 import type { PageProps } from './$types'
 
 let { data }: PageProps = $props()
@@ -36,7 +36,7 @@ const base = $derived(`/dashboard/${data.bot.id}`)
           {#each data.runs as run (run.id)}
             <tr>
               <td><a class="mono name row-link" href="{base}/workflows/{run.workflowName}">{run.workflowName}</a></td>
-              <td class="muted" data-label="Revision">{run.revision}</td>
+              <td class="muted" data-label="Revision">{ranAs(run)}</td>
               <td class="mono muted">{run.event}</td>
               <td class="nowrap side" data-failed={run.outcome !== 'completed' || undefined}>
                 <span class="outcome">{OUTCOMES[run.outcome]}</span>

@@ -161,7 +161,13 @@ export interface UnsealedRevision
 }
 
 /** An enabled revision as `enabledRevisions` lists it: everything but its source and bundle. */
-export type EnabledRevision = Omit<WorkflowRevision, 'source' | 'bundle'>
+export interface EnabledRevision extends Omit<WorkflowRevision, 'source' | 'bundle'> {
+  /**
+   * Someone runs it on their own computer (`textile dev`), so its bot's broker object is asked for
+   * that computer before its user Worker runs.
+   */
+  readonly developed?: true
+}
 
 /** A kept revision as a workflow's history lists it. */
 export interface RevisionSummary
@@ -235,6 +241,7 @@ export interface ChangeLogEntry {
     | 'reset-settings'
     | 'trust-repository'
     | 'untrust-repository'
+    | 'develop'
   /** The revision published or enabled; null for every other change. */
   readonly revision: number | null
   /**
@@ -268,6 +275,11 @@ export interface WorkflowRun {
   readonly logs: ReadonlyArray<string>
   readonly receivedAt: Date
   readonly finishedAt: Date
+  /**
+   * Whether the code on a developer's computer ran (`textile dev`), which can differ from the
+   * revision's. Read back only when true.
+   */
+  readonly local?: boolean
 }
 
 /** A recorded run, as an agent reads it back. */
@@ -703,6 +715,11 @@ export interface Storage {
     commit?: string,
   ) => Promise<boolean>
   /**
+   * Note that `actorId` now runs an enabled workflow on their own computer, which the bot's changes
+   * record, or with null that nobody does. False when the bot runs no such workflow.
+   */
+  readonly setDeveloped: (botId: string, name: string, actorId: string | null) => Promise<boolean>
+  /**
    * Whether `repository` may enable workflow `workflowId` without a person: the revision enabled now
    * is its own, or none is and nobody else has published to the workflow or disabled it.
    */
@@ -1110,6 +1127,7 @@ const REMOTE = {
   loadRevisionSource: true,
   loadActivityFiles: true,
   setEnabledRevision: true,
+  setDeveloped: true,
   mayEnable: true,
   deleteWorkflow: true,
   enabledRevisions: true,

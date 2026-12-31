@@ -75,6 +75,11 @@ export interface BotBroker extends DatabasePreviews {
     revision: number,
     seal: string,
   ): RevisionTerms | undefined
+  /**
+   * What `workflow` reported of `run` on the computer of whoever develops it there, on `input` as
+   * JSON, or undefined, having run nothing, while nobody does. Rejects when that computer goes away.
+   */
+  develop(workflow: string, run: Run, input: string): string | undefined
 }
 
 /** A run nobody waits on but its answer: it outlives the request that started it only there. */
@@ -246,19 +251,24 @@ export interface RunOptions {
   readonly startBy?: number
 }
 
+/** How a run ended, and whether it was its developer's local code that ran. */
+export type RunOutcome = ScriptOutcome & { readonly local?: boolean }
+
 /**
  * Run `revision`'s user Worker once, deploying it first when the namespace lacks it. One that may
- * not run crashes with why, so its record says so. Rejects when `signal` aborts, and with
- * `TooLate`, having run nothing, past `startBy`.
+ * not run crashes with why, so its record says so. While someone develops the workflow, it runs on
+ * their computer instead, and the outcome says so. Rejects when `signal` aborts, and with `TooLate`,
+ * having run nothing, past `startBy`.
  */
 export const run = async (
   env: Env,
   storage: Storage,
   revision: CheckedRevision,
   { runId, input, interaction, personId, timeoutMs, signal, startBy }: RunOptions,
-): Promise<ScriptOutcome> => {
+): Promise<RunOutcome> => {
   if (revision.refused !== undefined) return { outcome: 'crashed', message: revision.refused }
-  return invoke(env, {
+  let local = false
+  const outcome = await invoke(env, {
     name: scriptName(revision),
     outbound: {
       runId,
@@ -274,7 +284,17 @@ export const run = async (
     signal,
     ...(startBy === undefined ? {} : { startBy }),
     redeploy: () => deployFromStorage(env, storage, revision),
+    ...(revision.developed && {
+      elsewhere: async (outbound, body) => {
+        // Until it's known that nobody ran it there, so a run lost on its way back counts as local.
+        local = true
+        const answered = await botOf(env, revision.botId).develop(revision.name, outbound, body)
+        local = answered !== undefined
+        return answered
+      },
+    }),
   })
+  return local ? { ...outcome, local } : outcome
 }
 
 export interface Invocation extends Pick<RunOptions, 'input' | 'timeoutMs' | 'signal' | 'startBy'> {
@@ -287,6 +307,8 @@ export interface Invocation extends Pick<RunOptions, 'input' | 'timeoutMs' | 'si
    * upload that just happened to arrive, then crashes.
    */
   readonly redeploy?: () => Promise<void>
+  /** Runs it somewhere else, answering as the user Worker would, or undefined to run it here. */
+  readonly elsewhere?: (outbound: Run, body: string) => Promise<string | undefined>
 }
 
 /**
@@ -333,15 +355,25 @@ const reachUploaded = async <A>(
  */
 export const invoke = async (
   env: Env,
-  { name, outbound: params, input, timeoutMs, signal, startBy, redeploy }: Invocation,
+  { name, outbound: params, input, timeoutMs, signal, startBy, redeploy, elsewhere }: Invocation,
 ): Promise<ScriptOutcome> => {
+  const body = JSON.stringify(input)
   const deadline = AbortSignal.timeout(timeoutMs)
   const stopped = AbortSignal.any([signal, deadline])
   // The deadline below stops the wait; this one stops the run acting once the wait is over.
   const outbound: { run: Run } = { run: { ...params, deadline: Date.now() + timeoutMs } }
-  const attempt = async () => {
+  const inTime = () => {
     if (startBy !== undefined && Date.now() > startBy) {
       throw new TooLate(`It could not start by its deadline, ${new Date(startBy).toISOString()}.`)
+    }
+  }
+  const attempt = async () => {
+    inTime()
+    if (elsewhere !== undefined) {
+      const answered = await until(elsewhere(outbound.run, body), stopped)
+      if (answered !== undefined) return answered
+      // Finding out that nobody answers there takes a moment.
+      inTime()
     }
     const worker = await env.DISPATCHER.get(name, {}, { outbound, limits: { cpuMs: timeoutMs } })
     // A rebuild or upload can outlast the run's deadline, or the caller can hang up meanwhile.
@@ -349,9 +381,7 @@ export const invoke = async (
     stopped.throwIfAborted()
     // The deadline stops the wait, not the run: it ends with this request, within its CPU limit.
     const response = await until(
-      worker.fetch(
-        new Request('https://run.internal/', { method: 'POST', body: JSON.stringify(input) }),
-      ),
+      worker.fetch(new Request('https://run.internal/', { method: 'POST', body })),
       stopped,
     )
     return until(response.text(), stopped)
@@ -433,7 +463,12 @@ export const recorder =
     revision: CheckedRevision,
     { runId, event, receivedAt, hidden = [] }: RecordOptions,
   ) =>
-  (outcome: WorkflowRunOutcome, error: string | null, logs: ReadonlyArray<string>) => {
+  (
+    outcome: WorkflowRunOutcome,
+    error: string | null,
+    logs: ReadonlyArray<string>,
+    local = false,
+  ) => {
     const label = labelOf(revision)
     ctx.waitUntil(
       (async () => {
@@ -450,6 +485,7 @@ export const recorder =
             logs: storedLogs(clean.logs.map(storable)),
             receivedAt,
             finishedAt: new Date(),
+            local,
           },
           RUNS_KEPT,
         )
@@ -458,10 +494,8 @@ export const recorder =
   }
 
 /** Record what a finished run's outcome says. */
-export const recordOutcome = (
-  record: ReturnType<typeof recorder>,
-  outcome: ScriptOutcome,
-): void => {
-  if (outcome.outcome === 'completed') record('completed', null, outcome.logs)
-  else record(outcome.outcome, failure(outcome), 'logs' in outcome ? outcome.logs : [])
+export const recordOutcome = (record: ReturnType<typeof recorder>, outcome: RunOutcome): void => {
+  const { local } = outcome
+  if (outcome.outcome === 'completed') record('completed', null, outcome.logs, local)
+  else record(outcome.outcome, failure(outcome), 'logs' in outcome ? outcome.logs : [], local)
 }

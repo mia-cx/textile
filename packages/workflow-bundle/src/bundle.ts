@@ -141,7 +141,7 @@ export type Bundler = (workflow: WorkflowSource) => Promise<BuiltWorkflow>
  * gives `schedule()`, install its dependencies, and bundle them together.
  */
 export const makeBundler =
-  (esbuild: Esbuild, registry?: string): Bundler =>
+  (esbuild: Esbuild, registry?: string, installing = install): Bundler =>
   async ({ source, dependencies, lockfile }) => {
     const handlers = await unexportedHandlers(source, esbuild)
     if (handlers.length > 0) {
@@ -156,6 +156,6 @@ export const makeBundler =
     const { files, packages } =
       Object.keys(dependencies).length === 0 && lockfile === undefined
         ? { files: new Map(), packages: [] }
-        : await install({ dependencies, ...(lockfile !== undefined && { lockfile }) }, registry)
+        : await installing({ dependencies, ...(lockfile !== undefined && { lockfile }) }, registry)
     return { bundle: await bundleWorkflow(source, files, esbuild), packages }
   }

@@ -145,6 +145,7 @@ const DID: { readonly [action in Change['action']]: (change: Change) => string }
   'reset-settings': ({ subject }) => `turned off ${subject}`,
   'trust-repository': ({ subject }) => `let ${subject} deploy`,
   'untrust-repository': ({ subject }) => `stopped ${subject ?? 'a repository'} from deploying`,
+  develop: ({ workflowName }) => `started developing ${workflowName} on a computer`,
 }
 
 /** What a change of any kind did, saying no more than that it happened, and to which workflow. */
@@ -168,6 +169,10 @@ export const described = (change: Change, viewer: string) => {
   const did: ((change: Change) => string) | undefined = DID[change.action]
   return `${who === 'you' ? 'You' : who} ${(did ?? changed)(change)}${from}`
 }
+
+/** The revision a run was of, and that its developer's own code ran in its place when it did. */
+export const ranAs = ({ revision, local }: Pick<Run, 'revision' | 'local'>) =>
+  local ? `${revision}, local code` : `${revision}`
 
 /** How each run ended, in words; only a run that didn't complete is flagged. */
 export const OUTCOMES: { readonly [outcome in Run['outcome']]: string } = {

@@ -138,6 +138,7 @@ const WORKFLOWS = {
         error: 'TypeError: nope',
         receivedAt: '2026-12-11T16:30:00.000Z',
         finishedAt: '2026-12-11T16:30:02.400Z',
+        local: true,
       },
     ],
     secrets: [{ name: 'WEBHOOK_KEY', setAt: '2026-12-11T16:00:00.000Z' }],
@@ -337,6 +338,8 @@ it("shows a bot's newest runs on its overview and every one under Runs, flagging
   expect(runs).toContain('Threw')
   expect(runs).toContain('TypeError: nope')
   expect(runs).toContain('84 ms')
+  // One of them ran its developer's code, not the revision's.
+  expect(runs.match(/2, local code/g)).toHaveLength(1)
   expect(runs).toContain(`href="/dashboard/${SOLUM.id}/workflows/greeter"`)
 })
 

@@ -6,6 +6,7 @@ export {
   loadRuntime,
   localBundler,
   prepareScript,
+  projectBundler,
   ScriptBuildError,
   type ScriptModule,
 } from './bundle.ts'

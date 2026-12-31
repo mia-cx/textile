@@ -120,6 +120,8 @@ export interface Run {
   readonly logs: ReadonlyArray<string>
   readonly receivedAt: string
   readonly finishedAt: string
+  /** The code on a developer's computer ran, which can differ from the revision's. */
+  readonly local?: boolean
 }
 
 /** One of a bot's newest runs, across its workflows, as its overview lists them: without logs. */
@@ -189,6 +191,7 @@ export interface Change {
     | 'reset-settings'
     | 'trust-repository'
     | 'untrust-repository'
+    | 'develop'
   /** The revision published or enabled; null for every other change. */
   readonly revision: number | null
   /**

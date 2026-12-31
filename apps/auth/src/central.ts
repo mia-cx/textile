@@ -13,6 +13,7 @@ import {
   readBody,
   routePath,
   type ServeRoute,
+  WORKFLOW_NAME,
 } from '@textile/isolate/cloud'
 import type { createDiscordLogin } from '@textile/login'
 import type { ChangeSource, Storage } from '@textile/storage'
@@ -27,6 +28,8 @@ export const VOICE_PATH = '/voice'
 const MCP_PATH = '/mcp'
 /** Where a person's own agent connects to its bot, as `/agents/<name>` (scripts/agent.mjs). */
 const AGENTS_PREFIX = '/agents/'
+/** Below it, where a workflow someone develops on their computer connects, as `dev/<workflow>`. */
+export const DEV_PREFIX = 'dev/'
 const HEALTH_PATHS = ['/health/live', '/health/ready']
 const SWITCHING_PROTOCOLS = 101
 const SERVER_ERROR = 500
@@ -144,7 +147,10 @@ export interface LocalTools {
     run: RepositoryRun,
     publicBaseUrl: string,
   ) => Promise<Response>
-  /** Open the socket that connects the agent `name` to its bot, whose workflows then reach it. */
+  /**
+   * Open the socket that connects the agent `name` to its bot, whose workflows then reach it, or
+   * `dev/<workflow>`, whose runs then go to the person's computer.
+   */
   readonly connect: (request: Request, name: string, admitted: Admitted) => Promise<Response>
   /** The bot an agent that sent no bot token acts as, or why it may not (`acting.ts`). */
   readonly choose: (agent: GrantedAgent, asked: unknown) => Promise<Choice>
@@ -211,7 +217,7 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
   Response.json(body, { status, headers: { 'cache-control': 'no-store', ...headers } })
 
 /** Why an agent may not act, as its script or its MCP client reads it. */
-const refusal = ({ status, error, message, retryAfter }: Refused) =>
+export const refusal = ({ status, error, message, retryAfter }: Refused): Response =>
   json(
     status,
     { error, error_description: message },
@@ -575,11 +581,15 @@ export const createCentral = ({
   }
 
   /**
-   * A person's own agent connecting: the same checks as `/mcp`, then a socket to the bot's broker
-   * object. Only where this Worker runs tools itself, since the broker holds the sockets.
+   * A person's own agent connecting, or a workflow they develop on their computer: the same checks as
+   * `/mcp`, then a socket to the bot's broker object. Only where this Worker runs tools itself,
+   * since the broker holds the sockets.
    */
   const agent = async (request: Request, name: string, waitUntil: WaitUntil) => {
-    if (tools === undefined || !AGENT_NAME.test(name)) return json(404, { error: 'not_found' })
+    const known = name.startsWith(DEV_PREFIX)
+      ? WORKFLOW_NAME.test(name.slice(DEV_PREFIX.length))
+      : AGENT_NAME.test(name)
+    if (tools === undefined || !known) return json(404, { error: 'not_found' })
     const admitted = await admit(request)
     if (admitted instanceof Response) return admitted
     return (await tools()).connect(request, name, {

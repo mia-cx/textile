@@ -1267,6 +1267,29 @@ export const methods = (env: Env) => {
       await announce(botId, true)
       return true
     },
+    setDeveloped: async (botId: string, name: string, actorId: string | null) => {
+      const [marked] = await db.batch([
+        db
+          .prepare(
+            `UPDATE workflows SET developed = ?
+             WHERE bot_id = ? AND name = ? AND enabled_revision IS NOT NULL`,
+          )
+          .bind(actorId === null ? 0 : 1, botId, name),
+        ...(actorId === null
+          ? []
+          : [
+              change(botId, {
+                workflowName: name,
+                action: 'develop',
+                revision: null,
+                subject: null,
+                actorId,
+                via: 'agent',
+              }),
+            ]),
+      ])
+      return (marked?.meta.changes ?? 0) > 0
+    },
     mayEnable: async (workflowId: string, repository: string) =>
       (await db
         .prepare(`SELECT 1 FROM workflows WHERE id = ?1 AND ${mayEnableBy('?2')}`)
@@ -1292,13 +1315,16 @@ export const methods = (env: Env) => {
     enabledRevisions: async (botId: string | null): Promise<ReadonlyArray<EnabledRevision>> => {
       const { results } = await db
         .prepare(
-          `SELECT ${ENABLED_COLUMNS} FROM workflow_revisions r
+          `SELECT ${ENABLED_COLUMNS}, w.developed FROM workflow_revisions r
            JOIN workflows w ON w.id = r.workflow_id AND w.enabled_revision = r.revision
            WHERE ?1 IS NULL OR w.bot_id = ?1 ORDER BY w.bot_id, w.name`,
         )
         .bind(botId ?? null)
-        .all<EnabledRow>()
-      return results.map(revision)
+        .all<EnabledRow & { developed: number }>()
+      return results.map((row) => ({
+        ...revision(row),
+        ...(row.developed === 1 && { developed: true }),
+      }))
     },
     listWorkflowRevisions: async (
       botId: string,
@@ -1645,7 +1671,7 @@ export const methods = (env: Env) => {
         db
           .prepare(
             `INSERT INTO workflow_runs (workflow_id, revision, event, outcome, error, logs,
-             received_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+             received_at, finished_at, local) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .bind(
             run.workflowId,
@@ -1656,6 +1682,7 @@ export const methods = (env: Env) => {
             JSON.stringify(run.logs),
             run.receivedAt.getTime(),
             run.finishedAt.getTime(),
+            run.local === true ? 1 : 0,
           ),
         // The run ranked `keep + 1`, newest first, and every older one go.
         db
@@ -1674,7 +1701,7 @@ export const methods = (env: Env) => {
       const { results } = await db
         .prepare(
           `SELECT r.id, w.name, r.revision, r.event, r.outcome, r.error, r.logs, r.received_at,
-           r.finished_at FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id
+           r.finished_at, r.local FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id
            WHERE w.bot_id = ?1 AND (?2 IS NULL OR w.name = ?2)
            AND (?3 = 0 OR r.outcome <> 'completed') AND r.finished_at >= ?4
            ORDER BY r.id DESC LIMIT ?5`,
@@ -1690,6 +1717,7 @@ export const methods = (env: Env) => {
           logs: string
           received_at: number
           finished_at: number
+          local: number
         }>()
       return results.map((row) => ({
         id: row.id,
@@ -1701,6 +1729,7 @@ export const methods = (env: Env) => {
         logs: JSON.parse(row.logs),
         receivedAt: new Date(row.received_at),
         finishedAt: new Date(row.finished_at),
+        ...(row.local === 1 && { local: true }),
       }))
     },
     pruneWorkflowRuns: async (before: Date) =>

@@ -54,10 +54,11 @@ export const serveRoute =
       }
       const response = answer(outcome.result)
       if (response !== undefined) {
-        record('completed', null, outcome.logs)
+        recordOutcome(record, outcome)
         return response
       }
-      record('crashed', 'The fetch handler answered with a malformed response.', outcome.logs)
+      const malformed = 'The fetch handler answered with a malformed response.'
+      record('crashed', malformed, outcome.logs, outcome.local)
       return refuseRoute(502, 'workflow_failed')
     } finally {
       // Kept alive past the response, so a caller hanging up doesn't cancel it.

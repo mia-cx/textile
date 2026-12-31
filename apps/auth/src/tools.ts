@@ -49,9 +49,17 @@ import {
 } from '@textile/workflow-bundle'
 import { Effect, Layer, ManagedRuntime, Schema } from 'effect'
 import guide from '../../docs/content/building-bots.md'
-import { actingBots } from './acting.ts'
+import { actingBots, notManaging } from './acting.ts'
 import { type AgentBroker, botOf } from './broker.ts'
-import { type Admitted, BOT_ID, IDLE_TIMEOUT_MS, type LocalTools, toolCalled } from './central.ts'
+import {
+  type Admitted,
+  BOT_ID,
+  DEV_PREFIX,
+  IDLE_TIMEOUT_MS,
+  type LocalTools,
+  refusal as refusalOf,
+  toolCalled,
+} from './central.ts'
 import type { DashboardChange, DashboardWorkflows } from './dashboard.ts'
 import { tokenMark } from './hosts.ts'
 import { beyond, type RepositoryRun } from './repositories.ts'
@@ -614,6 +622,11 @@ export const localTools = (
     const refused = await checked(bots, admitted)
     if (refused !== undefined) return refused
     if (actorId === undefined) return json(403, { error: 'no_discord_user' })
+    // Whoever runs a workflow on their own computer manages the bot, also when they bring its token.
+    if (name.startsWith(DEV_PREFIX) && admitted.token !== undefined) {
+      const ended = await notManaging(bots, botId, actorId)
+      if (ended !== undefined) return refusalOf(ended.refused)
+    }
     // After the checks, so a plain request tells the agent script why it can't connect.
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
       return json(426, { error: 'upgrade_required' }, { upgrade: 'websocket' })
@@ -622,6 +635,7 @@ export const localTools = (
       headers: {
         upgrade: 'websocket',
         [CONNECTED_HEADER]: JSON.stringify({
+          botId,
           userId: actorId,
           grantId,
           byGrant: admitted.token === undefined,
