@@ -3,8 +3,10 @@ import type { BotServer } from './servers.ts'
 
 /** What central calls on a bot's `Bot` object in the broker (`apps/broker`). */
 export interface AgentBroker {
-  verifyAgent(botId: string, token: string): RemoteAnswer
-  agent(botId: string, token: string, call: RemoteCall): RemoteAnswer
+  /** Check a token `personId` sent, a rate limit once they sent too many Discord hasn't accepted. */
+  verifyAgent(botId: string, token: string, personId: string | undefined): RemoteAnswer
+  /** A call as a token `personId` sent, checked first as `verifyAgent` does. */
+  agent(botId: string, token: string, call: RemoteCall, personId: string | undefined): RemoteAnswer
   /** As `agent`, with the bot's stored token. Call it only for an agent `acting.ts` let through. */
   agentAsStored(botId: string, call: RemoteCall): RemoteAnswer
   setSecret(botId: string, name: string, value: string): void

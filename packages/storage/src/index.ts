@@ -372,7 +372,7 @@ export interface Storage {
    * online until at least `until`; otherwise, unless Discord refused that token, a bot host is
    * asked to bring the bot online with `handoff`, the token sealed for bot hosts. Resolves whether
    * one was asked with this call's `handoff`. With `verified`, the token was checked with Discord
-   * as the bot's, and a later unchecked call doesn't replace the request before a host takes it.
+   * as the bot's, and a later unchecked call doesn't replace the request while it waits.
    * A token other than the stored one, brought `by` someone, is logged as their token change once
    * a bot host, which checks it with Discord first, stores it with `storeSealedToken`.
    */
@@ -386,9 +386,19 @@ export interface Storage {
   ) => Promise<boolean>
   /**
    * Take every waiting request: each `useBot` that asked for a host, and each offline bot that a
-   * workflow change left held. No other host takes them too.
+   * workflow change left held. No other host takes them too, until `lease.until`: one not finished
+   * by then with `finishBotRequest`, as when its host stopped, waits to be taken again. Without
+   * `lease`, a request is gone once taken.
    */
-  readonly takeBotRequests: () => Promise<ReadonlyArray<BotRequest>>
+  readonly takeBotRequests: (lease?: {
+    readonly now: number
+    readonly until: number
+  }) => Promise<ReadonlyArray<BotRequest>>
+  /**
+   * Remove `request`, taken until `until`, as dealt with. One that changed since, as by a newer
+   * token, stays for a host to take.
+   */
+  readonly finishBotRequest: (request: BotRequest, until: number) => Promise<void>
   /** Give a token stored before tokens had marks its mark, if `sealedToken` is still stored. */
   readonly markToken: (botId: string, sealedToken: string, tokenMark: string) => Promise<void>
   /**
@@ -775,15 +785,15 @@ export interface Storage {
   readonly recordBotDatabase: (botId: string, databaseId: string) => Promise<string>
   /**
    * Opt a person out of voice relay, or back in, in `scope`. Repeating either changes nothing.
-   * `clickId` is the interaction that asked for it: opting back in leaves an opt-out from a newer
-   * one, since Discord can replay an old click.
+   * `optOutId` is the interaction that opted them out, and opting back in undoes only that one.
+   * Resolves whether the person is now as asked: false when another opt-out in `scope` holds.
    */
   readonly setVoiceOptOut: (
     scope: VoiceOptOutScope,
     userId: string,
     optedOut: boolean,
-    clickId?: string,
-  ) => Promise<void>
+    optOutId: string,
+  ) => Promise<boolean>
   /** Whether a person opted out of relay by this bot in this server, or by every bot. */
   readonly voiceOptedOut: (botId: string, guildId: string, userId: string) => Promise<boolean>
   /**
@@ -932,6 +942,7 @@ const REMOTE = {
   storeSealedToken: true,
   useBot: true,
   takeBotRequests: true,
+  finishBotRequest: true,
   markToken: true,
   resealToken: true,
   loadBot: true,

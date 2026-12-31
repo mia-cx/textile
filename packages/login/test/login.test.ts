@@ -176,6 +176,38 @@ describe('Discord login', () => {
     expect((await refresh(next.refresh_token)).status).toBe(200)
   })
 
+  it('keeps a login through a Discord outage, whenever in the refresh it starts', async () => {
+    const oauth = discordOAuth()
+    /** The Discord endpoint that can't be reached now. */
+    let down = 'none'
+    const server = signIn({
+      ...oauth,
+      fetch: async (input, init) => {
+        if (String(input).endsWith(down)) throw new TypeError('fetch failed')
+        return oauth.fetch(input, init)
+      },
+    })
+    const { params } = await finishLogin(server, await beginLogin(server))
+    // Discord fails once it has rotated its token, for the code and for the refresh token alike.
+    down = '/oauth2/@me'
+    const redeemed = await redeem(server, params)
+    expect(redeemed.status).toBe(200)
+    const refresh = async (refresh_token: string) =>
+      redeem(server, { ...params, grant_type: 'refresh_token', refresh_token })
+    const refreshed = await refresh((await redeemed.json()).refresh_token)
+    expect(refreshed.status).toBe(200)
+    const tokens = await refreshed.json()
+
+    // It fails before that: the client may try again with the same token.
+    down = '/oauth2/token'
+    const unanswered = await refresh(tokens.refresh_token)
+    expect(unanswered.status).toBe(502)
+    expect(await unanswered.json()).toEqual({ error: 'temporarily_unavailable' })
+    down = 'none'
+    expect(await server.status(tokens.access_token)).toBe('authorized')
+    expect((await refresh(tokens.refresh_token)).status).toBe(200)
+  })
+
   it('binds refresh to its client, resource and allowlist, and outlives the client registration', async () => {
     const oauth = discordOAuth()
     const server = signIn(oauth)
@@ -374,6 +406,51 @@ describe('Discord login', () => {
       )
     expect((await register(16_384)).status).toBe(201)
     expect((await register(16_385)).status).toBe(400)
+  })
+})
+
+describe('Redirects on Textile’s own hosts', () => {
+  const ACTIVITIES = 'activities.test'
+  const register = (server: ReturnType<typeof signIn>, redirect: string) =>
+    server.fetch(
+      new Request('https://relay.test/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ redirect_uris: [redirect] }),
+      }),
+    )
+
+  it.each([
+    ['https://relay.test/workflows/1/name', 'a path on the site'],
+    ['https://relay.test/auth/callback/more', 'a path below the site’s callback'],
+    ['https://relay.test:8443/auth/callback', 'another port'],
+    ['https://relay.test./auth/callback', 'the host with a trailing dot'],
+    ['https://www.relay.test/auth/callback', 'a host below the site’s'],
+    [`https://${ACTIVITIES}/1/name`, 'the Activities’ host'],
+  ])('refuses %s at registration, and from a client that had it before: %s', async (redirect) => {
+    const server = signIn(discordOAuth(), { activityHost: ACTIVITIES })
+    expect((await register(server, redirect)).status).toBe(400)
+
+    // A registration as this server sealed it before it refused such redirects.
+    const { clientId, authorize } = await beginLogin(server)
+    const key = Buffer.from(Redacted.value(loginConfig.encryptionKey), 'base64')
+    const { payload } = await jwtDecrypt(clientId, key)
+    const earlier = await new EncryptJWT({ ...payload, redirects: [redirect] })
+      .setProtectedHeader({ ...decodeProtectedHeader(clientId), alg: 'dir', enc: 'A256GCM' })
+      .encrypt(key)
+    authorize.searchParams.set('client_id', earlier)
+    authorize.searchParams.set('redirect_uri', redirect)
+    expect((await server.fetch(new Request(authorize))).status).toBe(400)
+  })
+
+  it('accepts the site’s own callback, and a client on another host with a similar name', async () => {
+    const server = signIn(discordOAuth(), { activityHost: ACTIVITIES })
+    for (const redirect of [
+      'https://relay.test/auth/callback',
+      'https://myrelay.test/callback',
+      'http://127.0.0.1:45678/callback',
+    ])
+      expect((await register(server, redirect)).status).toBe(201)
   })
 })
 

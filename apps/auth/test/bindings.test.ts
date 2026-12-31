@@ -24,6 +24,7 @@ const env = (origin: string): Env => ({
       throw new Error('The waitlist is not used here.')
     },
   },
+  SIGN_INS_PER_CALLER: { limit: async () => ({ success: true }) },
 })
 
 const issuer = async (bindings: Env) => {

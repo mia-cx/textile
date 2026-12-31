@@ -9,6 +9,8 @@ afterEach(async () => {
 })
 
 const USER_ID = '158533742254751744'
+/** The click that opted them out. */
+const CLICK_ID = '900000000000000001'
 
 /** A TCP relay to `target` whose connections can all be cut, as a network failure would. */
 const relay = async (target: URL) => {
@@ -67,7 +69,7 @@ it("hears other processes' opt-outs, and listens again once its connection is cu
   )
   await vi.waitFor(() => expect(live).toBe(1))
 
-  await writer.setVoiceOptOut({ everywhere: true }, USER_ID, true)
+  await writer.setVoiceOptOut({ everywhere: true }, USER_ID, true, CLICK_ID)
   await vi.waitFor(() =>
     expect(changes).toContainEqual({
       scope: { everywhere: true },
@@ -81,7 +83,7 @@ it("hears other processes' opt-outs, and listens again once its connection is cu
   await vi.waitFor(() => expect(live).toBe(2))
 
   const scope = { botId: '345678901234567890', guildId: '234567890123456789' }
-  await writer.setVoiceOptOut(scope, USER_ID, true)
+  await writer.setVoiceOptOut(scope, USER_ID, true, CLICK_ID)
   await vi.waitFor(() => expect(changes).toContainEqual({ scope, userId: USER_ID, optedOut: true }))
   expect(await reader.voiceOptedOut(scope.botId, scope.guildId, USER_ID)).toBe(true)
 })
@@ -110,9 +112,9 @@ it('drops a person before their opt-out is stored and after, then has hosts look
   const look = { scope, userId: USER_ID, optedOut: false }
 
   // The second undo is a retry of one whose announcement hosts never heard.
-  await storage.setVoiceOptOut(scope, USER_ID, true)
-  await storage.setVoiceOptOut(scope, USER_ID, false)
-  await storage.setVoiceOptOut(scope, USER_ID, false)
+  await storage.setVoiceOptOut(scope, USER_ID, true, CLICK_ID)
+  await storage.setVoiceOptOut(scope, USER_ID, false, CLICK_ID)
+  await storage.setVoiceOptOut(scope, USER_ID, false, CLICK_ID)
   await vi.waitFor(() => expect(changes).toHaveLength(5))
   expect(changes).toEqual([drop, drop, look, look, look])
 })

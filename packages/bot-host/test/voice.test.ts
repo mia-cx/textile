@@ -30,6 +30,8 @@ const SILENCE = Buffer.from([0xf8, 0xff, 0xfe])
 const ALICE = FAKE_VOICE_MEMBER_ID
 const BOB = '222222222222222222'
 const CAROL = '333333333333333333'
+/** The click behind an opt-out that a test stores itself. */
+const CLICK = '800000000000000001'
 
 const cleanup: Array<() => unknown> = []
 afterEach(async () => {
@@ -841,6 +843,22 @@ const click = (gateway: Awaited<ReturnType<typeof fakeGateway>>, userId: string,
     },
   })
 
+/** Textile's replies to clicks so far, oldest first. */
+const replies = (gateway: Awaited<ReturnType<typeof fakeGateway>>) =>
+  gateway.rest
+    .filter(({ method }) => method === 'PATCH')
+    .map(
+      ({ body }) =>
+        body as { content: string; components: Array<{ components: [{ custom_id: string }] }> },
+    )
+/** Resolves with the undo button on the `count`th reply, as `click` takes it, once it is there. */
+const undoOn = async (gateway: Awaited<ReturnType<typeof fakeGateway>>, count: number) => {
+  await vi.waitFor(() => expect(replies(gateway)).toHaveLength(count))
+  const id = replies(gateway)[count - 1]?.components[0]?.components[0].custom_id ?? ''
+  expect(id).toMatch(/^textile:voice:undo:/)
+  return id.slice('textile:voice:'.length)
+}
+
 const NOTICE = `/channels/${FAKE_VOICE_CHANNEL_ID}/messages`
 const ELSEWHERE = '345678901234567891'
 
@@ -920,7 +938,7 @@ describe('receiving voice', () => {
 
   it('sends opus-rtp with the RTP header and arrival time of each packet, lost and swapped ones too', async () => {
     const { voice, voiceServer, storage, clock } = await start({ members: [ALICE, BOB, CAROL] })
-    await storage.setVoiceOptOut({ everywhere: true }, CAROL, true)
+    await storage.setVoiceOptOut({ everywhere: true }, CAROL, true, CLICK)
     await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)
     await daveReady(voiceServer)
     const { agent, socket } = await agentSocket()
@@ -1095,39 +1113,48 @@ describe('receiving voice', () => {
     )
   })
 
-  it('stops relaying once the notice is deleted, until a join posts it anew', async () => {
-    let deleted = false
-    const { voice, voiceServer, gateway, clock } = await start({
-      through: (discordFetch) => async (input, init) =>
-        deleted && /\/messages\/\d+$/.test(new URL(String(input)).pathname)
-          ? Response.json({ code: 10008, message: 'Unknown Message' }, { status: 404 })
-          : discordFetch(input, init),
-    })
-    await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)
-    await daveReady(voiceServer)
-    const { agent, socket } = await agentSocket()
-    const heard = listen(agent)
-    voice.attach(GUILD_ID, socket, { codec: 'opus' })
-    await vi.waitFor(() => expect(heard.events).toEqual([{ type: 'join', user_id: ALICE }]))
+  it.each([
+    ['deleted', { code: 10008, message: 'Unknown Message' }, 404],
+    ['edited', { edited_timestamp: '2026-12-31T12:00:00.000000+00:00' }, 200],
+    ['left without its buttons', { components: [] }, 200],
+  ])(
+    'stops relaying once the notice is %s, until a join posts it anew',
+    async (_, change, status) => {
+      let changed = false
+      const { voice, voiceServer, gateway, clock } = await start({
+        through: (discordFetch) => async (input, init) => {
+          const response = await discordFetch(input, init)
+          return changed && /\/messages\/\d+$/.test(new URL(String(input)).pathname)
+            ? Response.json({ ...(await response.json()), ...change }, { status })
+            : response
+        },
+      })
+      await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)
+      await daveReady(voiceServer)
+      const { agent, socket } = await agentSocket()
+      const heard = listen(agent)
+      voice.attach(GUILD_ID, socket, { codec: 'opus' })
+      await vi.waitFor(() => expect(heard.events).toEqual([{ type: 'join', user_id: ALICE }]))
 
-    // Still up at the first check.
-    clock.advance(NOTICE_CHECK_MS)
-    await settle()
-    expect(heard.events).toHaveLength(1)
+      // Still up at the first check.
+      clock.advance(NOTICE_CHECK_MS)
+      await settle()
+      expect(heard.events).toHaveLength(1)
 
-    deleted = true
-    clock.advance(NOTICE_CHECK_MS)
-    await vi.waitFor(() => expect(heard.events.at(-1)).toEqual({ type: 'leave', user_id: ALICE }))
-    expect(voiceStates(gateway).at(-1)).toMatchObject({ d: { self_deaf: true } })
-    await voiceServer.speak(ALICE, speech(3, 0xa0))
-    await settle()
-    expect(heard.audio).toEqual([])
+      changed = true
+      clock.advance(NOTICE_CHECK_MS)
+      await vi.waitFor(() => expect(heard.events.at(-1)).toEqual({ type: 'leave', user_id: ALICE }))
+      expect(voiceStates(gateway).at(-1)).toMatchObject({ d: { self_deaf: true } })
+      await voiceServer.speak(ALICE, speech(3, 0xa0))
+      await settle()
+      expect(heard.audio).toEqual([])
 
-    deleted = false
-    expect(await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)).toEqual({ receiving: true })
-    expect(gateway.rest.filter(({ path }) => path === NOTICE)).toHaveLength(2)
-    await vi.waitFor(() => expect(heard.events.at(-1)).toEqual({ type: 'join', user_id: ALICE }))
-  })
+      changed = false
+      expect(await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)).toEqual({ receiving: true })
+      expect(gateway.rest.filter(({ path }) => path === NOTICE)).toHaveLength(2)
+      await vi.waitFor(() => expect(heard.events.at(-1)).toEqual({ type: 'join', user_id: ALICE }))
+    },
+  )
 
   it('stops relaying when the bot is moved to a channel without the notice', async () => {
     const { voice, voiceServer, gateway } = await start()
@@ -1349,7 +1376,7 @@ describe('receiving voice', () => {
       ]),
     )
     // Alice opts out through another bot host, which this one can't hear about.
-    await storage.setVoiceOptOut({ everywhere: true }, ALICE, true)
+    await storage.setVoiceOptOut({ everywhere: true }, ALICE, true, CLICK)
     await voiceServer.speak(ALICE, speech(2, 0xa0))
     await voiceServer.speak(BOB, speech(2, 0xb0))
     await settle()
@@ -1374,7 +1401,7 @@ describe('receiving voice', () => {
     // Only sending, the bot misses Alice's opt-out through another host during an outage.
     expect(await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID)).toEqual({ receiving: false })
     outage.start()
-    await storage.setVoiceOptOut({ everywhere: true }, ALICE, true)
+    await storage.setVoiceOptOut({ everywhere: true }, ALICE, true, CLICK)
     outage.end()
 
     // Receiving again, a new socket arrives before storage answers.
@@ -1446,9 +1473,9 @@ describe('receiving voice', () => {
     await vi.waitFor(() => expect(heard.events).toEqual([{ type: 'join', user_id: ALICE }]))
 
     // What another bot host stores when someone clicks its bot's notice.
-    await storage.setVoiceOptOut({ everywhere: true }, ALICE, true)
+    await storage.setVoiceOptOut({ everywhere: true }, ALICE, true, CLICK)
     await vi.waitFor(() => expect(heard.events.at(-1)).toEqual({ type: 'leave', user_id: ALICE }))
-    await storage.setVoiceOptOut({ everywhere: true }, ALICE, false)
+    await storage.setVoiceOptOut({ everywhere: true }, ALICE, false, CLICK)
     await vi.waitFor(() => expect(heard.events.at(-1)).toEqual({ type: 'join', user_id: ALICE }))
   })
 
@@ -1475,7 +1502,7 @@ describe('receiving voice', () => {
         {
           method: 'PATCH',
           path: `/webhooks/${BOT_ID}/interaction-token-${clicks}/messages/@original`,
-          body: { components: [{ components: [{ custom_id: 'textile:voice:undo:bot' }] }] },
+          body: { components: [{ components: [{ label: 'Undo' }] }] },
         },
       ]),
     )
@@ -1485,7 +1512,7 @@ describe('receiving voice', () => {
     await settle()
     expect(heard.audio).toEqual([])
 
-    click(gateway, ALICE, 'undo:bot')
+    click(gateway, ALICE, await undoOn(gateway, 1))
     await vi.waitFor(() => expect(heard.events.at(-1)).toEqual({ type: 'join', user_id: ALICE }))
     await vi.waitFor(() =>
       expect(gateway.rest.slice(-2)).toMatchObject([
@@ -1503,39 +1530,38 @@ describe('receiving voice', () => {
     expect(dispatched).not.toContain('INTERACTION_CREATE')
   })
 
-  it('keeps a newer opt-out when Discord replays an older undo', async () => {
+  it('undoes an opt-out only with the button its own reply showed that person', async () => {
     const { gateway, storage } = await start()
     await vi.waitFor(() => expect(gateway.connections[0]?.received[0]).toMatchObject({ op: 2 }))
     const optedOut = () => storage.voiceOptedOut(BOT_ID, GUILD_ID, ALICE)
-    const answered = (count: number) =>
-      vi.waitFor(() =>
-        expect(gateway.rest.filter(({ method }) => method === 'PATCH')).toHaveLength(count),
-      )
     click(gateway, ALICE, 'opt-out:all')
-    await answered(1)
-    click(gateway, ALICE, 'undo:all')
-    const undo = clicks
-    await answered(2)
-    expect(await optedOut()).toBe(false)
+    const older = await undoOn(gateway, 1)
+    click(gateway, BOB, 'opt-out:all')
+    const bobs = await undoOn(gateway, 2)
+    click(gateway, ALICE, 'opt-out:all')
+    const shown = await undoOn(gateway, 3)
 
-    // Alice opts out again, twice, before a resumed session replays her undo.
-    click(gateway, ALICE, 'opt-out:all')
-    await answered(3)
-    const between = ++clicks
-    click(gateway, ALICE, 'opt-out:all')
-    await answered(4)
-    for (const [replayed, count] of [
-      [undo, 5],
-      // Newer than the first of those opt-outs, but not than the second.
-      [between, 6],
-    ] as const) {
-      const next = clicks
-      clicks = replayed - 1
-      click(gateway, ALICE, 'undo:all')
-      clicks = next
-      await answered(count)
+    let count = 3
+    for (const other of ['undo:all', 'undo:all:0', older, bobs]) {
+      click(gateway, ALICE, other)
+      count += 1
+      await vi.waitFor(() => expect(replies(gateway)).toHaveLength(count))
+      expect(replies(gateway).at(-1)).toEqual({
+        content: expect.stringContaining(
+          'press "Opt out of all Textile bots" under my voice notice again',
+        ),
+        components: [],
+      })
       expect(await optedOut()).toBe(true)
     }
+
+    // A second click on the right one, before the first is answered, says the same.
+    click(gateway, ALICE, shown)
+    click(gateway, ALICE, shown)
+    await vi.waitFor(() => expect(replies(gateway)).toHaveLength(count + 2))
+    for (const reply of replies(gateway).slice(-2))
+      expect(reply.content).toBe('Textile bots can relay your voice again.')
+    expect(await optedOut()).toBe(false)
   })
 
   it('keeps a speaker who opted out of every bot out of later sessions until they undo it', async () => {
@@ -1571,7 +1597,7 @@ describe('receiving voice', () => {
     expect(heard.audio).toEqual([])
     expect(heard.events).toEqual([{ type: 'join', user_id: BOB }])
 
-    click(gateway, ALICE, 'undo:all')
+    click(gateway, ALICE, await undoOn(gateway, 1))
     await vi.waitFor(() => expect(heard.events.at(-1)).toEqual({ type: 'join', user_id: ALICE }))
     voiceServer.disconnectMember(BOB)
     await vi.waitFor(() => expect(heard.events.at(-1)).toEqual({ type: 'leave', user_id: BOB }))

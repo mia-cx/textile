@@ -8,6 +8,7 @@ import {
 import { connectStorage, type Storage } from '@textile/storage'
 import { Config, ConfigProvider, Effect } from 'effect'
 import { type AgentBroker, botOf } from './broker.ts'
+import { pastSignInLimit } from './callers.ts'
 import { callRecorder, createCentral, type LocalTools, recordAgentCalls } from './central.ts'
 import { botChoices } from './consent.ts'
 import { createDashboard } from './dashboard.ts'
@@ -87,6 +88,8 @@ export type Env = {
   readonly [Setting in Exclude<(typeof SETTINGS)[number], OptionalSetting>]: string
 } & { readonly [Setting in OptionalSetting]?: string } & {
   readonly WAITLIST?: D1
+  /** How many sign-in requests one caller may make (`callers.ts`). */
+  readonly SIGN_INS_PER_CALLER: RateLimit
 } & CentralEnv
 
 /**
@@ -181,6 +184,7 @@ const loginFor = (env: Env, storage: (() => Promise<Storage>) | undefined) =>
       // Without storage, as where this only signs people in, no client has a grant to check.
       ...(storage === undefined ? {} : { grants: storedGrants(storage) }),
       ...(bots === undefined ? {} : { bots }),
+      activityHost: env.ACTIVITY_HOST || undefined,
       log,
     })
   }).pipe(
@@ -311,7 +315,8 @@ const centralFor = (
         ...(bots !== undefined &&
           recordCall !== undefined && {
             bringToken: tokenReplacer({
-              verify: async (botId, token) => botOf(bots, botId).verifyAgent(botId, token),
+              verify: async (botId, token, actorId) =>
+                botOf(bots, botId).verifyAgent(botId, token, actorId),
               record: recordCall,
             }),
           }),
@@ -402,6 +407,10 @@ export default {
       pathname.startsWith(ISSUER_METADATA) ||
       (central !== undefined && pathname.startsWith(RESOURCE_METADATA))
     if (!served) return notFound()
+    if (PATHS.includes(pathname) && request.method !== 'OPTIONS') {
+      const refused = await pastSignInLimit(request, env.SIGN_INS_PER_CALLER)
+      if (refused !== undefined) return refused
+    }
     // Finished even if the browser goes away: sign-ins queue for the community bot behind each
     // other, and one dropped while joining the waitlist would never let the next one through.
     const answer = login.fetch(request)

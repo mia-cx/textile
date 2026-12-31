@@ -37,7 +37,7 @@ import { Effect, Redacted } from 'effect'
 import { activitySignIn, type SignInAnswer, type TokenOwner } from './activity.ts'
 import { agentCalls } from './agent.ts'
 import { agentSockets } from './agent-sockets.ts'
-import { importKey, openEnvelope, sealEnvelope } from './envelope.ts'
+import { importKeys, openEnvelope, sealEnvelope } from './envelope.ts'
 import { previewTokens } from './previews.ts'
 import { servedValues } from './served.ts'
 import { routeSlots } from './slots.ts'
@@ -85,12 +85,14 @@ export interface Env {
   /** The storage Worker, through a service binding. */
   readonly STORAGE: Fetcher
   readonly STORAGE_SECRET: string
-  /** The bot hosts' token key, from `deriveVaultKeys`, in base64. */
+  /** The bot hosts' token key, from `deriveVaultKeys`, in base64; several, while it is changed. */
   readonly BOT_TOKEN_KEY: string
-  /** The bot hosts' workflow secret key, from `deriveVaultKeys`, in base64. */
+  /** The bot hosts' workflow secret key, the same way. */
   readonly WORKFLOW_SECRET_KEY: string
   /** Textile's own zone, which workflows can't reach by URL. */
   readonly PLATFORM_ZONE: string
+  /** How many tokens Discord hasn't accepted one person may have checked, across all bots. */
+  readonly NEW_TOKENS_PER_PERSON: RateLimit
   /** The outbound parameter the dispatch Worker passes with each run. */
   readonly run?: Run
 }
@@ -197,9 +199,9 @@ export class Bot extends DurableObject<Env> {
   readonly #token = retained(async () => {
     const bot = await (await this.#storage.get()).loadBot(this.#botId)
     if (bot === undefined) throw new Error(`Bot ${this.#botId} has no stored token.`)
-    const key = await importKey(this.env.BOT_TOKEN_KEY)
+    const keys = await importKeys(this.env.BOT_TOKEN_KEY)
     const token = await openEnvelope(
-      key,
+      keys,
       this.#botId,
       bot.sealedToken,
       `Bot ${this.#botId}'s token`,
@@ -221,7 +223,7 @@ export class Bot extends DurableObject<Env> {
   readonly #previews = previewTokens()
   readonly #limiter = createRateLimiter(REST)
   /** Agents' calls through central, on the same buckets as the bot's workflows. */
-  readonly #agent = agentCalls(this.#limiter, REST)
+  readonly #agent = agentCalls(this.#limiter, REST, this.env.NEW_TOKENS_PER_PERSON)
   readonly #turns = botTurns()
   /** The agents people keep connected to the bot, which its workflows reach by name. */
   readonly #connected = agentSockets(this.ctx, async ({ userId, grantId, byGrant }) => {
@@ -265,8 +267,8 @@ export class Bot extends DurableObject<Env> {
 
   /**
    * Make Discord calls as the bot's stored token, or as `agent` asks: the agent's token this
-   * object accepted, or else the stored one only if its mark is the agent's. A 401 drops the
-   * stored token, so the next call reads it again.
+   * object accepted, or else the stored one only if its mark is the agent's. One Discord refuses is
+   * read again from storage, so a token replaced since this object read it works at once.
    */
   #discord(
     label: string,
@@ -282,26 +284,35 @@ export class Bot extends DurableObject<Env> {
       }
       return token
     }
+    const read = Effect.tryPromise({
+      try: tokenFor,
+      // The run sees a 503 it can retry; the operator sees why.
+      catch: (cause) => {
+        log(`${label}: its token could not be read: ${String(cause)}`)
+        return tokenUnavailable()
+      },
+    })
+    const send = (call: DiscordRequest, token: string) =>
+      Effect.flatMap(DiscordRest, (rest) => rest.request(call)).pipe(
+        Effect.provide(DiscordRest.shared(Redacted.make(token), this.#limiter)),
+      )
     return (call, signal) =>
-      Effect.tryPromise({
-        try: tokenFor,
-        // The run sees a 503 it can retry; the operator sees why.
-        catch: (cause) => {
-          log(`${label}: its token could not be read: ${String(cause)}`)
-          return tokenUnavailable()
-        },
-      }).pipe(
+      read.pipe(
         Effect.flatMap((token) =>
-          Effect.flatMap(DiscordRest, (rest) => rest.request(call)).pipe(
-            Effect.provide(DiscordRest.shared(Redacted.make(token), this.#limiter)),
-          ),
-        ),
-        Effect.tapError((error) =>
-          Effect.sync(() => {
-            if (error._tag === 'DiscordApiError' && error.httpStatus === UNAUTHORIZED) {
+          send(call, token).pipe(
+            Effect.catch((error) => {
+              if (error._tag !== 'DiscordApiError' || error.httpStatus !== UNAUTHORIZED) {
+                return Effect.fail(error)
+              }
               this.#token.forget()
-            }
-          }),
+              return read.pipe(
+                Effect.orElseSucceed(() => token),
+                Effect.flatMap((current) =>
+                  current === token ? Effect.fail(error) : send(call, current),
+                ),
+              )
+            }),
+          ),
         ),
         // DiscordRest aborts its HTTP request with the request context's signal.
         Effect.provideService(McpRequestContext, {
@@ -419,8 +430,8 @@ export class Bot extends DurableObject<Env> {
    */
   async setSecret(botId: string, name: string, value: string): Promise<void> {
     this.#serving(botId)
-    const key = await importKey(this.env.WORKFLOW_SECRET_KEY)
-    const sealed = await sealEnvelope(key, `secret:${botId}:${name}`, value)
+    const keys = await importKeys(this.env.WORKFLOW_SECRET_KEY)
+    const sealed = await sealEnvelope(keys, `secret:${botId}:${name}`, value)
     await (await this.#storage.get()).storeSealedSecret(botId, name, sealed)
   }
 
@@ -428,7 +439,7 @@ export class Bot extends DurableObject<Env> {
   async #secretsOf(botId: string, names: ReadonlyArray<string>) {
     if (names.length === 0) return new Map<string, string>()
     const sealed = await (await this.#storage.get()).loadSealedSecrets(botId, names)
-    const key = await importKey(this.env.WORKFLOW_SECRET_KEY)
+    const keys = await importKeys(this.env.WORKFLOW_SECRET_KEY)
     return new Map(
       await Promise.all(
         sealed.map(
@@ -437,7 +448,7 @@ export class Bot extends DurableObject<Env> {
               name,
               // As the bot hosts' vault seals it (`secretContext` in packages/bot-host).
               await openEnvelope(
-                key,
+                keys,
                 `secret:${botId}:${name}`,
                 sealedValue,
                 `Bot ${botId}'s secret ${name}`,
@@ -510,15 +521,20 @@ export class Bot extends DurableObject<Env> {
    * Check an agent's bot token with Discord, as a bot host does before it runs an MCP request:
    * the bot's user, or why it's refused. Only central calls it (`agent.ts`).
    */
-  verifyAgent(botId: string, token: string): Promise<RemoteAnswer> {
+  verifyAgent(botId: string, token: string, personId: string | undefined): Promise<RemoteAnswer> {
     this.#serving(botId)
-    return this.#agent.verify(botId, token)
+    return this.#agent.verify(botId, token, { personId })
   }
 
-  /** One Discord call for an agent's MCP request, as its own token. Only central calls it. */
-  agent(botId: string, token: string, call: RemoteCall): Promise<RemoteAnswer> {
+  /** One Discord call as a token `personId` sent. Only central calls it. */
+  agent(
+    botId: string,
+    token: string,
+    call: RemoteCall,
+    personId: string | undefined,
+  ): Promise<RemoteAnswer> {
     this.#serving(botId)
-    return this.#agent.call(botId, token, call)
+    return this.#agent.call(botId, token, call, { personId })
   }
 
   /**
@@ -542,7 +558,7 @@ export class Bot extends DurableObject<Env> {
       })
     const token = await read()
     if (token === undefined) return remoteAnswer({ ok: false, error: tokenUnavailable() })
-    const answer = await this.#agent.call(botId, token, call, signal)
+    const answer = await this.#agent.call(botId, token, call, 'stored', signal)
     if (answer.ok) return answer
     const error = restErrorOf(answer.error)
     if (error._tag !== 'DiscordApiError' || error.httpStatus !== UNAUTHORIZED) return answer
@@ -550,7 +566,7 @@ export class Bot extends DurableObject<Env> {
     const current = await read()
     return current === undefined || current === token
       ? answer
-      : this.#agent.call(botId, current, call, signal)
+      : this.#agent.call(botId, current, call, 'stored', signal)
   }
 
   /** The bot's own user, which a run's client reports as `client.user`. Read once. */

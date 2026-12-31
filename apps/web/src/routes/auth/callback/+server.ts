@@ -12,7 +12,7 @@ const SERVERS = '/servers'
  * the community server's waitlist. Any other error, or a code that won't redeem, means sign-in didn't finish. Someone
  * already signed in who came from the servers' page goes back there either way, still signed in.
  */
-export const GET: RequestHandler = async ({ url, cookies, locals }) => {
+export const GET: RequestHandler = async ({ request, url, cookies, locals }) => {
   const { issuer, sessionKey } = signInConfig(locals.env)
   const flow = await unseal<Flow>(sessionKey, FLOW_COOKIE, cookies.get(FLOW_COOKIE))
   const params = url.searchParams
@@ -31,7 +31,7 @@ export const GET: RequestHandler = async ({ url, cookies, locals }) => {
   const code = params.get('code')
   if (!code) return without('/access')
   // As at /login, the log names the stage only.
-  const redeemed = await redeem(locals.env, issuer, url.origin, flow, code).catch(() => {
+  const redeemed = await redeem(locals.env, request, issuer, url.origin, flow, code).catch(() => {
     // biome-ignore lint/suspicious/noConsole: Workers Logs is where an operator sees the auth server failing.
     console.error('Sign-in failed: the auth server did not redeem the code.')
   })

@@ -96,3 +96,28 @@ it.each([
   expect(((await response.json()) as { message: string }).message).toContain(reason)
   expect(discord).not.toHaveBeenCalled()
 })
+
+it.each([
+  ['canary.discord.com', false, 'Discord’s other releases answer its API too'],
+  ['ptb.discord.com', false, 'as this one does'],
+  ['discordapp.com', false, 'and so does its older domain'],
+  ['canary.discordapp.com', false, 'with its releases'],
+  ['discord.com.', false, 'a trailing dot names the same host'],
+  ['cdn.discordapp.com', true, 'attachments and avatars are only files'],
+  ['status.discord.com', true, 'the status page is not the API'],
+  ['notdiscord.com', true, 'someone else’s host with a similar name'],
+])('lets a run that was granted %s reach it: %s, since %s', async (host, reached) => {
+  const egress = vi.fn(async () => new Response('reached'))
+  const broker = makeBroker({
+    operations: catalog.all,
+    grants: { operations: [], families: [], hosts: [host] },
+    discord: () => Effect.die('unused'),
+    egress,
+    onDenied: () => {},
+  })
+
+  const response = await broker(new Request(`https://${host}/api/v10/users/@me`))
+
+  expect(response.status).toBe(reached ? 200 : 403)
+  expect(egress).toHaveBeenCalledTimes(reached ? 1 : 0)
+})
