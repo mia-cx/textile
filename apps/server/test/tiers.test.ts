@@ -432,7 +432,7 @@ describe('forwarding to a bot host', () => {
 })
 
 describe('workflow events across bot hosts', () => {
-  /** Serve `handler` over HTTP on `port`, as the binary does. */
+  /** Serve `handler` over HTTP on `port`, as the binary does. One that rejects drops its connection. */
   const serve = async (
     handler: { fetch: (request: Request) => Promise<Response> },
     port: number,
@@ -444,13 +444,16 @@ describe('workflow events across bot hosts', () => {
       for (const [name, value] of Object.entries(request.headers)) {
         if (typeof value === 'string') headers.set(name, value)
       }
-      const answer = await handler.fetch(
-        new Request(`http://127.0.0.1:${port}${request.url}`, {
-          method: request.method ?? 'GET',
-          headers,
-          ...(body === '' ? {} : { body }),
-        }),
-      )
+      const answer = await handler
+        .fetch(
+          new Request(`http://127.0.0.1:${port}${request.url}`, {
+            method: request.method ?? 'GET',
+            headers,
+            ...(body === '' ? {} : { body }),
+          }),
+        )
+        .catch(() => undefined)
+      if (answer === undefined) return void request.socket.destroy()
       response.writeHead(answer.status).end(await answer.text())
     }).listen(port, '127.0.0.1')
     await once(server, 'listening')
@@ -521,6 +524,46 @@ describe('workflow events across bot hosts', () => {
     expect(refused.status).toBe(503)
 
     for (const server of servers) server.close()
+  })
+
+  it("offers an event again under the same ID when its owner's answer is lost", async () => {
+    const ports = [await reservedPort(), await reservedPort()]
+    const hosts = ports.map((port) => `http://127.0.0.1:${port}`)
+    const [owner = '', other = ''] = hosts
+    const botId = botOwnedBy(hosts, owner)
+    const ids: unknown[] = []
+    const host = createBotHost({ hosts, secret: SECRET, self: owner }, vi.fn(), {
+      bots: { own: async () => true },
+      workflows: { dispatch: ({ id }) => ids.push(id) },
+    })
+    // The owner takes each event, but its first answer never arrives.
+    let answers = 0
+    const server = await serve(
+      {
+        fetch: async (request) => {
+          const answer = await host.fetch(request)
+          answers += 1
+          if (answers === 1) throw new Error('The connection dropped.')
+          return answer
+        },
+      },
+      ports[0] ?? 0,
+    )
+    const route = routeDispatches(
+      { hosts, secret: SECRET, self: other },
+      { bots: { own: async () => true }, workflows: { dispatch: vi.fn() } },
+      vi.fn(),
+    )
+
+    route({
+      botId,
+      token: botToken(botId),
+      dispatch: { t: 'MESSAGE_CREATE', d: {} },
+      id: 'session:7',
+    })
+
+    await vi.waitFor(() => expect(ids).toEqual(['session:7', 'session:7']), { timeout: 3_000 })
+    server.close()
   })
 
   it('sends an owner from before slices the dispatch alone, never its slice', async () => {

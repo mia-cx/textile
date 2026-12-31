@@ -286,6 +286,20 @@ describe('a bot host with the dispatch Worker', () => {
     )
   })
 
+  it('runs an event once, though it arrives again, as after a lost answer or a replay', async () => {
+    const { host, posted } = await setup()
+
+    host.dispatch({ ...message('first'), id: 'session:7' })
+    host.dispatch({ ...message('first'), id: 'session:7' })
+    host.dispatch({ ...message('second'), id: 'session:8' })
+
+    // They run in order, so a repeat would be posted before the second.
+    await vi.waitFor(() => expect(posted).toHaveLength(1))
+    posted[0]?.finish()
+    await vi.waitFor(() => expect(posted).toHaveLength(2))
+    expect(carried(posted)).toEqual(['first', 'second'])
+  })
+
   it("posts an event with its cache slice, as the workflow's intents show it", async () => {
     const { host, posted } = await setup()
     const cached = { id: '900000000000000001', author: { id: HUMAN }, content: 'before' }

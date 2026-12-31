@@ -207,6 +207,8 @@ const NOT_FOUND = 404
 const FORWARD_PATHS: ReadonlySet<string> = new Set([DISPATCH_PATH, SLICED_DISPATCH_PATH])
 /** When the forwarding host's shard received the event, in epoch milliseconds. */
 const RECEIVED_AT_HEADER = 'x-textile-received-at'
+/** The event's `id`, by which the owner runs it once though it's offered again. */
+const EVENT_ID_HEADER = 'x-textile-event-id'
 
 /**
  * A bot host's router for the workflow events its shards receive. Each runs on the bot's REST
@@ -246,6 +248,7 @@ export const routeDispatches = (
           authorization: `Bearer ${secret}`,
           'x-discord-bot-token': event.token,
           [RECEIVED_AT_HEADER]: String(event.receivedAt),
+          ...(event.id === undefined ? {} : { [EVENT_ID_HEADER]: event.id }),
           'content-type': 'application/json',
         },
         body: JSON.stringify(body),
@@ -446,10 +449,12 @@ const forwardedEvent = async (
   const { t, d } = forwarded
   const slice = path === SLICED_DISPATCH_PATH ? forwarded.slice : undefined
   const receivedAt = Number(request.headers.get(RECEIVED_AT_HEADER) ?? Number.NaN)
+  const id = request.headers.get(EVENT_ID_HEADER)
   return {
     botId,
     token,
     dispatch: { t, d },
+    ...(id === null ? {} : { id }),
     ...(slice && { slice }),
     ...(Number.isFinite(receivedAt) ? { receivedAt } : {}),
   }

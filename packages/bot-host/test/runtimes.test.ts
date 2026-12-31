@@ -268,7 +268,14 @@ it('runs every shard Discord recommends, one Identify per concurrency bucket at 
   }
   await vi.waitFor(() => {
     for (const shardId of [0, 1, 2, 3]) {
-      expect(onDispatch).toHaveBeenCalledWith(BOT_ID, 'MESSAGE_CREATE', { shardId }, undefined)
+      expect(onDispatch).toHaveBeenCalledWith(
+        BOT_ID,
+        'MESSAGE_CREATE',
+        { shardId },
+        undefined,
+        // Its session and sequence number, which Discord repeats when it replays the event.
+        'fake-session:2',
+      )
     }
   })
 

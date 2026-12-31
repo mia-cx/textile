@@ -318,7 +318,9 @@ disagree on the list, a bot's new owner answers 503 until its old owner restarts
 A bot's shards spread across the bot hosts that are running, each shard on one host at a time.
 Each host renews its leases in storage every five seconds. When a host stops, the others
 resume its shards within five seconds; when one dies, within about 20, once its leases expire.
-Discord replays the events sent in between. A host that cannot reach storage stops its shards
+Discord replays the events sent in between. The host that runs a bot's workflows remembers each
+event for two minutes, so one that arrives again runs once, unless that host itself died in
+between. A host that cannot reach storage stops its shards
 before its leases expire, so another host never runs them at the same time. Each take of a lease
 is its own hold, and storage keeps a session write only while the hold it was made under has the
 lease, so a late write from a host, or from an earlier hold on the same host, never replaces the

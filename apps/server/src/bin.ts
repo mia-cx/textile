@@ -244,12 +244,12 @@ const startBotHosting = (
           owns: placement.owns,
           ...(placement.handoff && { handoff: placement.handoff }),
           cache: createGatewayCache({ maxBytes: cacheBytes }),
-          onDispatch: (botId, t, d, slice) => {
+          onDispatch: (botId, t, d, slice, id) => {
             const token = bots.tokenOf(botId)
             if (route === undefined || token === undefined) return
             if (typeof d !== 'object' || d === null) return
             const dispatch = { t, d: d as Record<string, unknown> }
-            route({ botId, token, dispatch, ...(slice && { slice }) })
+            route({ botId, token, dispatch, ...(slice && { slice }), ...(id && { id }) })
           },
           // A workflow enabled, disabled, or deleted elsewhere, such as by central on Cloudflare.
           onWorkflowsChanged: (botId) => reload?.(botId),
