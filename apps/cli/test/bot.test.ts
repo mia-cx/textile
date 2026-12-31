@@ -1,0 +1,82 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { deploy } from '../src/deploy.ts'
+import { rollBack, setSecret, showLogs } from '../src/operate.ts'
+
+const BOT_ID = '345678901234567890'
+const GRANTS = { families: [], operations: [], hosts: [] }
+
+/** What the relay answers each tool the commands call. */
+const ANSWERS: Readonly<Record<string, object>> = {
+  discord_workflow_list: { workflows: [], changes: [] },
+  discord_workflow_publish: { revision: 1, warnings: [] },
+  discord_workflow_enable: { revision: 1, route: null, schedules: [], grants: GRANTS },
+  discord_workflow_logs: { runs: [] },
+  discord_secret_set: {},
+}
+
+interface ToolCall {
+  readonly params: { readonly name: string; readonly arguments: { readonly bot_id?: string } }
+}
+
+let directory: string
+const print = () => {}
+/** Each request's tool, the bot it names, and the token it sends. */
+const sent: Array<readonly [string, string | undefined, string | null]> = []
+
+beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'textile-bot-'))
+  sent.length = 0
+  await writeFile(
+    join(directory, 'textile.toml'),
+    `application_id = "${BOT_ID}"\n[workflows.hello]\nmain = "hello.js"`,
+  )
+  await writeFile(join(directory, 'hello.js'), 'export default {}')
+  await writeFile(
+    join(directory, 'login.json'),
+    JSON.stringify({ resource: 'https://relay.test/mcp', client_id: 'c', access_token: 'login' }),
+  )
+  vi.stubEnv('DISCORD_MCP_CONFIG_DIR', directory)
+  vi.stubEnv('DISCORD_BOT_TOKEN', undefined)
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const request = new Request(input, init)
+    if (new URL(request.url).host !== 'relay.test') throw new Error(`Asked ${request.url}`)
+    const { params } = (await request.json()) as ToolCall
+    sent.push([params.name, params.arguments.bot_id, request.headers.get('x-discord-bot-token')])
+    const result = { structuredContent: { data: ANSWERS[params.name] } }
+    return Response.json({ jsonrpc: '2.0', id: 1, result })
+  })
+})
+afterEach(async () => {
+  vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
+  await rm(directory, { recursive: true, force: true })
+})
+
+it.each([
+  {
+    command: 'deploy',
+    run: () => deploy({ directory, confirm: undefined, yes: false, print }),
+    tools: ['discord_workflow_list', 'discord_workflow_publish', 'discord_workflow_enable'],
+  },
+  {
+    command: 'logs',
+    run: () => showLogs({ directory, print, failed: false }),
+    tools: ['discord_workflow_logs'],
+  },
+  {
+    command: 'rollback',
+    run: () => rollBack({ directory, print, name: 'hello', revision: 1 }),
+    tools: ['discord_workflow_enable'],
+  },
+  {
+    command: 'secret set',
+    run: () => setSecret({ directory, print, name: 'KEY', read: async () => 'value' }),
+    tools: ['discord_secret_set'],
+  },
+])('$command needs no bot token: it names the bot in textile.toml', async ({ run, tools }) => {
+  await run()
+  expect(sent).toEqual(tools.map((tool) => [tool, BOT_ID, null]))
+})

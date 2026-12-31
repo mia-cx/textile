@@ -1,5 +1,5 @@
 import type { Grants } from './config.ts'
-import { mcpRequest, RelayError } from './relay.ts'
+import { type ActingAs, mcpRequest, RelayError } from './relay.ts'
 
 const PROTOCOL = '2025-06-18'
 
@@ -25,9 +25,9 @@ export interface Revision {
   readonly grants: Grants
 }
 
-/** Call one of Textile's tools as the bot of `botToken`. A refusal carries the tool's own words. */
+/** Call one of Textile's tools as the bot `acting` names. A refusal carries the tool's own words. */
 export const callTool = async <A>(
-  botToken: string,
+  acting: ActingAs,
   name: string,
   args: object,
   timeoutMs?: number,
@@ -35,7 +35,7 @@ export const callTool = async <A>(
   const [answer] = await mcpRequest(
     { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
     PROTOCOL,
-    { botToken, timeoutMs },
+    { ...acting, timeoutMs },
   )
   const result = answer?.result as
     | {

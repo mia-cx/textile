@@ -692,7 +692,7 @@ describe('a bot deployed with the CLI', () => {
     const command = { directory, print: (line: string) => void said.push(line) }
 
     await setSecret({ ...command, name: 'API_KEY', read: async () => 'hunter2-hunter2' })
-    expect(said.splice(0)).toEqual(['Set API_KEY for Welcome Bot.'])
+    expect(said.splice(0)).toEqual([`Set API_KEY for Welcome Bot (${BOT.id}).`])
 
     for (let revision = 1; revision <= 3; revision += 1) expect(await deploy(true)).toBe(true)
     await rollBack({ ...command, name: 'ping', revision: undefined })

@@ -7,8 +7,8 @@ order: 3.5
 The `textile` command deploys a bot from your own project, without an agent. Your code is the same
 discord.js code an agent publishes; [Scripts and workflows](workflows.md) covers what it can do.
 
-You need Node.js 24+, your Discord bot token, the relay's MCP URL, and permission to use the relay.
-Ask its operator for the last two.
+You need Node.js 24+, a Discord bot, the relay's MCP URL, and permission to use the relay. Ask its
+operator for the last two.
 
 ## 1. Get the command
 
@@ -27,13 +27,16 @@ The alias lasts until you close the terminal. Add it to your shell's profile to 
 textile login https://YOUR_RELAY_HOST/mcp
 ```
 
-Your browser opens to sign in with Discord. The login is saved in
-`~/.config/discord-mcp/login.json`, which the scripts in [Connect an agent](connecting.md) share, so
-skip this step if you connected an agent on this computer.
+Your browser opens to sign in with Discord. Then
+[tick each bot](connecting.md#choose-the-agents-bots) you want to deploy to, or add it there.
 
-Give the command your bot token in the `DISCORD_BOT_TOKEN` environment variable, or
-[save it](connecting.md#with-a-bot-token) in `~/.config/discord-mcp/bot.env`. The
-variable wins when both are set.
+The login is saved in `~/.config/discord-mcp/login.json`, which the scripts in
+[Connect an agent](connecting.md) share. If they're signed in on this computer with the same bots,
+skip this step. To choose other bots, sign in again with `--replace`.
+
+Some relays [need your bot's token](connecting.md#with-a-bot-token) as well. Give it to the command
+in the `DISCORD_BOT_TOKEN` environment variable, or save it in `~/.config/discord-mcp/bot.env`. The
+variable wins when both are set, and either one is sent in place of the bots you ticked.
 
 ## 3. Start your bot
 
@@ -76,7 +79,7 @@ textile deploy
 It publishes every workflow in `textile.toml`, then enables them:
 
 ```text
-Deploying to Welcome Bot (123456789012345678)
+Deploying to application 123456789012345678
 Published hello, revision 1
 hello asks for new grants:
   families: message

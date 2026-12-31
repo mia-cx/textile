@@ -1,27 +1,28 @@
-import { RelayError, savedBotToken } from './relay.ts'
+import { type ActingAs, RelayError, savedBotToken } from './relay.ts'
 
 const APPLICATION_URL = 'https://discord.com/api/v10/applications/@me'
 const TIMEOUT_MS = 15_000
 
-/** The bot a deploy goes to, and the token that proves it may. */
+/** The bot a command acts as. */
 export interface Bot {
-  readonly name: string
-  readonly token: string
+  /** What to call it when telling the person: with its name, where that's known. */
+  readonly label: string
+  readonly acting: ActingAs
 }
 
 /**
- * The bot of application `applicationId`: the token in DISCORD_BOT_TOKEN, or else the saved one,
+ * The bot of application `applicationId`. The login names the bots it may act as, so its ID is
+ * enough, and Textile checks it. A token in DISCORD_BOT_TOKEN, or else a saved one, is sent instead,
  * once Discord says it belongs to that application. Discord is asked directly, because Textile
- * brings a bot online as soon as it sees its token. Registered bots (#128) replace this function
- * with the application ID alone; nothing else in the CLI looks a token up.
+ * brings a bot online as soon as it sees its token.
  */
 export const findBot = async (applicationId: string): Promise<Bot> => {
-  const token = process.env.DISCORD_BOT_TOKEN?.trim() || (await savedBotToken())
-  if (token === undefined) {
-    throw new RelayError('No bot token. Set DISCORD_BOT_TOKEN, or save it in bot.env.')
+  const botToken = process.env.DISCORD_BOT_TOKEN?.trim() || (await savedBotToken())
+  if (botToken === undefined) {
+    return { label: `application ${applicationId}`, acting: { botId: applicationId } }
   }
   const response = await fetch(APPLICATION_URL, {
-    headers: { authorization: `Bot ${token}` },
+    headers: { authorization: `Bot ${botToken}` },
     signal: AbortSignal.timeout(TIMEOUT_MS),
   }).catch(() => undefined)
   if (response?.status === 401) {
@@ -38,5 +39,5 @@ export const findBot = async (applicationId: string): Promise<Bot> => {
       `The bot token belongs to ${name} (${id}), but textile.toml names application ${applicationId}.`,
     )
   }
-  return { name, token }
+  return { label: `${name} (${id})`, acting: { botToken } }
 }
