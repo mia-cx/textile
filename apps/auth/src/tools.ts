@@ -492,34 +492,31 @@ const DEPLOY_TOOLS = [
  */
 const withinLimit = (
   manager: WorkflowManager,
-  storage: Pick<Storage, 'loadWorkflowRevision'>,
   { repository, limit }: RepositoryRun,
   publicBaseUrl: string,
 ): WorkflowManager => ({
   ...manager,
-  enable: async (caller, name, requested, applicationFlags) => {
-    const revision = await storage.loadWorkflowRevision(caller.botId, name, requested)
-    if (revision === undefined) return manager.enable(caller, name, requested, applicationFlags)
-    const number = revision.revision
-    if (revision.commit?.split('@')[0] !== repository) {
-      throw new ValidationError({
-        message: `Revision ${number} of workflow ${name} wasn't published by ${repository}, so it can't enable it.`,
-        issues: [],
-      })
-    }
-    const past = beyond(revision, limit)
-    if (past.length > 0) {
-      const { origin } = new URL(publicBaseUrl)
-      throw new ValidationError({
-        message: `Revision ${number} of workflow ${name} waits for a person: it asks for more than ${repository} may.`,
-        issues: [
-          ...past,
-          `Someone who manages the bot can run it on ${origin}/dashboard/${caller.botId}/workflows/${name}?revision=${number}`,
-        ],
-      })
-    }
-    return manager.enable(caller, name, number, applicationFlags)
-  },
+  enable: (caller, name, requested, applicationFlags) =>
+    manager.enable(caller, name, requested, applicationFlags, (revision) => {
+      const number = revision.revision
+      if (revision.commit?.split('@')[0] !== repository) {
+        throw new ValidationError({
+          message: `Revision ${number} of workflow ${name} wasn't published by ${repository}, so it can't enable it.`,
+          issues: [],
+        })
+      }
+      const past = beyond(revision, limit)
+      if (past.length > 0) {
+        const { origin } = new URL(publicBaseUrl)
+        throw new ValidationError({
+          message: `Revision ${number} of workflow ${name} waits for a person: it asks for more than ${repository} may.`,
+          issues: [
+            ...past,
+            `Someone who manages the bot can run it on ${origin}/dashboard/${caller.botId}/workflows/${name}?revision=${number}`,
+          ],
+        })
+      }
+    }),
 })
 
 /** What an agent that sends no bot token gets: its grant's bots, one of which each call acts as. */
@@ -578,8 +575,7 @@ export const localTools = (
 
   runDeploy: async (request, run, publicBaseUrl) => {
     const { botId, actorId, commit } = run
-    const [manager, storage] = await Promise.all([workflowsOn(code, bots), code.storage()])
-    const host = withinLimit(manager, storage, run, publicBaseUrl)
+    const host = withinLimit(await workflowsOn(code, bots), run, publicBaseUrl)
     return serveMcp(request, {
       tools: workflowTools.filter(({ name }) => DEPLOY_TOOLS.includes(name)),
       runtime: ManagedRuntime.make(

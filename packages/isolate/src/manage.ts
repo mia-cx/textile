@@ -163,13 +163,14 @@ export interface WorkflowManager {
    * Run a revision, the latest by default, on the bot's events. `applicationFlags` are the bot
    * application's, which decide whether Discord allows its privileged intents. With the dispatch
    * Worker, the revision's user Worker is uploaded first: when that fails, the revision that ran
-   * before keeps running.
+   * before keeps running. `check` throws to refuse the very revision that would run.
    */
   readonly enable: (
     caller: WorkflowCaller,
     name: string,
     revision: number | undefined,
     applicationFlags: number,
+    check?: (revision: WorkflowRevision) => void,
   ) => Promise<WorkflowRevision>
   readonly disable: (caller: WorkflowCaller, name: string) => Promise<void>
   readonly delete: (caller: WorkflowCaller, name: string) => Promise<void>
@@ -506,7 +507,7 @@ export const makeWorkflowManager = ({
       }
     },
 
-    enable: async (caller, name, requested, applicationFlags) => {
+    enable: async (caller, name, requested, applicationFlags, check) => {
       const revision = await storage.loadWorkflowRevision(caller.botId, name, requested)
       if (revision === undefined) {
         throw invalid(
@@ -516,6 +517,7 @@ export const makeWorkflowManager = ({
           'name: list workflows with discord_workflow_list.',
         )
       }
+      check?.(revision)
       const refused = PRIVILEGED.filter(
         ([, intent, flags]) =>
           (revision.intents & intent) !== 0 && (applicationFlags & flags) === 0,
