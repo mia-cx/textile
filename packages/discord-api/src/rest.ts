@@ -82,10 +82,11 @@ const readError = (
 }
 
 /**
- * Marks the request in progress once Discord itself answers 429. `@discordjs/rest` raises the same
+ * Counts a rejection against the request in progress. Called for each response Discord sends, since
+ * `@discordjs/rest` waits out a 429 and retries it without failing the request, and raises the same
  * `RateLimitError` when it refuses a request locally, which never reaches Discord or Cloudflare.
  */
-const answered429 = new AsyncLocalStorage<{ value: boolean }>()
+const countRejection = new AsyncLocalStorage<() => void>()
 
 const restClient = (config: Omit<RestConfig, 'token'>, makeRequest?: typeof fetch) =>
   new REST({
@@ -100,10 +101,11 @@ const restClient = (config: Omit<RestConfig, 'token'>, makeRequest?: typeof fetc
       ? {}
       : { makeRequest: (url: string, init: unknown) => makeRequest(url, init as RequestInit) }),
   }).on(RESTEvents.Response, (_request, response) => {
-    // Shared-scope 429s are Discord's own resource limits and do not count toward the ban.
-    if (response.status !== 429 || response.headers.get('x-ratelimit-scope') === 'shared') return
-    const seen = answered429.getStore()
-    if (seen !== undefined) seen.value = true
+    // 400s are free against Cloudflare's budget, and shared-scope 429s, Discord's own resource
+    // limits, do not count toward the ban.
+    if (!isCountedRejection(response.status)) return
+    if (response.headers.get('x-ratelimit-scope') === 'shared') return
+    countRejection.getStore()?.()
   })
 
 /**
@@ -187,7 +189,7 @@ const perform = (
       // The caller's cancellation signal, when there is a caller.
       const callerSignal = yield* requestSignal
 
-      const seen429 = { value: false }
+      const runSync = Effect.runSyncWith(yield* Effect.context<never>())
       const result = yield* Effect.tryPromise({
         // Cancelling the caller or interrupting this effect, such as by a timeout, aborts the
         // request in flight, or keeps it from going out once its queue or rate-limit wait ends,
@@ -213,7 +215,8 @@ const perform = (
               ? {}
               : { headers: { authorization: `Bot ${Redacted.value(token)}` } }),
           }
-          return answered429.run(seen429, () => {
+          const count = () => runSync(guard.recordRejection(scope))
+          return countRejection.run(count, () => {
             switch (req.method) {
               case 'GET':
                 return rest.get(req.route, options)
@@ -235,11 +238,6 @@ const perform = (
             const { status, body, retryAfterMs, global } = readError(cause)
             yield* countIfAvailable('discord.request.failed')
             if (retryAfterMs !== undefined) yield* countIfAvailable('discord.rate_limit_wait')
-            // 400s are free against Cloudflare's budget; only 401/403/429 are counted, and a
-            // rate limit only when Discord answered it rather than the client refusing locally.
-            if (retryAfterMs === undefined ? isCountedRejection(status) : seen429.value) {
-              yield* guard.recordRejection(scope)
-            }
             return yield* Effect.fail(
               mapDiscordError(status, body, {
                 ...(retryAfterMs === undefined ? {} : { retryAfterMs }),

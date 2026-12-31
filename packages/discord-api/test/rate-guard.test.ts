@@ -174,6 +174,36 @@ describe('a shared rate limiter', () => {
     expect(renames).toBe(DEFAULT_FAILURE_THRESHOLD)
     expect(String(last)).toContain('RateGuardTripped')
   })
+
+  it('counts each 429 a request waited out and retried, except those of a shared limit', async () => {
+    // Two requests, each answered in the end: the first after three 429s, the second after one.
+    const answers = ['shared', 'user', 'user', 'ok', 'user', 'ok']
+    const discord: typeof fetch = async () => {
+      const answer = answers.shift()
+      if (answer === undefined) throw new Error('A refused request reached Discord')
+      if (answer === 'ok') return Response.json({ id: '1' })
+      return Response.json(
+        { message: 'You are being rate limited.', retry_after: 0, global: false },
+        { status: 429, headers: { 'retry-after': '0', 'x-ratelimit-scope': answer } },
+      )
+    }
+    const limiter = createRateLimiter(
+      { timeoutMs: 1000, retries: 0, maxRateLimitWaitMs: 1000 },
+      discord,
+    )
+    const guard = Effect.runSync(RateGuard.make(config))
+    const read = () =>
+      Effect.runPromiseExit(
+        Effect.flatMap(DiscordRest, (rest) =>
+          rest.request({ method: 'GET', route: '/guilds/1', operationFamily: 'guild' }),
+        ).pipe(Effect.provide(DiscordRest.shared(Redacted.make('token'), { ...limiter, guard }))),
+      )
+
+    expect((await read())._tag).toBe('Success')
+    expect((await read())._tag).toBe('Success')
+    expect(String(await read())).toContain('RateGuardTripped')
+    limiter.close()
+  })
 })
 
 describe('isCountedRejection', () => {

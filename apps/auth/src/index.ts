@@ -1,3 +1,4 @@
+import { waitUntil } from 'cloudflare:workers'
 import {
   type ClientGrantStore,
   communityConfig,
@@ -160,7 +161,11 @@ const loginFor = (env: Env, storage: (() => Promise<Storage>) | undefined) =>
     Effect.runSync,
   )
 
-/** A storage connection made once and shared, then forgotten on failure, so the next call retries. */
+/**
+ * A storage connection made once and shared, then forgotten on failure, so the next call retries.
+ * Kept alive when the request that made it is abandoned, whose promises would otherwise never
+ * settle for the requests sharing it.
+ */
 const storageFor = (binding: Fetcher, secret: string) => {
   let connection: Promise<Storage> | undefined
   return () => {
@@ -171,9 +176,11 @@ const storageFor = (binding: Fetcher, secret: string) => {
       fetch: (request) => binding.fetch(request),
     })
     connection = made
-    made.catch(() => {
-      if (connection === made) connection = undefined
-    })
+    waitUntil(
+      made.catch(() => {
+        if (connection === made) connection = undefined
+      }),
+    )
     return made
   }
 }
@@ -361,6 +368,10 @@ export default {
       pathname.startsWith(ISSUER_METADATA) ||
       (central !== undefined && pathname.startsWith(RESOURCE_METADATA))
     if (!served) return notFound()
-    return (await login.fetch(request)) ?? notFound()
+    // Finished even if the browser goes away: sign-ins queue for the community bot behind each
+    // other, and one dropped while joining the waitlist would never let the next one through.
+    const answer = login.fetch(request)
+    ctx.waitUntil(answer)
+    return (await answer) ?? notFound()
   },
 }
