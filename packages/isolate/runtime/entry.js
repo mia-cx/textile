@@ -202,11 +202,26 @@ const UNSEEDED_CHANNEL = new Set([
   'GUILD_SCHEDULED_EVENT_DELETE',
 ])
 
-/** A stage instance's channel is always a stage; other events' channels stand in as text. */
-const channelTypeOf = (t, data) =>
+/**
+ * The type of an event's channel, from the event or else its slice, or undefined when neither
+ * knows it. A stage instance's channel is always a stage.
+ */
+const channelTypeOf = (t, data, slice) =>
   t.startsWith('STAGE_INSTANCE_')
     ? ChannelType.GuildStageVoice
-    : (data.channel_type ?? ChannelType.GuildText)
+    : (data.channel_type ?? slice.channelType)
+
+/**
+ * A text channel standing in for a channel of unknown type. It is partial, so fetching it asks
+ * Discord, and the Client then replaces it with a channel of the right class.
+ */
+const guessChannel = (client, guild, id) => {
+  const channel = client.channels._add(
+    { id, type: ChannelType.GuildText, guild_id: guild.id },
+    guild,
+  )
+  Object.defineProperty(channel, 'partial', { value: true, configurable: true })
+}
 
 /**
  * A thread whose payload doesn't say which kind it is, unless the slice brought it. A public
@@ -265,10 +280,10 @@ const seedMessage = (client, message) => {
 /**
  * discord.js drops an event for a guild, channel, or other object it has not cached, and an
  * isolate starts each run with empty caches. So each event brings the slice of the bot host's
- * cache its listeners need, as it stood before the event: its guild with roles, its channel and a
- * thread's parent, the member who acted and their voice state, the bot's own member, and the
- * message it updates or deletes. What the slice lacks stands in by ID: the guild, the channel,
- * and what the event updates or deletes.
+ * cache its listeners need, as it stood before the event: its guild with roles, its channel, or at
+ * least the channel's type, and a thread's parent, the member who acted and their voice state, the
+ * bot's own member, and the message it updates or deletes. What the slice lacks stands in by ID:
+ * the guild, the channel, and what the event updates or deletes.
  */
 const seed = (client, { t, d: data }, slice = {}) => {
   const guildId = GUILD_ITSELF.has(t) ? data.id : data.guild_id
@@ -289,13 +304,12 @@ const seed = (client, { t, d: data }, slice = {}) => {
   // A voice state update's old state, and `member.voice` on any event.
   if (slice.voiceState !== undefined) guild.voiceStates._add(slice.voiceState)
   SUBJECTS[t]?.(client, guild, data)
-  if (!UNSEEDED_CHANNEL.has(t)) {
-    const standIn =
-      data.channel_id == null || client.channels.cache.has(data.channel_id)
-        ? undefined
-        : { id: data.channel_id, type: channelTypeOf(t, data) }
-    const channel = data.channel ?? standIn
-    if (channel !== undefined) client.channels._add({ ...channel, guild_id: guildId }, guild)
+  const id = data.channel?.id ?? data.channel_id
+  if (id != null && !UNSEEDED_CHANNEL.has(t)) {
+    const type = data.channel?.type ?? channelTypeOf(t, data, slice)
+    if (type !== undefined) {
+      client.channels._add({ ...data.channel, id, type, guild_id: guildId }, guild)
+    } else if (!client.channels.cache.has(id)) guessChannel(client, guild, id)
   }
   seedMessage(client, slice.message)
 }

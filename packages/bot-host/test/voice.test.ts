@@ -15,7 +15,12 @@ import {
   manualClock,
 } from '../src/testing.ts'
 import { createTokenVault } from '../src/vault.ts'
-import { JOIN_TIMEOUT_MS, parseAudioFormat, type VoiceEvent } from '../src/voice.ts'
+import {
+  JOIN_TIMEOUT_MS,
+  NOTICE_CHECK_MS,
+  parseAudioFormat,
+  type VoiceEvent,
+} from '../src/voice.ts'
 
 const BOT_ID = '345678901234567890'
 const GUILD_ID = '234567890123456789'
@@ -24,6 +29,7 @@ const HOUR = 60 * 60 * 1000
 const SILENCE = Buffer.from([0xf8, 0xff, 0xfe])
 const ALICE = FAKE_VOICE_MEMBER_ID
 const BOB = '222222222222222222'
+const CAROL = '333333333333333333'
 
 const cleanup: Array<() => unknown> = []
 afterEach(async () => {
@@ -113,6 +119,8 @@ const start = async ({
         if (lost === undefined) return found
         return { ...found, renewed: found.renewed.filter((name) => !name.startsWith(lost)) }
       },
+      renewLeases: (...args) =>
+        renewing ? storage.renewLeases(...args) : Promise.reject(new Error('Connection refused')),
       voiceOptedOut: async (...lookup) => {
         await held
         return storage.voiceOptedOut(...lookup)
@@ -819,7 +827,7 @@ const click = (gateway: Awaited<ReturnType<typeof fakeGateway>>, userId: string,
     t: 'INTERACTION_CREATE',
     s: 1000 + ++clicks,
     d: {
-      id: String(900000000000000000 + clicks),
+      id: String(900000000000000000n + BigInt(clicks)),
       application_id: BOT_ID,
       token: `interaction-token-${clicks}`,
       type: 3,
@@ -906,6 +914,46 @@ describe('receiving voice', () => {
     expect(heard.events).toContainEqual({ type: 'speaking', user_id: ALICE, speaking: false })
   })
 
+  it('sends opus-rtp with the RTP header and arrival time of each packet, lost and swapped ones too', async () => {
+    const { voice, voiceServer, storage, clock } = await start({ members: [ALICE, BOB, CAROL] })
+    await storage.setVoiceOptOut({ everywhere: true }, CAROL, true)
+    await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)
+    await daveReady(voiceServer)
+    const { agent, socket } = await agentSocket()
+    const heard = listen(agent)
+    voice.attach(GUILD_ID, socket, { codec: 'opus-rtp' })
+    await vi.waitFor(() => joinedAll(heard.events, ALICE, BOB))
+
+    // Of Alice's four packets, the second is lost and the last two arrive swapped.
+    clock.advance(1_000)
+    const [first, lost, third, fourth] = speech(4, 0xa0) as [Buffer, Buffer, Buffer, Buffer]
+    await voiceServer.speak(ALICE, [first, lost, third, fourth], {
+      network: ([a, , c, d]) => [a, d, c].filter((packet) => packet !== undefined),
+    })
+    await vi.waitFor(() => expect(heard.from(ALICE)).toHaveLength(3))
+    clock.advance(70_000)
+    const [fromBob] = speech(1, 0xb0) as [Buffer]
+    await voiceServer.speak(BOB, [fromBob])
+    await voiceServer.speak(CAROL, speech(2, 0xc0))
+    await vi.waitFor(() => expect(heard.from(BOB)).toHaveLength(1))
+    await settle()
+
+    // RTP version 2 and payload type 120, sequence number, timestamp at 48 kHz, SSRC, then the
+    // milliseconds since the socket opened, all big-endian, then the packet. The fake numbers
+    // everyone's packets in one sequence, 20 ms apart, and gives SSRCs from 43 on.
+    const message = (sequence: number, ssrc: number, elapsed: number, packet: Buffer) => {
+      const hex = (value: number, bytes: number) => value.toString(16).padStart(bytes * 2, '0')
+      const header = `8078${hex(sequence, 2)}${hex(sequence * 960, 4)}${hex(ssrc, 4)}`
+      return `${header}${hex(elapsed, 4)}${packet.toString('hex')}`
+    }
+    expect(heard.audio.map(({ userId, payload }) => [userId, payload.toString('hex')])).toEqual([
+      [ALICE, message(1, 43, 1_000, first)],
+      [ALICE, message(4, 43, 1_000, fourth)],
+      [ALICE, message(3, 43, 1_000, third)],
+      [BOB, message(5, 44, 71_000, fromBob)],
+    ])
+  })
+
   it('decodes each speaker to pcm16 at the agent sample rate', async () => {
     const { voice, voiceServer } = await start()
     await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)
@@ -966,6 +1014,115 @@ describe('receiving voice', () => {
     expect(gateway.rest).toEqual([])
     for (const state of voiceStates(gateway))
       expect(state).toMatchObject({ d: { self_deaf: true } })
+  })
+
+  it('says how the bot uses the audio in its own words, or that it does not say', async () => {
+    const { voice, gateway } = await start()
+    const join = (use?: string) => voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true, use)
+    const posted = () => gateway.rest.map(({ body }) => (body as { content: string }).content)
+    const OPT_OUT = 'You can opt out of having *your* voice shared with the bot below.'
+    const byDefault = `Audio from this channel is being shared with a bot. The bot does not describe how it's being used. Possibilities include: AI transcriptions, storing as training data, Speech-to-Speech.\n${OPT_OUT}`
+
+    expect(await join()).toEqual({ receiving: true })
+    // Blank is no text of its own, so the notice that is up still holds.
+    expect(await join(' \n ')).toEqual({ receiving: true })
+    expect(posted()).toEqual([byDefault])
+
+    // Another text is a new notice, even while receiving.
+    const use = '@everyone I record this call and keep it for 30 days.'
+    expect(await join(use)).toEqual({ receiving: true })
+    expect(posted()).toEqual([byDefault, `${use}\n${OPT_OUT}`])
+    expect(gateway.rest[1]?.body).toMatchObject({
+      allowed_mentions: { parse: [] },
+      components: [
+        {
+          components: [
+            { custom_id: 'textile:voice:opt-out:bot' },
+            { custom_id: 'textile:voice:opt-out:all' },
+          ],
+        },
+      ],
+    })
+  })
+
+  it.each([
+    [
+      'Discord refuses its text',
+      'POST',
+      {
+        code: 50035,
+        message: 'Invalid Form Body',
+        errors: {
+          content: {
+            _errors: [
+              { code: 'BASE_TYPE_MAX_LENGTH', message: 'Must be 2000 or fewer in length.' },
+            ],
+          },
+        },
+      },
+      400,
+      'Must be 2000 or fewer in length.',
+    ],
+    [
+      'the bot may not check that it stays up',
+      'GET',
+      { code: 50001, message: 'Missing Access' },
+      403,
+      'Read Message History',
+    ],
+  ])('stops receiving on a new notice when %s', async (_, refused, body, status, reason) => {
+    let refusing = false
+    const { voice, gateway } = await start({
+      through: (discordFetch) => async (input, init) =>
+        refusing &&
+        new URL(String(input)).pathname.includes('/messages') &&
+        (init?.method ?? 'GET') === refused
+          ? Response.json(body, { status })
+          : discordFetch(input, init),
+    })
+    expect(await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)).toEqual({ receiving: true })
+    refusing = true
+    expect(await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true, 'I record this.')).toEqual({
+      receiving: false,
+      reason: expect.stringContaining(reason),
+    })
+    await vi.waitFor(() =>
+      expect(voiceStates(gateway).at(-1)).toMatchObject({ d: { self_deaf: true } }),
+    )
+  })
+
+  it('stops relaying once the notice is deleted, until a join posts it anew', async () => {
+    let deleted = false
+    const { voice, voiceServer, gateway, clock } = await start({
+      through: (discordFetch) => async (input, init) =>
+        deleted && /\/messages\/\d+$/.test(new URL(String(input)).pathname)
+          ? Response.json({ code: 10008, message: 'Unknown Message' }, { status: 404 })
+          : discordFetch(input, init),
+    })
+    await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)
+    await daveReady(voiceServer)
+    const { agent, socket } = await agentSocket()
+    const heard = listen(agent)
+    voice.attach(GUILD_ID, socket, { codec: 'opus' })
+    await vi.waitFor(() => expect(heard.events).toEqual([{ type: 'join', user_id: ALICE }]))
+
+    // Still up at the first check.
+    clock.advance(NOTICE_CHECK_MS)
+    await settle()
+    expect(heard.events).toHaveLength(1)
+
+    deleted = true
+    clock.advance(NOTICE_CHECK_MS)
+    await vi.waitFor(() => expect(heard.events.at(-1)).toEqual({ type: 'leave', user_id: ALICE }))
+    expect(voiceStates(gateway).at(-1)).toMatchObject({ d: { self_deaf: true } })
+    await voiceServer.speak(ALICE, speech(3, 0xa0))
+    await settle()
+    expect(heard.audio).toEqual([])
+
+    deleted = false
+    expect(await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)).toEqual({ receiving: true })
+    expect(gateway.rest.filter(({ path }) => path === NOTICE)).toHaveLength(2)
+    await vi.waitFor(() => expect(heard.events.at(-1)).toEqual({ type: 'join', user_id: ALICE }))
   })
 
   it('stops relaying when the bot is moved to a channel without the notice', async () => {
@@ -1342,6 +1499,41 @@ describe('receiving voice', () => {
     expect(dispatched).not.toContain('INTERACTION_CREATE')
   })
 
+  it('keeps a newer opt-out when Discord replays an older undo', async () => {
+    const { gateway, storage } = await start()
+    await vi.waitFor(() => expect(gateway.connections[0]?.received[0]).toMatchObject({ op: 2 }))
+    const optedOut = () => storage.voiceOptedOut(BOT_ID, GUILD_ID, ALICE)
+    const answered = (count: number) =>
+      vi.waitFor(() =>
+        expect(gateway.rest.filter(({ method }) => method === 'PATCH')).toHaveLength(count),
+      )
+    click(gateway, ALICE, 'opt-out:all')
+    await answered(1)
+    click(gateway, ALICE, 'undo:all')
+    const undo = clicks
+    await answered(2)
+    expect(await optedOut()).toBe(false)
+
+    // Alice opts out again, twice, before a resumed session replays her undo.
+    click(gateway, ALICE, 'opt-out:all')
+    await answered(3)
+    const between = ++clicks
+    click(gateway, ALICE, 'opt-out:all')
+    await answered(4)
+    for (const [replayed, count] of [
+      [undo, 5],
+      // Newer than the first of those opt-outs, but not than the second.
+      [between, 6],
+    ] as const) {
+      const next = clicks
+      clicks = replayed - 1
+      click(gateway, ALICE, 'undo:all')
+      clicks = next
+      await answered(count)
+      expect(await optedOut()).toBe(true)
+    }
+  })
+
   it('keeps a speaker who opted out of every bot out of later sessions until they undo it', async () => {
     const { voice, voiceServer, gateway, storage } = await start()
     await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)
@@ -1385,6 +1577,7 @@ describe('receiving voice', () => {
 describe('the audio format an agent asks for', () => {
   it.each([
     ['codec=opus', { codec: 'opus' }],
+    ['codec=opus-rtp', { codec: 'opus-rtp' }],
     ['codec=pcm16&sample_rate=24000', { codec: 'pcm16', sampleRate: 24_000, channels: 1 }],
     [
       'codec=pcm16&sample_rate=48000&channels=2',
@@ -1394,8 +1587,8 @@ describe('the audio format an agent asks for', () => {
     ['codec=pcm16&sample_rate=44100', 'pcm16 needs sample_rate'],
     ['codec=pcm16', 'pcm16 needs sample_rate'],
     ['codec=pcm16&sample_rate=16000&channels=3', 'channels must be 1 or 2.'],
-    ['codec=mp3', 'codec must be "opus" or "pcm16".'],
-    ['', 'codec must be "opus" or "pcm16".'],
+    ['codec=mp3', 'codec must be "opus", "opus-rtp", or "pcm16".'],
+    ['', 'codec must be "opus", "opus-rtp", or "pcm16".'],
   ])('%s', (query, expected) => {
     const format = parseAudioFormat(new URLSearchParams(query))
     if (typeof expected === 'string') expect(format).toContain(expected)

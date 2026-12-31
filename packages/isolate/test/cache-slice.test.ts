@@ -47,8 +47,16 @@ const messageData = (content: string) => ({
   type: 0,
 })
 
-/** Run `source` on `event` in workerd, seeded with what the cache holds for it. */
-const runSeeded = async (source: string, event: GatewayEvent, cache = cacheWithMessage()) => {
+/**
+ * Run `source` on `event` in workerd, seeded with what the cache holds for it. `broker` answers
+ * its Discord calls.
+ */
+const runSeeded = async (
+  source: string,
+  event: GatewayEvent,
+  cache = cacheWithMessage(),
+  broker = async (_: Request) => new Response(null, { status: 404 }),
+) => {
   const slice = cache.apply(BOT.id, 0, event.t, event.d)
   return makeIsolateHost().run({
     botId: BOT.id,
@@ -57,9 +65,104 @@ const runSeeded = async (source: string, event: GatewayEvent, cache = cacheWithM
     modules: await prepareScript(source),
     timeoutMs: 10_000,
     input: { event, ...(slice && { slice }) },
-    broker: async () => new Response(null, { status: 404 }),
+    broker,
   })
 }
+
+const THREAD = '123456789012345679'
+const PRIVATE_THREAD = 12
+/** A thread as Discord's API returns it. */
+const thread = {
+  id: THREAD,
+  guild_id: GUILD,
+  parent_id: CHANNEL,
+  type: PRIVATE_THREAD,
+  name: 'plans',
+  thread_metadata: { archived: false, auto_archive_duration: 1440, locked: false },
+}
+/** A reaction in the thread. Discord never says what kind of channel one is in. */
+const threadReaction = {
+  t: 'MESSAGE_REACTION_ADD',
+  d: {
+    user_id: USER.id,
+    channel_id: THREAD,
+    message_id: MESSAGE,
+    guild_id: GUILD,
+    emoji: { id: null, name: '👍' },
+  },
+}
+
+describe('a workflow on an event in a thread', () => {
+  const threadMessage = { ...messageData('hi'), channel_id: THREAD, channel_type: PRIVATE_THREAD }
+
+  it.each([
+    [
+      'a reaction in a thread the bot host has cached',
+      threadReaction,
+      [['GUILD_CREATE', { id: GUILD, name: 'Textile', roles: [], threads: [thread] }]] as const,
+    ],
+    [
+      'a reaction in a thread the bot host knows only from its messages',
+      threadReaction,
+      [['MESSAGE_CREATE', threadMessage]] as const,
+    ],
+    ['a message in a thread the bot host never saw', { t: 'MESSAGE_CREATE', d: threadMessage }, []],
+  ])('hands over %s with its thread', async (_, event, seen) => {
+    const cache = createGatewayCache()
+    for (const [t, d] of seen) cache.apply(BOT.id, 0, t, d)
+
+    const outcome = await runSeeded(
+      `
+import { Client } from 'discord.js'
+const client = new Client({ intents: [] })
+const log = ({ channel }) => console.log(channel.isThread(), channel.type, channel.partial)
+client.on('messageCreate', log)
+client.on('messageReactionAdd', (reaction) => log(reaction.message))
+`,
+      event,
+      cache,
+    )
+
+    expect(outcome).toEqual({
+      outcome: 'completed',
+      result: null,
+      logs: [`true ${PRIVATE_THREAD} false`],
+    })
+  })
+
+  it.each([
+    ['channel.fetch()', 'await message.channel.fetch()'],
+    ['client.channels.fetch()', 'await client.channels.fetch(message.channelId)'],
+    ['guild.channels.fetch()', 'await message.guild.channels.fetch(message.channelId)'],
+  ])('fetches a thread the bot host never saw with %s', async (_, fetched) => {
+    const calls: string[] = []
+    const outcome = await runSeeded(
+      `
+import { Client } from 'discord.js'
+const client = new Client({ intents: [] })
+client.on('messageReactionAdd', async ({ message }) => {
+  console.log(message.channel.partial)
+  const channel = ${fetched}
+  console.log(channel.isThread(), channel.name, channel === message.channel)
+  await message.channel.setArchived(true)
+})
+`,
+      threadReaction,
+      createGatewayCache(),
+      async (request) => {
+        calls.push(`${request.method} ${new URL(request.url).pathname}`)
+        return Response.json(thread)
+      },
+    )
+
+    expect(outcome).toEqual({
+      outcome: 'completed',
+      result: null,
+      logs: ['true', 'true plans true'],
+    })
+    expect(calls).toEqual([`GET /api/v10/channels/${THREAD}`, `PATCH /api/v10/channels/${THREAD}`])
+  })
+})
 
 describe("a workflow seeded from its bot host's Gateway cache", () => {
   it.each([

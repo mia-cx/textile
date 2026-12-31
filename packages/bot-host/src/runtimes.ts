@@ -23,6 +23,7 @@ import {
   type OnlineVaultBot,
   type TokenVault,
   tokenMark,
+  type VaultBot,
 } from './vault.ts'
 import { type BotVoice, createVoice, JOIN_TIMEOUT_MS, type Voice } from './voice.ts'
 
@@ -996,9 +997,24 @@ export const createBotRuntimes = ({
       })
     return ticking
   }
+  let renewing = false
+  /** Renew this host's leases, unless a renewal is already under way. */
+  const renew = async () => {
+    if (renewing) return
+    renewing = true
+    try {
+      await leases.renew()
+    } catch (cause) {
+      log(`Renewing this host's leases failed: ${reason(cause)}`)
+    } finally {
+      renewing = false
+    }
+  }
   let cancelLoop = () => {}
   const loop = () => {
     cancelLoop = clock.schedule(() => {
+      // A pass renews only as it starts, and one waiting on a slow write may outlast the leases.
+      if (ticking !== undefined) void renew()
       void tick()
       loop()
     }, RECONCILE_MS)
@@ -1020,7 +1036,8 @@ export const createBotRuntimes = ({
         botId,
         clock.schedule(() => {
           onlineRetries.delete(botId)
-          void use(botId, token)
+          // A newer token may be stored by then, by another host.
+          void restore(botId, (stored) => stored.token === token)
         }, RETRY_MS),
       )
       return
@@ -1091,16 +1108,19 @@ export const createBotRuntimes = ({
     return user.id === botId && user.bot === true
   }
 
-  /** Bring a bot that enabled workflows hold online from its stored token, if it is offline. */
-  const wake = (botId: string) =>
+  /** Bring a bot online from its stored token, if it is offline and `wanted` still says so. */
+  const restore = (botId: string, wanted: (stored: VaultBot) => boolean) =>
     write(lifecycle(botId), async () => {
       if (closed) return
       const stored = await vault.load(botId)
       if (stored === undefined) return log(`Bot ${botId} stays offline: it has no stored token.`)
       // Discord refused its token, or intents its workflows still declare.
-      if (!stored.held || stored.rejectedCode !== null || stored.online !== undefined) return
+      if (!wanted(stored) || stored.rejectedCode !== null || stored.online !== undefined) return
       await bringOnline(botId, stored.token)
     }).catch((cause) => log(`Bot ${botId} stays offline: ${reason(cause)}`))
+
+  /** Bring a bot that enabled workflows hold online, if it is offline. */
+  const wake = (botId: string) => restore(botId, (stored) => stored.held)
 
   /**
    * A request storage holds for the bot: an agent call central recorded, run as `use` runs one
@@ -1200,11 +1220,17 @@ export const createBotRuntimes = ({
         send: (shardId, payload) =>
           running.get(shardLease(botId, shardId))?.shard.send(payload) ?? false,
         consent: {
-          notice: (channelId) => {
+          notice: async (channelId, use) => {
             const token = known.get(botId)?.token
             return token === undefined
-              ? Promise.resolve('The bot is offline.')
-              : consent.notice(botId, token, channelId)
+              ? { refused: 'The bot is offline.' }
+              : consent.notice(botId, token, channelId, use)
+          },
+          noticeGone: async (channelId, messageId) => {
+            const token = known.get(botId)?.token
+            return token === undefined
+              ? undefined
+              : consent.noticeGone(botId, token, channelId, messageId)
           },
           // Without the feed, everyone counts as opted out.
           optedOut: async (guildId, userId) =>

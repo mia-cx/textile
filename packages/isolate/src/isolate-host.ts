@@ -44,6 +44,8 @@ export interface GatewaySlice {
   readonly guild?: Record<string, unknown>
   /** The event's channel or thread. */
   readonly channel?: Record<string, unknown>
+  /** The type of the channel or thread the event is in, known even without the channel. */
+  readonly channelType?: number
   /** A thread's parent channel. */
   readonly parent?: Record<string, unknown>
   /** The member who acted, or whom the event is about, with their roles. */

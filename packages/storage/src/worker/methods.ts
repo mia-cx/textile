@@ -1487,7 +1487,12 @@ export const methods = (env: Env) => {
       return stored
     },
 
-    setVoiceOptOut: async (scope: VoiceOptOutScope, userId: string, optedOut: boolean) => {
+    setVoiceOptOut: async (
+      scope: VoiceOptOutScope,
+      userId: string,
+      optedOut: boolean,
+      clickId?: string | null,
+    ) => {
       const global = 'everywhere' in scope
       const row = global
         ? { table: 'voice_global_opt_outs', match: 'user_id = ?', values: [userId] }
@@ -1504,14 +1509,23 @@ export const methods = (env: Env) => {
       // person up, so they end on what storage holds whatever order overlapping changes arrive in,
       // and a retry reaches a host that missed it.
       if (optedOut) await announce(true)
-      await db
-        .prepare(
-          optedOut
-            ? `INSERT OR IGNORE INTO ${row.table} (${columns}) VALUES (${row.values.map(() => '?').join(', ')})`
-            : `DELETE FROM ${row.table} WHERE ${row.match}`,
-        )
-        .bind(...row.values)
-        .run()
+      const click = clickId ?? null
+      await (optedOut
+        ? db
+            .prepare(
+              `INSERT INTO ${row.table} (${columns}, click_id)
+               VALUES (${row.values.map(() => '?').join(', ')}, CAST(? AS INTEGER))
+               ON CONFLICT DO UPDATE SET click_id = excluded.click_id
+               WHERE excluded.click_id > coalesce(click_id, 0)`,
+            )
+            .bind(...row.values, click)
+        : db
+            .prepare(
+              `DELETE FROM ${row.table} WHERE ${row.match}
+               AND coalesce(click_id < CAST(? AS INTEGER), TRUE)`,
+            )
+            .bind(...row.values, click)
+      ).run()
       if (optedOut) await announce(true)
       await announce(false)
     },

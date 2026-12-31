@@ -64,7 +64,7 @@ and `robots.txt` disallows everything.
 `staging.textile.cx` is `env.staging`, a route that shares its hostname with central behind Cloudflare Access. Its
 `AUTH` binding reaches central's Worker, `textile-auth-staging`, directly: a fetch to its own hostname would skip Worker
 routes for the zone's origin. It still sends the Access service token from its `ACCESS_CLIENT_ID` and
-`ACCESS_CLIENT_SECRET` secrets. CI deploys it on every push to `main`.
+`ACCESS_CLIENT_SECRET` secrets. CI deploys it when a push to `main` changes it.
 
 The same build also runs in self-hosted workerd: `docker/web.Dockerfile` bundles the Worker with
 `wrangler deploy --dry-run --env production` and serves it with `workerd/site.capnp` on port 8080, as a non-root user
