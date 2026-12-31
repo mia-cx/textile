@@ -6,6 +6,7 @@ import type { AgentBroker } from '../src/broker.ts'
 import { createRepositories } from '../src/repositories.ts'
 
 /** What each check of a GitHub token costs GitHub and the bot's broker; deploys.test.ts has the rest. */
+const GITHUB = 'https://token.actions.githubusercontent.com'
 const ORIGIN = 'https://textile.test'
 const BOT = '345678901234567890'
 const OWNER = '234567890123456789'
@@ -29,7 +30,7 @@ const setUp = async () => {
   const readKeys = vi.fn(async () => Response.json(keys))
   const { fetch } = globalThis
   vi.stubGlobal('fetch', (input: string | URL | Request, init?: RequestInit) =>
-    new URL(input instanceof Request ? input.url : input).hostname.endsWith('githubusercontent.com')
+    new URL(input instanceof Request ? input.url : input).origin === GITHUB
       ? readKeys()
       : fetch(input, init),
   )
@@ -63,7 +64,7 @@ const setUp = async () => {
       workflow_ref: `${repository}/.github/workflows/deploy.yml@refs/heads/main`,
     })
       .setProtectedHeader({ alg: 'RS256', kid: 'github' })
-      .setIssuer('https://token.actions.githubusercontent.com')
+      .setIssuer(GITHUB)
       .setAudience(`${ORIGIN}/bots/${BOT}`)
       .setNotBefore('0s')
       .setExpirationTime('5m')
