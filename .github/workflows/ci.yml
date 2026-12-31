@@ -1,10 +1,15 @@
 name: CI
 
-# Every push and every pull request is checked. Images are built on all of them — a Dockerfile that
-# stopped building should fail the pull request, not the release — but only pushed from `main`,
-# which staging runs, and from a version tag. Each published image is tagged `sha-<commit>`, which
-# deployments pin by digest, and each push to `main` deploys staging: its Workers to Cloudflare
-# and its server image to GKE.
+# Every push and every pull request checks, builds and deploys what it affects, as
+# .github/scripts/affected.mjs works out: the packages it changed and what depends on them. A
+# release, a version tag, and anything the script can't place count as everything.
+#
+# Images are built on pull requests too — a Dockerfile that stopped building should fail the pull
+# request, not the release — but only pushed from `main`, which staging runs, and from a version
+# tag. Each published image is tagged `sha-<commit>`, which deployments pin by digest, and each push
+# to `main` deploys staging: its Workers to Cloudflare and its server image to GKE. Each staging job
+# compares main's head with the commit it last deployed, so a change that one push failed or skipped
+# to deploy goes out with the next.
 on:
   push:
     branches: [main]
@@ -28,11 +33,29 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
+  # Merging and every staging deploy wait for this job, so it always runs, however little it checks.
   check:
     name: Check
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      checks: read
+      deployments: read
+    outputs:
+      catalog: ${{ steps.scope.outputs.catalog }}
+      images: ${{ steps.scope.outputs.images }}
     steps:
+      # All commits, without the contents of older files.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Work out what is affected
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/affected.mjs check
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -46,8 +69,23 @@ jobs:
       # work in production.
       - run: pnpm install --frozen-lockfile
 
-      # Biome, tsc --build, and Vitest. The e2e suites are excluded by config and need credentials.
-      - run: pnpm check
+      # The parts of `pnpm check`, each only when something it checks is affected. The e2e suites are
+      # excluded by config and need credentials.
+      - run: pnpm biome check .
+
+      - run: pnpm test:release
+
+      # The whole build, in seconds: tests import what other packages build.
+      - if: steps.scope.outputs.code == 'true'
+        run: pnpm typecheck
+
+      - if: steps.scope.outputs.code == 'true'
+        env:
+          TESTS: ${{ steps.scope.outputs.tests }}
+        run: pnpm test $TESTS
+
+      - if: steps.scope.outputs.site == 'true'
+        run: pnpm site:check
 
       # The vendored OpenAPI document against the generated catalog: operation count, classification
       # coverage, the path-item parameter merge, and byte-for-byte determinism.
@@ -63,13 +101,14 @@ jobs:
           fi
 
       # Evidence for release.yml: a release whose merge commit has this tree skips the deploy's
-      # own checks. Pull requests check out a synthetic merge, so the tree is recorded, not assumed.
+      # own checks, so only a run that checked everything records it. Pull requests check out a
+      # synthetic merge, so the tree is recorded, not assumed.
       - name: Record the tested release tree
-        if: github.event_name == 'pull_request' && github.head_ref == 'changeset-release/main'
+        if: github.event_name == 'pull_request' && github.head_ref == 'changeset-release/main' && steps.scope.outputs.everything == 'true'
         run: git rev-parse 'HEAD^{tree}' > "$RUNNER_TEMP/release-check-tree.txt"
 
       - name: Upload the tested release tree
-        if: github.event_name == 'pull_request' && github.head_ref == 'changeset-release/main'
+        if: github.event_name == 'pull_request' && github.head_ref == 'changeset-release/main' && steps.scope.outputs.everything == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-check-tree
@@ -80,6 +119,8 @@ jobs:
 
   package:
     name: Package
+    needs: check
+    if: needs.check.outputs.catalog == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -100,6 +141,7 @@ jobs:
   images:
     name: ${{ matrix.image }} (${{ matrix.platform.arch }})
     needs: check
+    if: needs.check.outputs.images != '[]'
     runs-on: ${{ matrix.platform.runner }}
     permissions:
       contents: read
@@ -109,7 +151,7 @@ jobs:
       matrix:
         # One server image runs every tier; `web` is textile.cx's site in workerd; `storage` is
         # staging's storage Worker in wrangler's local runtime.
-        image: [server, web, storage]
+        image: ${{ fromJSON(needs.check.outputs.images) }}
         # Native runners rather than QEMU: argon2 compiles from source, and emulating that turns a
         # two-minute build into a twenty-minute one.
         platform:
@@ -164,7 +206,7 @@ jobs:
 
   manifest:
     name: Publish ${{ matrix.image }}
-    needs: images
+    needs: [check, images]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
@@ -173,7 +215,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [server, web, storage]
+        image: ${{ fromJSON(needs.check.outputs.images) }}
     steps:
       - name: Download the digests
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -226,7 +268,8 @@ jobs:
   # and follows main's head. Deploys take turns, and each one, when its turn comes, deploys main's
   # head once that head has passed its checks. GitHub keeps one pending job per group, so a stale
   # run can displace the head's own job; it deploys the head in its place, and staging never moves
-  # back or stalls.
+  # back or stalls. A job whose Worker is the same since its last deploy succeeds without deploying,
+  # so what waits for it can still go ahead.
   staging-storage:
     name: Deploy staging storage
     needs: check
@@ -239,6 +282,7 @@ jobs:
     permissions:
       contents: read
       checks: read
+      deployments: write
     # The API token goes only to the steps that run Wrangler, as in deploy.yml.
     env:
       CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
@@ -260,19 +304,29 @@ jobs:
           fi
           echo "sha=$head" >> "$GITHUB_OUTPUT"
 
+      # All commits, without the contents of older files.
       - name: Check out repository
         if: steps.head.outputs.sha != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.head.outputs.sha }}
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
-      - name: Set up pnpm
+      - name: Compare with the last deploy
+        id: scope
         if: steps.head.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/affected.mjs deploy "$GITHUB_JOB"
+
+      - name: Set up pnpm
+        if: steps.scope.outputs.deploy == 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Set up Node.js
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -280,23 +334,29 @@ jobs:
 
       # Only wrangler is needed; `check` already tested the head.
       - name: Install dependencies
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         run: pnpm install --frozen-lockfile --filter @textile/storage
 
       - name: Apply storage database migrations
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         working-directory: packages/storage
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: pnpm exec wrangler d1 migrations apply textile-storage-staging --remote --env staging
 
       - name: Deploy the storage Worker
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         working-directory: packages/storage
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           HEAD_SHA: ${{ steps.head.outputs.sha }}
         run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
+
+      - name: Record the deploy
+        if: steps.scope.outputs.deploy == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/affected.mjs deployed "$GITHUB_JOB"
 
   # Staging's bundling Worker runs on Cloudflare at staging-bundler.textile.cx and follows main's
   # head as staging's storage Worker does.
@@ -312,6 +372,7 @@ jobs:
     permissions:
       contents: read
       checks: read
+      deployments: write
     env:
       CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
     steps:
@@ -330,19 +391,29 @@ jobs:
           fi
           echo "sha=$head" >> "$GITHUB_OUTPUT"
 
+      # All commits, without the contents of older files.
       - name: Check out repository
         if: steps.head.outputs.sha != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.head.outputs.sha }}
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
-      - name: Set up pnpm
+      - name: Compare with the last deploy
+        id: scope
         if: steps.head.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/affected.mjs deploy "$GITHUB_JOB"
+
+      - name: Set up pnpm
+        if: steps.scope.outputs.deploy == 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Set up Node.js
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -351,20 +422,26 @@ jobs:
       # The Worker and the workflow-bundle package it imports, plus the root's TypeScript to build
       # that package; `check` already tested the head.
       - name: Install dependencies
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         run: pnpm install --frozen-lockfile --filter discord-mcp --filter @textile/bundler...
 
       - name: Build the workflow-bundle package
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         run: pnpm exec tsc --build apps/bundler
 
       - name: Deploy the bundling Worker
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         working-directory: apps/bundler
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           HEAD_SHA: ${{ steps.head.outputs.sha }}
         run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
+
+      - name: Record the deploy
+        if: steps.scope.outputs.deploy == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/affected.mjs deployed "$GITHUB_JOB"
 
   # Staging's website is textile.cx's Worker deployed as its `env.staging` on staging.textile.cx,
   # and follows main's head as staging's storage Worker does.
@@ -380,6 +457,7 @@ jobs:
     permissions:
       contents: read
       checks: read
+      deployments: write
     env:
       CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
     steps:
@@ -398,19 +476,29 @@ jobs:
           fi
           echo "sha=$head" >> "$GITHUB_OUTPUT"
 
+      # All commits, without the contents of older files.
       - name: Check out repository
         if: steps.head.outputs.sha != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.head.outputs.sha }}
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
-      - name: Set up pnpm
+      - name: Compare with the last deploy
+        id: scope
         if: steps.head.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/affected.mjs deploy "$GITHUB_JOB"
+
+      - name: Set up pnpm
+        if: steps.scope.outputs.deploy == 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Set up Node.js
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -418,24 +506,30 @@ jobs:
 
       # The site and the docs it serves under /docs; `check` already tested the head.
       - name: Install dependencies
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         run: pnpm install --frozen-lockfile --filter @textile/web --filter @textile/docs
 
       - name: Build the site
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         run: pnpm site:build
 
       - name: Deploy the site
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         working-directory: apps/web
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           HEAD_SHA: ${{ steps.head.outputs.sha }}
         run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
 
+      - name: Record the deploy
+        if: steps.scope.outputs.deploy == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/affected.mjs deployed "$GITHUB_JOB"
+
   # Staging's broker, which the dispatch Worker and central both bind. It deploys in this job alone,
-  # one at a time, before either of them, and they deploy the commit it deployed, never a newer
-  # one, so neither runs against an older broker than its own.
+  # one at a time, before either of them, and they deploy the commit it deployed or found unchanged,
+  # never a newer one, so neither runs against an older broker than its own.
   staging-broker:
     name: Deploy staging broker
     needs: check
@@ -448,6 +542,7 @@ jobs:
     permissions:
       contents: read
       checks: read
+      deployments: write
     outputs:
       sha: ${{ steps.head.outputs.sha }}
     env:
@@ -468,39 +563,55 @@ jobs:
           fi
           echo "sha=$head" >> "$GITHUB_OUTPUT"
 
+      # All commits, without the contents of older files.
       - name: Check out repository
         if: steps.head.outputs.sha != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.head.outputs.sha }}
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
-      - name: Set up pnpm
+      - name: Compare with the last deploy
+        id: scope
         if: steps.head.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/affected.mjs deploy "$GITHUB_JOB"
+
+      - name: Set up pnpm
+        if: steps.scope.outputs.deploy == 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Set up Node.js
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
 
       - name: Install dependencies
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         run: pnpm install --frozen-lockfile --filter discord-mcp --filter @textile/broker...
 
       - name: Build the broker's packages
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         run: pnpm exec tsc --build apps/broker
 
       - name: Deploy the broker
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         working-directory: apps/broker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           HEAD_SHA: ${{ steps.head.outputs.sha }}
         run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
+
+      - name: Record the deploy
+        if: steps.scope.outputs.deploy == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/affected.mjs deployed "$GITHUB_JOB"
 
   # Staging's workflows on Workers for Platforms: the dispatch Worker, after the broker its bindings
   # name, at the commit the broker job deployed. Off until the repository variable
@@ -518,6 +629,7 @@ jobs:
     permissions:
       contents: read
       checks: read
+      deployments: write
     env:
       CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
     steps:
@@ -536,40 +648,56 @@ jobs:
           fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
+      # All commits, without the contents of older files.
       - name: Check out repository
         if: steps.head.outputs.sha != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.head.outputs.sha }}
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
-      - name: Set up pnpm
+      - name: Compare with the last deploy
+        id: scope
         if: steps.head.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/affected.mjs deploy "$GITHUB_JOB"
+
+      - name: Set up pnpm
+        if: steps.scope.outputs.deploy == 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Set up Node.js
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
 
       - name: Install dependencies
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         run: pnpm install --frozen-lockfile
 
       # Both Workers bundle workspace packages, and the dispatch Worker the user Worker runtime.
       - name: Build the workspace
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         run: pnpm build
 
       - name: Deploy the dispatch Worker
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         working-directory: apps/dispatch
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           HEAD_SHA: ${{ steps.head.outputs.sha }}
         run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
+
+      - name: Record the deploy
+        if: steps.scope.outputs.deploy == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/affected.mjs deployed "$GITHUB_JOB"
 
   # Staging's central on Cloudflare: the auth server Worker's `env.staging`, which serves sign-in, `/mcp`, `/voice`,
   # and `/workflows/*` on staging.textile.cx and forwards them to bot hosts through the Tunnel
@@ -589,6 +717,7 @@ jobs:
     permissions:
       contents: read
       checks: read
+      deployments: write
     env:
       CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
     steps:
@@ -607,19 +736,29 @@ jobs:
           fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
+      # All commits, without the contents of older files.
       - name: Check out repository
         if: steps.head.outputs.sha != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.head.outputs.sha }}
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
-      - name: Set up pnpm
+      - name: Compare with the last deploy
+        id: scope
         if: steps.head.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/affected.mjs deploy "$GITHUB_JOB"
+
+      - name: Set up pnpm
+        if: steps.scope.outputs.deploy == 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Set up Node.js
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -628,26 +767,34 @@ jobs:
       # Both Workers and the packages they import, plus the root's TypeScript to build them; `check` already tested the
       # head.
       - name: Install dependencies
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         run: pnpm install --frozen-lockfile --filter discord-mcp --filter @textile/auth-server... --filter @textile/broker...
 
       - name: Build the auth server's packages
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         run: pnpm exec tsc --build apps/auth apps/broker
 
       - name: Deploy staging central
-        if: steps.head.outputs.sha != ''
+        if: steps.scope.outputs.deploy == 'true'
         working-directory: apps/auth
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           HEAD_SHA: ${{ steps.head.outputs.sha }}
         run: pnpm exec wrangler deploy --env staging --message "main $HEAD_SHA"
 
+      - name: Record the deploy
+        if: steps.scope.outputs.deploy == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/affected.mjs deployed "$GITHUB_JOB"
+
   # Staging's bot hosts and tunnel run on GKE from deploy/staging. Deploys take turns, and
-  # each one, when its turn comes, applies main's head with that commit's server image. A stale run
-  # that displaced the head's own job deploys the head in its place, so staging never moves back or
-  # stalls; a head whose image isn't published yet is left to its own run. Bot hosts call the
-  # storage Worker, so a head rolls out only once its own storage deploy succeeded.
+  # each one, when its turn comes, applies main's head with that commit's server image, unless the
+  # bot hosts already run the same. A stale run that displaced the head's own job deploys the head in
+  # its place, so staging never moves back or stalls; a head whose image isn't published yet is left
+  # to its own run. Bot hosts call the storage Worker, so a head rolls out only once its own storage
+  # job succeeded. A run that builds no image skips this job, because then nothing here changed since
+  # the last rollout.
   staging-gke:
     name: Deploy staging to GKE
     needs: [manifest, staging-storage]
@@ -661,84 +808,111 @@ jobs:
       contents: read
       packages: read
       checks: read
+      deployments: write
       # Workload Identity Federation signs in to Google Cloud with GitHub's OIDC token, so no key.
       id-token: write
     steps:
+      - name: Resolve main's head
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          echo "sha=$head" >> "$GITHUB_OUTPUT"
+
+      # All commits, without the contents of older files.
+      - name: Check out repository
+        if: steps.head.outputs.sha != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.head.outputs.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Compare with the last deploy
+        id: scope
+        if: steps.head.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/affected.mjs deploy "$GITHUB_JOB"
+
       - name: Log in to GHCR
+        if: steps.scope.outputs.deploy == 'true'
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Resolve main's server image
-        id: head
+      - name: Resolve the head's server image
+        id: image
+        if: steps.scope.outputs.deploy == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ steps.head.outputs.sha }}
         run: |
-          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
           image="${REGISTRY}/${GITHUB_REPOSITORY}/server"
           error="$(mktemp)"
-          if ! manifest="$(docker buildx imagetools inspect "${image}:sha-${head}" --format '{{json .Manifest}}' 2> "$error")"; then
+          if ! manifest="$(docker buildx imagetools inspect "${image}:sha-${HEAD_SHA}" --format '{{json .Manifest}}' 2> "$error")"; then
             cat "$error" >&2
-            # Only another commit's image can be missing, because this run just published its own.
-            # Any other registry error fails the run, so it shows red and can be re-run.
-            if [ "$head" = "$GITHUB_SHA" ] || ! grep -q ': not found' "$error"; then
+            # Only another commit's image can be missing: `check` has this run publish its own
+            # whenever staging needs it. Any other registry error fails the run, so it shows red and
+            # can be re-run.
+            if [ "$HEAD_SHA" = "$GITHUB_SHA" ] || ! grep -q ': not found' "$error"; then
               exit 1
             fi
-            echo "::notice::main is at $head, whose server image isn't published yet, so its own CI run deploys staging."
+            echo "::notice::main is at $HEAD_SHA, whose server image isn't published yet, so its own CI run deploys staging."
             exit 0
           fi
           # This run's own storage deploy succeeded before this job started.
-          if [ "$head" != "$GITHUB_SHA" ]; then
-            stored="$(gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=Deploy%20staging%20storage" --jq 'any(.check_runs[]; .conclusion == "success")')"
+          if [ "$HEAD_SHA" != "$GITHUB_SHA" ]; then
+            stored="$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=Deploy%20staging%20storage" --jq 'any(.check_runs[]; .conclusion == "success")')"
             if [ "$stored" != true ]; then
-              echo "::notice::main is at $head, whose storage Worker isn't deployed yet, so its own CI run deploys staging."
+              echo "::notice::main is at $HEAD_SHA, whose storage Worker isn't deployed yet, so its own CI run deploys staging."
               exit 0
             fi
           fi
-          echo "sha=$head" >> "$GITHUB_OUTPUT"
           echo "server=${image}@$(jq -r .digest <<< "$manifest")" >> "$GITHUB_OUTPUT"
-
-      - name: Check out repository
-        if: steps.head.outputs.sha != ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ steps.head.outputs.sha }}
-          persist-credentials: false
 
       # The deployer can only be assumed from this workflow on `main`, and edits only namespace
       # `textile-staging`.
       - name: Sign in to Google Cloud
-        if: steps.head.outputs.sha != ''
+        if: steps.image.outputs.server != ''
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: projects/248969293116/locations/global/workloadIdentityPools/github/providers/textile
           service_account: textile-staging-deployer@textile-515510.iam.gserviceaccount.com
 
       - name: Set up gcloud
-        if: steps.head.outputs.sha != ''
+        if: steps.image.outputs.server != ''
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
         with:
           install_components: gke-gcloud-auth-plugin
 
       - name: Get cluster credentials
-        if: steps.head.outputs.sha != ''
+        if: steps.image.outputs.server != ''
         run: gcloud container clusters get-credentials textile --project=textile-515510 --location=us-east1 --dns-endpoint
 
       - name: Apply the manifests
-        if: steps.head.outputs.sha != ''
+        if: steps.image.outputs.server != ''
         working-directory: deploy/staging
         env:
-          SERVER: ${{ steps.head.outputs.server }}
+          SERVER: ${{ steps.image.outputs.server }}
         run: |
           kustomize edit set image "ghcr.io/mia-cx/textile/server=$SERVER"
           kubectl apply -k .
 
       # A new node on Autopilot takes a few minutes, so each rollout gets ten.
       - name: Wait for the rollouts
-        if: steps.head.outputs.sha != ''
+        if: steps.image.outputs.server != ''
         run: |
           for workload in deployment/cloudflared statefulset/textile-bot-host; do
             kubectl --namespace textile-staging rollout status "$workload" --timeout=10m
           done
+
+      - name: Record the deploy
+        if: steps.image.outputs.server != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/affected.mjs deployed "$GITHUB_JOB"
