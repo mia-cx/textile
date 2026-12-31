@@ -140,7 +140,7 @@ const PROBE_TIMEOUT_MS = 10_000
  */
 const DISPATCHED_AT_ONCE = 256
 /** A run on the dispatch Worker loads nothing here: its user Worker carries its modules. */
-const NO_MODULES: ReadonlyArray<ScriptModule> = []
+const NO_MODULES: Promise<ReadonlyArray<ScriptModule>> = Promise.resolve([])
 /** What a publish probe may call: nothing, wherever it loads. */
 const NO_GRANTS = { operations: [], families: [], hosts: [] }
 /** A wait nobody cancels: a publish waits for its probe, which has a deadline of its own. */
@@ -185,9 +185,17 @@ export interface WorkflowBots {
   readonly holds: (botId: string) => boolean
 }
 
-export interface WorkflowHostOptions {
+/**
+ * Where a host's agent code runs: in its own workerd, or, with the dispatch Worker, never on this
+ * host. As user Workers there, the dispatch Worker records the runs, serves the routes, and fires
+ * the schedules, while this host decides which workflows hear each event and keeps their order.
+ */
+type Execution =
+  | { readonly isolates: IsolateHost; readonly dispatch?: undefined }
+  | { readonly dispatch: Dispatch; readonly isolates?: undefined }
+
+export type WorkflowHostOptions = Execution & {
   readonly storage: Storage
-  readonly isolates: IsolateHost
   readonly bots: WorkflowBots
   /** The wall clock schedules fire and run records are dated by. */
   readonly clock: SchedulerClock
@@ -204,13 +212,6 @@ export interface WorkflowHostOptions {
   readonly rest: (botId: string, token: Redacted.Redacted<string>) => BorrowedRest
   /** Bots' workflow secrets, which runs read their declared ones from. */
   readonly secrets: SecretVault
-  /**
-   * Runs Gateway events as user Workers on the dispatch Worker, which records them, in place of
-   * `isolates`. This host still decides which workflows hear each event and keeps their order, and
-   * fires no schedules: the dispatch Worker's cron trigger does. Routes and publishing are
-   * unchanged.
-   */
-  readonly dispatch?: Dispatch
   /**
    * The dispatch Worker's hostname for Discord Activities, such as `activities.example.com`. With
    * `dispatch`, workflows can carry an Activity; without either, publishing one is refused.
@@ -457,7 +458,7 @@ export const makeWorkflowHost = ({
   const _activityTargetOf = (botId: string, name: string) =>
     activities === undefined ? null : activityTarget(activities, botId, name)
   /** The order and admission of runs posted to the dispatch Worker, as `isolates` keeps its own. */
-  const dispatched = dispatch === undefined ? undefined : makeRunQueue(DISPATCHED_AT_ONCE)
+  const dispatched = makeRunQueue(DISPATCHED_AT_ONCE)
   /** Each bot's enabled revisions, compiled once and dropped whenever they change. */
   const enabled = new Map<string, Promise<ReadonlyArray<Enabled>>>()
   /** Routing for one bot runs in event order, so its workflows' lines fill in event order. */
@@ -483,7 +484,7 @@ export const makeWorkflowHost = ({
         (revision) =>
           kept.get(revisionKey(revision)) ?? {
             revision,
-            modules: compile(storage, revision),
+            modules: dispatch === undefined ? compile(storage, revision) : NO_MODULES,
             stop: new AbortController(),
           },
       ),
@@ -762,7 +763,7 @@ export const makeWorkflowHost = ({
         ? { admitWithinMs: Math.max(0, INTERACTION_ADMISSION_MS - (now() - receivedAt)) }
         : {}),
     }
-    if (dispatch !== undefined && dispatched !== undefined) {
+    if (dispatch !== undefined) {
       // The dispatch Worker records every run it receives, so this host records only one it never
       // sent, and only says why one it sent may not have run.
       let sent = false
@@ -854,6 +855,7 @@ export const makeWorkflowHost = ({
    * at `signal`, or not admitted. `hidden` is what the run is redacted of, as for `brokerFor`.
    */
   const runRoute = async (
+    isolates: IsolateHost,
     workflow: Enabled,
     token: string,
     request: RouteRequest,
@@ -931,7 +933,7 @@ export const makeWorkflowHost = ({
       enqueuing.set(workflow, lines)
       const line = queueOf(dispatch)
       const enqueued = (lines.get(line) ?? Promise.resolve())
-        .then(() => Promise.all([botUser, eventModulesOf(workflow)]))
+        .then(() => Promise.all([botUser, modulesOf(workflow)]))
         .then(([user, modules]) => {
           if (modules === undefined) return
           void run(
@@ -982,13 +984,6 @@ export const makeWorkflowHost = ({
     if (modules !== undefined) await run(botId, token, trigger, workflow, botUser, modules)
   }
 
-  /**
-   * What an event's run needs loaded here: the revision's modules, or nothing when it runs on the
-   * dispatch Worker, whose user Worker carries them.
-   */
-  const eventModulesOf = (workflow: Enabled) =>
-    dispatch === undefined ? modulesOf(workflow) : Promise.resolve(NO_MODULES)
-
   /** Fire `trigger` on `workflow`, telling the operator when it could not. */
   const missable = (
     workflow: Pick<EnabledRevision, 'botId' | 'name' | 'revision'>,
@@ -1012,7 +1007,7 @@ export const makeWorkflowHost = ({
   /** Load the revision once, on the dispatch Worker when there is one, calling nothing. */
   const loaded = (caller: WorkflowCaller, modules: ReadonlyArray<ScriptModule>) => {
     const queued = { botId: caller.botId, queue: `${caller.botId}:publish` }
-    if (dispatch === undefined || dispatched === undefined) {
+    if (dispatch === undefined) {
       return isolates.run({
         ...queued,
         botUser: caller.botUser,
@@ -1065,6 +1060,14 @@ export const makeWorkflowHost = ({
     },
 
     serve: async (botId, name, request, signal) => {
+      if (dispatch !== undefined) {
+        // It knows the bot's routes, admits each request, and records its run.
+        return dispatch.route({ botId, name, request }, signal).catch((error: unknown) => {
+          if (signal.aborted) return refuse(504, 'workflow_timed_out')
+          log(`Bot ${botId}'s workflow ${name} did not answer HTTP ${request.method}: ${error}`)
+          return refuse(503, 'unavailable', { 'retry-after': '1' })
+        })
+      }
       const token = bots.tokenOf(botId)
       if (token === undefined) return offline(botId, name, signal)
       const waiting = serving.get(botId) ?? 0
@@ -1081,7 +1084,7 @@ export const makeWorkflowHost = ({
         workflow = await enabledRoute(botId, name, signal)
         if (workflow === undefined) return refuse(404, 'not_found')
         record = recorder(workflow.revision, event, new Date(now()), redact)
-        return await runRoute(workflow, token, request, signal, record, hidden)
+        return await runRoute(isolates, workflow, token, request, signal, record, hidden)
       } catch (error) {
         // Replaced, disabled, or deleted while waiting or running: a retry reaches the revision
         // that runs now, or a 404 once none does.

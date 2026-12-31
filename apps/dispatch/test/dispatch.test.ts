@@ -431,6 +431,35 @@ describe('inbound routes on the dispatch Worker', () => {
       ])
   })
 
+  it('serves a route request a bot host passes on, whatever status the workflow answers, and only with the secret', async () => {
+    const REDIRECT = `
+      export default {
+        fetch: async (request) => new Response(await request.text(), { status: 302 }),
+      }
+    `
+    await enable('passed-on', REDIRECT, NO_GRANTS)
+    const passOn = async (secret: string) =>
+      remoteDispatch({ url: dispatchUrl.href, secret }).route(
+        {
+          botId: BOT.id,
+          name: 'passed-on',
+          request: {
+            method: 'POST',
+            url: `${ORIGIN}/workflows/${BOT.id}/passed-on`,
+            headers: [],
+            body: Buffer.from('hello').toString('base64'),
+          },
+        },
+        AbortSignal.timeout(20_000),
+      )
+
+    const answered = await passOn(DISPATCH_SECRET)
+
+    expect(answered.status).toBe(302)
+    expect(await answered.text()).toBe('hello')
+    await expect(passOn('wrong-secret')).rejects.toThrow('answered 401')
+  })
+
   it("refuses a call the revision's grants don't cover, and records why", async () => {
     await enable('ungranted', POSTER, { operations: [], families: [], hosts: [] })
     const before = (await discordCalls()).length

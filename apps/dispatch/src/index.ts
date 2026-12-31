@@ -2,9 +2,9 @@
  * The dispatch Worker: it runs workflow revisions as user Workers in the dispatch namespace and
  * records their runs. It serves inbound workflow routes, `/workflows/<bot ID>/<name>`; takes the
  * Gateway events bot hosts post to `/runs`, their scripts and publish probes at `/scripts`, the
- * revisions they enable at `/deploy` and retire at `/retire`, and agents' SQL against bots'
- * databases at `/database`; fires schedule ticks from its cron
- * trigger; and serves Discord Activities on `ACTIVITY_HOST`. See
+ * revisions they enable at `/deploy` and retire at `/retire`, agents' SQL against bots' databases
+ * at `/database`, and route requests that reached them at `/routes`; fires schedule ticks from its
+ * cron trigger; and serves Discord Activities on `ACTIVITY_HOST`. See
  * apps/docs/research/workers-for-platforms.md and apps/docs/research/discord-activities.md.
  */
 import {
@@ -12,11 +12,13 @@ import {
   type DatabaseQuery,
   DEPLOY_PATH,
   type DeployedRevision,
+  type DispatchedRoute,
   type DispatchedRun,
   type DispatchedScript,
   handleRoute,
   RETIRE_PATH,
   type RetiredWorkers,
+  ROUTES_PATH,
   RUNS_PATH,
   SCRIPTS_PATH,
 } from '@textile/isolate/cloud'
@@ -32,7 +34,7 @@ import {
   rollOutRuntime,
   sweepUserWorkers,
 } from './events.ts'
-import { serveRoute } from './routes.ts'
+import { routed, serveRoute } from './routes.ts'
 import { botOf, type Env, log, storageOf } from './run.ts'
 import { scripted, sweepScripts } from './scripts.ts'
 
@@ -47,6 +49,7 @@ const FROM_BOT_HOSTS: Record<
   [DEPLOY_PATH]: (env, _ctx, revision: DeployedRevision) => deployed(env, revision),
   [RETIRE_PATH]: (env, _ctx, workers: RetiredWorkers) => retired(env, workers),
   [SCRIPTS_PATH]: (env, ctx, script: DispatchedScript) => scripted(env, ctx, script),
+  [ROUTES_PATH]: (env, ctx, route: DispatchedRoute) => routed(env, ctx, route),
   // Agents' SQL, against the posting bot's own database only.
   [DATABASE_PATH]: async (env, _ctx, posted: DatabaseQuery) =>
     answerQuery(query(env, await storageOf(env), botOf(env, posted.botId), posted)),

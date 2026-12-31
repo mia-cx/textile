@@ -1,6 +1,6 @@
 # Bot hosts: each owns the bots that rendezvous hashing over BOT_HOSTS gives it, holding their
-# decrypted tokens, rate limiters, Gateway shards, voice and workflows. Scripts and workflows run in
-# workerd processes inside this pod. One host per node; a stopped host's shards resume on the other
+# decrypted tokens, rate limiters, Gateway shards and voice. Scripts and workflows run on Workers for
+# Platforms, never in this pod. One host per node; a stopped host's shards resume on the other
 # within seconds. Their state lives in the environment's storage Worker on Cloudflare, behind Access.
 # Each `set by the environment` value is empty here and comes from deploy/<environment>/bot-host.yaml.
 apiVersion: apps/v1
@@ -87,7 +87,7 @@ spec:
             - name: secrets
               mountPath: /secrets
               readOnly: true
-            # workerd configs, script working directories, and npm installs for workflow publishing.
+            # npm installs, for a workflow published through this host with no bundling Worker set.
             - name: tmp
               mountPath: /tmp
           startupProbe:
