@@ -272,8 +272,9 @@ export const methods = (env: Env) => {
   const requestHeld = (botId: string) =>
     db
       .prepare(
-        `INSERT OR IGNORE INTO bot_requests (bot_id, handoff) SELECT id, NULL FROM bots
-         WHERE id = ? AND online_until IS NULL AND rejected_code IS NULL AND ${HELD}`,
+        `INSERT INTO bot_requests (bot_id, handoff) SELECT id, NULL FROM bots
+         WHERE id = ? AND online_until IS NULL AND rejected_code IS NULL AND ${HELD}
+         ON CONFLICT (bot_id) DO UPDATE SET taken_until = 0`,
       )
       .bind(botId)
   /**
@@ -431,7 +432,8 @@ export const methods = (env: Env) => {
         db
           .prepare(
             `INSERT INTO bot_requests (bot_id, handoff, verified) VALUES (?1, ?2, ?3)
-             ON CONFLICT (bot_id) DO UPDATE SET handoff = excluded.handoff, verified = excluded.verified
+             ON CONFLICT (bot_id) DO UPDATE
+             SET handoff = excluded.handoff, verified = excluded.verified, taken_until = 0
              WHERE excluded.verified OR NOT bot_requests.verified`,
           )
           .bind(botId, handoff, verified ? 1 : 0)
@@ -440,15 +442,41 @@ export const methods = (env: Env) => {
       if (queued) await announce(botId)
       return queued
     },
-    takeBotRequests: async (): Promise<ReadonlyArray<BotRequest>> => {
-      const { results } = await db
-        .prepare('DELETE FROM bot_requests RETURNING bot_id, handoff, by_agent')
-        .all<{ bot_id: string; handoff: string | null; by_agent: number }>()
+    takeBotRequests: async (lease?: {
+      readonly now: number
+      readonly until: number
+    }): Promise<ReadonlyArray<BotRequest>> => {
+      const taking =
+        lease === undefined
+          ? // Bot hosts from before leases never finish a request, so theirs is gone once taken.
+            db
+              .prepare(
+                'DELETE FROM bot_requests WHERE taken_until <= ? RETURNING bot_id, handoff, by_agent',
+              )
+              .bind(Date.now())
+          : db
+              .prepare(
+                `UPDATE bot_requests SET taken_until = ? WHERE taken_until <= ?
+                 RETURNING bot_id, handoff, by_agent`,
+              )
+              .bind(lease.until, lease.now)
+      const { results } = await taking.all<{
+        bot_id: string
+        handoff: string | null
+        by_agent: number
+      }>()
       return results.map(({ bot_id, handoff, by_agent }) => ({
         botId: bot_id,
         handoff,
         ...(by_agent === 1 && { byAgent: true }),
       }))
+    },
+    finishBotRequest: async (botId: string, until: number) => {
+      // One changed since it was taken, or taken again, says something this host hasn't done.
+      await db
+        .prepare('DELETE FROM bot_requests WHERE bot_id = ? AND taken_until = ?')
+        .bind(botId, until)
+        .run()
     },
     markToken: async (botId: string, sealedToken: string, tokenMark: string) => {
       await db
@@ -540,7 +568,7 @@ export const methods = (env: Env) => {
           .prepare(
             `INSERT INTO bot_requests (bot_id, handoff, by_agent) SELECT id, NULL, 1 FROM bots
              WHERE id = ? AND online_until IS NULL AND rejected_code IS NULL
-             ON CONFLICT (bot_id) DO UPDATE SET by_agent = 1 WHERE by_agent = 0`,
+             ON CONFLICT (bot_id) DO UPDATE SET by_agent = 1, taken_until = 0 WHERE by_agent = 0`,
           )
           .bind(botId),
       ])
@@ -898,7 +926,9 @@ export const methods = (env: Env) => {
       })
       const read = db.batch<BotRow>([
         db.prepare(ONLINE_BOTS),
-        db.prepare('SELECT bot_id AS id FROM bot_requests LIMIT 1'),
+        db
+          .prepare('SELECT bot_id AS id FROM bot_requests WHERE taken_until <= ? LIMIT 1')
+          .bind(now),
       ])
       const [leases, bots] = await Promise.all([
         inState('checkIn', renewals, now, ttlMs, prefixes),

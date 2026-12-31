@@ -51,6 +51,27 @@ it('asks a bot host for a bot only while it is not online with the token an agen
   expect(await storage.takeBotRequests()).toEqual([])
 })
 
+it('keeps a request until the host that took it is done, or gives it to another once its time is up', async () => {
+  const storage = await inMemoryStorage()
+  cleanup.push(storage.close)
+  const taken = [{ botId: BOT_ID, handoff: 'handoff-a' }]
+  await storage.useBot(BOT_ID, 'mark-a', 'handoff-a', 1_000, true)
+  expect(await storage.takeBotRequests({ now: 0, until: 60_000 })).toEqual(taken)
+  expect(await storage.takeBotRequests({ now: 59_999, until: 119_999 })).toEqual([])
+  expect(await storage.takeBotRequests({ now: 60_000, until: 120_000 })).toEqual(taken)
+  // The first host finishes late: the second has it now.
+  await storage.finishBotRequest(BOT_ID, 60_000)
+
+  // A newer token meanwhile is a request of its own, which finishing the old one leaves.
+  await storage.useBot(BOT_ID, 'mark-b', 'handoff-b', 1_000, true)
+  await storage.finishBotRequest(BOT_ID, 120_000)
+  expect(await storage.takeBotRequests({ now: 60_001, until: 120_001 })).toEqual([
+    { botId: BOT_ID, handoff: 'handoff-b' },
+  ])
+  await storage.finishBotRequest(BOT_ID, 120_001)
+  expect(await storage.takeBotRequests({ now: 500_000, until: 560_000 })).toEqual([])
+})
+
 it('keeps a token checked with Discord queued until a host takes it, whatever unchecked calls follow', async () => {
   const storage = await inMemoryStorage()
   cleanup.push(storage.close)
