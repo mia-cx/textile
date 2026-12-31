@@ -27,6 +27,7 @@ import type {
   StoredBot,
   TeamMember,
   TokenBringer,
+  UnsealedRevision,
   VoiceOptOutChange,
   VoiceOptOutScope,
   WorkflowRevision,
@@ -146,8 +147,8 @@ const CHECK_IN_READ_MS = 3_000
 
 /** A revision's columns but its source, which `enabledRevisions` leaves out with the bundle. */
 const ENABLED_COLUMNS = `w.id AS workflow_id, w.bot_id, w.name, r.revision, r.packages, r.grants,
-  r.events, r.intents, r.route, r.schedules, r.secrets, r.database, r.activity, r.published_by,
-  r.published_at`
+  r.events, r.intents, r.route, r.schedules, r.secrets, r.database, r.activity, r.seal,
+  r.published_by, r.published_at`
 const REVISION_COLUMNS = `${ENABLED_COLUMNS}, r.source`
 /** Each enabled workflow `w` with the revision `r` it runs, where that declares features. */
 const DECLARING_SETTINGS = `workflows w
@@ -172,6 +173,7 @@ interface EnabledRow {
   secrets: string
   database: number
   activity: number
+  seal: string | null
   published_by: string
   published_at: number
 }
@@ -194,6 +196,7 @@ const revision = (row: EnabledRow): EnabledRevision => ({
   secrets: JSON.parse(row.secrets),
   database: row.database === 1,
   activity: row.activity === 1,
+  seal: row.seal,
   publishedBy: row.published_by,
   publishedAt: new Date(row.published_at),
 })
@@ -1032,6 +1035,7 @@ export const methods = (env: Env) => {
         secrets,
         database,
         activity: activity.length > 0,
+        seal: null,
         ...published,
       }
     },
@@ -1566,9 +1570,45 @@ export const methods = (env: Env) => {
         .bind(to, botId, name, from)
         .run()
     },
+    sealRevision: (workflowId: string, number: number, from: string | null, to: string) =>
+      changed(
+        db
+          .prepare(
+            'UPDATE workflow_revisions SET seal = ? WHERE workflow_id = ? AND revision = ? AND seal IS ?',
+          )
+          .bind(to, workflowId, number, from)
+          .run(),
+      ),
+    unsealedRevisions: async (): Promise<ReadonlyArray<UnsealedRevision>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT w.bot_id, w.id, w.name, r.revision, r.published_by, r.published_at,
+             r.revision IS w.enabled_revision AS enabled
+           FROM workflow_revisions r JOIN workflows w ON w.id = r.workflow_id
+           WHERE r.seal IS NULL ORDER BY w.bot_id, w.name, r.revision`,
+        )
+        .all<{
+          bot_id: string
+          id: string
+          name: string
+          revision: number
+          published_by: string
+          published_at: number
+          enabled: number
+        }>()
+      return results.map((row) => ({
+        botId: row.bot_id,
+        workflowId: row.id,
+        name: row.name,
+        revision: row.revision,
+        publishedBy: row.published_by,
+        publishedAt: new Date(row.published_at),
+        enabled: row.enabled === 1,
+      }))
+    },
     envelopesSealedAs: async (prefix: string): Promise<SealedEnvelopes> => {
       // substr, not LIKE, so no character of the prefix is a wildcard.
-      const [tokens, secrets] = await db.batch<Record<string, string>>([
+      const [tokens, secrets, revisions] = await db.batch<Record<string, string>>([
         db
           .prepare('SELECT id, sealed_token FROM bots WHERE substr(sealed_token, 1, ?) = ?')
           .bind(prefix.length, prefix),
@@ -1577,8 +1617,20 @@ export const methods = (env: Env) => {
             'SELECT bot_id, name, sealed_value FROM workflow_secrets WHERE substr(sealed_value, 1, ?) = ?',
           )
           .bind(prefix.length, prefix),
+        db
+          .prepare(
+            `SELECT w.bot_id, w.id, r.revision, r.seal FROM workflow_revisions r
+             JOIN workflows w ON w.id = r.workflow_id WHERE substr(r.seal, 1, ?) = ?`,
+          )
+          .bind(prefix.length, prefix),
       ])
       return {
+        revisions: (revisions?.results ?? []).map((row) => ({
+          botId: String(row.bot_id),
+          workflowId: String(row.id),
+          revision: Number(row.revision),
+          seal: String(row.seal),
+        })),
         tokens: (tokens?.results ?? []).map((row) => ({
           botId: String(row.id),
           sealedToken: String(row.sealed_token),

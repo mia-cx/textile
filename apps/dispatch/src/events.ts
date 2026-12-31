@@ -43,6 +43,7 @@ import {
   TooLate,
   UNCANCELLED,
 } from './run.ts'
+import { checkRevision, RevisionRefused } from './terms.ts'
 
 const digest = (text: string) => createHash('sha256').update(text).digest()
 
@@ -79,7 +80,7 @@ const enabledRevision = async (storage: Storage, posted: DispatchedRevision) =>
 
 /**
  * Run one event or tick a bot host posted, and answer once it ended. It runs only the revision
- * storage lists as its workflow's enabled one, which the run's grants and secrets come from: a
+ * storage lists as its workflow's enabled one, with the grants and secrets it was sealed with: a
  * stale or mistaken request runs nothing, records nothing, and answers 409, so the bot host can
  * post the event again for the revision that runs now.
  */
@@ -95,14 +96,15 @@ export const dispatched = async (
     : runRevision(env, ctx, storage, revision, posted)
 }
 
-/** Run `revision` on what `posted` carries, and answer once it ended. */
+/** Run the revision `stored` on what `posted` carries, and answer once it ended. */
 const runRevision = async (
   env: Env,
   ctx: ExecutionContext,
   storage: Storage,
-  revision: EnabledRevision,
+  stored: EnabledRevision,
   posted: DispatchedRun,
 ): Promise<Response> => {
+  const revision = await checkRevision(env, stored)
   const interaction = interactionOf(posted)
   const personId = personOf(posted)
   const runId = crypto.randomUUID()
@@ -151,11 +153,14 @@ export const deployed = async (env: Env, posted: DeployedRevision): Promise<Resp
 }
 
 /**
- * A 502 a bot host reads and passes on to the agent: Cloudflare's own refusal as it gave it, with
- * no token in it, and anything else only as a failure, logged here in full.
+ * A 502 a bot host reads and passes on to the agent: why the revision may not run, or Cloudflare's
+ * own refusal as it gave it, with no token in it, and anything else only as a failure, logged here
+ * in full.
  */
 const failed = (error: unknown) => {
-  if (error instanceof CloudflareError) return new Response(error.message, { status: 502 })
+  if (error instanceof CloudflareError || error instanceof RevisionRefused) {
+    return new Response(error.message, { status: 502 })
+  }
   log(`A deploy failed: ${String(error)}`)
   return new Response('The upload failed. Try again later.', { status: 502 })
 }

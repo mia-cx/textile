@@ -1,4 +1,4 @@
-import type { SecretSummary } from '@textile/storage'
+import type { RevisionTerms, SealedFor, SecretSummary } from '@textile/storage'
 import { ACTIVITY_CLIENT_SECRET } from './activities.ts'
 import type { Broker } from './broker.ts'
 
@@ -16,6 +16,8 @@ export interface SecretVault {
     botId: string,
     names: ReadonlyArray<string>,
   ) => Promise<ReadonlyMap<string, string>>
+  /** Seal what a revision is and may do, as it's published, for storage to keep with it. */
+  readonly sealTerms: (revision: SealedFor, terms: RevisionTerms) => Promise<string>
 }
 
 /** A secret's name: uppercase letters, digits, and underscores, as an environment variable's. */

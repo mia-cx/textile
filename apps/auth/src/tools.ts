@@ -219,6 +219,8 @@ export const workflowsOn = async (code: AgentCode, bots: DurableObjectNamespace<
       set: (botId, name, value) => botOf(bots, botId).setSecret(botId, name, value),
       delete: (botId, name) => storage.deleteSecret(botId, name),
       list: (botId) => storage.listSecrets(botId),
+      sealTerms: ({ botId, workflowId, revision }, terms) =>
+        botOf(bots, botId).sealTerms(botId, workflowId, revision, terms),
     },
     dispatch,
     activityHost: code.activityHost,

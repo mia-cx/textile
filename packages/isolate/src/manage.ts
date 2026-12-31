@@ -2,16 +2,17 @@
 // and run records. Workers-safe, so central on Cloudflare manages workflows as bot hosts do; what
 // differs is passed in: how a revision is bundled and probed, and what follows a change.
 import { ValidationError } from '@textile/core'
-import type {
-  ChangeSource,
-  EnabledRevision,
-  Feature,
-  PendingSchedule,
-  RecordedWorkflowRun,
-  SecretSummary,
-  Storage,
-  WorkflowGrants,
-  WorkflowRevision,
+import {
+  type ChangeSource,
+  type EnabledRevision,
+  type Feature,
+  type PendingSchedule,
+  type RecordedWorkflowRun,
+  type SecretSummary,
+  type Storage,
+  termsOf,
+  type WorkflowGrants,
+  type WorkflowRevision,
 } from '@textile/storage'
 import {
   type Bundler,
@@ -185,7 +186,7 @@ export interface WorkflowManagerOptions {
   readonly probe: (caller: WorkflowCaller, bundle: string) => Promise<ScriptOutcome>
   /** Find what publishing warns about in a source. */
   readonly scan: (source: string) => Promise<SourceScan>
-  readonly secrets: Pick<SecretVault, 'set' | 'delete' | 'list'>
+  readonly secrets: Pick<SecretVault, 'set' | 'delete' | 'list' | 'sealTerms'>
   /** The dispatch Worker, which serves bots' databases and runs enabled revisions as user Workers. */
   readonly dispatch?: Pick<Dispatch, 'query' | 'deploy' | 'retire'> | undefined
   /** The dispatch Worker's hostname for Discord Activities; only with `dispatch`. */
@@ -392,7 +393,8 @@ export const makeWorkflowManager = ({
           `source: add a listener with client.on(), for one of ${[...WORKFLOW_EVENTS].join(', ')}, or ${SCHEDULE_EVENT}; or answer HTTP requests with export default { fetch(request) { ... } }.`,
         )
       }
-      return storage.publishWorkflow({
+      const files = checked?.files ?? []
+      const published = await storage.publishWorkflow({
         botId: caller.botId,
         name,
         source,
@@ -406,11 +408,19 @@ export const makeWorkflowManager = ({
         settings: checkSettings(declared.settings),
         secrets: declaredSecrets,
         database,
-        ...(checked === undefined ? {} : { activity: checked.files }),
+        activity: files,
         actorId: caller.actorId,
         via: caller.via,
         grantId: caller.grantId,
       })
+      // Storage numbers the revision, so it's sealed just after, from what was published here and
+      // not what storage says it holds.
+      const terms = termsOf({ bundle, source, grants, secrets: declaredSecrets, database }, files)
+      const seal = await secrets.sealTerms(published, terms)
+      if (!(await storage.sealRevision(published.workflowId, published.revision, null, seal))) {
+        throw invalid(`Workflow ${name} was deleted or replaced while it was being published.`)
+      }
+      return { ...published, seal }
     },
 
     activityTarget: activityTargetOf,

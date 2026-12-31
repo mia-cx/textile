@@ -63,8 +63,11 @@ so they reach production's while the two environments share it:
   ([tested on staging](#workflow-routes-on-workers-for-platforms)).
 - `CLOUDFLARE_D1_TOKEN`, directly. D1 Edit is granted per account.
 
-Bot tokens and workflow secrets are sealed in storage's database, under keys no database holds.
-Everything else there, and in bots' own databases, is readable.
+Both can read and change what a database holds. Bot tokens, workflow secrets, and what each published
+revision is and may do are sealed in storage's database, under keys no database holds: a token or
+secret can't be read there, and a sealed revision runs only as it was published. Everything else
+there, and in bots' own databases, can be read and changed.
+[Sealing revisions](#sealing-revisions) covers the revisions published before that.
 
 The owner accepts this: production and staging share the account. So guard staging's two tokens as
 production's own, and keep them only on staging's dispatch Worker.
@@ -548,6 +551,42 @@ its cron trigger from `apps/dispatch/wrangler.jsonc`, and scales the bot hosts t
 [check production](#checking-production): `activities.textile.cx` answers 404 again once its new DNS
 record has spread.
 
+## Sealing revisions
+
+Publishing seals what a revision is and may do, and the dispatch Worker runs only what the seal says
+(`apps/docs/research/revision-seals.md` says how). Revisions published before that have no seal. They
+run until `SEALED_REVISIONS_ONLY` is `on` in `apps/dispatch/wrangler.jsonc`, so seal them first. Do it
+on staging, then on production, once each runs a release with this section in it.
+
+1. From the root of a checkout of that commit, after `pnpm install --frozen-lockfile && pnpm build`,
+   signed in to Google Cloud, define this in one shell. It prints no secret:
+
+   ```sh
+   PREFIX=textile-staging; STORAGE_URL=https://staging-storage.textile.cx
+   # For production: PREFIX=textile; STORAGE_URL=https://storage.textile.cx
+   secret_of() { gcloud secrets versions access latest --secret "$PREFIX-$1" --project textile-515510; }
+   seal_revisions() {
+     secret_of token-vault-key | STORAGE_URL="$STORAGE_URL" STORAGE_SECRET="$(secret_of storage-secret)" \
+       STORAGE_ACCESS_CLIENT_ID="$(secret_of storage-access-client-id)" \
+       STORAGE_ACCESS_CLIENT_SECRET="$(secret_of storage-access-client-secret)" \
+       node packages/bot-host/scripts/seal-revisions.ts "$@"
+   }
+   ```
+
+2. Run `seal_revisions`. It lists every revision without a seal, with who published it and what it may
+   do, and changes nothing.
+3. Check the list with whoever published each. Sealing vouches for a revision as it is stored now,
+   and the list can't show whether its code is what they wrote. Where that matters, publish the
+   workflow again from its source and enable it, which seals the new revision. Delete a workflow
+   nobody knows.
+4. Run `seal_revisions --seal <fingerprint>`, with the fingerprint the last list ended with. It seals
+   those revisions, or none if any has changed since. `seal_revisions` then lists none.
+5. In a pull request, set `SEALED_REVISIONS_ONLY` to `on` for that environment. From that deploy, a
+   revision without a seal doesn't run, and its runs say to publish the workflow again.
+
+**Way back:** set it to `off`. After a [roll back](#rolling-back) to a release without this section,
+revisions published on that release have no seal: do steps 2 to 4 again once the newer release is back.
+
 ## Changing the vault key
 
 Change `TOKEN_VAULT_KEY` when it may have leaked. Bots stay online throughout. Each restart moves its
@@ -603,13 +642,15 @@ restart_hosts() {
     && kubectl -n "$NAMESPACE" rollout status statefulset/textile-bot-host --timeout=15m
 }
 host_logs() { for n in 0 1; do kubectl -n "$NAMESPACE" logs "textile-bot-host-$n" | grep -E 'vault key|stored tokens and secrets'; done; }
-# How many tokens and secrets are stored under each key, by the ID their envelopes end with.
+# How many tokens and secrets are stored under each key, by the ID their envelopes end with. Sealed
+# revisions are under the secrets' key, and count as secrets.
 keys_in_use() {
   (cd packages/storage && pnpm exec wrangler d1 execute "$DATABASE" --remote --env "$ENVIRONMENT" --command "
     SELECT kind, CASE WHEN length(sealed) - length(replace(sealed, '.', '')) = 4
       THEN substr(sealed, -8) ELSE 'names no key' END AS key, count(*) AS stored
     FROM (SELECT 'token' AS kind, sealed_token AS sealed FROM bots
-          UNION ALL SELECT 'secret', sealed_value FROM workflow_secrets)
+          UNION ALL SELECT 'secret', sealed_value FROM workflow_secrets
+          UNION ALL SELECT 'secret', seal FROM workflow_revisions WHERE seal IS NOT NULL)
     GROUP BY 1, 2")
 }
 ```
@@ -665,7 +706,8 @@ keys_in_use   # one key for tokens and one for secrets, with those IDs
 
 If another key still shows, or a host says some are "still not under keys", run `restart_hosts` and look
 again. If one stays, the host's log names the bot, and its token has to be brought again on the
-dashboard, or its secret set again. Leave step 3 until none does.
+dashboard, or its secret set again. If it names a workflow's revision, publish that workflow again.
+Leave step 3 until none does.
 
 **Way back:** the same three commands swap the keys again, and the hosts seal everything under the old
 one. Don't [roll back](#rolling-back) to a release without this section while on this step: it reads

@@ -2,7 +2,13 @@ import { createRequire } from 'node:module'
 import { createSecretVault, createTokenVault, deriveVaultKeys, tokenMark } from '@textile/bot-host'
 import { compileScript, remoteDispatch } from '@textile/isolate'
 import { INTERACTION_ADMISSION_MS, makeBroker, withSecrets } from '@textile/isolate/cloud'
-import type { ActivityFile, Storage, WorkflowGrants } from '@textile/storage'
+import {
+  type ActivityFile,
+  type Storage,
+  termsOf,
+  type WorkflowGrants,
+  type WorkflowRevision,
+} from '@textile/storage'
 import { storageServer } from '@textile/storage/testing'
 import { Effect } from 'effect'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
@@ -246,6 +252,14 @@ const discordCalls = async () =>
     ReadonlyArray<{ method: string; url: string; authorization: string | null; body: string }>
   >
 
+/** Seal a revision's terms, as publishing does. */
+const seal = async (revision: WorkflowRevision, files: ReadonlyArray<ActivityFile> = []) => {
+  const { workflowId, revision: number } = revision
+  const vault = createSecretVault(VAULT_KEY, storage, { derivedKeys: true })
+  const sealed = await vault.sealTerms(revision, termsOf(revision, files))
+  await storage.sealRevision(workflowId, number, null, sealed)
+}
+
 /** Publish and enable `source` as workflow `name`, as a bot host would. */
 const enable = async (
   name: string,
@@ -258,7 +272,8 @@ const enable = async (
     legacy = false,
     database = false,
     botId = BOT.id,
-    activity,
+    activity = [],
+    sealed = true,
   }: {
     schedules?: ReadonlyArray<string>
     since?: Date
@@ -269,6 +284,8 @@ const enable = async (
     botId?: string
     /** Carries a Discord Activity's files. */
     activity?: ReadonlyArray<ActivityFile>
+    /** Whether publishing sealed it, as it does since revisions are. */
+    sealed?: boolean
   } = {},
 ) => {
   const published = await storage.publishWorkflow({
@@ -284,7 +301,7 @@ const enable = async (
     schedules,
     secrets,
     database,
-    ...(activity === undefined ? {} : { activity }),
+    activity,
     actorId: HUMAN,
   })
   if (legacy) {
@@ -295,6 +312,7 @@ const enable = async (
       published.revision,
     )
   }
+  if (sealed) await seal({ ...published, ...(legacy && { bundle: null }) }, activity)
   // Its schedules owe every tick after `since`.
   await storage.setEnabledRevision(botId, name, published.revision, HUMAN, since)
   return published
@@ -324,9 +342,10 @@ beforeAll(async () => {
   mf = new Miniflare(
     convertV4MiniflareOptions({
       workers: [
-        {
+        // As it runs once every revision is sealed, and as it does until then.
+        ...(['dispatch', 'dispatch-before-seals'] as const).map((name) => ({
           ...shared,
-          name: 'dispatch',
+          name,
           ...dispatch,
           bindings: {
             CLOUDFLARE_ACCOUNT_ID: 'account',
@@ -338,6 +357,7 @@ beforeAll(async () => {
             BUNDLER_SECRET,
             CLOUDFLARE_D1_TOKEN: D1_TOKEN,
             ACTIVITY_HOST: new URL(ACTIVITIES).hostname,
+            SEALED_REVISIONS_ONLY: name === 'dispatch' ? 'on' : 'off',
           },
           serviceBindings: {
             DISPATCHER: { name: 'cloudflare', entrypoint: 'Namespace' },
@@ -361,7 +381,7 @@ beforeAll(async () => {
           },
           durableObjects: { BOT: { className: 'Bot', scriptName: 'broker' } },
           outboundService: 'cloudflare',
-        },
+        })),
         {
           ...shared,
           name: 'broker',
@@ -1874,6 +1894,126 @@ describe('Discord Activities', () => {
   })
 })
 
+describe('a revision and the terms it was published with', () => {
+  const SEALED_VALUE = 'whsec_sealed-value'
+  const READER = `
+    import { Client } from 'discord.js'
+    import { secrets } from 'textile'
+
+    const client = new Client({ intents: [] })
+    export default {
+      async fetch() {
+        const seen = [await secrets.get('SEALED_KEY').then(() => 'secret', () => 'no secret')]
+        await client.rest.post('/channels/${CHANNEL}/messages', { body: { content: 'hi' } })
+          .then(() => seen.push('posted'), () => seen.push('refused'))
+        return new Response(seen.join(', '))
+      },
+    }
+  `
+  const route = (name: string, by = 'dispatch') =>
+    worker(by).then((dispatch) => dispatch.fetch(`${ORIGIN}/workflows/${BOT.id}/${name}`))
+  /** Change a column of workflow `name`'s only revision in storage's database. */
+  const change = (name: string, column: string, value: string | null) =>
+    server.sql(
+      `UPDATE workflow_revisions SET ${column} = ${value === null ? 'NULL' : '?'}
+       WHERE workflow_id = (SELECT id FROM workflows WHERE name = ? AND bot_id = ?)`,
+      ...(value === null ? [] : [value]),
+      name,
+      BOT.id,
+    )
+
+  beforeAll(() =>
+    createSecretVault(VAULT_KEY, storage, { derivedKeys: true }).set(
+      BOT.id,
+      'SEALED_KEY',
+      SEALED_VALUE,
+    ),
+  )
+
+  it('does what it was published to do, whatever storage says of it later', async () => {
+    await enable('sealed-modest', READER, NO_GRANTS)
+    await change('sealed-modest', 'grants', JSON.stringify({ ...NO_GRANTS, families: ['message'] }))
+    await change('sealed-modest', 'secrets', JSON.stringify(['SEALED_KEY']))
+
+    expect(await (await route('sealed-modest')).text()).toBe('no secret, refused')
+  })
+
+  it('records a run without the secrets it was published to read, whatever storage lists', async () => {
+    // The runtime itself redacts console lines of what the run read by then. The record's own
+    // redaction is all there is for a line printed before that, and for what the run throws.
+    const source = `
+      import { secrets } from 'textile'
+      export default {
+        async fetch() {
+          console.log('has ${SEALED_VALUE}')
+          throw new Error('leaked ' + (await secrets.get('SEALED_KEY')))
+        },
+      }
+    `
+    await enable('sealed-logger', source, NO_GRANTS, ['SEALED_KEY'])
+    await change('sealed-logger', 'secrets', '[]')
+
+    expect((await route('sealed-logger')).status).toBe(502)
+    await expect
+      .poll(() => recorded('sealed-logger'))
+      .toEqual([{ outcome: 'threw', error: 'Error: leaked [redacted]', logs: ['has [redacted]'] }])
+  })
+
+  it.each([
+    [
+      'code changed since',
+      'sealed-code',
+      () =>
+        server.sql(
+          "UPDATE workflow_bundle_parts SET data = data || '\n// changed' WHERE workflow_id = (SELECT id FROM workflows WHERE name = 'sealed-code')",
+        ),
+      "The code of revision 1 of workflow sealed-code isn't as it was published.",
+    ],
+    [
+      'the seal of another workflow',
+      'sealed-swap',
+      async () => {
+        const { workflowId } = await enable('sealed-donor', READER, NO_GRANTS)
+        const [donor] = await server.sql(
+          'SELECT seal FROM workflow_revisions WHERE workflow_id = ?',
+          workflowId,
+        )
+        await change('sealed-swap', 'seal', String(donor?.seal))
+      },
+      "Revision 1 of workflow sealed-swap isn't as it was published.",
+    ],
+    [
+      'no seal',
+      'sealed-none',
+      () => change('sealed-none', 'seal', null),
+      'Revision 1 of workflow sealed-none was published before Textile sealed revisions.',
+    ],
+  ])('neither runs nor is uploaded with %s, and says why', async (_, name, alter, reason) => {
+    const { workflowId, revision } = await enable(name, READER, NO_GRANTS)
+    await alter()
+
+    const deployed = await post(
+      { botId: BOT.id, workflowId, name, revision },
+      DISPATCH_SECRET,
+      '/deploy',
+    )
+    const ran = await route(name)
+
+    expect([deployed.status, ran.status]).toEqual([502, 502])
+    expect(await deployed.text()).toContain(reason)
+    await expect
+      .poll(() => recorded(name))
+      .toMatchObject([{ outcome: 'crashed', error: expect.stringContaining(reason) }])
+  })
+
+  it('still runs without a seal until every revision has one', async () => {
+    await enable('not-sealed-yet', READER, NO_GRANTS, [], { sealed: false })
+
+    expect((await route('not-sealed-yet', 'dispatch-before-seals')).status).toBe(200)
+    expect((await route('not-sealed-yet')).status).toBe(502)
+  })
+})
+
 describe('deploying and retiring user Workers', () => {
   /** `RETIRE_GRACE_MS` in apps/dispatch/src/deploy.ts. */
   const RETIRE_GRACE_MS = 5 * 60 * 1000
@@ -1908,6 +2048,7 @@ describe('deploying and retiring user Workers', () => {
       schedules: [],
       actorId: HUMAN,
     })
+    await seal(published)
 
     expect((await deploy(published)).status).toBe(204)
 

@@ -1,12 +1,15 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto'
-import type {
-  BotGateway,
-  BotOnline,
-  BotRanAs,
-  Fence,
-  OnlineBot,
-  Storage,
-  StoredBot,
+import {
+  type BotGateway,
+  type BotOnline,
+  type BotRanAs,
+  type Fence,
+  type OnlineBot,
+  type RevisionTerms,
+  type SealedFor,
+  type Storage,
+  type StoredBot,
+  sealContext,
 } from '@textile/storage'
 import type { ShardSession } from './shard.ts'
 
@@ -262,6 +265,12 @@ export const createSecretVault = (key: Buffer, storage: Storage, options: VaultO
           return [name, value]
         }),
       ),
+    /**
+     * A revision's terms, sealed as it's published. The broker opens and seals them under the same
+     * key, so storage can lose a revision's terms, but never change them.
+     */
+    sealTerms: async (revision: SealedFor, terms: RevisionTerms) =>
+      seal(sealContext(revision), JSON.stringify(terms)),
   }
 }
 
@@ -274,15 +283,19 @@ export const secretContext = (botId: string, name: string) => `secret:${botId}:$
 /** What `resealStoredEnvelopes` did. */
 export interface Resealed {
   readonly resealed: number
-  /** Tokens and secrets still sealed another way once it was done, such as by another host since. */
+  /** Envelopes still sealed another way once it was done, such as by another host since. */
   readonly left: number
-  /** The IDs of the keys tokens and secrets are sealed under now, as their envelopes end. */
+  /**
+   * The IDs of the keys tokens and secrets are sealed under now, as their envelopes end. Revisions'
+   * terms are under the secrets' key.
+   */
   readonly tokenKeyId: string
   readonly secretKeyId: string
 }
 
 /**
- * Seals every stored token and workflow secret that isn't sealed as this vault seals again: those
+ * Seals every stored token, workflow secret, and revision's terms that aren't sealed as this vault
+ * seals again: those
  * under the vault key itself, so the broker opens each without waiting for a bot host to read it
  * first, those under `alsoOpens`' keys, and those that don't name their key. Bot hosts run it in the
  * background as they start; every host may, since each envelope is replaced only while it is
@@ -302,6 +315,8 @@ export const resealStoredEnvelopes = async (
     return {
       tokens: stored.tokens.filter(({ sealedToken }) => !tokens.current(sealedToken)),
       secrets: stored.secrets.filter(({ sealedValue }) => !secrets.current(sealedValue)),
+      // A storage Worker from before revisions were sealed lists none.
+      revisions: (stored.revisions ?? []).filter(({ seal }) => !secrets.current(seal)),
     }
   }
   const found = await outdated()
@@ -328,6 +343,20 @@ export const resealStoredEnvelopes = async (
           ),
       }
     }),
+    ...found.revisions.map(({ seal, ...revision }) => {
+      const context = sealContext(revision)
+      return {
+        what: `Revision ${revision.revision} of workflow ${revision.workflowId}`,
+        reseal: async () => {
+          await storage.sealRevision(
+            revision.workflowId,
+            revision.revision,
+            seal,
+            secrets.seal(context, secrets.open(context, seal)),
+          )
+        },
+      }
+    }),
   ]
   let resealed = 0
   for (const { what, reseal } of resealing) {
@@ -341,7 +370,7 @@ export const resealStoredEnvelopes = async (
   const left = await outdated()
   return {
     resealed,
-    left: left.tokens.length + left.secrets.length,
+    left: left.tokens.length + left.secrets.length + left.revisions.length,
     tokenKeyId: tokens.keyId,
     secretKeyId: secrets.keyId,
   }

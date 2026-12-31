@@ -20,12 +20,14 @@ import {
 import {
   connectStorage,
   type EnabledRevision,
+  type RevisionTerms,
   type Storage,
   type WorkflowRunOutcome,
 } from '@textile/storage'
 import { remoteBundler } from '@textile/workflow-bundle'
 import { type DatabaseEnv, type DatabasePreviews, ensureDatabase } from './database.ts'
 import { type DeployEnv, deploy, scriptName } from './deploy.ts'
+import { type CheckedRevision, checkedTerms } from './terms.ts'
 
 /** Who sent a public request: one network, or one zone's Workers (`callerOf` in throttle.ts). */
 export interface Caller {
@@ -66,6 +68,13 @@ export interface BotBroker extends DatabasePreviews {
     texts: ReadonlyArray<string>,
   ): ReadonlyArray<string>
   denials(botId: string, runId: string): ReadonlyArray<Denial>
+  /** The terms in a revision's seal, or undefined when it isn't that revision's. */
+  openTerms(
+    botId: string,
+    workflowId: string,
+    revision: number,
+    seal: string,
+  ): RevisionTerms | undefined
 }
 
 /** A run nobody waits on but its answer: it outlives the request that started it only there. */
@@ -118,6 +127,8 @@ export interface Env extends DeployEnv, DatabaseEnv {
   readonly ACTIVITIES_IN_TOTAL: RateLimit
   /** The hostname that serves Discord Activities, and nothing else. Without it, none are served. */
   readonly ACTIVITY_HOST?: string
+  /** `on` once every revision is sealed: one without a seal then neither runs nor uploads. */
+  readonly SEALED_REVISIONS_ONLY: string
 }
 
 /** Where the Bot objects live, as the broker places them. */
@@ -190,10 +201,13 @@ export const deployFromStorage = async (env: Env, storage: Storage, revision: De
   )
   // A workflow deleted and published again reuses revision numbers, but not its ID.
   if (stored?.workflowId !== revision.workflowId) throw new Error('The revision no longer exists.')
-  const [bundle, database, files] = await Promise.all([
+  const files = stored.activity
+    ? await storage.loadActivityFiles(stored.workflowId, stored.revision)
+    : []
+  const terms = await checkedTerms(env, stored, files)
+  const [bundle, database] = await Promise.all([
     stored.bundle ?? bundleOf(env, stored.source),
-    stored.database ? ensureDatabase(env, storage, revision.botId) : undefined,
-    stored.activity ? storage.loadActivityFiles(stored.workflowId, stored.revision) : [],
+    terms.database ? ensureDatabase(env, storage, revision.botId) : undefined,
   ])
   await deploy(env, revision, bundle, database, files)
 }
@@ -233,16 +247,18 @@ export interface RunOptions {
 }
 
 /**
- * Run `revision`'s user Worker once, deploying it first when the namespace lacks it. Rejects when
- * `signal` aborts, and with `TooLate`, having run nothing, past `startBy`.
+ * Run `revision`'s user Worker once, deploying it first when the namespace lacks it. One that may
+ * not run crashes with why, so its record says so. Rejects when `signal` aborts, and with
+ * `TooLate`, having run nothing, past `startBy`.
  */
-export const run = (
+export const run = async (
   env: Env,
   storage: Storage,
-  revision: EnabledRevision,
+  revision: CheckedRevision,
   { runId, input, interaction, personId, timeoutMs, signal, startBy }: RunOptions,
-): Promise<ScriptOutcome> =>
-  invoke(env, {
+): Promise<ScriptOutcome> => {
+  if (revision.refused !== undefined) return { outcome: 'crashed', message: revision.refused }
+  return invoke(env, {
     name: scriptName(revision),
     outbound: {
       runId,
@@ -259,6 +275,7 @@ export const run = (
     ...(startBy === undefined ? {} : { startBy }),
     redeploy: () => deployFromStorage(env, storage, revision),
   })
+}
 
 export interface Invocation extends Pick<RunOptions, 'input' | 'timeoutMs' | 'signal' | 'startBy'> {
   /** The user Worker's name in the namespace. */
@@ -375,7 +392,7 @@ const WITHHELD = "[withheld: the workflow's secrets could not be read to redact 
  */
 const redacted = async (
   bot: DurableObjectStub<BotBroker>,
-  revision: EnabledRevision,
+  revision: CheckedRevision,
   { runId, hidden }: { readonly runId: string; readonly hidden: ReadonlyArray<string> },
   error: string | null,
   logs: ReadonlyArray<string>,
@@ -413,7 +430,7 @@ export const recorder =
     ctx: ExecutionContext,
     storage: Storage,
     bot: DurableObjectStub<BotBroker>,
-    revision: EnabledRevision,
+    revision: CheckedRevision,
     { runId, event, receivedAt, hidden = [] }: RecordOptions,
   ) =>
   (outcome: WorkflowRunOutcome, error: string | null, logs: ReadonlyArray<string>) => {

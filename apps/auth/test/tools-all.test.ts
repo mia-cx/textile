@@ -361,6 +361,8 @@ describe('every tool but voice on central', () => {
 
     const [revision] = await storage.enabledRevisions(BOT.id)
     expect(revision).toMatchObject({ name: 'greeter', revision: 1, intents: 513 })
+    // By the broker, with the key central doesn't hold.
+    expect(revision?.seal).toMatch(/^v2\./)
     const dispatched = await callsOf<Array<Record<string, unknown>>>('dispatch', 'https://d/calls')
     expect(dispatched).toContainEqual(
       expect.objectContaining({
