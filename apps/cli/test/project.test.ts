@@ -80,7 +80,7 @@ it('names every mistake in textile.toml by its key', () => {
       '  application_id: use the Application ID from the Discord Developer Portal, in quotes.',
       '  workflows.welcome.triggers: not a setting. Use main, grants, secrets, database.',
       "  workflows.welcome.main: name the workflow's entry file.",
-      '  workflows.welcome.grants.famlies: not a setting. Use families, operations, hosts.',
+      '  workflows.welcome.grants.famlies: not a setting. Use families, operations, hosts, agents.',
       '  workflows.welcome.grants.hosts: use a list of strings.',
     ].join('\n'),
   )

@@ -65,7 +65,7 @@ export interface AgentCode {
 /** How long a publish's probe may load a revision, as on a bot host. */
 const PROBE_TIMEOUT_MS = 10_000
 /** What a publish probe may call: nothing. */
-const NO_GRANTS = { operations: [], families: [], hosts: [] }
+const NO_GRANTS = { operations: [], families: [], hosts: [], agents: [] }
 /** A wait nobody cancels: a publish waits for its probe, which has a deadline of its own. */
 const NEVER = new AbortController().signal
 /** Why a bot can't be let go offline. */

@@ -142,7 +142,7 @@ const DISPATCHED_AT_ONCE = 256
 /** A run on the dispatch Worker loads nothing here: its user Worker carries its modules. */
 const NO_MODULES: Promise<ReadonlyArray<ScriptModule>> = Promise.resolve([])
 /** What a publish probe may call: nothing, wherever it loads. */
-const NO_GRANTS = { operations: [], families: [], hosts: [] }
+const NO_GRANTS = { operations: [], families: [], hosts: [], agents: [] }
 /** A wait nobody cancels: a publish waits for its probe, which has a deadline of its own. */
 const NEVER = new AbortController().signal
 /**

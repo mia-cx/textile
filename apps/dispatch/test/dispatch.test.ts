@@ -672,6 +672,40 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
       .toEqual({ outcome: 'completed', error: null, logs: ['answering [redacted]'] })
   })
 
+  it('lets a run message a granted agent as the person it answers, and as nobody else', async () => {
+    const SENDER = `
+      import { Client, Events } from 'discord.js'
+      import { agents } from 'textile'
+
+      const client = new Client({ intents: [] })
+      client.on(Events.MessageCreate, async ({ author, content }) => {
+        console.log(await agents.deliver('helper', { author: { id: author.id } }))
+        if (content === 'forge') await agents.deliver('helper', { author: { id: '${BOT.id}' } })
+      })
+    `
+    // Stored with no list of agents, as revisions were before agents took a grant.
+    await enable('ungranted-sender', SENDER, NO_GRANTS)
+    await enable('sender', SENDER, { ...NO_GRANTS, agents: ['helper'] })
+
+    await post(await runOf('ungranted-sender', { event: message('hi') }))
+    await post(await runOf('sender', { event: message('hi') }))
+    const forged = message('forge')
+    await post(
+      await runOf('sender', { event: { ...forged, d: { ...forged.d, id: '900000000000000009' } } }),
+    )
+
+    await expect
+      .poll(() => recorded('ungranted-sender'))
+      .toMatchObject([{ outcome: 'threw', error: expect.stringContaining('grants.agents') }])
+    // No agent is connected here, so what is let through finds it offline.
+    await expect
+      .poll(() => recorded('sender'))
+      .toMatchObject([
+        { outcome: 'threw', error: expect.stringContaining('author'), logs: ['offline'] },
+        { outcome: 'completed', logs: ['offline'] },
+      ])
+  })
+
   it('skips an interaction that arrives too late to be answered in time', async () => {
     const late = Date.now() - 5_000
 

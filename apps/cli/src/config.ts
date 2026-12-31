@@ -7,7 +7,7 @@ export const CONFIG_FILE = 'textile.toml'
 /** A Discord ID. */
 export const APPLICATION_ID = /^\d{17,20}$/
 
-const GRANT_KINDS = ['families', 'operations', 'hosts'] as const
+const GRANT_KINDS = ['families', 'operations', 'hosts', 'agents'] as const
 
 /** What a workflow may do, as `discord_workflow_publish` takes it. */
 export type Grants = Readonly<Record<(typeof GRANT_KINDS)[number], ReadonlyArray<string>>>
@@ -38,6 +38,7 @@ export const grantsBeyond = (a: Grants, b: Grants | undefined): Grants => {
     families: beyond('families'),
     operations: beyond('operations'),
     hosts: beyond('hosts'),
+    agents: beyond('agents'),
   }
 }
 
@@ -73,6 +74,7 @@ export const parseConfig = (text: string): Config => {
       families: strings(table.families, `${where}.families`),
       operations: strings(table.operations, `${where}.operations`),
       hosts: strings(table.hosts, `${where}.hosts`),
+      agents: strings(table.agents, `${where}.agents`),
     }
   }
 

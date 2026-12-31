@@ -260,8 +260,9 @@ const deliver = async (name: string, event: Record<string, unknown>) => {
       runId: 'run-1',
       botId: BOT.id,
       workflowId: 'workflow-1',
-      grants: { operations: [], families: [], hosts: [] },
+      grants: { operations: [], families: [], hosts: [], agents: [name] },
       secrets: [],
+      personId: (event.author as { readonly id: string } | undefined)?.id,
     },
   )
   return ((await response.json()) as { delivery: string }).delivery
