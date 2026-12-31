@@ -129,3 +129,16 @@ it('puts a team whose read keeps failing behind the others', async () => {
   expect(await storage.teamsToCheck(MIA, 5_000, 10)).toEqual([READ_ONCE, NEVER_READ, BOT_ID])
   expect(await storage.botTeamCheckedAt(BOT_ID)).toBe(1_000)
 })
+
+it('never lists a made-up bot to read, but does one just added whose token isn’t stored yet', async () => {
+  const storage = await inMemoryStorage()
+  cleanup.push(storage.close)
+  const JUST_ADDED = '345678901234567891'
+  await storage.storeSealedToken(BOT_ID, 'sealed', 'mark')
+  await storage.setBotTeam(JUST_ADDED, [{ userId: MIA, role: 'manage' }], 1_000)
+
+  await storage.tryBotTeam('999999999999999999', 2_000)
+  await storage.tryBotTeam(JUST_ADDED, 3_000)
+  await storage.tryBotTeam(BOT_ID, 4_000)
+  expect(await storage.teamsToCheck(SOMEONE, 5_000, 10)).toEqual([JUST_ADDED, BOT_ID])
+})
