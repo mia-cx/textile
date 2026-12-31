@@ -58,6 +58,12 @@ export const fakeGateway = async (
   const { port } = server.address() as AddressInfo
   const url = `ws://127.0.0.1:${port}`
   const connections: FakeConnection[] = []
+  const servers: string[] = []
+  const serversPage = (query: URLSearchParams) =>
+    servers
+      .filter((id) => BigInt(id) > BigInt(query.get('after') ?? 0))
+      .slice(0, Number(query.get('limit')))
+      .map((id) => ({ id }))
   /** The bot's voice channel in each server, so only a move sends a new voice server. */
   const voiceChannels = new Map<string, string | null>()
   const rest: Array<{ readonly method: string; readonly path: string; readonly body: unknown }> = []
@@ -116,7 +122,12 @@ export const fakeGateway = async (
           op: 0,
           t: 'READY',
           s: 1,
-          d: { v: 10, session_id: 'fake-session', resume_gateway_url: url },
+          d: {
+            v: 10,
+            session_id: 'fake-session',
+            resume_gateway_url: url,
+            guilds: servers.map((id) => ({ id, unavailable: true })),
+          },
         })
       }
       if (payload.op === 1 && connection.acknowledge) connection.send({ op: 11 })
@@ -150,9 +161,11 @@ export const fakeGateway = async (
   return {
     url,
     connections,
+    /** The IDs of the servers the bot is in, lowest first, as READY and the REST API name them. */
+    servers,
     /**
-     * REST calls other than `GET /gateway/bot`, `GET /applications/@me`, and reads of a message,
-     * oldest first, with their parsed JSON bodies.
+     * REST calls other than `GET /gateway/bot`, `GET /applications/@me`, `GET /users/@me/guilds`,
+     * and reads of a message, oldest first, with their parsed JSON bodies.
      */
     rest,
     /**
@@ -178,25 +191,29 @@ export const fakeGateway = async (
         interactionsEndpoint?: string | null
       } = {}): typeof fetch =>
       async (input, init) => {
-        const path = new URL(String(input)).pathname.replace(/^\/api\/v10/, '')
-        if (path === '/applications/@me') {
-          return Response.json({
-            id: voice?.botId,
-            interactions_endpoint_url: interactionsEndpoint,
-          })
-        }
-        if (path === '/gateway/bot') {
-          return Response.json({
-            url,
-            shards,
-            session_start_limit: {
-              total: 1000,
-              remaining,
-              reset_after: 24 * 60 * 60 * 1000,
-              max_concurrency: maxConcurrency,
+        const { pathname, searchParams } = new URL(String(input))
+        const path = pathname.replace(/^\/api\/v10/, '')
+        const aboutBot = new Map<string, unknown>([
+          ['/users/@me/guilds', serversPage(searchParams)],
+          [
+            '/applications/@me',
+            { id: voice?.botId, interactions_endpoint_url: interactionsEndpoint },
+          ],
+          [
+            '/gateway/bot',
+            {
+              url,
+              shards,
+              session_start_limit: {
+                total: 1000,
+                remaining,
+                reset_after: 24 * 60 * 60 * 1000,
+                max_concurrency: maxConcurrency,
+              },
             },
-          })
-        }
+          ],
+        ]).get(path)
+        if (aboutBot !== undefined) return Response.json(aboutBot)
         const method = init?.method ?? 'GET'
         if (method === 'GET' && /^\/channels\/\d+\/messages\/\d+$/.test(path)) {
           return Response.json(messageAt(path))

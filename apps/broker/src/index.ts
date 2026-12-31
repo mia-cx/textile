@@ -112,8 +112,6 @@ const SERVED_TTL_MS = 10 * 60 * 1000
 const CONNECTED_HEADER = 'x-textile-connected'
 const UNAUTHORIZED = 401
 const UNAVAILABLE = 503
-/** The most of a bot's servers Discord lists at once. */
-const GUILDS_PER_PAGE = 200
 /** The bot's application, which names who manages it. */
 const APPLICATION = {
   method: 'GET',
@@ -640,35 +638,19 @@ export class Bot extends DurableObject<Env> {
   }
 
   /**
-   * Which of the servers `guildIds` the bot is in now. Discord lists a bot's servers by ID, so a
-   * page starts at the first one still in question: never more pages than servers asked about.
-   */
-  async serversAmong(botId: string, guildIds: ReadonlyArray<string>) {
-    this.#serving(botId)
-    const found: string[] = []
-    let left = guildIds.toSorted((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1))
-    for (let first = left[0]; first !== undefined; first = left[0]) {
-      const page = (await this.#read('/users/@me/guilds', 'user', {
-        after: String(BigInt(first) - 1n),
-        limit: String(GUILDS_PER_PAGE),
-      })) as ReadonlyArray<{ readonly id: string }> | undefined
-      const ids = (page ?? []).map(({ id }) => id)
-      found.push(...left.filter((id) => ids.includes(id)))
-      const last = ids.at(-1)
-      if (last === undefined || ids.length < GUILDS_PER_PAGE) break
-      left = left.filter((id) => BigInt(id) > BigInt(last))
-    }
-    return found
-  }
-
-  /**
    * Server `guildId` with its roles and channels, and its member `userId`, as Discord has them
    * now, or undefined when the bot or the person isn't in it. Never kept, so what a member may do
    * is always judged on what they are at that moment.
    */
   async server(botId: string, guildId: string, userId: string) {
-    // Asked first, since Discord counts what a bot is refused against it.
-    if ((await this.serversAmong(botId, [guildId])).length === 0) return undefined
+    this.#serving(botId)
+    // Whether the bot is in it, asked first, since Discord counts what a bot is refused against it.
+    // Discord lists a bot's servers by ID, so this one is the first after the ID before it.
+    const [first] = ((await this.#read('/users/@me/guilds', 'user', {
+      after: String(BigInt(guildId) - 1n),
+      limit: '1',
+    })) ?? []) as ReadonlyArray<{ readonly id: string }>
+    if (first?.id !== guildId) return undefined
     const [guild, member, channels] = await Promise.all([
       this.#read(`/guilds/${guildId}`, 'guild'),
       this.#read(`/guilds/${guildId}/members/${userId}`, 'guild'),
