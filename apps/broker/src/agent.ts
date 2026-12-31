@@ -68,16 +68,27 @@ export const agentCalls = (limiter: RateLimiter, rest: Omit<RestConfig, 'token'>
     | { readonly mark: string; readonly token: string; readonly guard: RateLimiter['guard'] }
     | undefined
 
-  const send = (token: string, through: RateLimiter, call: DiscordRequest) =>
+  const send = (
+    token: string,
+    through: RateLimiter,
+    call: DiscordRequest,
+    signal: AbortSignal | undefined,
+  ) =>
     Effect.runPromise(
       outcomeOf(Effect.flatMap(DiscordRest, (client) => client.request(call))).pipe(
         Effect.provide(DiscordRest.shared(Redacted.make(token), through)),
       ),
+      { signal },
     )
 
   /** Discord's answer to who `token` is, through `through`: the bot's user, or why it's refused. */
-  const whoAmI = async (botId: string, token: string, through: RateLimiter): Promise<Outcome> => {
-    const verified = await send(token, through, WHO_AM_I)
+  const whoAmI = async (
+    botId: string,
+    token: string,
+    through: RateLimiter,
+    signal: AbortSignal | undefined,
+  ): Promise<Outcome> => {
+    const verified = await send(token, through, WHO_AM_I, signal)
     return !verified.ok || isBotNamed(verified.value, botId) ? verified : ANOTHER_BOT
   }
 
@@ -85,11 +96,12 @@ export const agentCalls = (limiter: RateLimiter, rest: Omit<RestConfig, 'token'>
   const admit = async (
     botId: string,
     token: string,
+    signal?: AbortSignal,
   ): Promise<{ readonly outcome: Outcome; readonly guard?: RateLimiter['guard'] }> => {
     const mark = await markOf(token)
     const known = accepted?.mark === mark ? accepted : undefined
     if (known !== undefined) {
-      const outcome = await whoAmI(botId, token, { ...limiter, guard: known.guard })
+      const outcome = await whoAmI(botId, token, { ...limiter, guard: known.guard }, signal)
       if (outcome.ok) return { outcome, guard: known.guard }
       // Discord now refuses the token it last accepted: it was reset.
       if (rejected(outcome) && accepted === known) accepted = undefined
@@ -97,7 +109,7 @@ export const agentCalls = (limiter: RateLimiter, rest: Omit<RestConfig, 'token'>
     }
     const own = createRateLimiter(rest)
     try {
-      const outcome = await whoAmI(botId, token, own)
+      const outcome = await whoAmI(botId, token, own, signal)
       if (!outcome.ok) return { outcome }
       accepted = { mark, token, guard: own.guard }
       return { outcome, guard: own.guard }
@@ -117,16 +129,24 @@ export const agentCalls = (limiter: RateLimiter, rest: Omit<RestConfig, 'token'>
     verify: async (botId: string, token: string): Promise<RemoteAnswer> =>
       remoteAnswer((await admit(botId, token)).outcome),
 
-    /** Make `call` as `token`, which must be the bot's, on the bot's buckets. */
-    call: async (botId: string, token: string, call: RemoteCall): Promise<RemoteAnswer> => {
+    /**
+     * Make `call` as `token`, which must be the bot's, on the bot's buckets. Once `signal` aborts,
+     * it rejects, and nothing more of it reaches Discord.
+     */
+    call: async (
+      botId: string,
+      token: string,
+      call: RemoteCall,
+      signal?: AbortSignal,
+    ): Promise<RemoteAnswer> => {
       const mark = await markOf(token)
       let guard = accepted?.mark === mark ? accepted.guard : undefined
       if (guard === undefined) {
-        const admitted = await admit(botId, token)
+        const admitted = await admit(botId, token, signal)
         if (admitted.guard === undefined) return remoteAnswer(admitted.outcome)
         guard = admitted.guard
       }
-      const outcome = await send(token, { ...limiter, guard }, fromRemoteCall(call))
+      const outcome = await send(token, { ...limiter, guard }, fromRemoteCall(call), signal)
       if (rejected(outcome) && accepted?.mark === mark) accepted = undefined
       return remoteAnswer(outcome)
     },
