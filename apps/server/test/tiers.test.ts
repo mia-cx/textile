@@ -3,6 +3,10 @@ import { once } from 'node:events'
 import { createServer, request as httpRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { fileURLToPath } from 'node:url'
+import { createBotRuntimes, createTokenVault } from '@textile/bot-host'
+import { manualClock } from '@textile/bot-host/testing'
+import type { Storage } from '@textile/storage'
+import { inMemoryStorage } from '@textile/storage/testing'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createRelay } from '../src/relay.ts'
 import { ownerOf } from '../src/router.ts'
@@ -485,7 +489,7 @@ describe('workflow events across bot hosts', () => {
     // Host b's shard received them.
     const route = routeDispatches(
       { hosts, secret: SECRET, self: other },
-      { bots: { own: async () => true }, workflows: { dispatch: vi.fn() } },
+      { bots: { own: async () => true, serves: () => false }, workflows: { dispatch: vi.fn() } },
       log,
     )
     const shardReceipt = Date.now() - 1_000
@@ -551,7 +555,7 @@ describe('workflow events across bot hosts', () => {
     )
     const route = routeDispatches(
       { hosts, secret: SECRET, self: other },
-      { bots: { own: async () => true }, workflows: { dispatch: vi.fn() } },
+      { bots: { own: async () => true, serves: () => false }, workflows: { dispatch: vi.fn() } },
       vi.fn(),
     )
 
@@ -587,7 +591,7 @@ describe('workflow events across bot hosts', () => {
     )
     const route = routeDispatches(
       { hosts, secret: SECRET, self: other },
-      { bots: { own: async () => true }, workflows: { dispatch: vi.fn() } },
+      { bots: { own: async () => true, serves: () => false }, workflows: { dispatch: vi.fn() } },
       vi.fn(),
     )
     const deleted = { id: '900000000000000001', channel_id: '1', guild_id: GUILD_ID }
@@ -611,7 +615,10 @@ describe('workflow events across bot hosts', () => {
     const own = vi.fn(async () => true).mockResolvedValueOnce(false)
     const route = routeDispatches(
       { hosts: [self], secret: SECRET, self },
-      { bots: { own }, workflows: { dispatch: (event) => ran.push(event.dispatch.d) } },
+      {
+        bots: { own, serves: () => false },
+        workflows: { dispatch: (event) => ran.push(event.dispatch.d) },
+      },
       vi.fn(),
     )
 
@@ -620,6 +627,58 @@ describe('workflow events across bot hosts', () => {
     expect(ran).toEqual([])
     await vi.waitFor(() => expect(ran).toEqual([{ n: 1 }]))
     expect(own).toHaveBeenCalledTimes(2)
+  })
+
+  it('runs the events still queued as its host closes, for a bot the host holds', async () => {
+    const self = 'http://127.0.0.1:1'
+    const botId = '345678901234567890'
+    const storage = await inMemoryStorage()
+    let answer = () => {}
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    let claims = 0
+    /** Storage, which answers a claim of the bot only once the host is closing. */
+    const claimLease: Storage['claimLease'] = async (name, ...rest) => {
+      if (name.includes(botId)) {
+        claims += 1
+        await answered
+      }
+      return storage.claimLease(name, ...rest)
+    }
+    /** Whether the host takes the bot's events from other hosts while it drains. */
+    const owned: boolean[] = []
+    const bots = createBotRuntimes({
+      vault: createTokenVault(Buffer.alloc(32, 1), storage),
+      storage: { ...storage, claimLease },
+      clock: manualClock(),
+      log: () => {},
+      self,
+      discordFetch: async () => new Response(null, { status: 500 }),
+      drain: async () => {
+        owned.push(await bots.own(botId))
+        answer()
+        await route.settled()
+      },
+    })
+    const ran: unknown[] = []
+    const route = routeDispatches(
+      { hosts: [self], secret: SECRET, self },
+      { bots, workflows: { dispatch: (event) => ran.push(event.dispatch.d.n) } },
+      vi.fn(),
+      3_000,
+    )
+    for (const n of [1, 2]) {
+      route({ botId, token: botToken(botId), dispatch: { t: 'MESSAGE_CREATE', d: { n } } })
+    }
+    // The first waits for the bot's lease, and the second for the first, when the host closes.
+    await vi.waitFor(() => expect(claims).toBe(1))
+
+    await bots.close()
+
+    expect(ran).toEqual([1, 2])
+    expect(owned).toEqual([false])
+    await storage.close()
   })
 
   it('runs an interaction at once, while the bot’s earlier events still wait their turn', async () => {
@@ -637,7 +696,10 @@ describe('workflow events across bot hosts', () => {
       )
     const route = routeDispatches(
       { hosts: [self], secret: SECRET, self },
-      { bots: { own }, workflows: { dispatch: (event) => ran.push(event.dispatch.t) } },
+      {
+        bots: { own, serves: () => false },
+        workflows: { dispatch: (event) => ran.push(event.dispatch.t) },
+      },
       vi.fn(),
     )
 
@@ -664,7 +726,10 @@ describe('workflow events across bot hosts', () => {
       )
     const route = routeDispatches(
       { hosts: [self], secret: SECRET, self },
-      { bots: { own }, workflows: { dispatch: (event) => ran.push(event.dispatch.d.id) } },
+      {
+        bots: { own, serves: () => false },
+        workflows: { dispatch: (event) => ran.push(event.dispatch.d.id) },
+      },
       vi.fn(),
     )
     const interaction = (id: string, type: number, guildId: string) =>
@@ -698,7 +763,7 @@ describe('workflow events across bot hosts', () => {
     const botId = botOwnedBy([url, other], url)
     const route = routeDispatches(
       { hosts: [url, other], secret: SECRET, self: other },
-      { bots: { own: async () => true }, workflows: { dispatch: vi.fn() } },
+      { bots: { own: async () => true, serves: () => false }, workflows: { dispatch: vi.fn() } },
       vi.fn(),
     )
     const click = (receivedAt: number) =>
@@ -731,7 +796,7 @@ describe('workflow events across bot hosts', () => {
     // Events older than a quarter second are dropped.
     const route = routeDispatches(
       { hosts: [owner, other], secret: SECRET, self: other },
-      { bots: { own: async () => true }, workflows: { dispatch: vi.fn() } },
+      { bots: { own: async () => true, serves: () => false }, workflows: { dispatch: vi.fn() } },
       log,
       250,
     )

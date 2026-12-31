@@ -271,6 +271,8 @@ export interface WorkflowHost extends WorkflowManager {
   readonly reload: (botId?: string) => Promise<void>
   /** Stop firing schedules. */
   readonly close: () => Promise<void>
+  /** Resolves once every event, tick, and scheduled call this host accepted has run. */
+  readonly settled: () => Promise<void>
 }
 
 /** Workflows call Discord from their listeners only, never while loading. */
@@ -1052,13 +1054,19 @@ export const makeWorkflowHost = ({
     if (modules !== undefined) await run(botId, token, trigger, workflow, botUser, modules)
   }
 
+  /** The ticks and scheduled calls running or waiting to. */
+  const firing = new Set<Promise<void>>()
+
   /** Fire `trigger` on `workflow`, telling the operator when it could not. */
-  const missable = (workflow: NamedRevision, trigger: WorkflowTrigger, token: string) =>
-    void fireOn(workflow, trigger, token).catch((error: unknown) =>
+  const missable = (workflow: NamedRevision, trigger: WorkflowTrigger, token: string) => {
+    const fired = fireOn(workflow, trigger, token).catch((error: unknown) =>
       log(
         `Workflow ${workflow.name} of bot ${workflow.botId} missed its ${causeOf(trigger)}: ${String(error)}`,
       ),
     )
+    firing.add(fired)
+    void fired.then(() => firing.delete(fired))
+  }
 
   const scheduler = makeScheduler({
     storage,
@@ -1186,5 +1194,13 @@ export const makeWorkflowHost = ({
     reload,
 
     close: () => scheduler.close(),
+
+    settled: async () => {
+      // Routing an event fills the lines, so the lines are only complete after it.
+      await Promise.all(routing.values())
+      while (lines.size > 0 || firing.size > 0) {
+        await Promise.all([...lines.values(), ...firing])
+      }
+    },
   }
 }
