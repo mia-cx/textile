@@ -32,26 +32,36 @@ let {
 } = $props()
 
 const isOn = $derived(feature.values !== null)
-/** Each control as it is saved, which the form carries so that only what the person changed is asked for. */
-const shown = $derived(
+/** Each control as it is saved. */
+const saved = () =>
   feature.settings.map(
     (setting): Shown => ({
       name: setting.name,
       kind: kindOf(setting),
       held: heldBy(setting, feature.values?.[setting.name]),
     }),
-  ),
+  )
+/**
+ * Each control as this panel showed it, which the form carries so that only what the person changed is asked for. Only a
+ * change to this feature starts it over: saving another reloads the page's data, which may bring what someone else set
+ * here, while these controls still hold what they did.
+ */
+let shown = $state.raw(saved())
+/** What the controls start with: a form refused without JavaScript comes back as it was filled in. */
+// svelte-ignore state_referenced_locally
+let start = $state.raw(
+  (result !== undefined && 'refused' in result ? result.now : undefined) ?? shown,
 )
-const filled = $derived(result !== undefined && 'refused' in result ? result.now : undefined)
 
 let busy = $state(false)
-/** Counts saved changes: the controls start over from what is saved after each, and only then. */
-let version = $state(0)
 const submit: SubmitFunction = () => {
   busy = true
   return async ({ result, update }) => {
     await update({ navigate: false, reset: false })
-    if (result.type === 'success') version += 1
+    if (result.type === 'success') {
+      shown = saved()
+      start = shown
+    }
     busy = false
   }
 }
@@ -68,12 +78,12 @@ const submit: SubmitFunction = () => {
   <form method="POST" action="?/set#{id}" id="{id}-form" use:enhance={submit}>
     <input type="hidden" name="feature" value={id} />
     <input type="hidden" name="shown" value={JSON.stringify(shown)} />
-    {#key version}
-      {#each feature.settings as setting, at (setting.name)}
+    {#key start}
+      {#each feature.settings as setting (setting.name)}
         <SettingField
           id="{id}/{setting.name}"
           {setting}
-          held={(filled ?? shown)[at]?.held ?? []}
+          held={start.find(({ name }) => name === setting.name)?.held ?? []}
           {roles}
           {channels}
         />

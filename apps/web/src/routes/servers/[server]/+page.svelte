@@ -40,7 +40,8 @@ const channels = $derived(
     <h1 class="console-title"><bdi>{data.server.name}</bdi></h1>
   </div>
 
-  {#each data.bots as bot (bot.id)}
+  <!-- Keyed by server too, since a panel keeps what it showed. -->
+  {#each data.bots as bot (`${data.server.id}/${bot.id}`)}
     <section class="bot" aria-labelledby="bot-{bot.id}">
       <h2 class="name" id="bot-{bot.id}">
         <img class="avatar" src={bot.avatarUrl} alt="" width="24" height="24" />
