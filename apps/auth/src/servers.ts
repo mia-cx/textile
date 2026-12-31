@@ -14,6 +14,9 @@
  * Only the first lists by what Discord told the person's sign-in, and it grants nothing: every
  * other request asks Discord, as the bot, who the person is in that server at that moment. A server
  * they don't manage isn't there, and a refused change answers 422 with why.
+ *
+ * Which bots are in a server, the bot hosts say, so no other bot asks Discord anything. Both `GET`s
+ * answer `incomplete: true` when a bot may be missing, because its host or Discord didn't answer.
  */
 import {
   computeEffectivePermissions,
@@ -34,7 +37,6 @@ import {
 import type { PersonGuild } from '@textile/login'
 import type { Setting, SettingValue, Storage } from '@textile/storage'
 import { avatarUrl, CDN, isBotUser, json, notFound } from './dashboard.ts'
-import { LISTING_WAIT_MS, within } from './team.ts'
 
 /** A server as Discord's API gives it to a bot in it, with the person and what they may see. */
 export interface BotServer {
@@ -60,11 +62,6 @@ interface ServerChannel {
 
 /** What a server's page asks of each bot, through the broker that holds its token. */
 export interface ServerBots {
-  /** Which of `guildIds` the bot is in. */
-  readonly serversAmong: (
-    botId: string,
-    guildIds: ReadonlyArray<string>,
-  ) => Promise<ReadonlyArray<string>>
   /** The server as the bot sees it now, or undefined when the bot or the person isn't in it. */
   readonly server: (
     botId: string,
@@ -116,6 +113,7 @@ export interface Servers {
 }
 
 const ID = /^\d{17,20}$/
+const unavailable = () => json(502, { error: 'unavailable' })
 /** Discord's channel types that matter to their order: voice and stages come after text. */
 const CATEGORY = 4
 const VOICE = [2, 13]
@@ -190,12 +188,13 @@ export const createServers = ({
   storage,
   bots,
   guilds,
+  perPerson,
   log,
 }: {
   readonly storage: () => Promise<
     Pick<
       Storage,
-      | 'botsWithSettings'
+      | 'botsWithSettingsIn'
       | 'declaredSettings'
       | 'loadWorkflowValue'
       | 'storeWorkflowValue'
@@ -206,32 +205,23 @@ export const createServers = ({
   readonly bots: ServerBots
   /** The person's servers as their sign-in lets Textile see them, or undefined when it doesn't. */
   readonly guilds: (request: Request) => Promise<ReadonlyArray<PersonGuild> | undefined>
+  /** How often one person may ask, since each server's page asks Discord as the bots in it. */
+  readonly perPerson: RateLimit
   readonly log: (message: string) => void
 }): Servers => {
-  /**
-   * What `ask` answers for each bot with settings, leaving out those Discord can't be asked about,
-   * which are logged. Fails when that is every bot asked.
-   */
-  const everyBot = async <A>(ask: (botId: string) => Promise<A>): Promise<ReadonlyArray<A>> => {
-    const asked = await (await storage()).botsWithSettings()
-    const answers = await Promise.allSettled(asked.map(ask))
-    const failed = answers.filter((answer) => answer.status === 'rejected')
-    for (const { reason } of failed) log(`A bot's servers could not be read: ${String(reason)}`)
-    if (failed.length > 0 && failed.length === answers.length) throw failed[0]?.reason
-    return answers.flatMap((answer) => (answer.status === 'fulfilled' ? [answer.value] : []))
-  }
-
   const list = async (request: Request) => {
     const all = await guilds(request)
     if (all === undefined) return json(403, { error: 'guilds_scope' })
     const managed = all.filter(
       ({ owner, permissions }) => owner || has(BigInt(permissions), 'ManageGuild'),
     )
-    if (managed.length === 0) return json(200, { servers: [] })
-    const ids = managed.map(({ id }) => id)
-    const found = await everyBot((botId) => within(LISTING_WAIT_MS, bots.serversAmong(botId, ids)))
-    const present = new Set(found.flat())
-    return json(200, { servers: managed.filter(({ id }) => present.has(id)).map(listed) })
+    if (managed.length === 0) return json(200, { servers: [], incomplete: false })
+    const found = await (await storage()).botsWithSettingsIn(managed.map(({ id }) => id))
+    const present = new Set(found.bots.flatMap(({ servers }) => servers))
+    return json(200, {
+      servers: managed.filter(({ id }) => present.has(id)).map(listed),
+      incomplete: found.incomplete,
+    })
   }
 
   /** The server as bot `botId` sees it now, or undefined unless `userId` has Manage Server in it. */
@@ -282,19 +272,26 @@ export const createServers = ({
   }
 
   const show = async (guildId: string, userId: string) => {
-    const found = (
-      await everyBot(async (botId) => {
+    const located = await (await storage()).botsWithSettingsIn([guildId])
+    const answers = await Promise.allSettled(
+      located.bots.map(async ({ botId }) => {
         const server = await managedServer(botId, guildId, userId)
         return server === undefined ? [] : [{ server, panels: await panels(botId, guildId) }]
-      })
-    ).flat()
+      }),
+    )
+    const failed = answers.filter((answer) => answer.status === 'rejected')
+    for (const { reason } of failed) log(`A bot's server could not be read: ${String(reason)}`)
+    const incomplete = located.incomplete || failed.length > 0
+    const found = answers.flatMap((answer) => (answer.status === 'fulfilled' ? answer.value : []))
     const [first] = found
-    if (first === undefined) return notFound()
+    // Not "not found" while a bot that would show it may be missing.
+    if (first === undefined) return incomplete ? unavailable() : notFound()
     const { server } = first
     const standing = standingOf(server, userId)
     return json(200, {
       server: listed(server.guild),
       bots: found.map(({ panels }) => panels),
+      incomplete,
       roles: server.guild.roles
         .filter(({ id }) => id !== guildId)
         .toSorted((a, b) => b.position - a.position)
@@ -367,6 +364,9 @@ export const createServers = ({
     serve: async (request, path, userId) => {
       const [guildId, section, ...rest] = path
       try {
+        if (!(await perPerson.limit({ key: userId })).success) {
+          return json(429, { error: 'too_many_requests' })
+        }
         if (request.method === 'GET') {
           if (guildId === undefined) return await list(request)
           return ID.test(guildId) && section === undefined
@@ -388,7 +388,7 @@ export const createServers = ({
         return await change(request, [guildId, ...rest], userId)
       } catch (error) {
         log(`A settings panel failed: ${String(error)}`)
-        return json(502, { error: 'unavailable' })
+        return unavailable()
       }
     },
   }

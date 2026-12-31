@@ -96,6 +96,11 @@ export interface CentralSettings {
   readonly publicBaseUrl: string
   readonly authorize: Login['authorize']
   /**
+   * Makes sure storage has this Worker's allowlist, which a socket is checked against while it's
+   * open, so an old one there never ends the socket of someone added since. Never rejects.
+   */
+  readonly shareAllowlist?: (() => Promise<void>) | undefined
+  /**
    * Records an agent call, so the bot comes online whether or not its owner answers, and links
    * the bot to the person whose login made it. Never rejects: a failure is logged
    * (`recordAgentCalls`), so awaiting it never fails a call.
@@ -351,6 +356,7 @@ export const createCentral = ({
   allowedOrigins,
   publicBaseUrl,
   authorize,
+  shareAllowlist,
   record,
   refreshTeam,
   tools,
@@ -395,6 +401,7 @@ export const createCentral = ({
   const admit = async (request: Request): Promise<Admitted | Response> => {
     const signedIn = await signIn(request)
     if (signedIn instanceof Response) return signedIn
+    await shareAllowlist?.()
     const token = request.headers.get(TOKEN_HEADER)
     if (token !== null) return byToken(signedIn, token)
     const granted = await byGrant(signedIn)

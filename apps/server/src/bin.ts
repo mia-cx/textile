@@ -335,6 +335,11 @@ const startBotHosting = (
           log(`An open voice socket's client grant was not checked: ${String(error)}`)
           return undefined
         }),
+      allows: (userId: string) =>
+        storage.isAllowedUser(userId).catch((error: unknown) => {
+          log(`An open voice socket's person was not checked with the allowlist: ${String(error)}`)
+          return undefined
+        }),
       manages: async (botId: string, userId: string) => {
         try {
           const token = await bots.storedToken(botId)
@@ -521,7 +526,7 @@ const main = Effect.gen(function* () {
   /** Voice sockets for this process's bots, which bot hosting serves. */
   const voiceFor = (
     hosting:
-      | (Pick<VoiceUpgradeOptions, 'grantStands' | 'manages'> & {
+      | (Pick<VoiceUpgradeOptions, 'grantStands' | 'manages' | 'allows'> & {
           readonly bots: BotRuntimes
           readonly limiters: BotLimiters
         })
@@ -533,6 +538,7 @@ const main = Effect.gen(function* () {
       checkToken: createTokenCheck({ rest, limiters: hosting.limiters }),
       grantStands: hosting.grantStands,
       manages: hosting.manages,
+      allows: hosting.allows,
     })
   const closing = (hosting: { readonly bots: BotRuntimes } | undefined) =>
     hosting === undefined ? {} : { close: () => hosting.bots.close() }

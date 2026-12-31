@@ -5,7 +5,7 @@ import {
   SETTINGS_CASES,
   SETTINGS_SERVER,
 } from '@textile/isolate/testing'
-import type { Storage } from '@textile/storage'
+import { type Storage, shardLease } from '@textile/storage'
 import { storageServer } from '@textile/storage/testing'
 import { Redacted } from 'effect'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
@@ -23,8 +23,9 @@ import { bundle, plain } from './workerd.ts'
 
 /**
  * The settings panels' API through the auth, broker, and storage Workers as wrangler bundles them,
- * in workerd. Only Discord is a fake: what it says about the server changes between requests, as a
- * member's roles do.
+ * in workerd. Discord is a fake: what it says about the server changes between requests, as a
+ * member's roles do. So are the bot hosts' answers about which servers each bot is in, whose own
+ * tests are in packages/bot-host/test/runtimes.test.ts.
  */
 const ORIGIN = 'https://staging.textile.test'
 const BOT = '345678901234567890'
@@ -47,6 +48,7 @@ let mf: Miniflare
 let server: Awaited<ReturnType<typeof storageServer>>
 let storage: Storage
 let workflowId: string
+let stopWatching: (() => Promise<void>) | undefined
 
 /** Discord's API, for the bot's own token, about the one server it is in. */
 const asBot = (route: string) => {
@@ -87,21 +89,25 @@ const asBot = (route: string) => {
   return roles === undefined ? undefined : { user: { id: member }, roles }
 }
 
-/** Another bot with settings, whose servers Discord doesn't list until `answerSlow` is called. */
-const SLOW_BOT = '345678901234567891'
-const SLOW_TOKEN = `${Buffer.from(SLOW_BOT).toString('base64')}.G1x2y3.private-slow`
-let answerSlow = () => {}
-const slowAnswer = new Promise<void>((resolve) => (answerSlow = resolve))
+/** Another bot with settings, which is in none of the person's servers. */
+const OTHER_BOT = '345678901234567891'
+const OTHER_TOKEN = `${Buffer.from(OTHER_BOT).toString('base64')}.G1x2y3.private-other`
+/** The servers each bot's shard hears, as its host says; a bot missing here has no host to ask. */
+let hosted: Map<string, ReadonlyArray<string>>
+/** The routes Discord was asked as each bot. */
+let asked: Array<{ readonly token: string | null; readonly route: string }>
+/** Discord answers nothing about the bots' servers. */
+let down = false
 
 const discord = async (request: Request) => {
-  if (request.headers.get('authorization') === `Bot ${SLOW_TOKEN}`) {
-    await slowAnswer
-    return Response.json([])
-  }
-  if (request.headers.get('authorization') !== `Bot ${TOKEN}`) {
+  const token = request.headers.get('authorization')
+  const { pathname } = new URL(request.url)
+  if (token?.startsWith('Bot ')) asked.push({ token, route: pathname })
+  if (down && token === `Bot ${TOKEN}`) return new Response(null, { status: 500 })
+  if (token !== `Bot ${TOKEN}`) {
     return oauth.fetch(request.url, await plain(request))
   }
-  const answer = asBot(new URL(request.url).pathname.replace('/api/v10', ''))
+  const answer = asBot(pathname.replace('/api/v10', ''))
   return answer === undefined
     ? Response.json({ message: 'Unknown', code: 10007 }, { status: 404 })
     : Response.json(answer)
@@ -146,9 +152,15 @@ const set = (token: string, changes: Record<string, unknown>) =>
 const stored = async () =>
   JSON.parse((await storage.loadWorkflowValue(workflowId, `settings:autorole:${SERVER}`)) ?? 'null')
 
-/** Store bot `botId` with a workflow that has settings, and return the workflow's ID. */
+/** Store online bot `botId` with a workflow that has settings, and return the workflow's ID. */
 const addBot = async (botId: string, token: string) => {
-  await createTokenVault(VAULT_KEY, storage, { derivedKeys: true }).store(botId, token)
+  const vault = createTokenVault(VAULT_KEY, storage, { derivedKeys: true })
+  await vault.store(botId, token)
+  await vault.setOnline(botId, token, {
+    shardCount: 1,
+    gatewayUrl: 'wss://gateway.test',
+    until: Date.now() + 1_000_000,
+  })
   const published = await storage.publishWorkflow({
     botId,
     name: WORKFLOW,
@@ -221,15 +233,42 @@ beforeAll(async () => {
   await mf.ready
 
   workflowId = await addBot(BOT, TOKEN)
+  await addBot(OTHER_BOT, OTHER_TOKEN)
+  await new Promise<void>((live) => {
+    void storage
+      .watch({
+        optOutChanged: () => {},
+        botChanged: () => {},
+        live,
+        lost: () => {},
+        serversAmong: (servers) =>
+          Object.fromEntries(
+            [...hosted].map(([botId, all]) => [
+              shardLease(botId, 0),
+              servers.filter((id) => all.includes(id)),
+            ]),
+          ),
+      })
+      .then((stop) => {
+        stopWatching = stop
+      })
+  })
 }, 120_000)
 
 afterAll(async () => {
+  await stopWatching?.()
   await mf?.dispose()
   await storage?.close()
   await server?.close()
 })
 
 beforeEach(async () => {
+  hosted = new Map([
+    [BOT, [SERVER]],
+    [OTHER_BOT, []],
+  ])
+  asked = []
+  down = false
   members = new Map(Object.values(SETTINGS_SERVER.members).map(({ id, roles }) => [id, roles]))
   oauth.state.guilds = [
     { id: SERVER, name: 'Weavers', icon: 'a1b2', owner: false, permissions: MANAGE_GUILD },
@@ -240,8 +279,10 @@ beforeEach(async () => {
 })
 
 describe('the panels’ servers', () => {
-  it('lists those the person manages that the bot is in', async () => {
-    expect(await api(await signIn(moderator.id), 'servers')).toEqual({
+  it('lists those the person manages that the bot is in, asking Discord as no bot', async () => {
+    const token = await signIn(moderator.id)
+    asked = []
+    expect(await api(token, 'servers')).toEqual({
       status: 200,
       body: {
         servers: [
@@ -251,19 +292,39 @@ describe('the panels’ servers', () => {
             iconUrl: `https://cdn.discordapp.com/icons/${SERVER}/a1b2.png?size=128`,
           },
         ],
+        incomplete: false,
       },
     })
+    expect(asked).toEqual([])
+
+    // One server's page asks as the bots in it alone.
+    expect((await api(token, `servers/${SERVER}`)).body.incomplete).toBe(false)
+    expect(new Set(asked.map((ask) => ask.token))).toEqual(new Set([`Bot ${TOKEN}`]))
   })
 
-  it('lists the others within seconds while Discord is slow to answer about one bot', async () => {
-    await addBot(SLOW_BOT, SLOW_TOKEN)
-    try {
-      const { body } = await api(await signIn(moderator.id), 'servers')
-      expect(body.servers).toMatchObject([{ id: SERVER }])
-    } finally {
-      answerSlow()
-    }
-  }, 10_000)
+  it('says a server may be missing while no host answers for a bot, instead of leaving it out', async () => {
+    const token = await signIn(moderator.id)
+    hosted.delete(OTHER_BOT)
+    expect((await api(token, 'servers')).body).toMatchObject({
+      servers: [{ id: SERVER }],
+      incomplete: true,
+    })
+    expect((await api(token, `servers/${SERVER}`)).body).toMatchObject({
+      bots: [{ id: BOT }],
+      incomplete: true,
+    })
+
+    hosted.delete(BOT)
+    expect((await api(token, 'servers')).body).toEqual({ servers: [], incomplete: true })
+    // Not 404, which would say the server isn't there.
+    expect((await api(token, `servers/${SERVER}`)).status).toBe(502)
+  }, 20_000)
+
+  it('is unavailable, not missing, while Discord can’t say who the person is there', async () => {
+    const token = await signIn(moderator.id)
+    down = true
+    expect((await api(token, `servers/${SERVER}`)).status).toBe(502)
+  }, 20_000)
 
   it('keeps a sign-in from before the scope signed in, and says what listing needs', async () => {
     const before = await signIn(moderator.id, 'identify guilds.join')
@@ -415,10 +476,24 @@ describe('a server’s panels', () => {
       actorId: owner.id,
     })
     await storage.setEnabledRevision(BOT, WORKFLOW, 2, owner.id, new Date())
-    expect((await api(token, 'servers')).body).toEqual({ servers: [] })
+    expect((await api(token, 'servers')).body).toEqual({ servers: [], incomplete: false })
     expect((await set(token, { bots: true })).status).toBe(404)
     await storage.setEnabledRevision(BOT, WORKFLOW, 1, owner.id, new Date())
     expect((await api(token, `servers/${SERVER}`)).status).toBe(200)
+  })
+
+  it('stops one person who asks over and over before they reach a bot, and nobody else', async () => {
+    const token = await sessionOf('helper')
+    const statuses: number[] = []
+    for (let tries = 0; tries <= 60; tries += 1) {
+      statuses.push((await api(token, 'servers/none')).status)
+    }
+    expect(statuses.at(-1)).toBe(429)
+    asked = []
+    expect((await api(token, `servers/${SERVER}`)).status).toBe(429)
+    expect((await set(token, { bots: true })).status).toBe(429)
+    expect(asked).toEqual([])
+    expect((await api(await sessionOf('owner'), `servers/${SERVER}`)).status).toBe(200)
   })
 })
 

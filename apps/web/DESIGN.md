@@ -60,6 +60,8 @@ level" for `min_level`). An empty field shows its default in grey. One role or c
 in a dialog, whose button names them. A role the person couldn't give out is there but can't be chosen. A server's icon
 is square, where a bot's avatar is round. The result of a change has room of its own beside Save, two lines under it on
 a phone, so nothing moves when it comes. Turning a feature off deletes its settings, so it asks first, as Revoke does.
+When a bot couldn't be asked, one muted line under everything else says a server or bot may be missing; a list with
+nothing in it then says it couldn't be checked, never that there is nothing.
 
 **State.** Words first, colour second. A bot is Online only while every one of its shards is ready, a filled green dot;
 Running, a green ring, while Textile runs it and some aren't; otherwise Stopped or Token refused. Its Overview ends with

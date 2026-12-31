@@ -35,12 +35,17 @@
       "migrations_dir": "migrations"
     }
   ],
-  // Sign-in requests, per caller, in each Cloudflare location (src/callers.ts). A namespace ID is any integer no other
-  // rate limit on the account uses.
+  // In each Cloudflare location: sign-in requests, per caller (src/callers.ts), and requests about someone's servers, per
+  // person (src/servers.ts). A namespace ID is any integer no other rate limit on the account uses.
   "ratelimits": [
     {
       "name": "SIGN_INS_PER_CALLER",
       "namespace_id": "6221",
+      "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "SERVERS_PER_PERSON",
+      "namespace_id": "6223",
       "simple": { "limit": 60, "period": 60 }
     }
   ],
@@ -68,6 +73,8 @@
       "workers_dev": false,
       "preview_urls": false,
       "observability": { "enabled": true, "redact_query_string": true },
+      // Each minute, central writes its allowlist to storage, which open voice and agent sockets are checked against.
+      "triggers": { "crons": ["* * * * *"] },
       // Environments don't inherit bindings. Staging saves no emails, so it has no waitlist database.
       // `BUNDLER` and `DISPATCH` build and run scripts, publish probes, and workflows for the tools that run here.
       "services": [
@@ -86,6 +93,11 @@
         {
           "name": "SIGN_INS_PER_CALLER",
           "namespace_id": "6211",
+          "simple": { "limit": 60, "period": 60 }
+        },
+        {
+          "name": "SERVERS_PER_PERSON",
+          "namespace_id": "6213",
           "simple": { "limit": 60, "period": 60 }
         }
       ],
@@ -128,6 +140,8 @@
     "production": {
       "workers_dev": false,
       "preview_urls": false,
+      // As staging's.
+      "triggers": { "crons": ["* * * * *"] },
       // Route patterns match the query string too, so the paths that carry one end in `*`. The dispatch Worker takes
       // `/workflows/*` (apps/dispatch).
       "routes": [
@@ -163,6 +177,11 @@
         {
           "name": "SIGN_INS_PER_CALLER",
           "namespace_id": "6201",
+          "simple": { "limit": 60, "period": 60 }
+        },
+        {
+          "name": "SERVERS_PER_PERSON",
+          "namespace_id": "6203",
           "simple": { "limit": 60, "period": 60 }
         }
       ],

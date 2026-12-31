@@ -505,6 +505,24 @@ describe('an agent connected with scripts/agent.mjs', () => {
     expect(agent.said).toContain('login was revoked')
     expect(discordCalls).toEqual([])
   })
+
+  it('stops hearing from the bot once its person is off the allowlist, which central keeps in storage', async () => {
+    const agent = await start('helper')
+    // Central wrote its list before it opened the socket.
+    expect(await Promise.all([HUMAN, STRANGER, '1'].map(storage.isAllowedUser))).toEqual([
+      true,
+      true,
+      false,
+    ])
+    await storage.setAllowedUsers([STRANGER])
+    expect(await deliver('helper', message('hello'))).toBe('offline')
+    expect(await agent.exited).toBe(1)
+    expect(discordCalls).toEqual([])
+
+    // And writes it again each minute, as after a change nobody's request followed.
+    await (await mf.getWorker('central')).scheduled({ cron: '* * * * *' })
+    expect(await storage.isAllowedUser(HUMAN)).toBe(true)
+  })
 })
 
 describe('an agent that is not there', () => {
