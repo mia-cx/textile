@@ -1895,6 +1895,7 @@ describe('Discord Activities', () => {
 })
 
 describe('a revision and the terms it was published with', () => {
+  const SEALED_VALUE = 'whsec_sealed-value'
   const READER = `
     import { Client } from 'discord.js'
     import { secrets } from 'textile'
@@ -1922,7 +1923,11 @@ describe('a revision and the terms it was published with', () => {
     )
 
   beforeAll(() =>
-    createSecretVault(VAULT_KEY, storage, { derivedKeys: true }).set(BOT.id, 'SEALED_KEY', 'value'),
+    createSecretVault(VAULT_KEY, storage, { derivedKeys: true }).set(
+      BOT.id,
+      'SEALED_KEY',
+      SEALED_VALUE,
+    ),
   )
 
   it('does what it was published to do, whatever storage says of it later', async () => {
@@ -1934,22 +1939,24 @@ describe('a revision and the terms it was published with', () => {
   })
 
   it('records a run without the secrets it was published to read, whatever storage lists', async () => {
+    // The runtime itself redacts console lines of what the run read by then. The record's own
+    // redaction is all there is for a line printed before that, and for what the run throws.
     const source = `
       import { secrets } from 'textile'
       export default {
         async fetch() {
-          console.log('read ' + (await secrets.get('SEALED_KEY')))
-          return new Response('ok')
+          console.log('has ${SEALED_VALUE}')
+          throw new Error('leaked ' + (await secrets.get('SEALED_KEY')))
         },
       }
     `
     await enable('sealed-logger', source, NO_GRANTS, ['SEALED_KEY'])
     await change('sealed-logger', 'secrets', '[]')
 
-    expect((await route('sealed-logger')).status).toBe(200)
+    expect((await route('sealed-logger')).status).toBe(502)
     await expect
       .poll(() => recorded('sealed-logger'))
-      .toMatchObject([{ outcome: 'completed', logs: ['read [redacted]'] }])
+      .toEqual([{ outcome: 'threw', error: 'Error: leaked [redacted]', logs: ['has [redacted]'] }])
   })
 
   it.each([

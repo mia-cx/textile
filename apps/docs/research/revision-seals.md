@@ -26,9 +26,9 @@ GCM authenticates what it encrypts, so the envelope serves as the signature. Sto
 
 The check sits in the dispatch Worker because every upload and run starts there, before a run gets a
 secret, a database, or a Discord call. It uses the grants, secret names, and database from the seal,
-never the columns, to run a revision and to record the run. On upload, it also compares the code and the Activity's files with their hashes. A
-run doesn't, since its code was checked as it was uploaded. An opened seal is kept in memory, so a
-busy workflow asks the broker once per isolate.
+never the columns, to run a revision and to redact the run's record. On upload, it also compares the
+code and the Activity's files with their hashes. A run doesn't, since its code was checked as it was
+uploaded. An opened seal is kept in memory, so a busy workflow asks the broker once per isolate.
 
 ## Why not something else
 
