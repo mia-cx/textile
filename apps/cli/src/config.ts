@@ -4,6 +4,8 @@ import { parse, type TomlTable, type TomlValue } from 'smol-toml'
 import { RelayError } from './relay.ts'
 
 export const CONFIG_FILE = 'textile.toml'
+/** A Discord ID. */
+export const APPLICATION_ID = /^\d{17,20}$/
 
 const GRANT_KINDS = ['families', 'operations', 'hosts'] as const
 
@@ -77,7 +79,7 @@ export const parseConfig = (text: string): Config => {
   const root = parse(text)
   known(root, ['application_id', 'workflows'], '')
   const { application_id: id } = root
-  const applicationId = typeof id === 'string' && /^\d{17,20}$/.test(id) ? id : ''
+  const applicationId = typeof id === 'string' && APPLICATION_ID.test(id) ? id : ''
   if (applicationId === '') {
     problems.push(
       'application_id: use the Application ID from the Discord Developer Portal, in quotes.',

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from 'esbuild'
 import { afterEach, beforeEach, expect, it } from 'vitest'
+import { init } from '../src/init.ts'
 import { writeTypes } from '../src/types.ts'
 
 const CLI = join(import.meta.dirname, '..')
@@ -97,7 +98,8 @@ const runtimeExports = async () => {
   return Object.keys(module.exports)
 }
 
-it("types everything a workflow can import, the docs' examples, and the mistakes in them", async () => {
+it("types everything a workflow can import, the docs' examples, and the mistakes in them, in a new project", async () => {
+  await init(directory, '123456789012345678', () => {})
   const examples = await docsExamples()
   expect(examples.length).toBeGreaterThan(20)
   const files = {
@@ -106,18 +108,6 @@ it("types everything a workflow can import, the docs' examples, and the mistakes
       [workflows.weather]
       main = "weather.ts"
       secrets = ["WEATHER_API_KEY", "WEBHOOK_SECRET"]`,
-    'tsconfig.json': JSON.stringify({
-      compilerOptions: {
-        strict: true,
-        module: 'esnext',
-        moduleResolution: 'bundler',
-        target: 'es2023',
-        lib: ['es2023'],
-        types: ['node'],
-        noEmit: true,
-        skipLibCheck: true,
-      },
-    }),
     'left-out.d.ts': LEFT_OUT,
     'mistakes.ts': MISTAKES,
     // Fails on a name only the types have, and on one only the runtime has.
