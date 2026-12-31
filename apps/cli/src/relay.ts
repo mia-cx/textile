@@ -1,5 +1,6 @@
-// How the CLI and the scripts in scripts/ reach the hosted relay: the login and bot token saved on
-// this machine, kept fresh, and the errors worth telling a person. No credentials in agent configs.
+// How the CLI and the scripts in scripts/ reach the hosted relay: the login saved on this machine,
+// kept fresh, and the errors worth telling a person. The login names the bots it may act as, so a bot
+// token is sent only where one is saved or given. No credentials in agent configs.
 // The scripts run this file as it is, from a checkout with nothing installed or built, so it and
 // login.ts import only Node's own modules.
 import { randomBytes } from 'node:crypto'
@@ -8,7 +9,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
-/** Where this machine's login and bot token are saved. */
+/** Where this machine's login is saved, and a bot token where one is. */
 export const configDirectory = () =>
   process.env.DISCORD_MCP_CONFIG_DIR ?? join(homedir(), '.config', 'discord-mcp')
 /** The login saved on this machine, which every script and the CLI share. */
@@ -42,11 +43,12 @@ export interface IssuedTokens {
   readonly expires_in: number
 }
 
-/** The `error` a refusal's JSON body names, or undefined when it has none. */
-const errorCode = async (response: Response) => {
-  const body = (await response.json().catch(() => undefined)) as { error?: string } | undefined
-  return body?.error
-}
+/** What a refusal's JSON body says: the `error` it names, and what to do about it. */
+const refusalOf = async (response: Response) =>
+  ((await response.json().catch(() => undefined)) ?? {}) as {
+    readonly error?: string
+    readonly error_description?: string
+  }
 
 /** A JSON-RPC message the relay answers with. */
 export interface McpMessage {
@@ -158,7 +160,7 @@ const refresh = (stale: Login) =>
       signal: AbortSignal.timeout(15_000),
     })
     if (!response.ok) {
-      if ((await errorCode(response)) !== 'invalid_grant')
+      if ((await refusalOf(response)).error !== 'invalid_grant')
         throw new RelayError(`Discord login refresh failed (HTTP ${response.status}).`)
       // A sign-in with --replace does not take the lock and may have rotated the file meanwhile.
       const latest = await readLogin()
@@ -186,23 +188,47 @@ const refresh = (stale: Login) =>
   })
 
 /**
- * The response `send(resource, headers)` gets as the signed-in person and their bot, `botToken` or
- * else the saved one, with the login refreshed when it ends soon, or once the relay rejects it.
- * Throws when either is refused. Saved credentials are read each time, so replacing them also
- * updates a running script.
+ * Which bot to act as: the one of `botToken`, or the one `botId` names among the bots chosen at
+ * sign-in, whose token stays with Textile. With neither, the saved token's bot, or without a saved
+ * token, whichever the login may act as.
+ */
+export interface ActingAs {
+  readonly botToken?: string | undefined
+  readonly botId?: string | undefined
+}
+
+/** Why the relay refused with 403, from the code its body names, for the person running the script. */
+const refused = (
+  { error, error_description: description }: Awaited<ReturnType<typeof refusalOf>>,
+  sentToken: boolean,
+) => {
+  if (error === 'access_denied')
+    return 'Discord account is not on the relay allowlist. Ask the operator for access.'
+  if (error === 'invalid_bot_token' && !sentToken)
+    return "This relay needs your bot's token. Save it in bot.env, as the setup instructions describe."
+  // The relay writes a description for the person when their login may not act as the bot.
+  return error === 'invalid_bot_token' || description === undefined
+    ? 'Discord rejected the bot token or its permissions.'
+    : description
+}
+
+/**
+ * The response `send(resource, headers)` gets as the signed-in person and their bot, with the login
+ * refreshed when it ends soon, or once the relay rejects it. Throws when either is refused. Saved
+ * credentials are read each time, so replacing them also updates a running script. A bot named by
+ * `botId` is left for `send` to name, since where it goes depends on the path.
  */
 export const signedIn = async (
   send: (resource: string, headers: Record<string, string>) => Promise<Response>,
-  botToken?: string,
+  { botToken, botId }: ActingAs = {},
 ) => {
   const login = await savedLogin()
-  const bot = botToken ?? (await savedBotToken())
-  if (bot === undefined) throw needsSetup()
+  const bot = botId === undefined ? (botToken ?? (await savedBotToken())) : undefined
   const access = await accessHeaders()
   const request = (current: Login) =>
     send(current.resource, {
       authorization: `Bearer ${current.access_token}`,
-      'x-discord-bot-token': bot,
+      ...(bot === undefined ? {} : { 'x-discord-bot-token': bot }),
       ...access,
     })
   let current = login
@@ -218,30 +244,35 @@ export const signedIn = async (
     response = await request(await refresh(current))
   if (response.status === 401)
     throw new SignInError('Discord login expired. Run the login helper again.')
-  if (response.status === 403) {
-    if ((await errorCode(response)) === 'access_denied')
-      throw new RelayError(
-        'Discord account is not on the relay allowlist. Ask the operator for access.',
-      )
-    throw new RelayError('Discord rejected the bot token or its permissions.')
-  }
+  if (response.status === 403)
+    throw new RelayError(refused(await refusalOf(response), bot !== undefined))
   return response
 }
 
 /** How one MCP request differs from the bridge's own. */
-export interface McpRequestOptions {
+export interface McpRequestOptions extends ActingAs {
   readonly signal?: AbortSignal | undefined
   /** How long to wait for the answer: two minutes, unless given. */
   readonly timeoutMs?: number | undefined
-  /** The bot to act as, instead of the saved one. */
-  readonly botToken?: string | undefined
 }
+
+/** `message` with its tool call, if it is one, naming the bot `botId`. */
+const namingBot = (
+  message: { readonly method?: string; readonly params?: { readonly arguments?: object } },
+  botId: string,
+) =>
+  message.method === 'tools/call'
+    ? {
+        ...message,
+        params: { ...message.params, arguments: { ...message.params?.arguments, bot_id: botId } },
+      }
+    : message
 
 /** Send one MCP `message` as `protocol`, and get the messages the relay answers it with. */
 export const mcpRequest = async (
   message: object,
   protocol: string,
-  { signal, timeoutMs = REQUEST_TIMEOUT_MS, botToken }: McpRequestOptions = {},
+  { signal, timeoutMs = REQUEST_TIMEOUT_MS, botToken, botId }: McpRequestOptions = {},
 ): Promise<ReadonlyArray<McpMessage>> => {
   const response = await signedIn(
     (resource, headers) =>
@@ -253,11 +284,11 @@ export const mcpRequest = async (
           'content-type': 'application/json',
           'mcp-protocol-version': protocol,
         },
-        body: JSON.stringify(message),
+        body: JSON.stringify(botId === undefined ? message : namingBot(message, botId)),
         redirect: 'error',
         signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]),
       }),
-    botToken,
+    { botToken, botId },
   )
   if (!response.ok) throw new RelayError(`Discord MCP request failed (HTTP ${response.status}).`)
   const body = await response.text()

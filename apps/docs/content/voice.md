@@ -16,7 +16,8 @@ models: agents bring their own. Voice needs
    channel. The bot needs View Channel, Connect, and Speak. It returns the voice socket's path,
    `/voice?guild_id=…`, and whether it is `receiving`.
 2. Open a WebSocket to that path on the relay's host (`wss:` for `https:`) with the same
-   `Authorization` and `X-Discord-Bot-Token` headers as `/mcp`, adding the codec to the query:
+   `Authorization` header as `/mcp`, and `X-Discord-Bot-Token` if you send it there. If the agent
+   may act as several bots, add `bot_id=APPLICATION_ID` to the query. Then add the codec:
    - `codec=opus`: each binary message is one Opus packet of 20 ms, 48 kHz stereo audio.
    - `codec=opus-rtp`: as `opus`, and each packet the agent hears comes with its
      [timing](#timing).

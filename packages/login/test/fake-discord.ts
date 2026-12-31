@@ -253,12 +253,13 @@ export const backOf = (html: string) =>
   )
 
 /**
- * Returns from Discord and finishes as a person would: connects the client when Textile asks, or,
- * turned away, follows the page back to the client.
+ * Returns from Discord and finishes as a person would: connects the client when Textile asks, letting
+ * it act as `bots`, or, turned away, follows the page back to the client.
  */
 export const finishLogin = async (
   relay: Relay,
   started: Awaited<ReturnType<typeof beginLogin>>,
+  bots: ReadonlyArray<string> = [],
 ) => {
   const { origin, discordUrl } = started
   const { callback, response } = await returnFromDiscord(relay, started)
@@ -270,7 +271,7 @@ export const finishLogin = async (
     const grant = grantOf(html)
     if (grant === '') destination = new URL(backOf(html))
     else {
-      const connected = await answerConsent(relay, started, grant, 'allow')
+      const connected = await answerConsent(relay, started, grant, 'allow', undefined, { bots })
       expect(connected.status).toBe(302)
       destination = new URL(connected.headers.get('location') ?? '')
     }
@@ -313,9 +314,13 @@ export const siteLogin = async (relay: Relay, origin = loginConfig.publicBaseUrl
   return ((await response.json()) as { access_token: string }).access_token
 }
 
-export const login = async (relay: Relay, origin = loginConfig.publicBaseUrl) => {
+export const login = async (
+  relay: Relay,
+  origin = loginConfig.publicBaseUrl,
+  bots: ReadonlyArray<string> = [],
+) => {
   const started = await beginLogin(relay, origin)
-  const finished = await finishLogin(relay, started)
+  const finished = await finishLogin(relay, started, bots)
   const response = await redeem(relay, finished.params, origin)
   expect(response.status).toBe(200)
   const tokens: { access_token: string; refresh_token: string } = await response.json()

@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { type AddressInfo, connect, createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { deriveVaultKeys } from '@textile/bot-host'
+import { createTokenVault, deriveVaultKeys } from '@textile/bot-host'
 import type { Storage } from '@textile/storage'
 import { storageServer } from '@textile/storage/testing'
 import { Redacted } from 'effect'
@@ -60,6 +60,7 @@ const network = async (request: Request): Promise<Response> => {
       : Response.json({ message: '401: Unauthorized', code: 0 }, { status: 401 })
   }
   if (route === '/users/@me') return Response.json({ ...BOT, bot: true })
+  if (route === '/applications/@me') return Response.json({ id: BOT.id, owner: { id: HUMAN } })
   const text = await request.text()
   if (route.endsWith('/typing')) return new Response(null, { status: 204 })
   const body = text === '' ? undefined : JSON.parse(text)
@@ -170,8 +171,11 @@ afterAll(async () => {
   proxy?.close()
 })
 
-/** Sign in as `userId` on the agent's machine, in place of whoever was. */
-const signIn = async (userId: string) => {
+/**
+ * Sign in as `userId` on the agent's machine, in place of whoever was, letting the machine act as
+ * `bots`.
+ */
+const signIn = async (userId: string, bots: ReadonlyArray<string> = []) => {
   oauth.state.scope = 'identify guilds.join'
   oauth.state.userId = userId
   const central = {
@@ -183,7 +187,7 @@ const signIn = async (userId: string) => {
       return new Response(response.body, response)
     },
   }
-  accessToken = (await login(central, origin)).tokens.access_token
+  accessToken = (await login(central, origin, bots)).tokens.access_token
   await writeFile(
     join(directory, 'login.json'),
     JSON.stringify({ resource: `${origin}/mcp`, access_token: accessToken }),
@@ -208,8 +212,8 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true })
 })
 
-/** Start `scripts/agent.mjs` as `name`, and wait until it's connected. */
-const start = async (name: string, options: ReadonlyArray<string> = []) => {
+/** Start `scripts/agent.mjs` as `name`. */
+const launch = (name: string, options: ReadonlyArray<string>) => {
   const child = spawn(
     process.execPath,
     [
@@ -230,6 +234,12 @@ const start = async (name: string, options: ReadonlyArray<string> = []) => {
   child.stderr.on('data', (chunk) => {
     agent.said += String(chunk)
   })
+  return agent
+}
+
+/** Start `scripts/agent.mjs` as `name`, and wait until it's connected. */
+const start = async (name: string, options: ReadonlyArray<string> = []) => {
+  const agent = launch(name, options)
   await vi.waitFor(() => expect(agent.said).toContain(`Connected as ${name}`), 15_000)
   return agent
 }
@@ -461,6 +471,28 @@ describe('an agent connected with scripts/agent.mjs', () => {
     expect(first.said).toContain('Another agent connected as helper')
     expect(await deliver('helper', message('hello'))).toBe('taken')
     await posted(1)
+  })
+
+  it('needs no bot token on its machine, only which bot when several were chosen', async () => {
+    const other = '345678901234567891'
+    await createTokenVault(VAULT_KEY, storage, { derivedKeys: true }).store(BOT.id, TOKEN)
+    for (const id of [BOT.id, other])
+      await storage.setBotTeam(id, [{ userId: HUMAN, role: 'manage' }], Date.now())
+    await rm(join(directory, 'bot.env'))
+
+    await signIn(HUMAN, [BOT.id])
+    await start('helper')
+    expect(await deliver('helper', message('hello'))).toBe('taken')
+    await posted(1)
+
+    await signIn(HUMAN, [BOT.id, other])
+    const unsure = launch('helper', [])
+    expect(await unsure.exited).toBe(1)
+    expect(unsure.said).toContain(BOT.id)
+    expect(unsure.said).toContain('Start again with --bot')
+    await start('chosen', ['--bot', BOT.id])
+    expect(await deliver('chosen', message('hello'))).toBe('taken')
+    await posted(2)
   })
 
   it('stops hearing from the bot once its login is revoked', async () => {

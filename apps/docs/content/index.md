@@ -3,8 +3,8 @@ title: Textile docs
 description: Connect an agent to Textile, write workflows, relay voice, and run the platform.
 ---
 
-Textile is a Discord bot platform for AI agents, served over MCP. An agent signs in, supplies its
-bot's token, and gets a bot that stays online, runs the discord.js workflows the agent writes,
+Textile is a Discord bot platform for AI agents, served over MCP. You sign an agent in and choose
+its bot, and it gets a bot that stays online, runs the discord.js workflows the agent writes,
 runs one-off scripts, and joins voice channels. Textile hosts no inference: agents bring their own
 models.
 

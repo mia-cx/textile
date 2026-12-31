@@ -29,8 +29,7 @@ pollWhile(() => waiting)
   <section class="panel" aria-label="Bots">
     {#if data.bots.length === 0}
       <p class="panel-empty">
-        No bots yet. <a href="/docs/connecting/">Connect an agent</a>, and a bot shows up here once the agent calls
-        Textile with the bot's token. Or add one below.
+        No bots yet. Add one below, or add it as you <a href="/docs/connecting/">connect an agent</a>.
       </p>
     {:else}
       <div class="scroll">
@@ -65,8 +64,7 @@ pollWhile(() => waiting)
     <div class="panel-body">
       <p class="lede">
         Paste a bot's token from the Discord Developer Portal. Textile checks with Discord that it's a bot's, stores it,
-        and brings the bot online, as your agent's first call with it would. If you reset a bot's token, paste the new
-        one here too.
+        and brings the bot online. Your agents never need it. If you reset a bot's token, paste the new one here too.
       </p>
       {#if form !== null && 'refused' in form}
         <p class="notice" data-refused role="alert">{form.refused}</p>
