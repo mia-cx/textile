@@ -145,6 +145,11 @@ const NO_MODULES: Promise<ReadonlyArray<ScriptModule>> = Promise.resolve([])
 const NO_GRANTS = { operations: [], families: [], hosts: [] }
 /** A wait nobody cancels: a publish waits for its probe, which has a deadline of its own. */
 const NEVER = new AbortController().signal
+/**
+ * How long this host remembers an event it ran. Past the minute a bot host keeps offering one, and
+ * the 20 seconds or so until a dead host's shards resume elsewhere and Discord replays theirs.
+ */
+const DELIVERED_MS = 2 * 60 * 1000
 /** How long a route request may wait for a process slot before it is turned away. */
 const ROUTE_ADMISSION_MS = 2_000
 
@@ -157,6 +162,11 @@ export interface WorkflowEvent {
   readonly botId: string
   readonly token: string
   readonly dispatch: GatewayEvent
+  /**
+   * Names the event, the same each time it arrives: when a bot host offers it again, or Discord
+   * replays it. Missing from a bot host from before events had one.
+   */
+  readonly id?: string
   /** What the bot's Gateway cache held for it before it applied, when it held anything. */
   readonly slice?: GatewaySlice
   /**
@@ -912,10 +922,28 @@ export const makeWorkflowHost = ({
     return refuse(502, 'workflow_failed')
   }
 
+  /** When each event workflows heard here arrived, oldest first, for `DELIVERED_MS`. */
+  const delivered = new Map<string, number>()
+
+  /** Whether `event` arrives here for the first time, which it no longer does after this. */
+  const isNew = ({ botId, id }: WorkflowEvent) => {
+    if (id === undefined) return true
+    const at = now()
+    for (const [key, arrivedAt] of delivered) {
+      if (at - arrivedAt < DELIVERED_MS) break
+      delivered.delete(key)
+    }
+    const key = `${botId}:${id}`
+    if (delivered.has(key)) return false
+    delivered.set(key, at)
+    return true
+  }
+
   /**
-   * Hand the event to each workflow that listens. Each run waits for the bot's profile and its
-   * workflow's modules in the line of the queue it runs in, so every queue fills in the order
-   * events came, and nothing that holds up one queue's preparation holds up another's.
+   * Hand the event to each workflow that listens, unless it already was. Each run waits for the
+   * bot's profile and its workflow's modules in the line of the queue it runs in, so every queue
+   * fills in the order events came, and nothing that holds up one queue's preparation holds up
+   * another's.
    */
   const route = async (event: WorkflowEvent, receivedAt: number) => {
     const { t, d } = event.dispatch
@@ -929,7 +957,7 @@ export const makeWorkflowHost = ({
       if (dispatch === undefined) return []
       return [{ workflow, dispatch, slice: visibleSlice(workflow.revision, event) }]
     })
-    if (matching.length === 0) return
+    if (matching.length === 0 || !isNew(event)) return
     const botUser = userBefore ?? userFor(event.botId, event.token)
     for (const { workflow, dispatch, slice } of matching) {
       const lines = enqueuing.get(workflow) ?? new Map<string, Promise<void>>()

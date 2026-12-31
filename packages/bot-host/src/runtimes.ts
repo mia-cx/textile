@@ -94,13 +94,14 @@ export interface BotRuntimesOptions {
   /**
    * Hears every dispatch from every shard this host runs, replayed ones included, except clicks
    * on Textile's own voice notice buttons, with the slice of the bot's Gateway cache its
-   * listeners need, read before it applied.
+   * listeners need, read before it applied, and the dispatch's `id` (see `ShardOptions`).
    */
   readonly onDispatch?: (
     botId: string,
     event: string,
     data: unknown,
     slice: GatewaySlice | undefined,
+    id: string | undefined,
   ) => void
   /** Each bot's Gateway cache, which every dispatch updates. A 4 MiB one per bot by default. */
   readonly cache?: GatewayCache
@@ -641,11 +642,11 @@ export const createBotRuntimes = ({
         run.ready = true
         log(`Bot ${botId} is online on shard ${shardId} of ${shardCount}.`)
       },
-      onDispatch: (event, data) => {
+      onDispatch: (event, data, id) => {
         const slice = cache.apply(botId, shardId, event, data)
         voices.get(botId)?.voice.dispatch(shardId, event, data)
         if (event === 'INTERACTION_CREATE' && consent.answer(botId, data)) return
-        onDispatch?.(botId, event, data, slice)
+        onDispatch?.(botId, event, data, slice, id)
       },
       onDrop: () => {
         run.ready = false

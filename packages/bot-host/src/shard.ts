@@ -97,8 +97,11 @@ export interface ShardOptions {
   readonly onFatal: (code: number) => void
   /** The daily Identify budget is spent; the shard reconnects after `waitMs`. */
   readonly onIdentifyBudgetSpent: (waitMs: number) => void
-  /** Hears every dispatch, `READY` and replayed ones included. */
-  readonly onDispatch?: (event: string, data: unknown) => void
+  /**
+   * Hears every dispatch, `READY` and replayed ones included. `id` names the dispatch, the same
+   * when Discord replays it, to this process or another: its session and sequence number.
+   */
+  readonly onDispatch?: (event: string, data: unknown, id: string | undefined) => void
   /** The connection is gone; nothing can be sent until the next `READY` or `RESUMED`. */
   readonly onDrop?: () => void
 }
@@ -265,7 +268,7 @@ export const startShard = ({
       attempts = 0
       onReady()
     }
-    onDispatch?.(event, d)
+    onDispatch?.(event, d, session && `${session.sessionId}:${sequence}`)
   }
 
   const receive = (payload: Payload) => {
