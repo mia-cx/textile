@@ -49,4 +49,35 @@ describe('DiscordRest', () => {
     ])
     limiter.close()
   })
+
+  it('says how long Discord asked to wait when a rate limit is too long to wait out', async () => {
+    const limiter = createRateLimiter(
+      { timeoutMs: 1_000, retries: 0, maxRateLimitWaitMs: 1_000 },
+      async () =>
+        Response.json(
+          { message: 'You are being rate limited.', retry_after: 30, global: false },
+          {
+            status: 429,
+            headers: {
+              'retry-after': '30',
+              'x-ratelimit-limit': '1',
+              'x-ratelimit-remaining': '0',
+              'x-ratelimit-reset-after': '30',
+              'x-ratelimit-scope': 'user',
+            },
+          },
+        ),
+    )
+    const limited = await Effect.runPromise(
+      Effect.flatMap(DiscordRest, (rest) =>
+        rest.request({ method: 'GET', route: '/users/@me', operationFamily: 'test' }),
+      ).pipe(Effect.provide(DiscordRest.shared(Redacted.make('bot-token'), limiter)), Effect.flip),
+    )
+    limiter.close()
+    expect(limited).toMatchObject({ _tag: 'DiscordRateLimitError' })
+    // @discordjs/rest waits a moment more than Discord asks.
+    const { retryAfterMs } = limited as { retryAfterMs: number }
+    expect(retryAfterMs).toBeGreaterThanOrEqual(30_000)
+    expect(retryAfterMs).toBeLessThan(31_000)
+  })
 })
