@@ -1,10 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { Redacted } from 'effect'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { unstable_readConfig } from 'wrangler'
 import { community, loginConfig } from '../../../packages/login/test/fake-discord.ts'
 import worker, { type Env } from '../src/index.ts'
+
+// Only workerd has this module, and nothing here outlives its request.
+vi.mock('cloudflare:workers', () => ({ waitUntil: () => {} }))
 
 const env = (origin: string): Env => ({
   PUBLIC_BASE_URL: origin,
