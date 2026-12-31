@@ -128,7 +128,7 @@ export const resolveIdentity = (
         return yield* Effect.fail(
           new AuthenticationError({
             message:
-              'The token verified, but no principal named "oauth" is configured to map it to local scopes. Create one with: textile principal create oauth "OIDC users" <scopes>',
+              'The token verified, but no principal named "oauth" is configured to map it to local scopes.',
           }),
         )
       }
