@@ -265,8 +265,8 @@ export class Bot extends DurableObject<Env> {
 
   /**
    * Make Discord calls as the bot's stored token, or as `agent` asks: the agent's token this
-   * object accepted, or else the stored one only if its mark is the agent's. A 401 drops the
-   * stored token, so the next call reads it again.
+   * object accepted, or else the stored one only if its mark is the agent's. One Discord refuses is
+   * read again from storage, so a token replaced since this object read it works at once.
    */
   #discord(
     label: string,
@@ -282,26 +282,35 @@ export class Bot extends DurableObject<Env> {
       }
       return token
     }
+    const read = Effect.tryPromise({
+      try: tokenFor,
+      // The run sees a 503 it can retry; the operator sees why.
+      catch: (cause) => {
+        log(`${label}: its token could not be read: ${String(cause)}`)
+        return tokenUnavailable()
+      },
+    })
+    const send = (call: DiscordRequest, token: string) =>
+      Effect.flatMap(DiscordRest, (rest) => rest.request(call)).pipe(
+        Effect.provide(DiscordRest.shared(Redacted.make(token), this.#limiter)),
+      )
     return (call, signal) =>
-      Effect.tryPromise({
-        try: tokenFor,
-        // The run sees a 503 it can retry; the operator sees why.
-        catch: (cause) => {
-          log(`${label}: its token could not be read: ${String(cause)}`)
-          return tokenUnavailable()
-        },
-      }).pipe(
+      read.pipe(
         Effect.flatMap((token) =>
-          Effect.flatMap(DiscordRest, (rest) => rest.request(call)).pipe(
-            Effect.provide(DiscordRest.shared(Redacted.make(token), this.#limiter)),
-          ),
-        ),
-        Effect.tapError((error) =>
-          Effect.sync(() => {
-            if (error._tag === 'DiscordApiError' && error.httpStatus === UNAUTHORIZED) {
+          send(call, token).pipe(
+            Effect.catch((error) => {
+              if (error._tag !== 'DiscordApiError' || error.httpStatus !== UNAUTHORIZED) {
+                return Effect.fail(error)
+              }
               this.#token.forget()
-            }
-          }),
+              return read.pipe(
+                Effect.orElseSucceed(() => token),
+                Effect.flatMap((current) =>
+                  current === token ? Effect.fail(error) : send(call, current),
+                ),
+              )
+            }),
+          ),
         ),
         // DiscordRest aborts its HTTP request with the request context's signal.
         Effect.provideService(McpRequestContext, {
