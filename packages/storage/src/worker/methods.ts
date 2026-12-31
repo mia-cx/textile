@@ -437,9 +437,13 @@ export const methods = (env: Env) => {
     },
     takeBotRequests: async (): Promise<ReadonlyArray<BotRequest>> => {
       const { results } = await db
-        .prepare('DELETE FROM bot_requests RETURNING bot_id, handoff')
-        .all<{ bot_id: string; handoff: string | null }>()
-      return results.map(({ bot_id, handoff }) => ({ botId: bot_id, handoff }))
+        .prepare('DELETE FROM bot_requests RETURNING bot_id, handoff, by_agent')
+        .all<{ bot_id: string; handoff: string | null; by_agent: number }>()
+      return results.map(({ bot_id, handoff, by_agent }) => ({
+        botId: bot_id,
+        handoff,
+        ...(by_agent === 1 && { byAgent: true }),
+      }))
     },
     markToken: async (botId: string, sealedToken: string, tokenMark: string) => {
       await db
@@ -526,11 +530,12 @@ export const methods = (env: Env) => {
              WHERE id = ? AND online_until IS NOT NULL`,
           )
           .bind(until, botId),
-        // A request already waiting, maybe with a newer token, brings it online too.
+        // Added to a request already waiting, which may carry a newer token or lapse if it was only held.
         db
           .prepare(
-            `INSERT OR IGNORE INTO bot_requests (bot_id, handoff) SELECT id, NULL FROM bots
-             WHERE id = ? AND online_until IS NULL AND rejected_code IS NULL`,
+            `INSERT INTO bot_requests (bot_id, handoff, by_agent) SELECT id, NULL, 1 FROM bots
+             WHERE id = ? AND online_until IS NULL AND rejected_code IS NULL
+             ON CONFLICT (bot_id) DO UPDATE SET by_agent = 1 WHERE by_agent = 0`,
           )
           .bind(botId),
       ])

@@ -222,10 +222,12 @@ export interface BotChange {
 export interface BotRequest {
   readonly botId: string
   /**
-   * An agent call's token, sealed for bot hosts; null when enabled workflows hold the bot, which
-   * runs on its stored token.
+   * An agent call's token, sealed for bot hosts; null when the bot runs on its stored token: while
+   * it is held online, or for an agent, `byAgent`.
    */
   readonly handoff: string | null
+  /** An agent acts as the bot on its stored token, so it's wanted online whether or not it is held. */
+  readonly byAgent?: boolean
 }
 
 /** Hears voice opt-out and bot changes as they commit. */

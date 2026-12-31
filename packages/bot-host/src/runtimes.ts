@@ -1116,29 +1116,30 @@ export const createBotRuntimes = ({
 
   /**
    * Bring an offline bot online from its stored token: while it is held, or, for an agent call that
-   * brought `token`, while that is still the token stored.
+   * brought `token`, while that is still the token stored, or, `byAgent`, for an agent that acts as it
+   * on whichever token is stored.
    */
-  const wake = (botId: string, token?: string) =>
+  const wake = (botId: string, token?: string, byAgent = false) =>
     write(lifecycle(botId), async () => {
       if (closed) return
       const stored = await vault.load(botId)
       if (stored === undefined) return log(`Bot ${botId} stays offline: it has no stored token.`)
-      const wanted = token === undefined ? stored.held : stored.token === token
+      const wanted = byAgent || (token === undefined ? stored.held : stored.token === token)
       // Discord refused its token, or intents its workflows still declare.
       if (!wanted || stored.rejectedCode !== null || stored.online !== undefined) return
-      await bringOnline(botId, stored.token, token === undefined)
+      await bringOnline(botId, stored.token, !byAgent && token === undefined)
     }).catch((cause) => log(`Bot ${botId} stays offline: ${reason(cause)}`))
 
   /**
    * A request storage holds for the bot: an agent call central recorded with a token, run as `use`
-   * runs one here, or, without one, workflows that hold the bot or an agent acting as it, which
-   * bring it online on its stored token. A token isn't stored until this host has checked it with
-   * Discord, asking again each minute while Discord can't say.
+   * runs one here, or, without one, a bot held online or an agent acting as it, which bring it online
+   * on its stored token. A token isn't stored until this host has checked it with Discord, asking
+   * again each minute while Discord can't say.
    */
   const accept = async (request: BotRequest): Promise<void> => {
-    const { botId, handoff: sealed } = request
+    const { botId, handoff: sealed, byAgent } = request
     if (sealed === null) {
-      await restore(botId, () => true)
+      await wake(botId, undefined, byAgent)
       if (!known.has(botId)) await tick()
       return
     }
