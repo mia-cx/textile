@@ -1168,14 +1168,13 @@ export const createBotRuntimes = ({
    * answer stays there, for whichever host makes a pass after `until`, even once this one is gone.
    */
   const accept = async (request: BotRequest, until: number): Promise<void> => {
-    const { botId } = request
     try {
       await answer(request)
-      await storage.finishBotRequest(botId, until)
+      await storage.finishBotRequest(request, until)
     } catch (cause) {
       if (closed) return
       log(
-        `Bot ${botId}: answering an agent call's request for it failed: ${reason(cause)}. Retrying in a minute.`,
+        `Bot ${request.botId}: answering an agent call's request for it failed: ${reason(cause)}. Retrying in a minute.`,
       )
     }
   }

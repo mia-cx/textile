@@ -471,11 +471,12 @@ export const methods = (env: Env) => {
         ...(by_agent === 1 && { byAgent: true }),
       }))
     },
-    finishBotRequest: async (botId: string, until: number) => {
-      // One changed since it was taken, or taken again, says something this host hasn't done.
+    finishBotRequest: async ({ botId, handoff }: BotRequest, until: number) => {
+      // One changed since it was taken, or taken again, says something this host hasn't done. Two
+      // hosts can have the same `until`, but no two handoffs are the same.
       await db
-        .prepare('DELETE FROM bot_requests WHERE bot_id = ? AND taken_until = ?')
-        .bind(botId, until)
+        .prepare('DELETE FROM bot_requests WHERE bot_id = ? AND taken_until = ? AND handoff IS ?')
+        .bind(botId, until, handoff)
         .run()
     },
     markToken: async (botId: string, sealedToken: string, tokenMark: string) => {

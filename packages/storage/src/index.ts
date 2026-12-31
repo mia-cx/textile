@@ -395,10 +395,10 @@ export interface Storage {
     readonly until: number
   }) => Promise<ReadonlyArray<BotRequest>>
   /**
-   * Remove bot `botId`'s request, taken until `until`, as dealt with. One that changed since, as by
-   * a newer token, stays for a host to take.
+   * Remove `request`, taken until `until`, as dealt with. One that changed since, as by a newer
+   * token, stays for a host to take.
    */
-  readonly finishBotRequest: (botId: string, until: number) => Promise<void>
+  readonly finishBotRequest: (request: BotRequest, until: number) => Promise<void>
   /** Give a token stored before tokens had marks its mark, if `sealedToken` is still stored. */
   readonly markToken: (botId: string, sealedToken: string, tokenMark: string) => Promise<void>
   /**
