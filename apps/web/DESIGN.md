@@ -36,7 +36,8 @@ instead of the site's header and footer, no threads, and denser type (15px, `.co
 **Shell.** `Console.svelte`. The console opens on three tabs, Bots, Servers, and Agents. A bot's pages have a bar that
 reads `textile / <bot>`; the bot's name opens a switcher of every bot with its state, Add a bot, Servers, and Agents.
 Under it, one row of tabs per bot: Overview, Runs, Database, Secrets, Activity, Settings. A workflow's page sits under
-Overview, where workflows are listed. Both rows are `ConsoleTabs`. Bar, tabs, and page line up on one column, 78rem at most (`--console-inset`).
+Overview, where workflows are listed. Both rows are `ConsoleTabs`. Bar, tabs, and page line up on one column, 78rem at
+most (`--console-inset`).
 
 **Panels.** A group of facts is one `.panel`: a raised surface with a rule, a head holding its name and at most one
 action, and rows between rules. Panels never nest; code and result tables inside one lose their own frame. Tables use
@@ -60,9 +61,11 @@ in a dialog, whose button names them. A role the person couldn't give out is the
 is square, where a bot's avatar is round. The result of a change has room of its own beside Save, two lines under it on
 a phone, so nothing moves when it comes. Turning a feature off deletes its settings, so it asks first, as Revoke does.
 
-**State.** Words first, colour second. A bot's state says what Textile does with it (Running, Stopped, Token refused),
-not whether Discord shows it connected. A failed run and a refused token are red. Times render on the server, in UTC, and
-say so.
+**State.** Words first, colour second. A bot is Online only while every one of its shards is ready, a filled green dot;
+Running, a green ring, while Textile runs it and some aren't; otherwise Stopped or Token refused. Its Overview ends with
+each shard's state, last, so shards coming and going move nothing. Keep online and Let go offline sit beside its name;
+while its enabled workflows keep it online, that sentence takes their place. A failed run and a refused token are red.
+Times render on the server, in UTC, and say so.
 
 **Changes.** Every control is a plain form beside its subject, so it works without JavaScript; with it, a pending change
 disables its buttons. What a change did, or why it was refused in the auth server's own words, shows in the panel it came
@@ -113,7 +116,7 @@ pair, so `color-scheme` picks the side, as in Svartz.
 
 White on the violet button is 5.3:1; muted on ink is 7.5:1; muted on light paper is 6.0:1. Colour never carries meaning
 alone: the selected tab is ringed, a refused request says 401, an opted-out stream says "not relayed", a bot's dot sits
-beside "Running" or "Token refused".
+beside "Online" or "Token refused".
 
 **The landing page and the access page are always dark** (`data-scheme="dark"`, which `tokens.css` turns into
 `color-scheme: dark` for the whole document). The threads are light added to darkness; on paper they would read as

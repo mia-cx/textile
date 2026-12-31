@@ -79,14 +79,14 @@ answer the command, `guild` checks who may choose a role, and `role` gives it.
   role, so tell people to drag its role above the ones they choose.
 - **`command`** is the command to register. It shows only to members with Manage Server, only in
   servers.
-- **Storage:** each server's settings are one KV key, `settings:<name>:<guild ID>`. A workflow
-  that declares settings also keeps what it declares under `textile:settings`, written as it runs
-  whenever that changes. Leave that key alone.
+- **Storage:** each server's settings are one KV key, `settings:<name>:<guild ID>`.
+- **Where to call it:** at the top level. Publishing loads the workflow once and keeps what it
+  declares then with the revision.
 
 ### On the site
 
 A feature also shows on the site, under Servers, as a form over all its settings, with nothing more
-to write. It appears once the enabled workflow has run with it. Someone with Manage Server in a
+to write. It appears as soon as the revision that declares it is enabled. Someone with Manage Server in a
 server the bot is in can change it there under the same rules as the command, and both read and
 write the same settings. The site shows your names and descriptions, so write them for the people
 who run servers. It lists only the channels that person can see. Users are typed as IDs.
@@ -97,9 +97,10 @@ Register each feature's command once, and again whenever its settings change. Ru
 `discord_script_run`, granted `create_application_command`, that declares the same settings:
 
 ```ts
+import type { Client } from 'discord.js'
 import { defineSettings } from 'textile'
 
-export default async ({ client }) => {
+export default async ({ client }: { client: Client<true> }) => {
   const autorole = defineSettings({
     name: 'autorole',
     description: 'Give new members a role',

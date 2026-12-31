@@ -1,9 +1,14 @@
 <script lang="ts">
 import BotState from '#lib/components/BotState.svelte'
-import { described, OUTCOMES, took, triggers, when } from '#lib/dashboard.ts'
+import { described, OUTCOMES, shardState, stateOf, took, triggers, when } from '#lib/dashboard.ts'
+import { pending } from '#lib/pending.svelte.ts'
+import { pollWhile } from '#lib/poll.svelte.ts'
+import { enhance } from '$app/forms'
 import type { PageProps } from './$types'
 
-let { data }: PageProps = $props()
+let { data, form }: PageProps = $props()
+
+const changes = pending()
 
 /** How many of the newest runs and changes the overview shows; their tabs show the rest. */
 const RUNS_SHOWN = 8
@@ -14,6 +19,13 @@ const base = $derived(`/dashboard/${data.bot.id}`)
 const running = $derived(data.workflows.filter((workflow) => workflow.enabled !== null).length)
 const failed = $derived(data.runs.filter((run) => run.outcome !== 'completed').length)
 const lastRun = $derived(data.runs[0])
+const shards = $derived(data.bot.shards ?? [])
+
+// A bot coming online, or back, gets there a few seconds after the page is read.
+pollWhile(() => {
+  const state = stateOf(data.bot)
+  return state === 'running' || (state === 'stopped' && (data.bot.kept === true || running > 0))
+})
 </script>
 
 <svelte:head>
@@ -24,8 +36,30 @@ const lastRun = $derived(data.runs[0])
   <img class="avatar" src={data.bot.avatarUrl} alt="" width="48" height="48" />
   <div>
     <h1 class="console-title">{title}</h1>
-    <p class="meta"><BotState running={data.bot.running} refused={data.bot.refused} /><span class="id">{data.bot.id}</span></p>
+    <p class="meta"><span class="id">{data.bot.id}</span><BotState bot={data.bot} /></p>
   </div>
+  {#if !data.bot.refused}
+    <div class="presence">
+      {#if form?.refused !== undefined}
+        <p role="alert">{form.refused}</p>
+      {:else if running > 0}
+        <p>Enabled workflows keep it online.</p>
+      {:else if data.bot.role === 'manage'}
+        <form method="POST" use:enhance={changes.submit}>
+          {#if !data.bot.kept}
+            <button class="button button-secondary button-compact" formaction="?/keepOnline" disabled={changes.busy}>
+              Keep online
+            </button>
+          {/if}
+          {#if data.bot.kept || data.bot.running}
+            <button class="button button-secondary button-compact" formaction="?/goOffline" disabled={changes.busy}>
+              Let go offline
+            </button>
+          {/if}
+        </form>
+      {/if}
+    </div>
+  {/if}
 </header>
 
 <dl class="panel stats">
@@ -130,11 +164,58 @@ const lastRun = $derived(data.runs[0])
   </section>
 </div>
 
+<!-- Last, so shards coming and going move nothing below them. -->
+<section class="panel" aria-labelledby="shards">
+  <div class="panel-head"><h2 class="panel-title" id="shards">Shards</h2></div>
+  <ul class="shards">
+    {#each shards as shard, id (id)}
+      <li><span>Shard {id}</span><span class="muted">{shardState(shard)}</span></li>
+    {:else}
+      <li class="muted">None running.</li>
+    {/each}
+  </ul>
+</section>
+
 <style>
   .identity {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
+    gap: 0.75rem 1rem;
+  }
+  /* As tall as its buttons, whatever it holds. */
+  .presence {
+    display: flex;
+    align-items: center;
+    min-height: 2.75rem;
+    margin-left: auto;
+    color: var(--muted);
+  }
+  .presence form {
+    display: flex;
+    gap: 0.75rem;
+  }
+  @media (max-width: 40rem) {
+    .presence {
+      flex-basis: 100%;
+    }
+  }
+  .shards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  }
+  .shards li {
+    display: flex;
+    justify-content: space-between;
     gap: 1rem;
+    padding: 0.75rem 1rem;
+    border-right: 1px solid var(--rule);
+    border-bottom: 1px solid var(--rule);
+    margin: 0 -1px -1px 0;
+    font-variant-numeric: tabular-nums;
+  }
+  .shards .muted {
+    color: var(--muted);
   }
   .avatar {
     flex: none;

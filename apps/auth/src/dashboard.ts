@@ -25,6 +25,9 @@
  *   `…/values/delete` (`{ key }`)
  * - `bots/<bot>/workflows/<name>/schedules/cancel` (`{ id }`)
  * - `bots/<bot>/secrets/set` (`{ name, value }`), `bots/<bot>/secrets/delete` (`{ name }`)
+ * - `bots/<bot>/keep-online`: keep it online without agent calls, bringing it online if it's
+ *   offline. `bots/<bot>/go-offline`: stop that and take it offline now, unless its workflows are
+ *   enabled; an agent's next call brings it back.
  * - `tokens` (`{ token, bot }`): bring a bot's token, adding the bot or replacing its token, once
  *   Discord says it's the bot's own; with `bot`, only that bot's. Needs no access beforehand.
  * - `agents/<id>/revoke`: refuse one of the person's agents from its next request on.
@@ -32,7 +35,7 @@
  * A refused change answers 422 with why, in the tools' words.
  */
 import type { DatabaseAnswer, DatabaseQuery, WorkflowManager } from '@textile/isolate/cloud'
-import type { BotRole, LinkedBot, Storage } from '@textile/storage'
+import type { BotRole, LinkedBot, ShardState, Storage } from '@textile/storage'
 import { botIdFromToken } from './hosts.ts'
 import { TEAM_FRESH_MS } from './team.ts'
 import type { Brought } from './token.ts'
@@ -51,6 +54,10 @@ export interface DashboardBot {
    * keeps running, not what Discord sees connected.
    */
   readonly running: boolean
+  /** What Textile last saw of each shard's Gateway connection, by shard ID, or null while unknown. */
+  readonly shards: ReadonlyArray<ShardState | null>
+  /** Someone keeps it online from here. */
+  readonly kept: boolean
   /** Discord refused its stored token, so it stays offline until the token is replaced. */
   readonly refused: boolean
   /** What the signed-in person may do with it: change it, or only look. */
@@ -77,6 +84,7 @@ export type DashboardChange =
   | { readonly kind: 'cancel-schedule'; readonly workflow: string; readonly id: string }
   | { readonly kind: 'set-secret'; readonly secret: string; readonly value: string }
   | { readonly kind: 'delete-secret'; readonly secret: string }
+  | { readonly kind: 'keep-online' | 'go-offline' }
 
 /** A bot's workflows as the dashboard reaches them, through the manager the MCP tools use. */
 export interface DashboardWorkflows {
@@ -225,6 +233,8 @@ const dataChangeOf = (workflow: string, what: string, how: string, fields: Field
 /** The change a `POST` to `path`, after `bots/<bot>/`, asks for. */
 const changeOf = (path: ReadonlyArray<string>, fields: Fields): Asked => {
   const [section, name, what, how] = path
+  if ((section === 'keep-online' || section === 'go-offline') && path.length === 1)
+    return { kind: section }
   if (section === 'secrets' && path.length === 2) return secretChangeOf(name, fields)
   if (section !== 'workflows' || name === undefined || what === undefined) return undefined
   if (path.length === 3) return workflowChangeOf(name, what, fields)
@@ -266,7 +276,7 @@ export const createDashboard = ({
     const users = await Promise.allSettled(
       linked.map(({ botId, rejectedCode }) => (rejectedCode === null ? user?.(botId) : null)),
     )
-    return linked.map(({ botId, running, rejectedCode, role }, at): DashboardBot => {
+    return linked.map(({ botId, running, shards, kept, rejectedCode, role }, at): DashboardBot => {
       const answer = users[at]
       const found = answer?.status === 'fulfilled' && isBotUser(answer.value) ? answer.value : null
       return {
@@ -274,6 +284,8 @@ export const createDashboard = ({
         name: found?.username ?? null,
         avatarUrl: avatarUrl(botId, found?.avatar ?? null),
         running,
+        shards,
+        kept,
         refused: rejectedCode !== null,
         role,
       }

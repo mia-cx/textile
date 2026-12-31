@@ -2,7 +2,7 @@
  * One server, one feature, and what happens as each of its members changes a setting: the cases
  * the slash command and the site's panels both have to answer alike (settings.ts).
  */
-import type { ServerRole } from './settings.ts'
+import { featureOf, type ServerRole } from './settings.ts'
 
 const MANAGE_GUILD = 1n << 5n
 const MANAGE_ROLES = 1n << 28n
@@ -61,6 +61,9 @@ export const SETTINGS_FEATURE = {
     quiet: { type: 'channel', list: true, description: 'Channels to stay quiet in' },
   },
 } as const
+
+/** `SETTINGS_FEATURE` as publishing stores it with a revision. */
+export const PUBLISHED_FEATURE = featureOf(SETTINGS_FEATURE)
 
 export interface SettingsCase {
   readonly why: string

@@ -31,7 +31,7 @@ afterNavigate(() => {
           <a href="/dashboard/{bot.id}" aria-current={bot.id === current?.id ? 'page' : undefined}>
             <img class="avatar" src={bot.avatarUrl} alt="" width="20" height="20" />
             <span class="menu-name">{bot.name ?? 'Unnamed bot'}</span>
-            <BotState running={bot.running} refused={bot.refused} />
+            <BotState {bot} />
           </a>
         </li>
       {/each}

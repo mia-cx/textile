@@ -42,6 +42,10 @@ const TABS = [
 </div>
 
 <style>
+  /* A page that grows past the window as its data changes moves nothing sideways. */
+  :global(html:has(.console)) {
+    scrollbar-gutter: stable;
+  }
   /* A console, denser than the site's reading pages: 15px text, rows of facts, controls where their subject is. */
   .console {
     min-height: 100dvh;

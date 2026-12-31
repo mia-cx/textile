@@ -6,34 +6,21 @@
  * depend on where it runs.
  */
 
-export const SETTING_TYPES = ['string', 'integer', 'boolean', 'user', 'channel', 'role'] as const
-export type SettingType = (typeof SETTING_TYPES)[number]
+import type { Feature, Setting, SettingType, SettingValue } from '@textile/storage'
 
-type Item = string | number | boolean
-/** A setting's value: one item, or a list of them. Role, channel, and user settings hold IDs. */
-export type SettingValue = Item | ReadonlyArray<Item>
+const SETTING_TYPES = [
+  'string',
+  'integer',
+  'boolean',
+  'user',
+  'channel',
+  'role',
+] as const satisfies ReadonlyArray<SettingType>
+
+type Item = Exclude<SettingValue, ReadonlyArray<unknown>>
 /** A server's settings for one feature, as stored: only those someone set. */
 export type StoredSettings = Readonly<Record<string, unknown>>
 
-export interface Setting {
-  readonly type: SettingType
-  readonly description: string
-  readonly list: boolean
-  /** Absent when none was declared, or one of another type. */
-  readonly default?: SettingValue
-  /** The characters a string or a typed list takes. */
-  readonly maxLength?: number
-}
-
-/** A feature as `defineSettings` declares it, and as its workflow's KV keeps it for the panels. */
-export interface Feature {
-  readonly name: string
-  readonly description: string
-  readonly settings: Readonly<Record<string, Setting>>
-}
-
-/** The KV key a workflow's features are kept under, as a JSON array of `Feature`. */
-export const FEATURES_KEY = 'textile:settings'
 /** The KV key of one server's settings for feature `name`. */
 export const settingsKey = (name: string, guildId: string) => `settings:${name}:${guildId}`
 
@@ -159,19 +146,6 @@ export const featureOf = (declared: unknown): Feature => {
   }
   return { name, description: said, settings: Object.fromEntries(checked) }
 }
-
-/**
- * The features in what a workflow keeps under `FEATURES_KEY`, as JSON text. Its code can store
- * anything there, so what describes no feature is left out.
- */
-export const featuresIn = (kept: string): ReadonlyArray<Feature> =>
-  [JSON.parse(kept) as unknown].flat().flatMap((declared) => {
-    try {
-      return [featureOf(declared)]
-    } catch {
-      return []
-    }
-  })
 
 /** A server's stored settings for one feature, as JSON text, or none when they are no object. */
 export const storedIn = (kept: string | undefined): StoredSettings | undefined =>

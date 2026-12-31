@@ -107,14 +107,9 @@ export { defineScriptRun, type ScriptRequest } from './script-tool.ts'
 export { withSecrets } from './secrets.ts'
 export {
   changesTo,
-  FEATURES_KEY,
-  type Feature,
-  featuresIn,
   holds,
   roleRefusal,
   type ServerRole,
-  type Setting,
-  type SettingValue,
   type Standing,
   settingsKey,
   storedIn,

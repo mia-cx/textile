@@ -1,6 +1,7 @@
 ---
-"@textile/server": patch
+"@textile/auth-server": patch
 "@textile/dispatch": patch
+"@textile/server": patch
 ---
 
-A workflow that uses `defineSettings` now keeps what its features declare in its KV, under `textile:settings`, so Textile can show them outside Discord. Workflows already published do so on their next run, with nothing to publish again. If a workflow's KV is full, its run logs say so and the slash command keeps working.
+Publishing a workflow now stores the features it declares with `defineSettings` with its revision, so Textile can show them outside Discord. Publish a workflow once more to have its features stored; until then it runs and answers its slash commands as before.

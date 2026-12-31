@@ -221,7 +221,8 @@ const headingOf = (...lines: ReadonlyArray<string>) =>
 const UNSET = ['- role: not set', '- bots: false', '- greeting: not set']
 
 /** One bot's autorole workflow, with the KV store its runs share. */
-const autorole = (settings = SETTINGS, kv = new Map<string, string>()) => {
+const autorole = (settings = SETTINGS) => {
+  const kv = new Map<string, string>()
   const run = async (event: GatewayEvent) => {
     const calls: Array<readonly [string, string, unknown]> = []
     const broker = makeBroker({
@@ -422,8 +423,7 @@ describe('defineSettings', () => {
     )
 
     expect(await answer(interaction(GUILD, 'reset'))).toBe(OFF)
-    // Nothing of the server's is left, only what the feature declares.
-    expect([...kv.keys()]).toEqual(['textile:settings'])
+    expect([...kv.keys()]).toEqual([])
   })
 
   it('refuses a member without Manage Server, even when an admin let them see the command', async () => {
@@ -464,46 +464,6 @@ describe('defineSettings', () => {
       expect(said).toBe(one.refused((role) => `<@&${SETTINGS_SERVER.roleIds[role]}>`))
       expect(stored()).toBeNull()
     }
-  })
-
-  it('records what its workflow declares, once, and again when that changes', async () => {
-    const kv = new Map<string, string>()
-    const writes: string[] = []
-    const counted = Object.assign(kv, {
-      set: (key: string, value: string) => {
-        writes.push(key)
-        return Map.prototype.set.call(kv, key, value) as typeof kv
-      },
-    })
-    const recorded = () => JSON.parse(kv.get('textile:settings') ?? 'null')
-
-    // Any event will do, even one that never touches the settings.
-    await autorole(SETTINGS, counted).run(memberJoins(OTHER_GUILD))
-    await autorole(SETTINGS, counted).run(memberJoins(OTHER_GUILD))
-    expect(writes).toEqual(['textile:settings'])
-    expect(recorded()).toMatchObject([
-      {
-        name: 'autorole',
-        description: 'Give new members a role',
-        settings: {
-          role: { type: 'role', list: false, description: 'The role new members get' },
-          bots: { type: 'boolean', default: false },
-          greeting: { type: 'string', maxLength: 1500 },
-        },
-      },
-    ])
-
-    await autorole(
-      `{ name: 'autorole', description: 'Give new members a role', settings: { role: { type: 'role', description: 'Which' } } }`,
-      counted,
-    ).run(memberJoins(OTHER_GUILD))
-    expect(recorded()).toEqual([
-      {
-        name: 'autorole',
-        description: 'Give new members a role',
-        settings: { role: { type: 'role', list: false, description: 'Which' } },
-      },
-    ])
   })
 
   it('counts Manage Roles only from the member’s roles, never from a channel’s overwrites', async () => {

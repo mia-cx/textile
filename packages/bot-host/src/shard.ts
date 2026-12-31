@@ -1,3 +1,4 @@
+import type { ShardState } from '@textile/storage'
 import type { Clock } from './clock.ts'
 import type { IdentifyGate, Reservation } from './identify.ts'
 
@@ -107,6 +108,8 @@ export interface ShardOptions {
 }
 
 export interface Shard {
+  /** Its Gateway connection as it is now. */
+  readonly state: () => ShardState
   /** Send a payload once the connection's session has started. False before then. */
   readonly send: (payload: { readonly op: number; readonly d: unknown }) => boolean
   /** Identify a new session with different intents. */
@@ -388,6 +391,11 @@ export const startShard = ({
   if (session === undefined) connectToIdentify()
   else connect()
   return {
+    state: () => {
+      if (socket === undefined) return 'disconnected'
+      if (authenticated) return 'ready'
+      return session === undefined ? 'connecting' : 'resuming'
+    },
     // Discord closes a session with 4003 for any payload before Identify or Resume, and Identify
     // may wait its turn after Hello, so sends wait for the session to start.
     send: (payload) => authenticated && send(payload),

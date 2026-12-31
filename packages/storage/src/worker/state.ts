@@ -1,4 +1,4 @@
-import type { BotChange, Fence, Lease, VoiceOptOutChange } from '../index.ts'
+import type { BotChange, Fence, Lease, Renewal, ShardState, VoiceOptOutChange } from '../index.ts'
 import { type Call, decode, encode, FEED_PATH } from '../wire.ts'
 import type { DurableObjectState, SqlStorage } from './cloudflare.ts'
 
@@ -25,8 +25,13 @@ export class State {
       name TEXT PRIMARY KEY,
       holder TEXT NOT NULL,
       hold TEXT NOT NULL,
-      expires_at INTEGER NOT NULL
+      expires_at INTEGER NOT NULL,
+      state TEXT
     )`)
+    // A table made before leases carried what their holder last saw gets the column.
+    const leaseColumns = this.sql.exec<{ name: string }>('PRAGMA table_info(leases)').toArray()
+    if (!leaseColumns.some(({ name }) => name === 'state'))
+      this.sql.exec('ALTER TABLE leases ADD COLUMN state TEXT')
     this.sql.exec(`CREATE TABLE IF NOT EXISTS shard_sessions (
       bot_id TEXT NOT NULL,
       shard_id INTEGER NOT NULL,
@@ -100,33 +105,37 @@ export class State {
       hold: string | null,
     ): Lease => {
       const [current] = this.sql
-        .exec<{ holder: string; hold: string; expires_at: number }>(
-          'SELECT holder, hold, expires_at FROM leases WHERE name = ?',
+        .exec<{ holder: string; hold: string; expires_at: number; state: string | null }>(
+          'SELECT holder, hold, expires_at, state FROM leases WHERE name = ?',
           name,
         )
         .toArray()
       const live = current !== undefined && current.expires_at > now
       if (live && current.holder !== holder)
         return { holder: current.holder, hold: current.hold, expiresAt: current.expires_at }
-      const kept = live && current.hold === hold ? current.hold : crypto.randomUUID()
+      const extended = live && current.hold === hold
+      const kept = extended ? current.hold : crypto.randomUUID()
       // A holder's own claims only move its expiry forward: one that started earlier and arrives
       // later would otherwise hand the lease out while the holder still relies on it.
       const expiresAt = live ? Math.max(current.expires_at, now + ttlMs) : now + ttlMs
       this.sql.exec(
-        'INSERT OR REPLACE INTO leases (name, holder, hold, expires_at) VALUES (?, ?, ?, ?)',
+        'INSERT OR REPLACE INTO leases (name, holder, hold, expires_at, state) VALUES (?, ?, ?, ?, ?)',
         name,
         holder,
         kept,
         expiresAt,
+        extended ? current.state : null,
       )
       return { holder, hold: kept, expiresAt }
     },
-    renewLeases: (fences: ReadonlyArray<Fence>, now: number, ttlMs: number) =>
-      fences.flatMap(({ lease, hold }) =>
+    renewLeases: (renewals: ReadonlyArray<Renewal>, now: number, ttlMs: number) =>
+      renewals.flatMap(({ lease, hold, state = null }) =>
         this.sql
           .exec<{ name: string }>(
-            'UPDATE leases SET expires_at = max(expires_at, ?) WHERE name = ? AND hold = ? AND expires_at > ? RETURNING name',
+            `UPDATE leases SET expires_at = max(expires_at, ?), state = ?
+             WHERE name = ? AND hold = ? AND expires_at > ? RETURNING name`,
             now + ttlMs,
+            state,
             lease,
             hold,
             now,
@@ -152,14 +161,27 @@ export class State {
         .map(({ name }) => name),
     /** Both of the above, so a bot host's pass makes one request here. */
     checkIn: (
-      fences: ReadonlyArray<Fence>,
+      renewals: ReadonlyArray<Renewal>,
       now: number,
       ttlMs: number,
       prefixes: ReadonlyArray<string>,
     ): { renewed: string[]; live: string[] } => ({
-      renewed: this.methods.renewLeases(fences, now, ttlMs),
+      renewed: this.methods.renewLeases(renewals, now, ttlMs),
       live: prefixes.flatMap((prefix) => this.methods.liveLeases(prefix, now)),
     }),
+    /** What the holders of the live leases among `names` last saw, by lease name. */
+    leaseStates: (names: ReadonlyArray<string>): Record<string, ShardState> =>
+      Object.fromEntries(
+        this.sql
+          .exec<{ name: string; state: ShardState }>(
+            `SELECT name, state FROM leases
+             WHERE name IN (SELECT value FROM json_each(?)) AND expires_at > ? AND state IS NOT NULL`,
+            JSON.stringify(names),
+            Date.now(),
+          )
+          .toArray()
+          .map(({ name, state }) => [name, state]),
+      ),
     storeSealedSession: (botId: string, shardId: number, sealedSession: string, fence: Fence) => {
       if (!this.admits(botId, shardId, fence)) return
       const [save] = this.sql

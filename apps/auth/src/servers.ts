@@ -23,20 +23,16 @@ import {
 } from '@mia-cx/discord-catalog'
 import {
   changesTo,
-  FEATURES_KEY,
-  featuresIn,
   holds,
   roleRefusal,
   type ServerRole,
-  type Setting,
-  type SettingValue,
   type Standing,
   settingsKey,
   storedIn,
   storedKv,
 } from '@textile/isolate/cloud'
 import type { PersonGuild } from '@textile/login'
-import type { Storage } from '@textile/storage'
+import type { Setting, SettingValue, Storage } from '@textile/storage'
 import { avatarUrl, CDN, isBotUser, json, notFound } from './dashboard.ts'
 
 /** A server as Discord's API gives it to a bot in it, with the person and what they may see. */
@@ -216,7 +212,7 @@ export const createServers = ({
    * which are logged. Fails when that is every bot asked.
    */
   const everyBot = async <A>(ask: (botId: string) => Promise<A>): Promise<ReadonlyArray<A>> => {
-    const asked = await (await storage()).botsWithSettings(FEATURES_KEY)
+    const asked = await (await storage()).botsWithSettings()
     const answers = await Promise.allSettled(asked.map(ask))
     const failed = answers.filter((answer) => answer.status === 'rejected')
     for (const { reason } of failed) log(`A bot's servers could not be read: ${String(reason)}`)
@@ -248,11 +244,11 @@ export const createServers = ({
   const panels = async (botId: string, guildId: string): Promise<BotPanels> => {
     const stored = await storage()
     const [declared, user] = await Promise.all([
-      stored.declaredSettings(botId, FEATURES_KEY),
+      stored.declaredSettings(botId),
       bots.user(botId).catch(() => undefined),
     ])
-    const features = declared.flatMap(({ workflowId, workflowName, value }) =>
-      featuresIn(value).map(async (feature): Promise<FeaturePanel> => {
+    const panels = declared.flatMap(({ workflowId, workflowName, features }) =>
+      features.map(async (feature): Promise<FeaturePanel> => {
         const kept = storedIn(
           await stored.loadWorkflowValue(workflowId, settingsKey(feature.name, guildId)),
         )
@@ -279,7 +275,7 @@ export const createServers = ({
       id: botId,
       name: known?.username ?? null,
       avatarUrl: avatarUrl(botId, known?.avatar ?? null),
-      features: await Promise.all(features),
+      features: await Promise.all(panels),
     }
   }
 
@@ -317,11 +313,10 @@ export const createServers = ({
     userId: string,
   ) => {
     const stored = await storage()
-    const declaring = (await stored.declaredSettings(botId, FEATURES_KEY)).find(
+    const declaring = (await stored.declaredSettings(botId)).find(
       ({ workflowName }) => workflowName === workflow,
     )
-    const feature =
-      declaring && featuresIn(declaring.value).find((declared) => declared.name === name)
+    const feature = declaring?.features.find((declared) => declared.name === name)
     if (declaring === undefined || feature === undefined) return notFound()
     const server = await managedServer(botId, guildId, userId)
     if (server === undefined) {
