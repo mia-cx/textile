@@ -8,6 +8,7 @@ import { AUTH_ORIGIN, cookiesOf, env, ORIGIN, request } from './server.ts'
 const CLIENT_ID = 'registered-client'
 const ACCESS_TOKEN = 'auth-server-access-token'
 const SESSION = '__Host-textile_session'
+const INVITE = 'q7Zt0eXhW3n-Lk5vB_2yRg'
 
 /**
  * The auth server's registration and token endpoints, faked as `scripts/login.mjs` meets them. The token endpoint
@@ -15,8 +16,13 @@ const SESSION = '__Host-textile_session'
  * fails. The site reaches it over the internet, or through the `AUTH` service binding when `binding` is set, as in
  * production; then nothing may go over the internet.
  */
-function fakeAuthServer({ binding = false } = {}) {
+function fakeAuthServer({
+  binding = false,
+  invite = { code: INVITE, state: 'open', letsIn: true },
+} = {}) {
   const calls: Array<string> = []
+  /** Everything it was sent but bodies, which nothing logs. */
+  const logged: Array<string> = []
   /** The Cloudflare Access service token each call carried, as `id:secret`, or null. */
   const access: Array<string | null> = []
   /** How each call asked for redirects to be handled. */
@@ -24,10 +30,13 @@ function fakeAuthServer({ binding = false } = {}) {
   /** Whose address each call carried, or null. */
   const visitors: Array<string | null> = []
   let challenge: string | undefined
+  /** Whether `/authorize` was told of an invite, so its code redeems only with one. */
+  let invited = false
   const answer = async (input: Request | URL | string, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input)
     calls.push(url.pathname)
     const headers = new Headers(init?.headers)
+    logged.push(url.href, JSON.stringify([...headers]))
     const id = headers.get('cf-access-client-id')
     access.push(id === null ? null : `${id}:${headers.get('cf-access-client-secret')}`)
     redirects.push(init?.redirect)
@@ -40,6 +49,10 @@ function fakeAuthServer({ binding = false } = {}) {
       })
       return Response.json({ client_id: CLIENT_ID }, { status: 201 })
     }
+    if (url.pathname === '/invite') {
+      const code = new URLSearchParams(String(init?.body)).get('code')
+      return Response.json({ state: code === invite.code ? invite.state : 'unknown' })
+    }
     if (url.pathname === '/token') {
       const body = new URLSearchParams(String(init?.body))
       const verifier = body.get('code_verifier') ?? ''
@@ -51,6 +64,10 @@ function fakeAuthServer({ binding = false } = {}) {
         body.get('resource') === `${AUTH_ORIGIN}/mcp` &&
         createHash('sha256').update(verifier).digest('base64url') === challenge
       if (!bound) return Response.json({ error: 'invalid_grant' }, { status: 400 })
+      if (invited) {
+        const taken = body.get('invite') === invite.code && invite.letsIn
+        if (!taken) return Response.json({ error: 'access_denied' }, { status: 403 })
+      }
       return Response.json({
         access_token: ACCESS_TOKEN,
         refresh_token: 'auth-server-refresh-token',
@@ -69,19 +86,22 @@ function fakeAuthServer({ binding = false } = {}) {
   } else vi.stubGlobal('fetch', answer)
   return {
     calls,
+    logged,
     access,
     redirects,
     visitors,
     /** What the auth server's `/authorize` would remember from the browser's visit. */
     authorized: (location: URL) => {
+      logged.push(location.href)
+      invited = location.searchParams.has('invited')
       challenge = location.searchParams.get('code_challenge') ?? undefined
     },
   }
 }
 
-/** Starts signing in at /login, as a browser does; returns where it was sent and the flow cookie. */
-async function start(auth: ReturnType<typeof fakeAuthServer>) {
-  const response = await request('/login')
+/** Starts signing in at /login, or `path`, as a browser does; returns where it was sent and the flow cookie. */
+async function start(auth: ReturnType<typeof fakeAuthServer>, path = '/login') {
+  const response = await request(path)
   expect(response.status).toBe(303)
   const authorize = new URL(response.headers.get('location') ?? '')
   auth.authorized(authorize)
@@ -322,6 +342,130 @@ describe('Sign in through the auth server', () => {
       expect(cookie).toMatch(/; Path=\/(;|$)/i)
       expect(cookie).not.toMatch(/; Domain=/i)
     }
+  })
+
+  describe('from an invite link', () => {
+    const PAGE = `/invite/${INVITE}`
+    /** Where the page's sign-in button and the header's link go. */
+    const loginsIn = (html: string) =>
+      [...html.matchAll(/href="(\/login[^"]*)"/g)].map(([, href]) => href)
+
+    it('lets the person in with the invite, which no log can hold', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+      env.DASHBOARD = 'on'
+      const auth = fakeAuthServer()
+      const opened = await request(PAGE)
+      // The address is the invite, so the browser may not pass it on.
+      expect(opened.headers.get('referrer-policy')).toBe('no-referrer')
+      expect(opened.headers.get('cache-control')).toBe('private, no-store')
+      const html = await opened.text()
+      expect(html).toContain("You're invited to Textile")
+      const logins = loginsIn(html)
+      expect(new Set(logins)).toEqual(new Set([`/login?invite=${INVITE}`]))
+
+      const { authorize, cookie } = await start(auth, logins[0])
+      expect(cookie).not.toContain(INVITE)
+      const response = await callback(cookie, {
+        code: 'the-code',
+        state: authorize.searchParams.get('state') ?? '',
+        iss: AUTH_ORIGIN,
+      })
+      expect(response.headers.get('location')).toBe('/dashboard')
+      expect(auth.calls).toEqual(['/invite', '/register', '/token'])
+      expect([...auth.logged, ...log.mock.calls.flat()].join('\n')).not.toContain(INVITE)
+    })
+
+    // Someone who cancelled, or whom Discord failed, still has their invite, so they go on from it.
+    it.each([
+      ['they cancelled', { error: 'access_denied' }, PAGE, "You're invited to Textile"],
+      ['Discord failed', { error: 'server_error' }, `${PAGE}?failed`, "Sign-in didn't finish"],
+    ])('goes back to the invite when %s', async (_, params, destination, title) => {
+      const { authorize, cookie } = await start(fakeAuthServer(), `/login?invite=${INVITE}`)
+      const response = await callback(cookie, {
+        ...params,
+        state: authorize.searchParams.get('state') ?? '',
+        iss: AUTH_ORIGIN,
+      })
+      expect(response.headers.get('location')).toBe(destination)
+      const html = await (await request(destination)).text()
+      expect(html).toContain(title)
+      expect(new Set(loginsIn(html))).toEqual(new Set([`/login?invite=${INVITE}`]))
+    })
+
+    it.each([
+      ['ran out while they signed in', 'used-up', 'This invite is used up'],
+      ['can’t let this person in', 'open', "You can't join with an invite"],
+    ])('says so when the invite %s, signing nobody in', async (_, state, title) => {
+      const auth = fakeAuthServer({ invite: { code: INVITE, state, letsIn: false } })
+      const { authorize, cookie } = await start(auth, `/login?invite=${INVITE}`)
+      const response = await callback(cookie, {
+        code: 'the-code',
+        state: authorize.searchParams.get('state') ?? '',
+        iss: AUTH_ORIGIN,
+      })
+      expect(response.headers.getSetCookie().some((c) => c.startsWith(`${SESSION}=`))).toBe(false)
+      const destination = response.headers.get('location') ?? ''
+      expect(await (await request(destination)).text()).toContain(title)
+    })
+
+    it.each([
+      ['used-up', 'This invite is used up'],
+      ['ended', 'This invite has ended'],
+      ['stopped', 'This invite no longer works'],
+      ['unknown', "This isn't an invite"],
+    ])('says why a link is %s, and offers the waitlist', async (state, title) => {
+      fakeAuthServer({ invite: { code: INVITE, state, letsIn: false } })
+      const html = await (await request(PAGE)).text()
+      expect(html).toContain(title)
+      expect(html).toContain('Join the waitlist')
+      expect(new Set(loginsIn(html))).toEqual(new Set(['/login']))
+    })
+
+    it('takes someone signed in to the dashboard, leaving the invite alone', async () => {
+      env.DASHBOARD = 'on'
+      const auth = fakeAuthServer()
+      const { authorize, cookie } = await start(auth)
+      const signedIn = await callback(cookie, {
+        code: 'the-code',
+        state: authorize.searchParams.get('state') ?? '',
+        iss: AUTH_ORIGIN,
+      })
+      const opened = await request(PAGE, { headers: { cookie: cookiesOf(signedIn) } })
+      expect(opened.headers.get('location')).toBe('/dashboard')
+      expect(auth.calls).toEqual(['/register', '/token'])
+    })
+
+    // The invite may have been its last, spent on this very person before Discord failed.
+    it('offers someone whose sign-in failed another try, not the waitlist, on a used-up link too', async () => {
+      fakeAuthServer({ invite: { code: INVITE, state: 'used-up', letsIn: true } })
+      const html = await (await request(`${PAGE}?failed`)).text()
+      expect(html).toContain("Sign-in didn't finish")
+      expect(html).not.toContain('waitlist')
+      expect(html).not.toContain('still works')
+      expect(new Set(loginsIn(html))).toEqual(new Set([`/login?invite=${INVITE}`]))
+    })
+
+    it.each([
+      ['tried too many links', 429, async () => new Response(null, { status: 429 })],
+      ['came while storage was down', 503, async () => new Response(null, { status: 503 })],
+      ['came while the auth server was', 502, () => Promise.reject(new TypeError('fetch failed'))],
+    ])('keeps the invite of someone who %s', async (_, status, answer) => {
+      vi.stubGlobal('fetch', answer)
+      const response = await request(PAGE)
+      expect(response.status).toBe(status)
+      expect(response.headers.get('referrer-policy')).toBe('no-referrer')
+      const html = await response.text()
+      expect(html).toMatch(new RegExp(`href="${PAGE}"[^>]*>Try again<`))
+      expect(new Set(loginsIn(html))).toEqual(new Set([`/login?invite=${INVITE}`]))
+    })
+
+    it.each(['production', 'staging'])('keeps no log of the requests on %s', (environment) => {
+      const { observability } = unstable_readConfig({
+        config: fileURLToPath(new URL('../wrangler.jsonc', import.meta.url)),
+        env: environment,
+      })
+      expect(observability?.logs?.invocation_logs).toBe(false)
+    })
   })
 
   // A fetch to the site's own zone skips Worker routes for the zone's origin, so on Cloudflare sign-in needs the binding.

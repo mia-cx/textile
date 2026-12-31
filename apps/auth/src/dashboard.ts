@@ -14,6 +14,7 @@
  * - `GET bots/<bot>/database/tables/<table>?offset=<n>`: `{ rows, more }`, a page of its rows.
  * - `GET agents`: the agents they connected: each one's name, when it was connected and last used,
  *   and the IDs of the bots it used.
+ * - `GET invite`: `{ code, left, limit }`, their own invite link and how many invites it has left.
  * - `GET bots/<bot>/repositories`: the GitHub repositories it trusts to deploy.
  * - `POST bots/<bot>/database/query` (`{ sql, previewToken }`): SQL as `discord_database_query`
  *   runs it, a read at once and a write only with the token its preview answered.
@@ -34,6 +35,7 @@
  * - `tokens` (`{ token, bot }`): bring a bot's token, adding the bot or replacing its token, once
  *   Discord says it's the bot's own; with `bot`, only that bot's. Needs no access beforehand.
  * - `agents/<id>/revoke`: refuse one of the person's agents from its next request on.
+ * - `invite/replace`: stop their invite link and make a new one.
  *
  * A refused change answers 422 with why, in the tools' words.
  */
@@ -296,6 +298,8 @@ export const createDashboard = ({
       | 'pendingSchedules'
       | 'clientGrants'
       | 'revokeClientGrant'
+      | 'ownInvite'
+      | 'replaceInvite'
     >
   >
   /** The bot's own Discord user, through its broker, which holds its token. Without a broker, none. */
@@ -496,6 +500,15 @@ export const createDashboard = ({
       : notFound()
   }
 
+  /** `invite`: the person's own invite link. `POST invite/replace`: stop it and make a new one. */
+  const invite = async (writing: boolean, rest: ReadonlyArray<string>, userId: string) => {
+    const stored = await storage()
+    if (!writing && rest.length === 0) return json(200, await stored.ownInvite(userId))
+    if (!writing || rest[0] !== 'replace' || rest.length !== 1) return notFound()
+    await stored.replaceInvite(userId)
+    return json(200, { done: 'replace-invite' })
+  }
+
   /** `repositories/trust`: trust the repository in the body. `repositories/<id>/remove`: stop. */
   const changeRepositories = async (
     request: Request,
@@ -585,6 +598,7 @@ export const createDashboard = ({
       const path = segmentsOf(url.pathname)
       if (path === undefined) return notFound()
       if (path[0] === 'agents') return agents(writing, path.slice(1), userId)
+      if (path[0] === 'invite') return invite(writing, path.slice(1), userId)
       const [root, botId, ...rest] = path
       if (root === 'tokens' && writing && rest.length === 0 && botId === undefined) {
         return tokens(request, userId)

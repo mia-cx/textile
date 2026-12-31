@@ -6,6 +6,9 @@ The generic setup, with what each setting means, is
 [the operating guide](../apps/docs/content/operating.md#the-auth-server-and-the-site-on-cloudflare). This file holds
 the values and steps for Textile's own deployment.
 
+In zsh, a Mac's default shell, run `setopt interactive_comments` before you paste anything from here:
+without it, zsh runs a comment as a command.
+
 ## Where it runs
 
 | What | Value |
@@ -48,7 +51,7 @@ partway where a Worker's required secret is missing.
 
 | Hostname | Goes to | Guarded by | Made by |
 | --- | --- | --- | --- |
-| `textile.cx` central paths, `textile.cx/workflows/*` | central, the dispatch Worker | the allowlist; each workflow's own checks | the release (Worker routes) |
+| `textile.cx` central paths, `textile.cx/workflows/*` | central, the dispatch Worker | the allowlist and invites; each workflow's own checks | the release (Worker routes) |
 | `storage.textile.cx`, `dispatch.textile.cx` | storage, the dispatch Worker | Access, bot hosts' service token, and each Worker's secret | the release (custom domains) |
 | `bot-host-0.textile.cx`, `bot-host-1.textile.cx` | bot hosts, through the Tunnel | Access, central's service token, and `BOT_HOST_SECRET` | step 5 |
 | `activities.textile.cx` | the dispatch Worker, Activities only | public: each request carries the user's Discord token | the release (custom domain) |
@@ -383,6 +386,85 @@ hours after its last call.
 
 ## Inviting someone
 
+Someone has access when central's allowlist names them, or when they joined by an invite link and
+weren't removed. Everyone with access has a link for 5 people at `https://textile.cx/dashboard/invites`
+(`INVITES_PER_PERSON` in `packages/storage/src/invites.ts`). Links of your own have a name and a limit,
+and work until you turn them off, so make one per post or channel to see what brings people in.
+
+From the root of a checkout of `main`, signed in to Google Cloud, choose production in a new shell:
+
+```sh
+PREFIX=textile; STORAGE_URL=https://storage.textile.cx; SITE_URL=https://textile.cx
+```
+
+Or staging:
+
+```sh
+PREFIX=textile-staging; STORAGE_URL=https://staging-storage.textile.cx; SITE_URL=https://staging.textile.cx
+```
+
+Then define this in the same shell. It prints no secret:
+
+```sh
+secret_of() { gcloud secrets versions access latest --secret "$PREFIX-$1" --project textile-515510; }
+invites() {
+  STORAGE_URL="$STORAGE_URL" SITE_URL="$SITE_URL" STORAGE_SECRET="$(secret_of storage-secret)" \
+    STORAGE_ACCESS_CLIENT_ID="$(secret_of storage-access-client-id)" \
+    STORAGE_ACCESS_CLIENT_SECRET="$(secret_of storage-access-client-secret)" \
+    node packages/storage/scripts/invites.ts "$@"
+}
+```
+
+- **Make a link:** `invites make "launch post" 50`, or `invites make "launch post" 50 2027-01-31` for
+  one that works through that day, in UTC. It prints the link. Each name works once.
+- **See what they did:** `invites` lists your links, with how many people joined through each, then
+  everyone who joined: their Discord user ID, whose link they used, and when.
+- **Turn a link off:** `invites stop "launch post"`. The people who joined through it stay.
+
+### Removing someone
+
+Run `invites remove <Discord user ID>`. If it says they are still on the allowlist, take them off that
+too: put a version without their ID, as [below](#adding-someone-by-hand). Run it for someone who never
+joined by invite as well, since it is what keeps an invite from letting them back in. It says when
+someone never did, in case the ID is wrong.
+
+Their next request is refused, their invite link stops working, and the sockets they have open end: a
+connected agent's at its next message, a voice socket within a minute, or each a minute later when
+the allowlist named them. The people they invited stay. A bot they brought online stays up until it
+has been idle for 24 hours, or for as long as its workflows are enabled.
+
+To undo it, run `invites restore <Discord user ID>`. Someone who had joined by invite has access again.
+Anyone else gets none by it, but can join by invite again.
+
+**Once, after the release that adds invites:** people taken off the allowlist before it can come back
+by invite until they are removed here too. This lists the IDs that an older version of the allowlist
+names and the newest doesn't:
+
+```sh
+listed() { gcloud secrets versions access "$1" --secret "$PREFIX-allowed-user-ids" --project textile-515510 </dev/null | tr -s ', ' '\n' | sort -u; }
+comm -23 \
+  <(gcloud secrets versions list "$PREFIX-allowed-user-ids" --project textile-515510 --filter=state=ENABLED --format='value(name.basename())' \
+    | while read -r version; do listed "$version"; done | sort -u) \
+  <(listed latest)
+```
+
+Run `invites remove` with those that should stay out.
+
+### When a link spreads too far
+
+A link's limit counts only the people who join through it. Each of them gets a link for 5 more, and so
+does everyone those bring in, so a link for 5 people can let in 25 more, and then 125.
+
+1. Turn it off with `invites stop "<name>"`. For a person's own link, ask them to replace it on the
+   dashboard, or remove them.
+2. Run `invites` to see who joined through it, and when.
+3. Remove the people who shouldn't be in: `invites remove <ID> <ID> …`.
+4. Removing someone leaves the people they invited. For each ID you removed, look for
+   `invited by <ID>` in the list, remove those people where needed, and do the same for theirs.
+5. Make a new link under another name, with a lower limit or an end date, and share that one.
+
+### Adding someone by hand
+
 Central checks the allowlist on every request, so a person gets in as soon as central's copy names
 them. Secret Manager holds the copy you can read, so this adds the ID to that one and then puts the
 result on central. Run it from the root of the checkout. It changes nothing unless every ID is well
@@ -404,10 +486,8 @@ version the next time they start. Open voice and agent sockets are checked again
 which its cron trigger writes to storage each minute.
 
 Then tell the person to sign in at `https://textile.cx/login` and to connect their agent to
-`https://textile.cx/mcp`. To remove someone, add a version without their ID and put it the same way.
-Their next request is refused, and the sockets they have open end: a connected agent's at the first
-message a minute later, a voice socket within two minutes. A bot they brought online stays up until
-it has been idle for 24 hours, or for as long as its workflows are enabled.
+`https://textile.cx/mcp`. To take someone off the list, add a version without their ID and put it the
+same way.
 
 ## Releasing
 
@@ -504,6 +584,10 @@ go back to its step 1, before rolling back to one of them. On them:
 | Clicks on a voice opt-out (0012), tries at reading a bot's team (0016), which bot host is storing a new token (0017) | Unused. Opt-outs still hold. A bot host that stops while it checks a new token loses it, so the person brings it again. |
 | Changes that keep a bot online, let it go offline, or set or reset its settings | A bot's dashboard page fails while its recent changes list one. MCP keeps working. |
 
+A release from before invite links (0022) lets in only the people on the allowlist. Everyone who joined
+by invite is refused, and their sockets end, until the next release, which lets them in again. To keep
+someone in meanwhile, [add them by hand](#adding-someone-by-hand).
+
 Workflows run in the older runtime within minutes, so one that uses something newer, such as
 `agents.deliver`, fails until the next release. The rate limits on webhooks, sign-ins, and new bot
 tokens go too, because each is part of its Worker's config (`ratelimits` in `wrangler.jsonc`).
@@ -544,8 +628,8 @@ no bots, workflows, or Activities.
    kubectl -n textile get pods                                      # cloudflared only
    ```
 
-[Inviting someone](#inviting-someone) fails until the next release, because Cloudflare refuses to
-change a secret while a Worker's newest version isn't the live one.
+[Adding someone by hand](#adding-someone-by-hand) fails until the next release, because Cloudflare
+refuses to change a secret while a Worker's newest version isn't the live one.
 
 To put everything back, merge the next release, or run the Release workflow with
 `retry_release_commit` as above. The deploy sets the dispatch Worker's route, both custom domains, and
@@ -561,11 +645,21 @@ run until `SEALED_REVISIONS_ONLY` is `on` in `apps/dispatch/wrangler.jsonc`, so 
 on staging, then on production, once each runs a release with this section in it.
 
 1. From the root of a checkout of that commit, after `pnpm install --frozen-lockfile && pnpm build`,
-   signed in to Google Cloud, define this in one shell. It prints no secret:
+   signed in to Google Cloud, choose staging in a new shell:
 
    ```sh
    PREFIX=textile-staging; STORAGE_URL=https://staging-storage.textile.cx
-   # For production: PREFIX=textile; STORAGE_URL=https://storage.textile.cx
+   ```
+
+   Or production:
+
+   ```sh
+   PREFIX=textile; STORAGE_URL=https://storage.textile.cx
+   ```
+
+   Then define this in the same shell. It prints no secret:
+
+   ```sh
    secret_of() { gcloud secrets versions access latest --secret "$PREFIX-$1" --project textile-515510; }
    seal_revisions() {
      secret_of token-vault-key | STORAGE_URL="$STORAGE_URL" STORAGE_SECRET="$(secret_of storage-secret)" \
@@ -614,12 +708,21 @@ to the other host, but a host already running keeps its share, and can bring no 
 
 Both bot hosts and the broker must run a release with this section in it. From the root of a checkout
 of that commit, after `pnpm install --frozen-lockfile && pnpm build`, signed in to Google Cloud and
-Cloudflare as in [step 2](#2-prepare-a-shell), define these in one shell and keep it open. None prints
-a key:
+Cloudflare as in [step 2](#2-prepare-a-shell), choose staging in a new shell:
 
 ```sh
-ENVIRONMENT=staging;    SECRET=textile-staging-token-vault-key; NAMESPACE=textile-staging; DATABASE=textile-storage-staging
-# For production: ENVIRONMENT=production; SECRET=textile-token-vault-key; NAMESPACE=textile; DATABASE=textile-storage
+ENVIRONMENT=staging; SECRET=textile-staging-token-vault-key; NAMESPACE=textile-staging; DATABASE=textile-storage-staging
+```
+
+Or production:
+
+```sh
+ENVIRONMENT=production; SECRET=textile-token-vault-key; NAMESPACE=textile; DATABASE=textile-storage
+```
+
+Then define these in the same shell and keep it open. None prints a key:
+
+```sh
 export CLOUDFLARE_ACCOUNT_ID=492214885e7a580ccc1d141dfdb4dc5f
 gcloud container clusters get-credentials textile --project=textile-515510 --location=us-east1 --dns-endpoint
 

@@ -523,6 +523,19 @@ describe('an agent connected with scripts/agent.mjs', () => {
     await (await mf.getWorker('central')).scheduled({ cron: '* * * * *' })
     expect(await storage.isAllowedUser(HUMAN)).toBe(true)
   })
+
+  it('hears for someone who joined by invite, until they are removed', async () => {
+    const invited = '456789012345678901'
+    const code = await storage.makeInviteLink({ name: 'post', limit: 1, endsAt: null })
+    await storage.useInvite(code ?? '', invited)
+    await signIn(invited)
+    const agent = await start('helper')
+    expect(await deliver('helper', message('hello', invited))).toBe('taken')
+    await posted(1)
+    await storage.removePerson(invited)
+    expect(await deliver('helper', message('hello', invited))).toBe('offline')
+    expect(await agent.exited).toBe(1)
+  })
 })
 
 describe('an agent that is not there', () => {

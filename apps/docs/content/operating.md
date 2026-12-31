@@ -64,7 +64,8 @@ the relay uses encrypted JWTs for OAuth grants and never embeds a bot token.
 ## Failures and recovery
 
 - HTTP 401 means login is missing, invalid, expired, or revoked. Run the helper with `--replace`.
-- HTTP 403 `access_denied` means the human is not on this relay's allowlist. Ask the operator to update it.
+- HTTP 403 `access_denied` means the human isn't on this relay's allowlist and didn't join by an
+  [invite link](#invite-links), or was removed. Open an invite link and sign in there, or ask the operator.
 - HTTP 403 `invalid_bot_token` means fix `X-Discord-Bot-Token`; another login will not fix it.
 - Without that header, `no_bots` and `bot_not_granted` mean the login may not act as the bot: sign in
   again and choose it. `bot_required` means name one of its bots in `bot_id`. `not_bot_manager` means
@@ -120,10 +121,38 @@ membership details and this restriction remain operator-side, outside Git.
 See Discord's [application](https://docs.discord.com/developers/resources/application#get-current-application)
 and [Team](https://docs.discord.com/developers/topics/teams#data-models) documentation.
 
+## Invite links
+
+Where central runs [on Cloudflare](#the-auth-server-and-the-site-on-cloudflare) with the
+[storage Worker](#bot-host-storage-on-cloudflare), people can also join by opening
+`https://<your domain>/invite/<code>` and signing in with Discord. They are kept in storage, beside
+the list above, and either one gives access. A central that isn't a Worker, or runs without storage,
+has only the list.
+
+Everyone with access has a link of their own for 5 people, on the dashboard under Invites. It stops
+working when they replace it or lose access. As the operator, you make links with a name, a limit, and
+an optional last day (UTC), from a checkout with Node 24.9 or later:
+
+```sh
+export STORAGE_URL=https://<your storage hostname> SITE_URL=https://<your domain>
+export STORAGE_SECRET=<your storage secret>
+node packages/storage/scripts/invites.ts make "launch post" 50 2027-01-31
+node packages/storage/scripts/invites.ts
+node packages/storage/scripts/invites.ts stop "launch post"
+node packages/storage/scripts/invites.ts remove <Discord user ID>
+node packages/storage/scripts/invites.ts restore <Discord user ID>
+```
+
+Without a command, it lists your links and everyone who joined. Set `STORAGE_ACCESS_CLIENT_ID` and
+`STORAGE_ACCESS_CLIENT_SECRET` too where Cloudflare Access guards storage. Someone removed is refused
+on their next request, and no invite lets them back in until you restore them; the list above does.
+Remove people you take off that list here too, or an invite can bring them back. While storage can't
+be read, people on the list still get in, and everyone else is asked to try again.
+
 ## Community server and waitlist
 
 The relay can add everyone who signs in to a Discord server and give them a Waitlist role.
-The role's members are the waitlist. Granting access still goes through the allowlist above.
+The role's members are the waitlist. The role grants no access: the allowlist and invite links above do.
 Set all three settings to turn this on. Partial settings or malformed IDs stop startup.
 
 | Setting | Value |
@@ -142,10 +171,10 @@ so the bot must belong to the application named by `DISCORD_OAUTH_CLIENT_ID`. Se
 
 With the settings on, login asks Discord for `identify` and `guilds.join`. After Discord's
 callback, the relay adds the person with the Waitlist role and the default roles, or gives
-each role to someone already in the server. It does this for everyone, before the allowlist check. The join gets
-five seconds, rate-limit waits included. A failed or unfinished join never blocks a listed
-person's sign-in. The relay logs the failure, with the person's Discord
-user ID and Discord's error, but no credentials. A person the allowlist doesn't name goes back
+each role to someone already in the server. It does this for everyone, before it checks their access.
+The join gets five seconds, rate-limit waits included. A failed or unfinished join never blocks the
+sign-in of someone with access. The relay logs the failure, with the person's Discord
+user ID and Discord's error, but no credentials. A person without access goes back
 to their client with `error=access_denied`, plus `waitlist=joined` when the join worked.
 
 ## The auth server and the site on Cloudflare
