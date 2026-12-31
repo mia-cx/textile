@@ -43,6 +43,8 @@ const bots = new Map<string, { name: string; token: string; application: object 
 const oauth = discordOAuth()
 /** Every Discord call made as a bot: which one, and what it asked for. */
 const discordCalls: Array<string> = []
+/** The bots Discord won't say who manages for now, telling each call to wait two seconds. */
+const limited = new Set<string>()
 
 const network = async (request: Request): Promise<Response> => {
   const url = new URL(request.url)
@@ -65,6 +67,12 @@ const network = async (request: Request): Promise<Response> => {
   const route = url.pathname.replace('/api/v10', '')
   discordCalls.push(`${bot.name} ${route}`)
   if (route === '/users/@me') return Response.json({ id, username: bot.name, bot: true })
+  if (route === '/applications/@me' && limited.has(id)) {
+    return Response.json(
+      { message: 'The resource is being rate limited.', retry_after: 2, global: false },
+      { status: 429, headers: { 'retry-after': '2', 'x-ratelimit-scope': 'shared' } },
+    )
+  }
   if (route === '/applications/@me') return Response.json({ id, flags: 0, ...bot.application })
   return Response.json({ message: 'Unknown', code: 10003 }, { status: 404 })
 }
@@ -266,6 +274,21 @@ describe('an agent that sends no bot token', () => {
     await bot.readApplication(FIRST)
     expect(reads()).toBe(before + 2)
   })
+
+  it('is told the bot can’t be reached once Discord has kept it waiting for 15 seconds', async () => {
+    await connect([SECOND])
+    limited.add(SECOND)
+    try {
+      expect(await whoAmI()).toContain("This bot can't be reached right now.")
+      // The read itself ended, so Discord isn't asked again after the wait it was in.
+      const asked = discordCalls.length
+      await new Promise((resolve) => setTimeout(resolve, 3_000))
+      expect(discordCalls.length).toBe(asked)
+    } finally {
+      limited.clear()
+    }
+    expect(await whoAmI()).toBe('Second')
+  }, 30_000)
 
   it('names one of several bots in each call, and is told which it may act as', async () => {
     await connect([FIRST, SECOND])
