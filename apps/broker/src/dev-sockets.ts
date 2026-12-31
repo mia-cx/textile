@@ -26,10 +26,23 @@ interface Call {
   readonly body: string | null
 }
 
-/** What the computer sends: a request a run made, or what run `run` reported in the end. */
-type Sent = Call | { readonly run: string; readonly outcome: string }
+/**
+ * What the computer sends: that it has run `run`, as soon as it does; a request the run made; or what
+ * it reported in the end.
+ */
+type Sent =
+  | { readonly run: string; readonly taken: true }
+  | Call
+  | { readonly run: string; readonly outcome: string }
 
 const TAG = 'dev:'
+/** A close code for a connection that died. */
+const NO_ANSWER = 1011
+/**
+ * How long a computer has to say it has a run. One that doesn't is gone without having closed its
+ * socket, as a sleeping laptop is. It leaves the user Worker time to answer an interaction.
+ */
+const CONFIRM_MS = 1_500
 /** How long past its deadline a run is remembered, so its caller times it out first. */
 const FORGET_AFTER_MS = 1_000
 
@@ -46,7 +59,12 @@ export const devSockets = (
     {
       readonly workflow: string
       readonly run: Run
-      readonly end: (report: string | Error) => void
+      /** The computer has it. */
+      readonly taken: () => void
+      /** The computer reported how it ended. */
+      readonly ended: (report: string) => void
+      /** The computer went away: the run failed, or never started when it hadn't taken it. */
+      readonly lost: () => void
     }
   >()
 
@@ -59,6 +77,7 @@ export const devSockets = (
   const answer = async (socket: WorkerWebSocket, workflow: string, sent: Call) => {
     const { call, method, url, headers, body } = sent
     const under = runs.get(sent.run)
+    if (under?.workflow === workflow) under.taken()
     try {
       const response =
         under?.workflow === workflow
@@ -88,11 +107,7 @@ export const devSockets = (
 
   /** End the runs on `workflow`'s computer, which went away. */
   const abandon = (workflow: string) => {
-    for (const under of [...runs.values()]) {
-      if (under.workflow === workflow) {
-        under.end(new Error('The computer that ran it disconnected.'))
-      }
-    }
+    for (const under of [...runs.values()]) if (under.workflow === workflow) under.lost()
   }
 
   return {
@@ -111,8 +126,9 @@ export const devSockets = (
     },
 
     /**
-     * What `workflow` reported of `run` on its developer's computer, or undefined, having run
-     * nothing, while nobody develops it. Rejects when the computer goes away meanwhile.
+     * What `workflow` reported of `run` on its developer's computer, or undefined while nobody
+     * develops it, or the computer doesn't answer: one that wakes later finds the run over, so its
+     * code can do nothing with it. Rejects when the computer goes away meanwhile.
      */
     run: async (workflow: string, run: Run, input: string): Promise<string | undefined> => {
       const [socket] = open(workflow)
@@ -123,22 +139,38 @@ export const devSockets = (
       }
       const { runId } = run
       return new Promise((resolve, reject) => {
-        const end = (report: string | Error) => {
+        const end = (report: string | Error | undefined) => {
           clearTimeout(timer)
+          clearTimeout(unanswered)
           runs.delete(runId)
-          if (typeof report === 'string') resolve(report)
-          else reject(report)
+          if (report instanceof Error) reject(report)
+          else resolve(report)
         }
+        let started = false
+        const unanswered = setTimeout(() => {
+          abandon(workflow)
+          socket.close(NO_ANSWER)
+        }, CONFIRM_MS)
         const left = (run.deadline ?? Date.now()) - Date.now()
         const timer = setTimeout(
           () => end(new Error('It ran past its deadline.')),
           left + FORGET_AFTER_MS,
         )
-        runs.set(runId, { workflow, run: { ...run, secrets: [] }, end })
+        runs.set(runId, {
+          workflow,
+          run: { ...run, secrets: [] },
+          taken: () => {
+            started = true
+            clearTimeout(unanswered)
+          },
+          ended: end,
+          lost: () =>
+            end(started ? new Error('The computer that ran it disconnected.') : undefined),
+        })
         try {
           socket.send(JSON.stringify({ run: runId, input }))
         } catch {
-          end(new Error('The computer that runs it disconnected.'))
+          end(undefined)
         }
       })
     },
@@ -150,7 +182,9 @@ export const devSockets = (
       const sent = JSON.parse(data) as Sent
       if ('call' in sent) return answer(socket, workflow, sent)
       const under = runs.get(sent.run)
-      if (under?.workflow === workflow) under.end(String(sent.outcome))
+      if (under?.workflow !== workflow) return
+      if ('taken' in sent) under.taken()
+      else under.ended(String(sent.outcome))
     },
 
     /**

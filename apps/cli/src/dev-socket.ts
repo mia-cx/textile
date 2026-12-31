@@ -150,6 +150,7 @@ const serve = (socket: WebSocket, onRun: DevConnectionOptions['onRun']) =>
         end(received.ended)
       } else if ('run' in received) {
         const { run, input } = received
+        send({ run, taken: true })
         void onRun(input, serveFor(run)).then((outcome) => send({ run, outcome }))
       } else {
         const { call, status, headers, body } = received

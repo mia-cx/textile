@@ -16,7 +16,7 @@ import {
   withSecrets,
 } from '@textile/isolate/cloud'
 import { findBot } from './bot.ts'
-import { readConfig, targetOf, type WorkflowConfig } from './config.ts'
+import { CONFIG_FILE, readConfig, targetOf, type WorkflowConfig } from './config.ts'
 import { type DeployOptions, deploy } from './deploy.ts'
 import { DEV_DIRECTORY, type DevCode, type Serve, startRuntime } from './dev-runtime.ts'
 import { connectDev, type DevConnection } from './dev-socket.ts'
@@ -43,6 +43,9 @@ interface Built {
   /** What Textile has to know before it sends the right runs: a change to it takes a deploy. */
   readonly terms: string
 }
+
+/** The environment's bot changed under a session, whose connections are the old one's. */
+class OtherBotError extends RelayError {}
 
 const refuse: Serve = async () =>
   Response.json(
@@ -103,7 +106,13 @@ export const dev = async ({ signal, ...options }: DevOptions) => {
     return { config, published, code, terms: JSON.stringify([config, report.result]) }
   }
   const buildAll = async () => {
-    const { workflows } = await readConfig(directory)
+    const config = await readConfig(directory)
+    if (targetOf(config, environment).applicationId !== target.applicationId) {
+      throw new OtherBotError(
+        `Stopped: ${CONFIG_FILE} names another bot for ${environment} now. Run textile dev again.`,
+      )
+    }
+    const { workflows } = config
     return new Map(
       await Promise.all(workflows.map(async (each) => [each.name, await build(each)] as const)),
     )
@@ -218,7 +227,9 @@ export const dev = async ({ signal, ...options }: DevOptions) => {
         try {
           if (!(await load())) print('The last version that loaded keeps running.')
         } catch (error) {
-          if (!(error instanceof RelayError)) return stopped.abort(error)
+          if (error instanceof OtherBotError || !(error instanceof RelayError)) {
+            return stopped.abort(error)
+          }
           print(`${error.message}\nThe last version that loaded keeps running.`)
         }
       })

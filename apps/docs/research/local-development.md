@@ -26,7 +26,10 @@ Saving a file builds and loads the code on the computer alone. It takes a new de
 or anything in `textile.toml`.
 
 When the computer isn't connected, the deployed revision runs as its user Worker. So a closed laptop
-leaves a bot that works, with the code as it was last deployed.
+leaves a bot that works, with the code as it was last deployed. A sleeping one can leave its socket
+open, so a computer confirms each run as it gets it. After 1.5 seconds without that, the `Bot` object
+closes the socket and the user Worker takes that same run. A computer that wakes later finds the run
+over, and none of its code's requests are served.
 
 ### Alternatives
 

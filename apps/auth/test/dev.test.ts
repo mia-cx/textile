@@ -379,9 +379,11 @@ it('serves only a run’s own requests, and never the bot’s stored secrets, wh
     await readFile(join(directory, 'login.json'), 'utf8'),
   )
   const stopped = expect(ended).rejects.toThrow('on another computer')
-  const socket = new WebSocket(`${origin.replace('http', 'ws')}/agents/dev/echo?bot_id=${BOT.id}`, {
-    headers: { authorization: `Bearer ${accessToken}` },
-  })
+  const connect = () =>
+    new WebSocket(`${origin.replace('http', 'ws')}/agents/dev/echo?bot_id=${BOT.id}`, {
+      headers: { authorization: `Bearer ${accessToken}` },
+    })
+  const socket = connect()
   await stopped
   /** Resolves the next message Textile sends. */
   const next = () =>
@@ -412,9 +414,33 @@ it('serves only a run’s own requests, and never the bot’s stored secrets, wh
   // A computer that goes away in the middle of a run fails it at once.
   const again = next()
   const broken = event()
-  await again
+  const { run: second } = await again
+  socket.send(JSON.stringify({ run: second, taken: true }))
+  socket.send(JSON.stringify({ ...asked, run: second, url: secret }))
+  await next()
   socket.close()
   expect(await broken).toEqual({ outcome: 'crashed' })
+  expect(posted).toEqual([])
+
+  // One that never says it has the run, as a sleeping laptop doesn't, leaves it to the deployed code.
+  const asleep = connect()
+  await new Promise((resolve) => asleep.addEventListener('open', resolve, { once: true }))
+  expect(await event()).toEqual({ outcome: 'completed' })
+  expect(posted).toEqual([expect.stringMatching(`^one ${STORED_SECRET.length} `)])
+  asleep.close()
+}, 60_000)
+
+it('stops when the environment’s bot becomes another', async () => {
+  const { ended } = await start()
+  const stopped = expect(ended).rejects.toThrow('names another bot for dev')
+  await save(
+    'textile.toml',
+    `[env.dev]
+    application_id = "456789012345678901"
+    [workflows.echo]
+    main = "src/echo.ts"`,
+  )
+  await stopped
 }, 60_000)
 
 it('takes a dev environment of its own, never the project’s main bot', async () => {

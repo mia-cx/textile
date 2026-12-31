@@ -352,12 +352,19 @@ export const invoke = async (
   const stopped = AbortSignal.any([signal, deadline])
   // The deadline below stops the wait; this one stops the run acting once the wait is over.
   const outbound: { run: Run } = { run: { ...params, deadline: Date.now() + timeoutMs } }
-  const attempt = async () => {
+  const inTime = () => {
     if (startBy !== undefined && Date.now() > startBy) {
       throw new TooLate(`It could not start by its deadline, ${new Date(startBy).toISOString()}.`)
     }
-    const answered = elsewhere && (await until(elsewhere(outbound.run, body), stopped))
-    if (answered !== undefined) return answered
+  }
+  const attempt = async () => {
+    inTime()
+    if (elsewhere !== undefined) {
+      const answered = await until(elsewhere(outbound.run, body), stopped)
+      if (answered !== undefined) return answered
+      // Finding out that nobody answers there takes a moment.
+      inTime()
+    }
     const worker = await env.DISPATCHER.get(name, {}, { outbound, limits: { cpuMs: timeoutMs } })
     // A rebuild or upload can outlast the run's deadline, or the caller can hang up meanwhile.
     // Starting the user Worker then would run its side effects after the run was given up on.
