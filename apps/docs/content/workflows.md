@@ -557,7 +557,9 @@ response keeps only its status, body, and `Content-Type`, and is served with a s
 content security policy, since routes share the relay's origin. A disabled or deleted
 workflow's route answers 404. While Discord has the bot offline, its routes answer 503 with
 `Retry-After: 1`. Each bot may have eight route requests waiting or running; more get 503
-too.
+too. On Workers for Platforms, one caller may send 200 route requests in 10 seconds and then gets
+429 with `Retry-After: 10`, and all callers together get 503 past 2,000. Both are counted
+approximately, in each Cloudflare location.
 
 ### State
 

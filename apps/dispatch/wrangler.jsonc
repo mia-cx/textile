@@ -27,6 +27,18 @@
     { "binding": "STORAGE", "service": "textile-storage" },
     { "binding": "BUNDLER", "service": "textile-bundler" }
   ],
+  "ratelimits": [
+    {
+      "name": "ROUTES_PER_CALLER",
+      "namespace_id": "6121",
+      "simple": { "limit": 200, "period": 10 }
+    },
+    {
+      "name": "ROUTES_IN_TOTAL",
+      "namespace_id": "6122",
+      "simple": { "limit": 2000, "period": 10 }
+    }
+  ],
   "vars": {
     "CLOUDFLARE_ACCOUNT_ID": "492214885e7a580ccc1d141dfdb4dc5f",
     "DISPATCH_NAMESPACE": "textile-staging",
@@ -67,6 +79,20 @@
       "services": [
         { "binding": "STORAGE", "service": "textile-storage-production" },
         { "binding": "BUNDLER", "service": "textile-bundler-production" }
+      ],
+      // Public webhook requests, per caller and in total, in each Cloudflare location (src/routes.ts). A namespace ID
+      // is any integer no other rate limit on the account uses.
+      "ratelimits": [
+        {
+          "name": "ROUTES_PER_CALLER",
+          "namespace_id": "6101",
+          "simple": { "limit": 200, "period": 10 }
+        },
+        {
+          "name": "ROUTES_IN_TOTAL",
+          "namespace_id": "6102",
+          "simple": { "limit": 2000, "period": 10 }
+        }
       ],
       "vars": {
         "CLOUDFLARE_ACCOUNT_ID": "492214885e7a580ccc1d141dfdb4dc5f",
@@ -118,6 +144,18 @@
       "services": [
         { "binding": "STORAGE", "service": "textile-storage-staging" },
         { "binding": "BUNDLER", "service": "textile-bundler-staging" }
+      ],
+      "ratelimits": [
+        {
+          "name": "ROUTES_PER_CALLER",
+          "namespace_id": "6111",
+          "simple": { "limit": 200, "period": 10 }
+        },
+        {
+          "name": "ROUTES_IN_TOTAL",
+          "namespace_id": "6112",
+          "simple": { "limit": 2000, "period": 10 }
+        }
       ],
       "vars": {
         "CLOUDFLARE_ACCOUNT_ID": "492214885e7a580ccc1d141dfdb4dc5f",

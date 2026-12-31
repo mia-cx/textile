@@ -60,3 +60,24 @@ export const serveRoute =
       ctx.waitUntil(bot.release(lease))
     }
   }
+
+/** How long a caller past a limit is told to wait: the limits' period. */
+const LIMIT_PERIOD_SECONDS = '10'
+
+/**
+ * `serveRoute` for the public, whose requests each read storage, which every bot's events share.
+ * One caller past `ROUTES_PER_CALLER` gets 429, so it can't spend what `ROUTES_IN_TOTAL` leaves
+ * for everyone else; past that, callers get 503.
+ */
+export const servePublicRoute =
+  (env: Env, ctx: ExecutionContext, caller: string): ServeRoute =>
+  async (...route) => {
+    const retry = { 'retry-after': LIMIT_PERIOD_SECONDS }
+    if (!(await env.ROUTES_PER_CALLER.limit({ key: caller })).success) {
+      return refuseRoute(429, 'too_many_requests', retry)
+    }
+    if (!(await env.ROUTES_IN_TOTAL.limit({ key: 'routes' })).success) {
+      return refuseRoute(503, 'unavailable', retry)
+    }
+    return serveRoute(env, ctx)(...route)
+  }
