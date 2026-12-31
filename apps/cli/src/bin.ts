@@ -33,6 +33,9 @@ const USAGE = `Usage: textile <command>
   secret set <NAME> Set a secret. It asks for the value, or reads it from a pipe.
 
   types             Write TypeScript types for your editor and tsc.
+
+  --env <NAME>      Act on the bot of this environment in textile.toml, for deploy,
+                    logs, rollback, and secret set.
 `
 
 /** A command typed wrong: its message is shown with the usage. */
@@ -82,6 +85,7 @@ const readArgs = () => {
         'no-open': { type: 'boolean', default: false },
         yes: { type: 'boolean', short: 'y', default: false },
         failed: { type: 'boolean', default: false },
+        env: { type: 'string' },
         help: { type: 'boolean', short: 'h', default: false },
       },
     })
@@ -96,6 +100,7 @@ const run = async () => {
   const [command, ...rest] = positionals
   const project = {
     directory: process.cwd(),
+    environment: values.env,
     print: (line: string) => {
       process.stdout.write(`${line}\n`)
     },
@@ -103,6 +108,9 @@ const run = async () => {
   if (values.help) {
     process.stdout.write(USAGE)
     return true
+  }
+  if (values.env !== undefined && ['login', 'init', 'types'].includes(command ?? '')) {
+    throw new UsageError(`${command} is the same for every environment, so it takes no --env.`)
   }
   switch (command) {
     case 'login': {

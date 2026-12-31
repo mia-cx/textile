@@ -70,6 +70,11 @@ it.each([
 it('names every mistake in textile.toml by its key', () => {
   const text = `
     application_id = 12345
+    [env.dev]
+    application_id = "234567890123456789"
+    main = "src/dev.ts"
+    [env."My Bot"]
+    application_id = "234567890123456789"
     [workflows.welcome]
     grants = { famlies = ["channel"], hosts = "example.com" }
     triggers = ["messageCreate"]
@@ -77,7 +82,10 @@ it('names every mistake in textile.toml by its key', () => {
   expect(() => parseConfig(text)).toThrow(
     [
       'textile.toml has mistakes:',
+      '  env.dev.main: not a setting. Use application_id.',
+      '  env.My Bot: name it with lowercase letters, digits, and dashes.',
       '  application_id: use the Application ID from the Discord Developer Portal, in quotes.',
+      "  env.My Bot.application_id: env.dev names the same application. Give each its own, or one deploy replaces the other's.",
       '  workflows.welcome.triggers: not a setting. Use main, grants, secrets, database.',
       "  workflows.welcome.main: name the workflow's entry file.",
       '  workflows.welcome.grants.famlies: not a setting. Use families, operations, hosts, agents.',

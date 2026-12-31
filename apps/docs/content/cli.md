@@ -98,6 +98,37 @@ Mention your bot in a server it's in, and it answers.
   bot token, as for any discord.js bot, or have an agent
   [do it](building-bots.md#register-the-command).
 
+## Environments
+
+To try a change before people see it, deploy it to another bot first. Make a Discord application for
+each environment, and name it in `textile.toml`:
+
+```toml
+application_id = "123456789012345678"
+
+[env.dev]
+application_id = "234567890123456789"
+
+[env.staging]
+application_id = "345678901234567890"
+```
+
+Then add `--env` to `deploy`, `logs`, `rollback`, or `secret set`:
+
+```sh
+textile deploy --env dev
+```
+
+```text
+Deploying to application 234567890123456789, environment dev
+```
+
+Every environment runs the same workflows. Secrets, stored values, and the database belong to a bot,
+so each environment has its own: set a secret once for each. Sign in with all of these bots ticked.
+
+Without `--env`, a command acts on the `application_id` at the top. Leave that one out, and a command
+without `--env` stops and names the environments, so nobody deploys to production by accident.
+
 ## Secrets
 
 ```sh

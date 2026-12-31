@@ -1,5 +1,5 @@
-import { findBot } from './bot.ts'
-import { CONFIG_FILE, grantLines, grantsBeyond, readConfig } from './config.ts'
+import { type CommandOptions, findBot } from './bot.ts'
+import { CONFIG_FILE, grantLines, grantsBeyond, readConfig, targetOf } from './config.ts'
 import { readWorkflow } from './project.ts'
 import { RelayError, SignInError, savedLogin } from './relay.ts'
 import { callTool, type Listing, type Revision } from './tools.ts'
@@ -10,15 +10,11 @@ import { callTool, type Listing, type Revision } from './tools.ts'
  */
 const PUBLISH_TIMEOUT_MS = 290_000
 
-export interface DeployOptions {
-  /** The project's directory, which holds textile.toml. */
-  readonly directory: string
+export interface DeployOptions extends CommandOptions {
   /** Asks the person a yes-or-no question. Undefined when nobody is there to answer. */
   readonly confirm: ((question: string) => Promise<boolean>) | undefined
   /** Enable without asking, whatever grants are new. */
   readonly yes: boolean
-  /** Shows the person a line. */
-  readonly print: (line: string) => void
 }
 
 /** Run `work`, naming what failed in front of the reason. */
@@ -40,8 +36,9 @@ const naming = async <A>(what: string, work: () => Promise<A>): Promise<A> => {
  * Deploy the project in `directory`: publish each workflow textile.toml lists, then enable them.
  * Nothing is enabled unless every one was published. Resolves false when the person said no.
  */
-export const deploy = async ({ directory, confirm, yes, print }: DeployOptions) => {
+export const deploy = async ({ directory, environment, confirm, yes, print }: DeployOptions) => {
   const config = await readConfig(directory)
+  const target = targetOf(config, environment)
   const workflows = await Promise.all(
     config.workflows.map(async (workflow) => ({
       ...workflow,
@@ -49,7 +46,8 @@ export const deploy = async ({ directory, confirm, yes, print }: DeployOptions) 
     })),
   )
   const { resource } = await savedLogin()
-  const bot = await findBot(config.applicationId)
+  const bot = await findBot(target)
+  print(`Deploying to ${bot.label}`)
   const listing = await callTool<Listing>(bot.acting, 'discord_workflow_list', {})
   const running = new Map(
     listing.workflows.flatMap(({ name, enabled }) => (enabled ? [[name, enabled.grants]] : [])),
@@ -59,10 +57,11 @@ export const deploy = async ({ directory, confirm, yes, print }: DeployOptions) 
     return lines.length > 0 ? [`${name} asks for new grants:`, ...lines.map((l) => `  ${l}`)] : []
   })
   if (added.length > 0 && !yes && confirm === undefined) {
-    throw new RelayError([...added, 'Run textile deploy --yes to allow them.'].join('\n'))
+    throw new RelayError(
+      [...added, `Run textile deploy${target.flag} --yes to allow them.`].join('\n'),
+    )
   }
 
-  print(`Deploying to ${bot.label}`)
   const published: Array<{ readonly name: string; readonly revision: number }> = []
   for (const { name, grants, secrets, database, code } of workflows) {
     const { revision, warnings } = await naming(

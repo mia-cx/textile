@@ -22,8 +22,50 @@ export interface WorkflowConfig {
 }
 
 export interface Config {
-  readonly applicationId: string
+  /** The bot commands act on without `--env`. Absent only in a project with environments. */
+  readonly applicationId: string | undefined
+  /** Each environment's own application, by the environment's name. */
+  readonly environments: ReadonlyMap<string, string>
   readonly workflows: ReadonlyArray<WorkflowConfig>
+}
+
+/** The bot a command was asked to act on. */
+export interface Target {
+  readonly applicationId: string
+  /** What to add when naming the bot to the person, so they see which environment it is. */
+  readonly suffix: string
+  /** The flag that picks it again, with a space before it, for a command the person is told to run. */
+  readonly flag: string
+}
+
+/** What `--env` names, as it's typed in a shell. */
+const ENVIRONMENT_NAME = /^[a-z0-9][a-z0-9-]*$/
+
+/** The bot of `environment`, or without one, the project's own. */
+export const targetOf = (
+  { applicationId, environments }: Config,
+  environment: string | undefined,
+): Target => {
+  const names = [...environments.keys()].join(', ')
+  if (environment !== undefined) {
+    const named = environments.get(environment)
+    if (named !== undefined) {
+      return {
+        applicationId: named,
+        suffix: `, environment ${environment}`,
+        flag: ` --env ${environment}`,
+      }
+    }
+    throw new RelayError(
+      names === ''
+        ? `${CONFIG_FILE} has no environments. Add one, as in [env.${environment}].`
+        : `${CONFIG_FILE} has no environment ${environment}. Use ${names}.`,
+    )
+  }
+  if (applicationId === undefined) {
+    throw new RelayError(`Name an environment with --env: ${names}.`)
+  }
+  return { applicationId, suffix: names === '' ? '' : ', no environment', flag: '' }
 }
 
 const isTable = (value: TomlValue | undefined): value is TomlTable =>
@@ -78,14 +120,43 @@ export const parseConfig = (text: string): Config => {
     }
   }
 
-  const root = parse(text)
-  known(root, ['application_id', 'workflows'], '')
-  const { application_id: id } = root
-  const applicationId = typeof id === 'string' && APPLICATION_ID.test(id) ? id : ''
-  if (applicationId === '') {
+  const applicationIdOf = (value: TomlValue | undefined, where: string) => {
+    if (typeof value === 'string' && APPLICATION_ID.test(value)) return value
     problems.push(
-      'application_id: use the Application ID from the Discord Developer Portal, in quotes.',
+      `${where}application_id: use the Application ID from the Discord Developer Portal, in quotes.`,
     )
+    return ''
+  }
+
+  const root = parse(text)
+  known(root, ['application_id', 'env', 'workflows'], '')
+  if (root.env !== undefined && !isTable(root.env)) {
+    problems.push('env: name each environment, as in [env.dev].')
+  }
+  const environments = new Map(
+    Object.entries(isTable(root.env) ? root.env : {}).map(([name, value]) => {
+      const where = `env.${name}.`
+      const table = isTable(value) ? value : {}
+      known(table, ['application_id'], where)
+      if (!ENVIRONMENT_NAME.test(name)) {
+        problems.push(`env.${name}: name it with lowercase letters, digits, and dashes.`)
+      }
+      return [name, applicationIdOf(table.application_id, where)] as const
+    }),
+  )
+  const applicationId =
+    root.application_id === undefined && environments.size > 0
+      ? undefined
+      : applicationIdOf(root.application_id, '')
+  const owners = new Map(applicationId ? [[applicationId, 'application_id']] : [])
+  for (const [name, id] of environments) {
+    const other = owners.get(id)
+    if (id !== '' && other !== undefined) {
+      problems.push(
+        `env.${name}.application_id: ${other} names the same application. Give each its own, or one deploy replaces the other's.`,
+      )
+    }
+    owners.set(id, `env.${name}`)
   }
   const tables = isTable(root.workflows) ? Object.entries(root.workflows) : []
   if (tables.length === 0) {
@@ -109,7 +180,7 @@ export const parseConfig = (text: string): Config => {
   if (problems.length > 0) {
     throw new RelayError([`${CONFIG_FILE} has mistakes:`, ...problems].join('\n  '))
   }
-  return { applicationId, workflows }
+  return { applicationId, environments, workflows }
 }
 
 /** Read textile.toml in `directory`. */
