@@ -745,9 +745,14 @@ export const methods = (env: Env) => {
       return results.map(({ bot_id }) => bot_id)
     },
     tryBotTeam: async (botId: string, triedAt: number) => {
+      // Only a bot storage knows gets a row, since anyone can ask about an ID they made up. One just
+      // added has its team, and so its row, before a bot host has stored its token.
       await db
         .prepare(
-          `INSERT INTO bot_team_checks (bot_id, checked_at, tried_at) VALUES (?, 0, ?)
+          `INSERT INTO bot_team_checks (bot_id, checked_at, tried_at)
+           SELECT bot_id, 0, ?2 FROM (
+             SELECT id AS bot_id FROM bots UNION SELECT bot_id FROM bot_team_checks
+           ) WHERE bot_id = ?1
            ON CONFLICT (bot_id) DO UPDATE SET tried_at = excluded.tried_at`,
         )
         .bind(botId, triedAt)

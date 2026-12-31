@@ -468,7 +468,10 @@ export interface Storage {
     members: ReadonlyArray<TeamMember>,
     checkedAt: number,
   ) => Promise<void>
-  /** Record that reading bot `botId`'s team is being tried at `triedAt`, before it's known to work. */
+  /**
+   * Record that reading bot `botId`'s team is being tried at `triedAt`, before it's known to work.
+   * Nothing is recorded for a bot storage doesn't know.
+   */
   readonly tryBotTeam: (botId: string, triedAt: number) => Promise<void>
   /** When bot `botId`'s team was last read from Discord: 0 if only tried, undefined if never. */
   readonly botTeamCheckedAt: (botId: string) => Promise<number | undefined>

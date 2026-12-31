@@ -34,6 +34,7 @@ import {
 import type { PersonGuild } from '@textile/login'
 import type { Setting, SettingValue, Storage } from '@textile/storage'
 import { avatarUrl, CDN, isBotUser, json, notFound } from './dashboard.ts'
+import { LISTING_WAIT_MS, within } from './team.ts'
 
 /** A server as Discord's API gives it to a bot in it, with the person and what they may see. */
 export interface BotServer {
@@ -228,7 +229,8 @@ export const createServers = ({
     )
     if (managed.length === 0) return json(200, { servers: [] })
     const ids = managed.map(({ id }) => id)
-    const present = new Set((await everyBot((botId) => bots.serversAmong(botId, ids))).flat())
+    const found = await everyBot((botId) => within(LISTING_WAIT_MS, bots.serversAmong(botId, ids)))
+    const present = new Set(found.flat())
     return json(200, { servers: managed.filter(({ id }) => present.has(id)).map(listed) })
   }
 
