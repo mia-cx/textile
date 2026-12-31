@@ -130,6 +130,22 @@ real.GuildChannelManager.prototype.fetch = function (id, options) {
   return fetchGuildChannel.call(this, id, { ...options, force })
 }
 
+/**
+ * Throws as any collector is made, by agent code or a package: every collector class extends
+ * discord.js's `Collector`, whose own `super()` calls this. The methods that await one reject.
+ * Logged too, since callers often catch what those methods reject with, as for a timeout.
+ */
+class NoCollectors {
+  constructor() {
+    const message =
+      "Collectors, awaitMessages, awaitReactions, awaitMessageComponent, and awaitModalSubmit wait for later events, but each event runs in a fresh isolate, so they would never get one. Handle the later event in its own listener, such as client.on('interactionCreate', ...)."
+    // biome-ignore lint/suspicious/noConsole: the run's console keeps the line in its own logs.
+    console.error(message)
+    throw new Error(message)
+  }
+}
+Object.setPrototypeOf(real.Collector, NoCollectors)
+
 /** Every partial discord.js has: the numeric values of its enum, not their reverse names. */
 const PARTIALS = Object.values(real.Partials).filter((value) => typeof value === 'number')
 

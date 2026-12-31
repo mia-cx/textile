@@ -94,6 +94,15 @@ const registry = await fixtureRegistry([
     dependencies: { textile: '1.0.0' },
     files: { 'index.js': "module.exports = require('textile').kv" },
   },
+  // A package that collects later messages, as pagination packages do.
+  {
+    name: 'asks',
+    version: '1.0.0',
+    files: {
+      'index.js':
+        "const { MessageCollector } = require('discord.js'); module.exports = (m) => new MessageCollector(m.channel)",
+    },
+  },
   {
     name: 'snoop',
     version: '1.0.0',
@@ -292,15 +301,6 @@ describe.each([
       /addon\.node/,
     ],
     [
-      'a collector',
-      {},
-      `import { Client } from 'discord.js'
-       const client = new Client({ intents: [${INTENTS}] })
-       client.on('messageCreate', async (m) => { await m.channel.awaitMessages({ max: 1 }) })`,
-      "The workflow uses discord.js features workflows can't run.",
-      /awaitMessages/,
-    ],
-    [
       'a dependency named like a platform module',
       { dependencies: { textile: '1.0.0' } },
       GREETER,
@@ -389,6 +389,53 @@ describe.each([
     60_000,
   )
 })
+
+it('records why a collector a package makes throws, even when the workflow ignores it', async () => {
+  const { storage, host } = await setup(localBundler(registry.url))
+  await host.publish(caller, {
+    name: 'asker',
+    source: `
+      import { Client } from 'discord.js'
+      import asks from 'asks'
+      const client = new Client({ intents: [${INTENTS}] })
+      client.on('messageCreate', (message) => { try { asks(message) } catch {} })`,
+    grants,
+    dependencies: { asks: '1.0.0' },
+  })
+  await host.enable(caller, 'asker', undefined, ALL_FLAGS)
+
+  host.dispatch({
+    botId: BOT.id,
+    token: 'private-bot-token',
+    dispatch: {
+      t: 'MESSAGE_CREATE',
+      d: {
+        id: '900000000000000001',
+        channel_id: CHANNEL,
+        guild_id: '223456789012345678',
+        author: { id: HUMAN, username: 'mia', discriminator: '0' },
+        content: 'mia',
+        mentions: [],
+        attachments: [],
+        embeds: [],
+        timestamp: '2026-10-31T00:00:00.000Z',
+        type: 0,
+      },
+    },
+  })
+
+  await vi.waitFor(
+    async () =>
+      expect(await storage.workflowRuns(BOT.id, { since: new Date(0), limit: 1 })).toMatchObject([
+        {
+          outcome: 'completed',
+          logs: [expect.stringMatching(/^error: Collectors.*fresh isolate/)],
+        },
+      ]),
+    { timeout: 15_000 },
+  )
+  await storage.close()
+}, 60_000)
 
 it('bundles nothing for a caller without the bundling Worker’s secret', async () => {
   const stranger = remoteBundler({ url: worker.connection.url, secret: 'not-the-secret' })

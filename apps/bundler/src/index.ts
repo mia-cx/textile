@@ -1,11 +1,11 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import {
   compileScript,
-  hardCodedIds,
   makeBundler,
   SCAN_PATH,
   SCRIPT_PATH,
   ScriptBuildError,
+  scanSource,
   type WorkflowSource,
 } from '@textile/workflow-bundle'
 import wasmModule from 'esbuild-wasm/esbuild.wasm'
@@ -116,7 +116,7 @@ const answered = async (work: () => Promise<unknown>) => {
  * - `/`: a workflow's source, dependencies, and lockfile. It answers the bundle and installed
  *   packages, taking turns with other builds.
  * - `/script`: a one-off script's source, which it answers compiled, as `{ code }`.
- * - `/ids`: a source, whose hard-coded Discord IDs it answers as `{ ids }`.
+ * - `/ids`: a source, whose hard-coded Discord IDs and collectors it answers as `{ ids, collectors }`.
  *
  * Each answers 422 with the issues an agent can fix. `GET /` answers 204 once a caller is let in.
  */
@@ -136,7 +136,7 @@ export default {
       return answered(async () =>
         pathname === SCRIPT_PATH
           ? { code: await compileScript(source, esbuild) }
-          : { ids: await hardCodedIds(source, esbuild) },
+          : await scanSource(source, esbuild),
       )
     }
     const workflow = workflowOf(body)

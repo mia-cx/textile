@@ -211,9 +211,8 @@ names that listener.
 
 ## What changes in `unsupported.ts`
 
-1. Report collectors only through discord.js bindings: classes imported from `discord.js`, not a
-   method name on any receiver, which rejects `archive.awaitMessages()` (#107). Textile's types
-   and runtime errors cover the methods.
+1. Done (#107): a collector's name only warns at publish, since `archive.awaitMessages()` may be
+   the workflow's own. discord.js's collectors throw as a run makes one.
 2. Refuse `@discordjs/voice`, `@discordjs/ws`'s managers, `ShardingManager`, and `Shard` by
    module, from the bundle's import graph (esbuild's metafile) instead of names, so a dependency
    that imports them is caught too.

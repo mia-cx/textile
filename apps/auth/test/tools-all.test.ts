@@ -46,7 +46,7 @@ export default {
     const body = await request.json()
     calls.push({ path: pathname, source: body.source })
     if (pathname === '/script') return Response.json({ code: 'compiled:' + body.source })
-    if (pathname === '/ids') return Response.json({ ids: [] })
+    if (pathname === '/ids') return Response.json({ ids: [], collectors: [] })
     return Response.json({ bundle: 'bundled:' + body.source, packages: [] })
   },
 }

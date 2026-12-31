@@ -143,12 +143,9 @@ pass a `package-lock.json` as `lockfile` to pin every version. npm installs them
 public registry with install scripts off, through a proxy that reaches only the registry.
 Each revision records every package version it was built with. Publishing fails, before any
 revision is stored, on a package that can't be bundled or loaded in workerd, such as a native
-addon, and on code that can't work when each event runs in a fresh isolate: collectors,
-`awaitMessages`, and a direct `schedule()` call given a handler that isn't a top-level export
-(see [Later work](#later-work)). These checks read the workflow's own syntax and refuse only calls
-they can trace to discord.js or `textile`, so your own `archive.awaitMessages()` publishes. A call
-built at runtime, made on an object passed between functions, or made inside a dependency gets
-past them. Installs are capped at 256 MB
+addon, and on a direct `schedule()` call given a handler that isn't a top-level export (see
+[Later work](#later-work)). It only warns about names that look like discord.js's collectors,
+which [throw when a run makes one](#interactions). Installs are capped at 256 MB
 and two at a time per bot host. discord.js and `textile` always come from the platform, even
 for a package that installs its own.
 
@@ -326,7 +323,11 @@ Workflows can't listen for these discord.js events:
 and modal submits. A workflow answers the interaction it is handling with the `interaction` and
 `webhook` families: `reply`, `deferReply`, `editReply`, `followUp`, `update`, `deferUpdate`,
 `showModal`, and autocomplete's `respond`. Route components and modals by `customId` from one
-listener. Collectors and `awaitModalSubmit` wait for later events, which a run never sees.
+listener.
+
+discord.js's collectors, `awaitMessages`, `awaitReactions`, `awaitMessageComponent`, and
+`awaitModalSubmit` wait for later events, which a run never sees. Making one throws, in a package
+too, and the run's log says why. Handle the later event in its own listener instead.
 
 ```ts
 import {
