@@ -79,13 +79,14 @@ export const rollBack = async ({
       )
     }
     if (current === 1) throw new RelayError(`${name} runs revision 1, its first.`)
-    const enabled = changes.find(
-      (change) =>
-        change.workflowName === name &&
-        change.action === 'enable' &&
-        (change.revision ?? current) < current,
+    // Newest first, so a deletion found before an enable means that an earlier workflow of the same
+    // name ran that revision, not this one.
+    const found = changes.find(
+      ({ workflowName, action, revision: changed }) =>
+        workflowName === name &&
+        (action === 'delete' || (action === 'enable' && (changed ?? current) < current)),
     )
-    if (enabled?.revision) return enabled.revision
+    if (found?.action === 'enable' && found.revision) return found.revision
     // The bot's last few changes don't reach back that far. The revision before was likely the one,
     // but it may never have run, so the person decides.
     throw new RelayError(
