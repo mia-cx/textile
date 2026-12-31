@@ -1,4 +1,4 @@
-// The parts of the Workers runtime that the dispatch Worker and the broker use, as workerd
+// The parts of the Workers runtime that the auth, dispatch, and broker Workers use, as workerd
 // provides them. Hand-written, as packages/storage/src/worker/cloudflare.ts is, so Node's types stay
 // the only global lib.
 
@@ -11,6 +11,8 @@ declare module 'cloudflare:workers' {
   }
   /** An object an RPC method returns by reference: its caller gets a stub that calls back here. */
   export abstract class RpcTarget {}
+  /** The current request's `ctx.waitUntil`, for code its context isn't passed to. */
+  export function waitUntil(promise: Promise<unknown>): void
 }
 
 /** A text module: wrangler.jsonc's `Text` rule imports these files as strings. */
