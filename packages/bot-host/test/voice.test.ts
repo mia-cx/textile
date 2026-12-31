@@ -819,7 +819,7 @@ const click = (gateway: Awaited<ReturnType<typeof fakeGateway>>, userId: string,
     t: 'INTERACTION_CREATE',
     s: 1000 + ++clicks,
     d: {
-      id: String(900000000000000000 + clicks),
+      id: String(900000000000000000n + BigInt(clicks)),
       application_id: BOT_ID,
       token: `interaction-token-${clicks}`,
       type: 3,
@@ -1340,6 +1340,41 @@ describe('receiving voice', () => {
     const dispatched = onDispatch.mock.calls.map(([, event]) => event)
     expect(dispatched).toContain('READY')
     expect(dispatched).not.toContain('INTERACTION_CREATE')
+  })
+
+  it('keeps a newer opt-out when Discord replays an older undo', async () => {
+    const { gateway, storage } = await start()
+    await vi.waitFor(() => expect(gateway.connections[0]?.received[0]).toMatchObject({ op: 2 }))
+    const optedOut = () => storage.voiceOptedOut(BOT_ID, GUILD_ID, ALICE)
+    const answered = (count: number) =>
+      vi.waitFor(() =>
+        expect(gateway.rest.filter(({ method }) => method === 'PATCH')).toHaveLength(count),
+      )
+    click(gateway, ALICE, 'opt-out:all')
+    await answered(1)
+    click(gateway, ALICE, 'undo:all')
+    const undo = clicks
+    await answered(2)
+    expect(await optedOut()).toBe(false)
+
+    // Alice opts out again, twice, before a resumed session replays her undo.
+    click(gateway, ALICE, 'opt-out:all')
+    await answered(3)
+    const between = ++clicks
+    click(gateway, ALICE, 'opt-out:all')
+    await answered(4)
+    for (const [replayed, count] of [
+      [undo, 5],
+      // Newer than the first of those opt-outs, but not than the second.
+      [between, 6],
+    ] as const) {
+      const next = clicks
+      clicks = replayed - 1
+      click(gateway, ALICE, 'undo:all')
+      clicks = next
+      await answered(count)
+      expect(await optedOut()).toBe(true)
+    }
   })
 
   it('keeps a speaker who opted out of every bot out of later sessions until they undo it', async () => {

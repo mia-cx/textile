@@ -115,11 +115,17 @@ export const createConsent = ({
   }
 
   /** Record the click. Resolves to the reply that says what happened. */
-  const record = async (botId: string, id: ButtonId, guildId: string, userId: string) => {
+  const record = async (
+    botId: string,
+    id: ButtonId,
+    guildId: string,
+    userId: string,
+    clickId: string,
+  ) => {
     const { optedOut, scope: kind } = Buttons[id]
     const scope: VoiceOptOutScope = kind === 'all' ? { everywhere: true } : { botId, guildId }
     try {
-      await storage.setVoiceOptOut(scope, userId, optedOut)
+      await storage.setVoiceOptOut(scope, userId, optedOut, clickId)
       changed({ scope, userId, optedOut })
       // Then look again, in case another host changed it since.
       if (optedOut) changed({ scope, userId, optedOut: false })
@@ -189,7 +195,7 @@ export const createConsent = ({
       )
       // Only the writes take turns: a slow reply never holds up the next click's opt-out.
       const stored = (clicks.get(userId) ?? Promise.resolve()).then(() =>
-        record(botId, id, guildId, userId),
+        record(botId, id, guildId, userId, click.id),
       )
       clicks.set(userId, stored)
       void stored.then(() => {
