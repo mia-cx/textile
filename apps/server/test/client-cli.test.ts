@@ -4,6 +4,8 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { Client } from '@modelcontextprotocol/client'
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { toNodeHandler } from '@modelcontextprotocol/node'
 import { DiscordRest } from '@textile/discord-api/relay'
 import { Effect, Layer } from 'effect'
@@ -279,8 +281,89 @@ it('serialises concurrent bridge refreshes into one valid login and refreshes on
     await saveLogin({ ...rotated, access_token: tokens.access_token })
     expect((await request(bridges[0])).result.protocolVersion).toEqual(expect.any(String))
     expect(refreshes()).toBe(2)
+
+    // A request that names a version the relay doesn't speak learns which ones it does, even on a
+    // bridge whose client initialized the older way.
+    const params = {
+      _meta: {
+        'io.modelcontextprotocol/protocolVersion': '2099-01-01',
+        'io.modelcontextprotocol/clientCapabilities': {},
+      },
+    }
+    bridges[0].child.stdin.write(
+      `${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'server/discover', params })}\n`,
+    )
+    expect(JSON.parse((await bridges[0].lines.next()).value ?? '')).toMatchObject({
+      id: 2,
+      error: { code: -32022, data: { supported: ['2026-07-28'] } },
+    })
   } finally {
     for (const { child } of bridges) child.kill()
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it.each([
+  { client: 'one that initializes', mode: 'legacy' as const },
+  { client: 'one that picks the version', mode: 'auto' as const },
+  { client: 'one that speaks only 2026-07-28', mode: { pin: '2026-07-28' } },
+])('serves the MCP SDK client over stdio: $client', async ({ mode }) => {
+  const oauth = discordOAuth()
+  let handle: ReturnType<typeof toNodeHandler>
+  const server = createServer((request, response) => {
+    void handle(
+      {
+        method: request.method ?? 'GET',
+        url: request.url ?? '/',
+        headers: request.headers,
+        [Symbol.asyncIterator]: () => request[Symbol.asyncIterator](),
+      },
+      response,
+    )
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (address === null || typeof address === 'string') throw new Error('Missing port')
+  const issuer = `http://127.0.0.1:${address.port}`
+  const relay = createRelay(
+    { ...config, allowedHosts: ['127.0.0.1'], login: { ...config.login, publicBaseUrl: issuer } },
+    executor(() =>
+      Layer.succeed(DiscordRest)({
+        raw: undefined as never,
+        request: () => Effect.succeed({ id: BOT_ID, bot: true }),
+      }),
+    ),
+    oauth.fetch,
+  )
+  handle = toNodeHandler(relay)
+  const { tokens } = await login(relay, issuer)
+  const directory = await mkdtemp(join(tmpdir(), 'textile-client-'))
+  await writeFile(
+    join(directory, 'login.json'),
+    JSON.stringify({ resource: `${issuer}/mcp`, access_token: tokens.access_token }),
+    { mode: 0o600 },
+  )
+  await writeFile(join(directory, 'bot.env'), `DISCORD_BOT_TOKEN=${botToken()}\n`, { mode: 0o600 })
+  const client = new Client({ name: 'test', version: '1' }, { versionNegotiation: { mode } })
+  try {
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: ['scripts/client.mjs'],
+        env: { PATH: process.env.PATH ?? '', DISCORD_MCP_CONFIG_DIR: directory },
+      }),
+    )
+    const found = await client.callTool({
+      name: 'discord_api_search',
+      arguments: { query: 'message' },
+    })
+    expect(found.isError).not.toBe(true)
+    // The relay's own reason, on every version. The name isn't plain ASCII, as a header must be.
+    await expect(client.callTool({ name: 'zoek_één', arguments: {} })).rejects.toThrow('zoek_één')
+  } finally {
+    await client.close()
     server.closeAllConnections()
     await new Promise<void>((resolve) => server.close(() => resolve()))
     await rm(directory, { recursive: true, force: true })
