@@ -194,13 +194,34 @@ states need `GuildVoiceStates`; its presences, and members other than the bot an
 voice, need `GuildPresences`. Without `GuildMembers`, `threadMembersUpdate` reports only the
 bot joining or leaving a thread.
 
-Each event runs each listening workflow in its own fresh workerd process for at most 30 seconds,
-so nothing in memory lasts between events, and listeners may receive partial objects beyond
-[what a run has cached](#what-a-run-has-cached). A guild's
+Each event runs each listening workflow for at most 30 seconds, with
+[nothing left from other runs](#what-is-fresh-in-each-run), and listeners may receive partial
+objects beyond [what a run has cached](#what-a-run-has-cached). A guild's
 events run in order; [interactions](#interactions) have an order of their own. The bot's own
 messages, typing, presence, audit log entries, and messages AutoMod blocked are not delivered,
 since answering them could loop. Grants work as for scripts, and a workflow may also set the
 bot's presence.
+
+### What is fresh in each run
+
+Every event, schedule, and request evaluates your code again from the top, even while another run
+is going. These start new each time:
+
+- your source and the npm packages it imports, with every variable in them;
+- the `Client`s you create, with their caches and listeners;
+- the exports that `schedule()` knows, and the settings declared with `defineSettings`.
+
+One isolate may serve many runs of a workflow, so these can be shared by runs before, after, or
+beside yours:
+
+- `globalThis` and the built-in objects, such as `Array.prototype`;
+- the modules Textile and Node provide: `discord.js`, `textile`, and `node:*`.
+
+Don't store anything on them: it may be gone in the next run, or change while yours waits. Keep
+what must last in [KV](#state) or the bot's [database](#database).
+
+Top-level code and packages use CPU time in every run, so import only what you need and move
+expensive setup into the handler that needs it.
 
 ### What a run has cached
 
@@ -574,8 +595,8 @@ export default {
 Publish it with `secrets: ['WEBHOOK_SECRET']` (see [Secrets](#secrets)).
 
 Once enabled, any request to `/workflows/<bot ID>/<name>` on the relay, or to a path below it,
-runs the handler in a fresh workerd process for at most 10 seconds. Built-in endpoints never
-live under `/workflows/`, so a route can't shadow one. Routes need no login, so a handler
+runs the handler, [fresh](#what-is-fresh-in-each-run), for at most 10 seconds. Built-in endpoints
+never live under `/workflows/`, so a route can't shadow one. Routes need no login, so a handler
 verifies its sender, as above with a shared secret, or by a signature over the exact body bytes
 it receives.
 Request bodies are limited to 1 MiB, and a response body over about 700 KiB fails. The

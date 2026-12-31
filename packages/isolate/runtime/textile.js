@@ -10,6 +10,17 @@ const {
   textLimit,
 } = require('../src/settings.ts')
 
+/**
+ * The current run's state (`newRun` in entry.js), which the entry module gives a way to read: this
+ * module outlives a run and serves overlapping ones, so what belongs to a run is kept there.
+ */
+let currentRun
+Object.defineProperty(exports, 'useRuns', {
+  value: (current) => {
+    currentRun = current
+  },
+})
+
 const KV_URL = 'https://kv.textile.internal/'
 
 const kvCall = async (method, key, body) => {
@@ -71,21 +82,14 @@ exports.db = {
 
 const SCHEDULES_URL = 'https://schedules.textile.internal/'
 
-/** The workflow's own exports, which the entry module hands over once it loaded the workflow. */
-let workflowExports = {}
-Object.defineProperty(exports, 'useExports', {
-  value: (exported) => {
-    workflowExports = exported ?? {}
-  },
-})
-
 /**
- * The name `handler` is exported under, found by identity among the workflow's top-level exports:
+ * The name `handler` is exported under, found by identity among the run's own top-level exports:
  * only an export can be called again in a later run. Otherwise it throws before anything is stored,
  * as publishing refuses the calls it can see (`unexportedHandlers` in packages/workflow-bundle),
  * in the same words.
  */
 const exportNameOf = (handler) => {
+  const workflowExports = currentRun()?.exports ?? {}
   const name =
     typeof handler === 'function'
       ? Object.keys(workflowExports).find((key) => workflowExports[key] === handler)
@@ -135,13 +139,6 @@ exports.unschedule = async (id) => {
 
 const SECRETS_URL = 'https://secrets.textile.internal/'
 
-/**
- * Every secret value this run has read, which the entry module redacts from console output. A run
- * gets its own workerd process, so this holds one run's values, of the secrets it declared.
- */
-const loaded = new Set()
-Object.defineProperty(exports, 'loadedSecrets', { value: loaded })
-
 /** The bot's secrets that the workflow declared when it was published. */
 exports.secrets = {
   /** The value of secret `name`. Throws when the workflow didn't declare it or it isn't set. */
@@ -153,7 +150,8 @@ exports.secrets = {
     if (!response.ok) throw new Error((await response.json()).message)
     // A JSON string, since text() would strip a leading byte-order mark from the value.
     const value = await response.json()
-    loaded.add(value)
+    // Kept with the run, whose console output the entry module redacts it from.
+    currentRun()?.secrets.add(value)
     return value
   },
 }
@@ -291,10 +289,6 @@ const chooserOf = (interaction) => ({
   show,
 })
 
-/** The features this workflow declared, by name, which the entry module reports as it's published. */
-const declared = new Map()
-Object.defineProperty(exports, 'declaredSettings', { value: declared })
-
 /**
  * Declare a feature's per-server settings once, and get everything around them:
  *
@@ -334,7 +328,8 @@ Object.defineProperty(exports, 'declaredSettings', { value: declared })
 exports.defineSettings = (declaration) => {
   const feature = featureOf(declaration)
   const { name, description } = feature
-  declared.set(name, feature)
+  // The entry module reports what a workflow declares as it's published.
+  currentRun()?.settings.set(name, feature)
   const entries = Object.entries(feature.settings)
   const picked = entries.filter(([, setting]) => isPicked(setting))
 

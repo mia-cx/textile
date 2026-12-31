@@ -323,7 +323,11 @@ a custodian of every token. Agent code never holds one."
   already takes one JSON request and answers with an outcome. The shim already sends Discord calls
   to `discord.com` with a placeholder token, KV to `kv.textile.internal`, and presence to
   `gateway.textile.internal`. The outbound Worker serves those hosts as `serveBroker` does today.
-  Seeding (`seed`, `SUBJECTS`) runs inside the user Worker as it runs in workerd now.
+  Seeding (`seed`, `SUBJECTS`) runs inside the user Worker as it runs in workerd now. Cloudflare
+  reuses a user Worker's isolate, so `script.js` exports the workflow's bundle as a function, which
+  each run calls for its own module, packages, and Clients (`scriptModule`). That costs about
+  0.3 ms of CPU a run over reusing them, and 2.6 ms for a bundle with all of zod (740 KB); not
+  evaluating discord.js again saves far more, as a cold start takes about 150 ms.
 - **Grants.** `packages/isolate/src/grants.ts` is pure TypeScript over the catalog, so the `Bot`
   object imports `matchOperation`, `checkOperation`, and `checkHost` as they are. The broker's
   Node-only parts stay on the host until it retires: `Buffer` bodies, `fetchPublic`, and the
