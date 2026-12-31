@@ -37,6 +37,7 @@ import { connectStorage } from '@textile/storage'
 import { Cause, Config, Effect, Layer, Logger, Redacted } from 'effect'
 import { checkPublicExposure } from './public-exposure.ts'
 import {
+  type BotLimiters,
   buildRelayServer,
   createBotLimiters,
   createExecutor,
@@ -461,13 +462,16 @@ const main = Effect.gen(function* () {
   /** Voice sockets for this process's bots, which bot hosting serves. */
   const voiceFor = (
     hosting:
-      | (Pick<VoiceUpgradeOptions, 'grantStands'> & { readonly bots: BotRuntimes })
+      | (Pick<VoiceUpgradeOptions, 'grantStands'> & {
+          readonly bots: BotRuntimes
+          readonly limiters: BotLimiters
+        })
       | undefined,
   ) =>
     hosting &&
     createVoiceUpgrade({
       bots: hosting.bots,
-      checkToken: createTokenCheck({ rest }),
+      checkToken: createTokenCheck({ rest, limiters: hosting.limiters }),
       grantStands: hosting.grantStands,
     })
   const closing = (hosting: { readonly bots: BotRuntimes } | undefined) =>
@@ -549,7 +553,10 @@ const main = Effect.gen(function* () {
   const owners =
     members === undefined
       ? // Its callers are agents themselves, so a grant their headers name is not central's word.
-        { upgrade: voiceFor(hosting && { bots: hosting.bots }), route: hosting?.workflows?.serve }
+        {
+          upgrade: voiceFor(hosting && { bots: hosting.bots, limiters: hosting.limiters }),
+          route: hosting?.workflows?.serve,
+        }
       : { upgrade: forwardVoiceToBotHosts(members), route: forwardRoutesToBotHosts(members) }
   const relay = createRelay(
     {
