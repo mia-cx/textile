@@ -215,7 +215,11 @@ To update a deployment, apply any new migrations in `apps/auth/migrations/` with
 
 `DISCORD_OAUTH_ALLOWED_USER_IDS` is a comma-separated list of Discord user IDs. An empty list
 lets nobody in, and `*` is refused. Change it with `wrangler secret put` again, which deploys
-it at once.
+it at once. Someone taken off it is refused on their next request. Where this Worker is central
+too, it writes the list to storage each minute, so the sockets they have open end as well: a
+connected agent's at the first message after that, and a voice socket within another minute. Bot
+hosts need no restart for it. If the list can't be written or read, open sockets stay open until
+it can.
 
 The site can also sign people in through a central that isn't a Worker in its zone, such as one
 self-hosted: set its `AUTH_URL` to central's origin and leave out the `AUTH` binding, so `/register`

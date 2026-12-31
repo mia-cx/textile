@@ -598,6 +598,21 @@ export const methods = (env: Env) => {
           .run()
       return true
     },
+    // Central writes it each minute, so one that didn't change costs no write.
+    setAllowedUsers: async (userIds: ReadonlyArray<string>) => {
+      await db
+        .prepare(
+          `INSERT INTO allowlist (id, user_ids) VALUES (1, ?)
+           ON CONFLICT (id) DO UPDATE SET user_ids = excluded.user_ids
+           WHERE user_ids != excluded.user_ids`,
+        )
+        .bind(JSON.stringify(userIds))
+        .run()
+    },
+    isAllowedUser: async (userId: string) => {
+      const list = await db.prepare('SELECT user_ids FROM allowlist').first<{ user_ids: string }>()
+      return list === null || (JSON.parse(list.user_ids) as string[]).includes(userId)
+    },
     clientGrants: async (userId: string): Promise<ReadonlyArray<ClientGrant>> => {
       const { results } = await db
         .prepare(

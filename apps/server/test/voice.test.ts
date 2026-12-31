@@ -111,6 +111,8 @@ const start = async () => {
           return storage.useClientGrant(grantId, userId).catch(() => undefined)
         },
         manages: async (_, userId) => managers.has(userId),
+        allows: async (userId) =>
+          storageState.down ? undefined : storage.isAllowedUser(userId).catch(() => undefined),
         grantCheckMs: 20,
       }),
     }),
@@ -293,6 +295,32 @@ describe('the voice socket', () => {
     storageState.down = false
     const [code, reason] = (await closed) as [number, Buffer]
     expect([code, String(reason)]).toEqual([1008, 'This agent was revoked.'])
+  })
+
+  it("closes the socket of someone taken off central's allowlist, but not while the list can't be read", async () => {
+    const { callTool, openAsCentral, storage, storageState } = await start()
+    const userId = '234567890123456789'
+    await storage.createClientGrant({ id: 'grant', userId, clientId: 'client', clientName: 'Ear' })
+    await callTool('discord_voice_join', { guildId: GUILD_ID, channelId: FAKE_VOICE_CHANNEL_ID })
+    const socket = await openAsCentral(`guild_id=${GUILD_ID}&codec=opus`, userId, 'grant')
+    if (typeof socket === 'number') throw new Error(`refused with ${socket}`)
+    const closed = once(socket, 'close')
+    /** Resolves once the host has checked the socket twice more. */
+    const checked = async () => {
+      const before = storageState.checks
+      await vi.waitFor(() => expect(storageState.checks).toBeGreaterThan(before + 1))
+    }
+
+    // Before central wrote its list, and while the list names them.
+    await checked()
+    await storage.setAllowedUsers([userId])
+    await checked()
+    storageState.down = true
+    await storage.setAllowedUsers(['345678901234567891'])
+    await checked()
+    expect(socket.readyState).toBe(WebSocket.OPEN)
+    storageState.down = false
+    expect(((await closed) as [number])[0]).toBe(1008)
   })
 
   it('opens on the stored token for the bot central names, until its person no longer manages it', async () => {

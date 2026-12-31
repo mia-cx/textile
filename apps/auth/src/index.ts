@@ -222,6 +222,29 @@ const storageFor = (binding: Fetcher, secret: string) => {
   }
 }
 
+/**
+ * Writes this Worker's allowlist to storage, where bot hosts and the broker check the people behind
+ * open sockets against it. A failure is logged, and the list storage has stays as it was.
+ */
+const allowlistSharer = (env: Env, storage: () => Promise<Storage>) => {
+  let shared = false
+  const share = async () => {
+    try {
+      await (await storage()).setAllowedUsers(csv(env.DISCORD_OAUTH_ALLOWED_USER_IDS))
+      shared = true
+    } catch (error) {
+      log(`The allowlist did not reach storage: ${String(error)}`)
+    }
+  }
+  return {
+    share,
+    /** The same, unless this isolate already did. */
+    shareOnce: async () => {
+      if (!shared) await share()
+    },
+  }
+}
+
 /** The bundling and dispatch Workers reached through bindings: their URLs only name the paths. */
 const BUNDLER_URL = 'https://bundler.internal/'
 const DISPATCH_URL = 'https://dispatch.internal/'
@@ -278,6 +301,7 @@ const centralFor = (
   env: Env,
   login: ReturnType<typeof loginFor>,
   storage: (() => Promise<Storage>) | undefined,
+  allowlist: ReturnType<typeof allowlistSharer> | undefined,
 ) => {
   const hosts = env.BOT_HOSTS ?? {}
   if (Object.keys(hosts).length === 0) return undefined
@@ -301,6 +325,7 @@ const centralFor = (
     allowedOrigins: [...csv(env.ALLOWED_ORIGINS ?? ''), new URL(env.PUBLIC_BASE_URL).origin],
     publicBaseUrl: env.PUBLIC_BASE_URL,
     authorize: login.authorize,
+    shareAllowlist: allowlist?.shareOnce,
     ...(storage !== undefined &&
       recordCall !== undefined && {
         record: recordAgentCalls(storage, recordCall, log),
@@ -369,6 +394,7 @@ let current:
       readonly bindings: ReadonlyArray<unknown>
       readonly login: ReturnType<typeof loginFor>
       readonly central: ReturnType<typeof centralFor>
+      readonly allowlist: ReturnType<typeof allowlistSharer> | undefined
     }
   | undefined
 
@@ -387,7 +413,9 @@ const servingOf = (env: Env) => {
         ? storageFor(env.STORAGE, env.STORAGE_SECRET)
         : undefined
     const login = loginFor(env, storage)
-    current = { settings, bindings, login, central: centralFor(env, login, storage) }
+    const allowlist = storage === undefined ? undefined : allowlistSharer(env, storage)
+    const central = centralFor(env, login, storage, allowlist)
+    current = { settings, bindings, login, central, allowlist }
   }
   return current
 }
@@ -416,5 +444,9 @@ export default {
     const answer = login.fetch(request)
     ctx.waitUntil(answer)
     return (await answer) ?? notFound()
+  },
+  /** Each minute, so changing the allowlist reaches open sockets without anyone making a request. */
+  scheduled: async (_controller: ScheduledController, env: Env): Promise<void> => {
+    await servingOf(env).allowlist?.share()
   },
 }

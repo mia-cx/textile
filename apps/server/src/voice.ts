@@ -78,6 +78,11 @@ export interface VoiceUpgradeOptions {
    * Asked with `grantStands` of a socket opened without the bot's token.
    */
   readonly manages?: ((botId: string, userId: string) => Promise<boolean | undefined>) | undefined
+  /**
+   * Whether central's allowlist still names `userId`, or undefined while that can't be read. Asked
+   * with `grantStands`.
+   */
+  readonly allows?: ((userId: string) => Promise<boolean | undefined>) | undefined
   readonly grantCheckMs?: number
 }
 
@@ -90,13 +95,14 @@ export const createVoiceUpgrade = ({
   checkToken,
   grantStands,
   manages,
+  allows,
   grantCheckMs = GRANT_CHECK_MS,
 }: VoiceUpgradeOptions): VoiceUpgrade => {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_VOICE_MESSAGE_BYTES })
 
   /**
-   * Close `ws` once the grant central admitted it by is revoked, or, for one opened without the
-   * bot's token, once its person no longer manages the bot.
+   * Close `ws` once the grant central admitted it by is revoked or its person is off the allowlist,
+   * or, for one opened without the bot's token, once its person no longer manages the bot.
    */
   const closeOnRevoke = (request: IncomingMessage, ws: WebSocket, botId: string) => {
     const { [ACTOR_HEADER]: userId, [GRANT_HEADER]: grantId } = request.headers
@@ -105,6 +111,7 @@ export const createVoiceUpgrade = ({
     const byGrant = request.headers[TOKEN_HEADER] === undefined
     const ended = async () =>
       (await grantStands(grantId, userId)) === false ||
+      (await allows?.(userId)) === false ||
       (byGrant && (await manages?.(botId, userId)) === false)
     const checks = setInterval(async () => {
       if (!(await ended())) return
