@@ -442,8 +442,9 @@ export interface Storage {
   /**
    * Take a bot offline and end its sessions. With `idleAt`, only if it has no enabled workflows,
    * nobody keeps it online, and its time online ended by then; with `rejectedCode`, it stays
-   * offline until its token is stored again; with `sealedToken`, only if that is still its token; with `ranAs`, only while it is online
-   * with the shard count and workflow intents given there. Resolves whether it changed.
+   * offline until its token is stored again; with `sealedToken`, only if that is still its token;
+   * with `ranAs`, only while it is online with the shard count and workflow intents given there.
+   * Resolves whether it changed.
    */
   readonly setBotOffline: (
     botId: string,
