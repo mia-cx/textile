@@ -17,7 +17,7 @@ import { inMemoryStorage } from '@textile/storage/testing'
 import { Effect, Layer } from 'effect'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket, WebSocketServer } from 'ws'
-import { createRelay, createTokenCheck } from '../src/relay.ts'
+import { createBotLimiters, createRelay, createTokenCheck } from '../src/relay.ts'
 import { createBotHost, forwardToBotHosts, forwardVoiceToBotHosts } from '../src/tiers.ts'
 import { createVoiceUpgrade } from '../src/voice.ts'
 import { BOT_ID, botToken, config, discordOAuth, executor, login } from './login-fixture.ts'
@@ -100,7 +100,7 @@ const start = async () => {
       bots,
       upgrade: createVoiceUpgrade({
         bots,
-        checkToken: createTokenCheck({ rest, restLayer }),
+        checkToken: createTokenCheck({ rest, restLayer, limiters: createBotLimiters(rest) }),
         grantStands: async (grantId, userId) => {
           storageState.checks++
           if (storageState.down) return undefined
@@ -205,6 +205,7 @@ const start = async () => {
     openAsCentral,
     upgradeWithBadUrls,
     voiceServer,
+    gateway,
     storage,
     storageState,
   }
@@ -212,13 +213,17 @@ const start = async () => {
 
 describe('the voice socket', () => {
   it('relays audio both ways through central after joining, until the bot leaves', async () => {
-    const { callTool, openSocket, voiceServer } = await start()
+    const { callTool, openSocket, voiceServer, gateway } = await start()
     const joined = await callTool('discord_voice_join', {
       guildId: GUILD_ID,
       channelId: FAKE_VOICE_CHANNEL_ID,
       receive: true,
+      notice: 'I transcribe this call.',
     })
     expect(joined.data).toEqual({ socket: `/voice?guild_id=${GUILD_ID}`, receiving: true })
+    expect(gateway.rest).toMatchObject([
+      { body: { content: expect.stringMatching(/^I transcribe this call\.\nYou can opt out/) } },
+    ])
     await vi.waitFor(() =>
       expect(voiceServer.received).toContainEqual({ op: 23, d: { transition_id: 1 } }),
     )

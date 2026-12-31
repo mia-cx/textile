@@ -349,7 +349,7 @@ test('only a release merge or an explicit retry deploys, and CI proves the tree 
   for (const name of ['Record the tested release tree', 'Upload the tested release tree'])
     assert.match(
       step(ci, name),
-      /if: github.event_name == 'pull_request' && github.head_ref == 'changeset-release\/main'/,
+      /if: github.event_name == 'pull_request' && github.head_ref == 'changeset-release\/main' && steps.scope.outputs.everything == 'true'\n/,
     )
   assert.match(step(ci, 'Record the tested release tree'), /git rev-parse 'HEAD\^\{tree\}'/)
   assert.match(step(ci, 'Upload the tested release tree'), /name: release-check-tree/)
@@ -728,7 +728,7 @@ test("each main commit builds on its own, and GKE staging always moves to main's
   assert.match(staging, /concurrency:\n\s+group: staging-gke\n\s+cancel-in-progress: false/)
   assert.match(
     staging,
-    /permissions:\n\s+contents: read\n\s+packages: read\n\s+checks: read\n(\s+#.*\n)?\s+id-token: write\n/,
+    /permissions:\n\s+contents: read\n\s+packages: read\n\s+checks: read\n\s+deployments: write\n(\s+#.*\n)?\s+id-token: write\n/,
   )
   // Staging no longer pins images in mia-cx/yggdrasil-spec.
   assert.doesNotMatch(ci, /yggdrasil|YGG_/)
@@ -758,17 +758,24 @@ esac
   const head = 'b'.repeat(40)
   const old = 'a'.repeat(40)
   const ghLog = join(directory, 'gh-log')
+  // Every run works on main's head, whichever commit started it.
+  const resolved = runStep(step(staging, "Resolve main's head"), directory, {
+    GH_LOG: ghLog,
+    MAIN_HEAD: head,
+    GITHUB_SHA: old,
+  })
+  assert.equal(resolved.output, `sha=${head}\n`)
   // $HEAD_CHECKED answers whether the head's storage deploy succeeded.
   const resolve = (sha, published, env = {}) =>
-    runStep(step(staging, "Resolve main's server image"), directory, {
+    runStep(step(staging, "Resolve the head's server image"), directory, {
       GH_LOG: ghLog,
-      MAIN_HEAD: head,
+      HEAD_SHA: head,
       GITHUB_SHA: sha,
       PUBLISHED: published.join(' '),
       HEAD_CHECKED: 'true',
       ...env,
     })
-  const headDeploy = `sha=${head}\nserver=${pin(head)}\n`
+  const headDeploy = `server=${pin(head)}\n`
 
   // The head's own run deploys it; its `needs: staging-storage` already deployed its storage.
   const current = resolve(head, [image(head)], { HEAD_CHECKED: 'false' })
@@ -809,27 +816,36 @@ esac
   assert.doesNotMatch(down.stdout, /::notice::/)
 
   const order = [
-    "Resolve main's server image",
+    "Resolve main's head",
     'Check out repository',
+    'Compare with the last deploy',
+    'Log in to GHCR',
+    "Resolve the head's server image",
     'Sign in to Google Cloud',
     'Set up gcloud',
     'Get cluster credentials',
     'Apply the manifests',
     'Wait for the rollouts',
+    'Record the deploy',
   ]
   const positions = order.map((name) => staging.indexOf(`- name: ${name}\n`))
   assert.ok(
     positions.every((position, i) => position >= 0 && (i === 0 || position > positions[i - 1])),
     `GKE staging steps out of order: ${positions}`,
   )
-  // Every step after the resolve works on the head it resolved, or doesn't run.
-  for (const name of order.slice(1))
-    assert.match(step(staging, name), /if: steps.head.outputs.sha != ''\n/, name)
+  // Nothing asks for the image unless the bot hosts changed, and nothing touches GKE, or records a
+  // deploy, without that image.
+  for (const [names, condition] of [
+    [order.slice(3, 5), "steps.scope.outputs.deploy == 'true'"],
+    [order.slice(5), "steps.image.outputs.server != ''"],
+  ])
+    for (const name of names) assert.ok(step(staging, name).includes(`if: ${condition}\n`), name)
+  checkDeployRecord(staging)
   // The head's manifests, with the head's image.
   assert.match(step(staging, 'Check out repository'), /ref: \$\{\{ steps.head.outputs.sha \}\}\n/)
   const apply = step(staging, 'Apply the manifests')
   assert.match(apply, /working-directory: deploy\/staging\n/)
-  assert.match(apply, /SERVER: \$\{\{ steps.head.outputs.server \}\}\n/)
+  assert.match(apply, /SERVER: \$\{\{ steps.image.outputs.server \}\}\n/)
   assert.match(
     apply,
     /kustomize edit set image "ghcr.io\/mia-cx\/textile\/server=\$SERVER"\n\s+kubectl apply -k \.\n/,
@@ -851,10 +867,27 @@ esac
   assert.match(rollouts, /kubectl --namespace textile-staging rollout status "\$workload"/)
 })
 
+/** Checks that a staging job compares its head with its own last deploy, and records its own. */
+const checkDeployRecord = (deploy) => {
+  for (const [name, mode] of [
+    ['Compare with the last deploy', 'deploy'],
+    ['Record the deploy', 'deployed'],
+  ])
+    assert.ok(
+      step(deploy, name).includes(`run: node .github/scripts/affected.mjs ${mode} "$GITHUB_JOB"\n`),
+      name,
+    )
+  assert.match(step(deploy, 'Compare with the last deploy'), /id: scope\n/)
+  assert.match(deploy, /\n {6}deployments: write\n/)
+  // The comparison needs the commits in between.
+  assert.match(step(deploy, 'Check out repository'), /fetch-depth: 0\n/)
+}
+
 /**
  * Checks a staging Worker's deploy job: it runs on pushes to `main` after `check`, one at a time, and
- * deploys main's head once that head has passed its checks. `steps` are the job's steps after the
- * resolve, in order, and `wrangler` the ones among them that get the Cloudflare token.
+ * deploys main's head once that head has passed its checks, if its Worker changed. `steps` are the
+ * job's steps between the comparison and the record, in order, and `wrangler` the ones among them
+ * that get the Cloudflare token.
  */
 const checkStagingWorkerJob = (t, name, steps, wrangler, condition = '', needs = 'check') => {
   const deploy = job(workflow('ci'), name)
@@ -922,15 +955,21 @@ const checkStagingWorkerJob = (t, name, steps, wrangler, condition = '', needs =
     assert.equal(unchecked.output, '')
   }
 
-  const order = [first, ...steps]
+  const always = ['Check out repository', 'Compare with the last deploy']
+  const whenChanged = [...steps, 'Record the deploy']
+  const order = [first, ...always, ...whenChanged]
   const positions = order.map((step) => deploy.indexOf(`- name: ${step}\n`))
   assert.ok(
     positions.every((position, i) => position >= 0 && (i === 0 || position > positions[i - 1])),
     `${name} steps out of order: ${positions}`,
   )
-  // Every step after the resolve works on the head it resolved, or doesn't run.
-  for (const later of steps)
+  // Every step after the resolve works on the head it resolved, or doesn't run, and only a Worker that
+  // changed since its last deploy goes further.
+  for (const later of always)
     assert.match(step(deploy, later), /if: steps.head.outputs.sha != ''\n/, later)
+  for (const later of whenChanged)
+    assert.match(step(deploy, later), /if: steps.scope.outputs.deploy == 'true'\n/, later)
+  checkDeployRecord(deploy)
   assert.match(step(deploy, 'Check out repository'), /ref: \$\{\{ steps.head.outputs.sha \}\}\n/)
   assert.match(
     step(deploy, wrangler.at(-1)),
@@ -947,7 +986,7 @@ const checkStagingWorkerJob = (t, name, steps, wrangler, condition = '', needs =
   return deploy
 }
 
-const SETUP = ['Check out repository', 'Set up pnpm', 'Set up Node.js', 'Install dependencies']
+const SETUP = ['Set up pnpm', 'Set up Node.js', 'Install dependencies']
 
 test("staging's storage Worker deploys main's head after its checks, migrations first", (t) => {
   const wrangler = ['Apply storage database migrations', 'Deploy the storage Worker']

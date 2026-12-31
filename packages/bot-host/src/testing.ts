@@ -145,15 +145,15 @@ export const fakeGateway = async (
     url,
     connections,
     /**
-     * REST calls other than `GET /gateway/bot` and `GET /applications/@me`, oldest first, with
-     * their parsed JSON bodies.
+     * REST calls other than `GET /gateway/bot`, `GET /applications/@me`, and reads of a message,
+     * oldest first, with their parsed JSON bodies.
      */
     rest,
     /**
      * A `fetch` that answers `GET /gateway/bot` with this fake's URL, `shards` recommended
      * shards, and a fresh daily Identify budget, unless overridden. It posts channel messages,
      * unless `sendMessages` is false, when Discord refuses them as it does without Send Messages,
-     * and accepts interaction responses and edits to them. `GET /applications/@me` names
+     * finds every message, and accepts interaction responses and edits to them. `GET /applications/@me` names
      * `interactionsEndpoint` as the application's Interactions Endpoint URL, unset by default.
      */
     discordFetch:
@@ -191,6 +191,9 @@ export const fakeGateway = async (
           })
         }
         const method = init?.method ?? 'GET'
+        if (method === 'GET' && /^\/channels\/\d+\/messages\/\d+$/.test(path)) {
+          return Response.json({ id: path.split('/').at(-1) })
+        }
         rest.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : undefined })
         if (method === 'POST' && /^\/channels\/\d+\/messages$/.test(path)) {
           return sendMessages

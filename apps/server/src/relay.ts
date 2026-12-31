@@ -296,6 +296,71 @@ export interface ExecutorOptions {
   ) => Layer.Layer<DiscordRest>
 }
 
+/** What checking a token with Discord takes. */
+type TokenCheckOptions = Required<
+  Pick<ExecutorOptions, 'rest' | 'discordFetch' | 'restLayer' | 'limiters'>
+>
+
+/**
+ * Checks a bot token with Discord, then runs `serve` with the bot's limiter, held until it settles.
+ * Resolves to a refusal instead when Discord doesn't accept the token as `botId`.
+ */
+const asBot = async <A>(
+  { rest, discordFetch, restLayer, limiters }: TokenCheckOptions,
+  credential: string,
+  botId: string,
+  serve: (limiter: RateLimiter) => Promise<A>,
+  signal?: AbortSignal,
+): Promise<A | Response> => {
+  const { acquire, release } = limiters
+
+  /** Check the token with Discord, on a limiter of its own unless `shared` is given. */
+  const verify = async (shared?: RateLimiter) => {
+    const limiter = shared ?? createRateLimiter(rest, discordFetch)
+    try {
+      return await Effect.runPromiseExit(
+        Effect.flatMap(DiscordRest, (rest) =>
+          rest.request({ method: 'GET', route: '/users/@me', operationFamily: 'authentication' }),
+        ).pipe(Effect.provide(restLayer(Redacted.make(credential), limiter))),
+        { signal },
+      )
+    } finally {
+      if (shared === undefined) limiter.close()
+    }
+  }
+
+  const fingerprint = fingerprintOf(credential)
+  // Anyone can name a bot's public ID, so only the token Discord last accepted for this bot
+  // checks in through the bot's buckets, recording rejections in that token's own guard. Any
+  // other token, forged or freshly reset, gets a limiter of its own and so never queues ahead of
+  // the bot's requests or counts against a guard they share.
+  const known = limiters.peek(botId)?.accepted
+  const accepted = known?.fingerprint === fingerprint ? known : undefined
+  let lane = accepted === undefined ? undefined : acquire(botId)
+  try {
+    const verified = await verify(lane && accepted && { ...lane.limiter, guard: accepted.guard })
+    if (verified._tag === 'Failure') {
+      const error = renderCause(verified.cause)
+      // Discord now rejects the token it last accepted, so it was reset: its retries must not
+      // keep queueing in the buckets the bot's new token will share.
+      if (error.httpStatus === 401 && accepted !== undefined && lane?.accepted === accepted) {
+        delete lane.accepted
+      }
+      return discordFailure(error)
+    }
+    // A token whose first segment names another bot was routed by a lie.
+    if (!isBot(verified.value) || verified.value.id !== botId) return invalidBot()
+    lane ??= acquire(botId)
+    const limiter = limiterFor(lane, fingerprint)
+    if (lane.accepted?.fingerprint !== fingerprint) {
+      lane.accepted = { fingerprint, guard: limiter.guard }
+    }
+    return await serve(limiter)
+  } finally {
+    if (lane !== undefined) release(lane)
+  }
+}
+
 /**
  * Runs requests the way a bot host does: Discord checks the bot token on every request, and every
  * request it accepts for one bot queues in that bot's one rate limiter. Limiters keep only a hash of
@@ -313,26 +378,7 @@ export const createExecutor = ({
   isolates = makeIsolateHost(),
   scriptDispatch,
 }: ExecutorOptions): Execute => {
-  const { acquire, release } = limiters
-
-  /** Check the token with Discord, on a limiter of its own unless `shared` is given. */
-  const verify = async (
-    token: Redacted.Redacted<string>,
-    signal: AbortSignal,
-    shared?: RateLimiter,
-  ) => {
-    const limiter = shared ?? createRateLimiter(rest, discordFetch)
-    try {
-      return await Effect.runPromiseExit(
-        Effect.flatMap(DiscordRest, (rest) =>
-          rest.request({ method: 'GET', route: '/users/@me', operationFamily: 'authentication' }),
-        ).pipe(Effect.provide(restLayer(token, limiter))),
-        { signal },
-      )
-    } finally {
-      if (shared === undefined) limiter.close()
-    }
-  }
+  const checks = { rest, discordFetch, restLayer, limiters }
 
   const run = async (
     request: Request,
@@ -362,41 +408,11 @@ export const createExecutor = ({
     }
   }
 
-  return async (request, credential, botId, actorId) => {
-    const token = Redacted.make(credential)
-    const fingerprint = fingerprintOf(credential)
-    // Anyone can name a bot's public ID, so only the token Discord last accepted for this bot
-    // checks in through the bot's buckets, recording rejections in that token's own guard. Any
-    // other token, forged or freshly reset, gets a limiter of its own and so never queues ahead of
-    // the bot's requests or counts against a guard they share.
-    const known = limiters.peek(botId)?.accepted
-    const accepted = known?.fingerprint === fingerprint ? known : undefined
-    let lane = accepted === undefined ? undefined : acquire(botId)
-    try {
-      const verified = await verify(
-        token,
-        request.signal,
-        lane && accepted && { ...lane.limiter, guard: accepted.guard },
-      )
-      if (verified._tag === 'Failure') {
-        const error = renderCause(verified.cause)
-        // Discord now rejects the token it last accepted, so it was reset: its retries must not
-        // keep queueing in the buckets the bot's new token will share.
-        if (error.httpStatus === 401 && accepted !== undefined && lane?.accepted === accepted) {
-          delete lane.accepted
-        }
-        return discordFailure(error)
-      }
-      // A token whose first segment names another bot was routed by a lie.
-      if (!isBot(verified.value) || verified.value.id !== botId) return invalidBot()
+  return (request, credential, botId, actorId) => {
+    const serve = (limiter: RateLimiter) => {
       // Hosting never delays or fails the agent's call; `use` logs its own failures, and never
       // rejects. Only a script run on the dispatch Worker waits for it, below.
       const recorded = bots?.use(botId, credential)
-      lane ??= acquire(botId)
-      const limiter = limiterFor(lane, fingerprint)
-      if (lane.accepted?.fingerprint !== fingerprint) {
-        lane.accepted = { fingerprint, guard: limiter.guard }
-      }
       // Workflow changes are recorded against the human whose login made the request.
       const access =
         scripts && workflows !== undefined && actorId !== undefined
@@ -411,42 +427,38 @@ export const createExecutor = ({
           return scriptDispatch.script({ ...script, tokenMark: tokenMark(credential) }, signal)
         },
       }
-      const runtime = relayRuntime(restLayer(token, limiter), isolates, access, dispatched)
-      return await run(request, runtime, {
+      const runtime = relayRuntime(
+        restLayer(Redacted.make(credential), limiter),
+        isolates,
+        access,
+        dispatched,
+      )
+      return run(request, runtime, {
         scripts,
         workflows: access !== undefined,
         voice: bots === undefined ? undefined : () => bots.voice(botId),
       })
-    } finally {
-      if (lane !== undefined) release(lane)
     }
+    return asBot(checks, credential, botId, serve, request.signal)
   }
 }
 
 /**
- * Checks a bot token with Discord, on a limiter of its own, for requests that don't run through a
- * bot's shared limiter. Resolves to a refusal, or `undefined` once Discord accepts it as `botId`.
+ * Checks a voice socket's bot token with Discord as the executor checks a request's, on the same
+ * `limiters`, so opening sockets stays within the bot's limits. Resolves to a refusal, or
+ * `undefined` once Discord accepts it as `botId`.
  */
 export const createTokenCheck =
   ({
     rest,
+    limiters,
     discordFetch = fetch,
     restLayer = DiscordRest.shared,
-  }: Pick<ExecutorOptions, 'rest' | 'discordFetch' | 'restLayer'>) =>
-  async (credential: string, botId: string): Promise<Response | undefined> => {
-    const limiter = createRateLimiter(rest, discordFetch)
-    try {
-      const verified = await Effect.runPromiseExit(
-        Effect.flatMap(DiscordRest, (rest) =>
-          rest.request({ method: 'GET', route: '/users/@me', operationFamily: 'authentication' }),
-        ).pipe(Effect.provide(restLayer(Redacted.make(credential), limiter))),
-      )
-      if (verified._tag === 'Failure') return discordFailure(renderCause(verified.cause))
-      return isBot(verified.value) && verified.value.id === botId ? undefined : invalidBot()
-    } finally {
-      limiter.close()
-    }
-  }
+  }: Pick<ExecutorOptions, 'rest' | 'discordFetch' | 'restLayer'> & {
+    readonly limiters: BotLimiters
+  }) =>
+  (credential: string, botId: string): Promise<Response | undefined> =>
+    asBot({ rest, discordFetch, restLayer, limiters }, credential, botId, async () => undefined)
 
 /**
  * What a request's bot serves besides MCP, in this process or on the bot host that owns it. Each

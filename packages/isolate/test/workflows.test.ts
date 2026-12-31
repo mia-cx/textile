@@ -236,20 +236,20 @@ describe('the workflow dispatcher', () => {
       parts('voice'),
       parts('voice-only'),
     ]).toEqual([
-      [[], []],
+      [['channelType'], ['channelType']],
       [
-        ['channel', 'guild', 'me'],
-        ['channel', 'guild', 'me'],
+        ['channel', 'channelType', 'guild', 'me'],
+        ['channel', 'channelType', 'guild', 'me'],
       ],
       [
-        ['channel', 'guild', 'me', 'member'],
-        ['channel', 'guild', 'me', 'member'],
+        ['channel', 'channelType', 'guild', 'me', 'member'],
+        ['channel', 'channelType', 'guild', 'me', 'member'],
       ],
       [
-        ['channel', 'guild', 'me', 'voiceChannel', 'voiceState'],
-        ['channel', 'guild', 'me'],
+        ['channel', 'channelType', 'guild', 'me', 'voiceChannel', 'voiceState'],
+        ['channel', 'channelType', 'guild', 'me'],
       ],
-      [['voiceState'], []],
+      [['channelType', 'voiceState'], ['channelType']],
     ])
   })
 
