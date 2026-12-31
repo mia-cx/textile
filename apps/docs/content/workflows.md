@@ -47,7 +47,8 @@ macOS, and Windows.
 
 ## Grants
 
-Scripts and workflows take the same grants. An operation's family comes from its URL:
+Scripts and workflows take the same grants, and a workflow can also take `agents`: the names of
+the [connected agents](agents.md) it may send messages to. An operation's family comes from its URL:
 `role` holds a server's roles and a member's roles, and `channel` holds everything else under
 `/channels/{channel_id}`, including permission overwrites, creating webhooks, and playing
 soundboard sounds. `discord_api_search` shows each operation's family and risk class.

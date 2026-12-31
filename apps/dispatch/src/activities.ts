@@ -27,7 +27,7 @@ const FILE_CPU_MS = 50
 const FILE_HEADERS = ['accept', 'if-modified-since', 'if-none-match', 'range']
 const READS = new Set(['GET', 'HEAD'])
 const BEARER = /^Bearer\s+(\S+)$/i
-const NO_GRANTS = { operations: [], families: [], hosts: [] }
+const NO_GRANTS = { operations: [], families: [], hosts: [], agents: [] }
 
 /** Trade the Activity's `authorize()` code for an access token, in the bot's `Bot` object. */
 const signIn = async (env: Env, botId: string, request: Request, caller: Caller) => {

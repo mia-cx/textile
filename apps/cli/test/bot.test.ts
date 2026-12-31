@@ -6,7 +6,7 @@ import { deploy } from '../src/deploy.ts'
 import { rollBack, setSecret, showLogs } from '../src/operate.ts'
 
 const BOT_ID = '345678901234567890'
-const GRANTS = { families: [], operations: [], hosts: [] }
+const GRANTS = { families: [], operations: [], hosts: [], agents: [] }
 
 /** What the relay answers each tool the commands call. */
 const ANSWERS: Readonly<Record<string, object>> = {
@@ -92,5 +92,16 @@ it('leaves out a saved token of another bot, but says so when it was set for thi
   vi.stubEnv('DISCORD_BOT_TOKEN', 'saved')
   await expect(showLogs({ directory, print, failed: false })).rejects.toThrow(
     'belongs to Another Bot',
+  )
+})
+
+it('asks before a workflow may send messages to an agent, naming it', async () => {
+  await writeFile(
+    join(directory, 'textile.toml'),
+    `application_id = "${BOT_ID}"\n[workflows.hello]\nmain = "hello.js"\ngrants = { agents = ["helper"] }`,
+  )
+
+  await expect(deploy({ directory, confirm: undefined, yes: false, print })).rejects.toThrow(
+    'hello asks for new grants:\n  agents: helper',
   )
 })

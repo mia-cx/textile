@@ -1,11 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { decode, encode, FEED_PATH, RPC_PATH } from './wire.ts'
 
-/** What a workflow revision may do: catalog operation IDs, operation families, outbound hosts. */
+/**
+ * What a workflow revision may do: catalog operation IDs, operation families, outbound hosts, and
+ * the connected agents it may send messages to, by name.
+ */
 export interface WorkflowGrants {
   readonly operations: ReadonlyArray<string>
   readonly families: ReadonlyArray<string>
   readonly hosts: ReadonlyArray<string>
+  readonly agents: ReadonlyArray<string>
 }
 
 /** How many of a workflow's most recent revisions it keeps, besides its enabled one. */
@@ -1020,6 +1024,8 @@ const REMOTE = {
 
 const declaring = <R extends EnabledRevision>(revision: R): R => ({
   ...revision,
+  // One published before agents took a grant holds none.
+  grants: { ...revision.grants, agents: revision.grants.agents ?? [] },
   secrets: revision.secrets ?? [],
   database: revision.database ?? false,
   activity: revision.activity ?? false,

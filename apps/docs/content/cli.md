@@ -64,7 +64,7 @@ Each `[workflows.<name>]` is one workflow:
 | Setting | What it holds |
 | --- | --- |
 | `main` | The workflow's entry file. It can import your project's other files. |
-| `grants` | What it may do: `families`, `operations`, and `hosts`, as [Grants](workflows.md#grants) explains. |
+| `grants` | What it may do: `families`, `operations`, `hosts`, and `agents`, as [Grants](workflows.md#grants) explains. |
 | `secrets` | The names of the [secrets](workflows.md#secrets) it reads, as in `["WEBHOOK_SECRET"]`. [Set their values](#secrets) before you deploy. |
 | `database` | `true` when it uses the bot's [database](workflows.md#database). |
 

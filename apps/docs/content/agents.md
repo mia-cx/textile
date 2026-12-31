@@ -19,7 +19,8 @@ script and saves your login, and choose the bot there. If you connected one befo
 your copy of the repository. Then:
 
 1. Have your agent publish and enable this workflow, with the `message`, `interaction`, and
-   `webhook` families granted. `helper` is the name you will give the agent:
+   `webhook` families granted, and `"agents": ["helper"]`. `helper` is the name you will give the
+   agent:
 
    ```ts
    import { Client, GatewayIntentBits } from 'discord.js'
@@ -86,7 +87,8 @@ editor.
 ## Reach a program of your own
 
 A workflow can also hand its own events to a program you wrote, such as a recorder that a slash
-command starts. `agents.deliver(name, event)` sends plain data to the program connected as `name`:
+command starts. `agents.deliver(name, event)` sends plain data to the program connected as `name`,
+which the workflow's `grants.agents` must list:
 
 ```ts
 import { agents } from 'textile'
@@ -112,7 +114,9 @@ to 32 lowercase letters, digits, and dashes. The socket carries JSON text:
 - `{"ended":"replaced"}` or `{"ended":"signedOut"}` comes before the relay closes the socket for good.
 - Send the text `ping` to check the connection. The relay answers `pong`.
 
-Check in the program who asked, as anyone who can publish a workflow for the bot can send it events.
+Check in the program who asked. Put them in the event's `author`, as `{ id: interaction.user.id }`:
+Textile refuses an event whose `author` isn't the person whose message or interaction the run
+handles. Everything else in an event is only what the workflow says.
 
 ## Who can reach it
 
@@ -124,6 +128,9 @@ To let someone else in, start it with `--allow` and their Discord user ID. They 
 agent run any command on your computer, since they can also allow what it asks. With
 `--full-access`, it doesn't ask at all.
 
-Whoever has the bot's token, or manages the bot on Discord, can publish a workflow that hands your
-agent messages in your name, so use a bot that only you hold and manage. Revoking the agent on the
+A workflow reaches your agent only when its grants name it, which publishing and enabling show.
+Textile passes a message on as yours only while the workflow handles one you sent, or your click.
+The workflow still decides what the message says, and so do the packages it uses. Whoever has the
+bot's token, or manages the bot on Discord, can publish such a workflow, so use a bot that only you
+hold and manage. Revoking the agent on the
 dashboard's Agents page disconnects it at the next message. Messages pass through Textile to your computer and are never stored.

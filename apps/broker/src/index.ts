@@ -66,6 +66,8 @@ export interface Run {
   readonly secrets: ReadonlyArray<string>
   /** The interaction the run handles, whose token answers it. */
   readonly interaction?: ForwardedInteraction
+  /** Whose message or interaction the run handles. */
+  readonly personId?: string
   /**
    * A one-off `script`, which has no KV, presence, or secrets, or a publish `probe`, which may
    * call nothing. A workflow's run when absent.
@@ -382,6 +384,7 @@ export class Bot extends DurableObject<Env> {
       discord: (call, signal) =>
         discord(call, deadline === undefined ? signal : AbortSignal.any([signal, deadline])),
       ...(run.interaction === undefined ? {} : { interaction: run.interaction }),
+      ...(run.personId === undefined ? {} : { personId: run.personId }),
       // A script, as on a bot host, has no KV or schedules and sets no presence, which belong to
       // workflows.
       ...(script

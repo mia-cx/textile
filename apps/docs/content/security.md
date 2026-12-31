@@ -73,8 +73,9 @@ runs of that revision may share it, though each
   Textile's broker. It matches each Discord call to a catalog operation, checks the code's
   grants, and replays allowed calls with the real token.
 - **Grants are explicit.** Each script and workflow declares the operations it may call and the
-  hosts it may reach. Destructive and admin operations must be named one by one. A refused call
-  fails with HTTP 403.
+  hosts it may reach. Destructive and admin operations must be named one by one. A workflow also
+  names each [connected agent](agents.md) it may send messages to. A refused call fails with HTTP
+  403.
 - **Egress reaches public hosts only.** Outbound HTTP goes to granted hosts. The broker checks
   every address a hostname resolves to and every redirect target, refuses private, loopback,
   link-local, cloud metadata, and IPv4-mapped addresses, and connects to the address it checked.

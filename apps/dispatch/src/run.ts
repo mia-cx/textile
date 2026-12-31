@@ -81,6 +81,8 @@ export interface Run {
   readonly secrets: ReadonlyArray<string>
   /** The interaction the run handles, whose token answers it. */
   readonly interaction?: ForwardedInteraction
+  /** Whose message or interaction the run handles. */
+  readonly personId?: string
   /**
    * A one-off `script`, which has no KV, presence, or secrets, or a publish `probe`, which may
    * call nothing. A workflow's run when absent.
@@ -218,6 +220,8 @@ export interface RunOptions {
   readonly input: Record<string, unknown>
   /** The interaction an event's run handles, whose token answers it. */
   readonly interaction?: ForwardedInteraction
+  /** Whose message or interaction an event's run handles. */
+  readonly personId?: string
   readonly timeoutMs: number
   /** The caller's. The run's own deadline is `timeoutMs`. */
   readonly signal: AbortSignal
@@ -236,7 +240,7 @@ export const run = (
   env: Env,
   storage: Storage,
   revision: EnabledRevision,
-  { runId, input, interaction, timeoutMs, signal, startBy }: RunOptions,
+  { runId, input, interaction, personId, timeoutMs, signal, startBy }: RunOptions,
 ): Promise<ScriptOutcome> =>
   invoke(env, {
     name: scriptName(revision),
@@ -247,6 +251,7 @@ export const run = (
       grants: revision.grants,
       secrets: revision.secrets,
       ...(interaction === undefined ? {} : { interaction }),
+      ...(personId === undefined ? {} : { personId }),
     },
     input,
     timeoutMs,

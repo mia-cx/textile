@@ -97,6 +97,54 @@ it.each([
   expect(discord).not.toHaveBeenCalled()
 })
 
+const PERSON = { id: '456789012345678901' }
+
+it.each([
+  ['an agent the grants name', 'helper', { kind: 'join' }, undefined],
+  [
+    'an event by the person whose message the run handles',
+    'helper',
+    { author: PERSON, content: 'fix the build' },
+    undefined,
+  ],
+  ['an agent the grants leave out', 'other', { kind: 'join' }, 'grants.agents'],
+  [
+    'an event that names someone else as its author',
+    'helper',
+    { author: { id: '567890123456789012' }, content: 'fix the build' },
+    'author',
+  ],
+  ['an event with no author where one belongs', 'helper', { author: null }, 'author'],
+])('decides on %s before the agent hears of it', async (_, name, event, reason) => {
+  const deliver = vi.fn(async () => 'taken' as const)
+  const broker = makeBroker({
+    operations: catalog.all,
+    grants: { operations: [], families: [], hosts: [], agents: ['helper'] },
+    personId: PERSON.id,
+    discord: () => Effect.die('unused'),
+    agents: { deliver },
+    onDenied: () => {},
+  })
+
+  const response = await broker(
+    new Request('https://agents.textile.internal/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name, event }),
+    }),
+  )
+
+  const answer = (await response.json()) as { message?: string }
+  if (reason === undefined) {
+    expect(answer).toEqual({ delivery: 'taken' })
+    expect(deliver).toHaveBeenCalledWith(name, event)
+  } else {
+    expect(response.status).toBe(403)
+    expect(answer.message).toContain(reason)
+    expect(deliver).not.toHaveBeenCalled()
+  }
+})
+
 it.each([
   ['canary.discord.com', false, 'Discord’s other releases answer its API too'],
   ['ptb.discord.com', false, 'as this one does'],

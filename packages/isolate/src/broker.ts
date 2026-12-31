@@ -3,6 +3,7 @@ import type { DiscordRequest, DiscordRestError, DiscordUpload } from '@textile/d
 import type { Storage } from '@textile/storage'
 import { Effect } from 'effect'
 import {
+  checkAgent,
   checkHost,
   checkOperation,
   type ForwardedInteraction,
@@ -39,6 +40,8 @@ export interface BrokerOptions {
   readonly egress?: (request: Request) => Promise<Response>
   /** The interaction a workflow run received. Without one, interaction replies are refused. */
   readonly interaction?: ForwardedInteraction
+  /** Whose message or interaction the run handles, the only author its events for agents may name. */
+  readonly personId?: string
   /**
    * Sets the bot's presence over its Gateway connection. Without it, setPresence is refused.
    * Rejects with a message the run sees.
@@ -495,6 +498,8 @@ export const makeBroker = (options: BrokerOptions): Broker => {
         "An agent's name takes 1 to 32 lowercase letters, digits, and dashes.",
       )
     }
+    const decision = checkAgent(options.grants, name, event, options.personId)
+    if (!decision.allowed) return refuse(request, decision.reason)
     return Response.json({ delivery: await connected.deliver(name, event) })
   }
 

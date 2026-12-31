@@ -3,7 +3,7 @@
 import { OperationCatalog } from '@mia-cx/discord-catalog'
 import { defineTool, ValidationError } from '@textile/core'
 import { Effect, Schema } from 'effect'
-import { UPLOAD_LIMIT_BYTES } from './broker.ts'
+import { AGENT_NAME, UPLOAD_LIMIT_BYTES } from './broker.ts'
 import type { ScriptGrants } from './grants.ts'
 
 const SOURCE_LIMIT_BYTES = 256 * 1024
@@ -15,6 +15,9 @@ const Names = Schema.optionalKey(Schema.Array(Schema.String))
 /** What agent code may do. Unknown names fail before anything runs. */
 export const GrantsInput = Schema.Struct({ operations: Names, families: Names, hosts: Names })
 
+/** What a workflow may do: what a script may, and send messages to connected agents. */
+export const WorkflowGrantsInput = Schema.Struct({ ...GrantsInput.fields, agents: Names })
+
 const Input = Schema.Struct({
   source: Schema.String,
   grants: GrantsInput,
@@ -24,13 +27,14 @@ const Input = Schema.Struct({
 })
 
 /** Unknown names in a grant are typos, and a typo would otherwise surface as a denial mid-run. */
-export const resolveGrants = (input: typeof GrantsInput.Type) =>
+export const resolveGrants = (input: typeof WorkflowGrantsInput.Type) =>
   Effect.gen(function* () {
     const catalog = yield* OperationCatalog
     const grants: ScriptGrants = {
       operations: input.operations ?? [],
       families: input.families ?? [],
       hosts: input.hosts ?? [],
+      agents: input.agents ?? [],
     }
     const ids = new Set(catalog.all.map((operation) => operation.operationId))
     const families = new Set<string>(catalog.all.map((operation) => operation.family))
@@ -43,10 +47,16 @@ export const resolveGrants = (input: typeof GrantsInput.Type) =>
       ...grants.families
         .filter((family) => !families.has(family))
         .map((family) => `grants.families: unknown family "${family}".`),
+      ...grants.agents
+        .filter((name) => !AGENT_NAME.test(name))
+        .map(
+          (name) =>
+            `grants.agents: "${name}" is no agent's name, which takes 1 to 32 lowercase letters, digits, and dashes.`,
+        ),
     ]
     if (issues.length === 0) return grants
     return yield* Effect.fail(
-      new ValidationError({ message: 'The grants name unknown operations or families.', issues }),
+      new ValidationError({ message: 'The grants name something unknown.', issues }),
     )
   })
 
