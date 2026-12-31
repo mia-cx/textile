@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util'
 import { deploy } from './deploy.ts'
 import { signIn } from './login.ts'
 import { loginPath, RelayError, SignInError } from './relay.ts'
+import { TYPES_DIRECTORY, writeTypes } from './types.ts'
 
 const USAGE = `Usage: textile <command>
 
@@ -14,6 +15,8 @@ const USAGE = `Usage: textile <command>
 
   deploy            Publish and enable the workflows in textile.toml.
     --yes           Allow new grants without asking.
+
+  types             Write TypeScript types for your editor and tsc.
 `
 
 /** A command typed wrong: its message is shown with the usage. */
@@ -79,6 +82,11 @@ const run = async () => {
       yes: values.yes,
       print: (line) => process.stdout.write(`${line}\n`),
     })
+  }
+  if (command === 'types') {
+    await writeTypes(process.cwd())
+    process.stdout.write(`Types written to ${TYPES_DIRECTORY}/.\n`)
+    return true
   }
   throw new UsageError(command === undefined ? 'Name a command.' : `No command ${command}.`)
 }
