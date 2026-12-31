@@ -118,6 +118,7 @@ const DID: { readonly [action in Change['action']]: (change: Change) => string }
   'reset-settings': ({ subject }) => `turned off ${subject}`,
   'trust-repository': ({ subject }) => `let ${subject} deploy`,
   'untrust-repository': ({ subject }) => `stopped ${subject ?? 'a repository'} from deploying`,
+  develop: ({ workflowName }) => `started developing ${workflowName} on a computer`,
 }
 
 /** What a change of any kind did, saying no more than that it happened, and to which workflow. */

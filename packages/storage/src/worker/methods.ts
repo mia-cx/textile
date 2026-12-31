@@ -1218,6 +1218,29 @@ export const methods = (env: Env) => {
       await announce(botId, true)
       return true
     },
+    setDeveloped: async (botId: string, name: string, actorId: string | null) => {
+      const [marked] = await db.batch([
+        db
+          .prepare(
+            `UPDATE workflows SET developed = ?
+             WHERE bot_id = ? AND name = ? AND enabled_revision IS NOT NULL`,
+          )
+          .bind(actorId === null ? 0 : 1, botId, name),
+        ...(actorId === null
+          ? []
+          : [
+              change(botId, {
+                workflowName: name,
+                action: 'develop',
+                revision: null,
+                subject: null,
+                actorId,
+                via: 'agent',
+              }),
+            ]),
+      ])
+      return (marked?.meta.changes ?? 0) > 0
+    },
     deleteWorkflow: async (botId: string, name: string, actorId: string, via?: ChangeSource) => {
       const [deleted] = await db.batch([
         db.prepare('DELETE FROM workflows WHERE bot_id = ? AND name = ?').bind(botId, name),
@@ -1238,13 +1261,16 @@ export const methods = (env: Env) => {
     enabledRevisions: async (botId: string | null): Promise<ReadonlyArray<EnabledRevision>> => {
       const { results } = await db
         .prepare(
-          `SELECT ${ENABLED_COLUMNS} FROM workflow_revisions r
+          `SELECT ${ENABLED_COLUMNS}, w.developed FROM workflow_revisions r
            JOIN workflows w ON w.id = r.workflow_id AND w.enabled_revision = r.revision
            WHERE ?1 IS NULL OR w.bot_id = ?1 ORDER BY w.bot_id, w.name`,
         )
         .bind(botId ?? null)
-        .all<EnabledRow>()
-      return results.map(revision)
+        .all<EnabledRow & { developed: number }>()
+      return results.map((row) => ({
+        ...revision(row),
+        ...(row.developed === 1 && { developed: true }),
+      }))
     },
     listWorkflowRevisions: async (
       botId: string,

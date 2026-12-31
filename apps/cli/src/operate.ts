@@ -29,7 +29,7 @@ const botOf = async ({ directory, environment, print }: CommandOptions) => {
  * The lines of `text` without terminal control codes. A bot often logs what strangers wrote in
  * Discord, which could otherwise rewrite what the terminal shows.
  */
-const plainLines = (text: string) =>
+export const plainLines = (text: string) =>
   stripVTControlCharacters(text)
     .split(/\r?\n/)
     // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what goes.

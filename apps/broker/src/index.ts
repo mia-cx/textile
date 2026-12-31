@@ -42,7 +42,8 @@ import {
 import { Effect, Redacted } from 'effect'
 import { activitySignIn, type Caller, type SignInAnswer, type TokenOwner } from './activity.ts'
 import { agentCalls } from './agent.ts'
-import { agentSockets } from './agent-sockets.ts'
+import { agentSockets, type Connected } from './agent-sockets.ts'
+import { devSockets } from './dev-sockets.ts'
 import { importKeys, openEnvelope, sealEnvelope } from './envelope.ts'
 import { previewTokens } from './previews.ts'
 import { servedValues } from './served.ts'
@@ -233,15 +234,21 @@ export class Bot extends DurableObject<Env> {
   /** Agents' calls through central, on the same buckets as the bot's workflows. */
   readonly #agent = agentCalls(this.#limiter, REST, this.env.NEW_TOKENS_PER_PERSON)
   readonly #turns = botTurns()
-  /** The agents people keep connected to the bot, which its workflows reach by name. */
-  readonly #connected = agentSockets(this.ctx, async ({ userId, grantId, byGrant }) => {
+  /** Whether a socket's person and login may still use the bot. */
+  readonly #stands = async ({ userId, grantId, byGrant }: Connected) => {
     // Any read failing fails this message, and the socket stays.
     const storage = await this.#storage.get()
     if (!(await storage.isAllowedUser(userId))) return false
     if (grantId === undefined) return true
     if (!(await storage.useClientGrant(grantId, userId))) return false
     return byGrant !== true || roleOn(await this.application(this.#botId), userId) === 'manage'
-  })
+  }
+  /** The agents people keep connected to the bot, which its workflows reach by name. */
+  readonly #connected = agentSockets(this.ctx, this.#stands)
+  /** The bot's workflows that people run on their own computers. */
+  readonly #developed = devSockets(this.ctx, this.#stands, (request, run) =>
+    this.serve(request, run),
+  )
   /** The read of the bot's application under way, which every caller meanwhile shares. */
   #reading: Promise<RemoteAnswer> | undefined
   /** The bot's Activity sign-in: its OAuth2 budget, and whom tokens belong to, kept briefly. */
@@ -254,20 +261,51 @@ export class Bot extends DurableObject<Env> {
   }
 
   /**
-   * Open an agent's WebSocket at `/agents/<name>`, for the person central names in
-   * `CONNECTED_HEADER`. Only central's binding reaches it, once it checked their login and that
-   * they may act as the bot, by its token or their agent's grant.
+   * Open an agent's WebSocket at `/agents/<name>`, or a developed workflow's at
+   * `/agents/dev/<workflow>`, for the person central names in `CONNECTED_HEADER`. Only central's
+   * binding reaches it, once it checked their login and that they may act as the bot, by its token or
+   * their agent's grant.
    */
-  fetch(request: Request): Response {
+  async fetch(request: Request): Promise<Response> {
     const connected = request.headers.get(CONNECTED_HEADER)
-    const name = new URL(request.url).pathname.split('/').at(-1) ?? ''
+    const [, , name = '', workflow] = new URL(request.url).pathname.split('/')
     if (connected === null || !AGENT_NAME.test(name)) return new Response(null, { status: 404 })
-    return this.#connected.accept(name, JSON.parse(connected))
+    const { botId, ...person }: Connected & { readonly botId: string } = JSON.parse(connected)
+    if (workflow === undefined) return this.#connected.accept(name, person)
+    const storage = await this.#storage.get()
+    if (!(await storage.setDeveloped(botId, workflow, person.userId))) {
+      return Response.json({ error: 'workflow_not_enabled' }, { status: 409 })
+    }
+    return this.#developed.accept({ ...person, botId, workflow })
   }
 
-  /** Called by workerd, for a message on any agent's socket. */
-  webSocketMessage(_socket: WebSocket, data: string | ArrayBuffer): void {
-    this.#connected.confirmed(data)
+  /** Called by workerd, for a message on any agent's or developer's socket. */
+  async webSocketMessage(socket: WorkerWebSocket, data: string | ArrayBuffer): Promise<void> {
+    if (this.#developed.owns(socket)) await this.#developed.message(socket, data)
+    else this.#connected.confirmed(data)
+  }
+
+  /** Called by workerd, once a socket closed. */
+  async webSocketClose(socket: WorkerWebSocket): Promise<void> {
+    if (!this.#developed.owns(socket)) return
+    const left = this.#developed.closed(socket)
+    if (left === undefined) return
+    await (await this.#storage.get()).setDeveloped(left.botId, left.workflow, null)
+  }
+
+  /** As `webSocketClose`, for a connection that broke. */
+  webSocketError(socket: WorkerWebSocket): Promise<void> {
+    return this.webSocketClose(socket)
+  }
+
+  /**
+   * Run `workflow` on the computer of whoever develops it, on `input` as JSON, and resolve what it
+   * reported, or undefined, having run nothing, while nobody does. Only the dispatch Worker calls it,
+   * with the run it would give the workflow's user Worker.
+   */
+  develop(workflow: string, run: Run, input: string): Promise<string | undefined> {
+    this.#serving(run.botId)
+    return this.#developed.run(workflow, run, input)
   }
 
   /** Each object serves the bot it is named for, which every call names too. */

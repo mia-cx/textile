@@ -75,6 +75,11 @@ export interface BotBroker extends DatabasePreviews {
     revision: number,
     seal: string,
   ): RevisionTerms | undefined
+  /**
+   * What `workflow` reported of `run` on the computer of whoever develops it there, on `input` as
+   * JSON, or undefined, having run nothing, while nobody does. Rejects when that computer goes away.
+   */
+  develop(workflow: string, run: Run, input: string): string | undefined
 }
 
 /** A run nobody waits on but its answer: it outlives the request that started it only there. */
@@ -248,8 +253,9 @@ export interface RunOptions {
 
 /**
  * Run `revision`'s user Worker once, deploying it first when the namespace lacks it. One that may
- * not run crashes with why, so its record says so. Rejects when `signal` aborts, and with
- * `TooLate`, having run nothing, past `startBy`.
+ * not run crashes with why, so its record says so. While someone develops the workflow, it runs on
+ * their computer instead. Rejects when `signal` aborts, and with `TooLate`, having run nothing, past
+ * `startBy`.
  */
 export const run = async (
   env: Env,
@@ -274,6 +280,10 @@ export const run = async (
     signal,
     ...(startBy === undefined ? {} : { startBy }),
     redeploy: () => deployFromStorage(env, storage, revision),
+    ...(revision.developed && {
+      elsewhere: async (outbound, body) =>
+        botOf(env, revision.botId).develop(revision.name, outbound, body),
+    }),
   })
 }
 
@@ -287,6 +297,8 @@ export interface Invocation extends Pick<RunOptions, 'input' | 'timeoutMs' | 'si
    * upload that just happened to arrive, then crashes.
    */
   readonly redeploy?: () => Promise<void>
+  /** Runs it somewhere else, answering as the user Worker would, or undefined to run it here. */
+  readonly elsewhere?: (outbound: Run, body: string) => Promise<string | undefined>
 }
 
 /**
@@ -333,8 +345,9 @@ const reachUploaded = async <A>(
  */
 export const invoke = async (
   env: Env,
-  { name, outbound: params, input, timeoutMs, signal, startBy, redeploy }: Invocation,
+  { name, outbound: params, input, timeoutMs, signal, startBy, redeploy, elsewhere }: Invocation,
 ): Promise<ScriptOutcome> => {
+  const body = JSON.stringify(input)
   const deadline = AbortSignal.timeout(timeoutMs)
   const stopped = AbortSignal.any([signal, deadline])
   // The deadline below stops the wait; this one stops the run acting once the wait is over.
@@ -343,15 +356,15 @@ export const invoke = async (
     if (startBy !== undefined && Date.now() > startBy) {
       throw new TooLate(`It could not start by its deadline, ${new Date(startBy).toISOString()}.`)
     }
+    const answered = elsewhere && (await until(elsewhere(outbound.run, body), stopped))
+    if (answered !== undefined) return answered
     const worker = await env.DISPATCHER.get(name, {}, { outbound, limits: { cpuMs: timeoutMs } })
     // A rebuild or upload can outlast the run's deadline, or the caller can hang up meanwhile.
     // Starting the user Worker then would run its side effects after the run was given up on.
     stopped.throwIfAborted()
     // The deadline stops the wait, not the run: it ends with this request, within its CPU limit.
     const response = await until(
-      worker.fetch(
-        new Request('https://run.internal/', { method: 'POST', body: JSON.stringify(input) }),
-      ),
+      worker.fetch(new Request('https://run.internal/', { method: 'POST', body })),
       stopped,
     )
     return until(response.text(), stopped)

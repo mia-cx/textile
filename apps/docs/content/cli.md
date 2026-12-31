@@ -129,6 +129,50 @@ so each environment has its own: set a secret once for each. Sign in with all of
 Without `--env`, a command acts on the `application_id` at the top. Leave that one out, and a command
 without `--env` stops and names the environments, so nobody deploys to production by accident.
 
+## Run it on your computer
+
+`textile dev` runs your workflows on your own computer, with the live events of your dev bot. Save a
+file, and the next event runs the new code.
+
+It needs all of Textile. Build it once, in the folder you cloned, and again after you update it:
+
+```sh
+npx pnpm install
+npx pnpm build
+```
+
+Add `[env.dev]` to `textile.toml`, as [Environments](#environments) shows. Then, in your project:
+
+```sh
+textile dev
+```
+
+```text
+Deploying to application 234567890123456789, environment dev
+Published hello, revision 1
+Enabled hello, revision 1
+Loaded hello
+Running on this computer. Save a file to load it again, or press Ctrl-C to stop.
+hello: MESSAGE_CREATE completed in 212 ms
+```
+
+It deploys once when it starts, and again when you change what your bot listens for or anything in
+`textile.toml`. Other changes stay on your computer. After you stop it, or while your computer is
+offline, the bot runs what was last deployed.
+
+Your code has the grants in `textile.toml`, as when it's deployed, and never your bot's token. Two
+things are your computer's own:
+
+- **Secrets** come from a file named `.env.dev` in your project, with a line such as
+  `WEATHER_API_KEY=your-key` for each. A deploy still needs them [set on the bot](#secrets) too.
+- **The database** is a new, empty one in the `.textile` folder.
+
+Keep both out of git: add `.env*` and `.textile` to `.gitignore`, which `textile init` does for a new
+project. Stored values (`kv`) are the dev bot's.
+
+For another environment's bot, use `textile dev --env staging`. One computer at a time runs a
+workflow, and starting it on a second one stops the first.
+
 ## Secrets
 
 ```sh

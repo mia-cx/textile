@@ -180,6 +180,7 @@ export interface Change {
     | 'reset-settings'
     | 'trust-repository'
     | 'untrust-repository'
+    | 'develop'
   /** The revision published or enabled; null for every other change. */
   readonly revision: number | null
   /**

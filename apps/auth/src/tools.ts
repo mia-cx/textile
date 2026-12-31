@@ -610,6 +610,7 @@ export const localTools = (
       headers: {
         upgrade: 'websocket',
         [CONNECTED_HEADER]: JSON.stringify({
+          botId,
           userId: actorId,
           grantId,
           byGrant: admitted.token === undefined,
