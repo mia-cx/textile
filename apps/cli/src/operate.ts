@@ -43,9 +43,9 @@ export const showLogs = async ({
   print,
   ...query
 }: CommandOptions & { readonly name?: string; readonly failed: boolean }) => {
-  const { token } = await botOf(directory)
+  const { acting } = await botOf(directory)
   const { runs } = await callTool<{ readonly runs: ReadonlyArray<Run> }>(
-    token,
+    acting,
     'discord_workflow_logs',
     query,
   )
@@ -69,9 +69,9 @@ export const rollBack = async ({
   name,
   revision,
 }: CommandOptions & { readonly name: string; readonly revision: number | undefined }) => {
-  const { token } = await botOf(directory)
+  const { acting } = await botOf(directory)
   const earlier = async () => {
-    const { workflows, changes } = await callTool<Listing>(token, 'discord_workflow_list', {})
+    const { workflows, changes } = await callTool<Listing>(acting, 'discord_workflow_list', {})
     const current = workflows.find((workflow) => workflow.name === name)?.enabled?.revision
     if (current === undefined) {
       throw new RelayError(
@@ -92,7 +92,7 @@ export const rollBack = async ({
       `Textile's recent changes don't show which revision ran before ${current}. To run revision ${current - 1}: textile rollback ${name} ${current - 1}.`,
     )
   }
-  const enabled = await callTool<Revision>(token, 'discord_workflow_enable', {
+  const enabled = await callTool<Revision>(acting, 'discord_workflow_enable', {
     name,
     revision: revision ?? (await earlier()),
   })
@@ -109,6 +109,6 @@ export const setSecret = async ({
 }: CommandOptions & { readonly name: string; readonly read: () => Promise<string> }) => {
   const bot = await botOf(directory)
   const value = await read()
-  await callTool(bot.token, 'discord_secret_set', { name, value })
-  print(`Set ${name} for ${bot.name}.`)
+  await callTool(bot.acting, 'discord_secret_set', { name, value })
+  print(`Set ${name} for ${bot.label}.`)
 }

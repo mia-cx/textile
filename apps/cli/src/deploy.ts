@@ -50,7 +50,7 @@ export const deploy = async ({ directory, confirm, yes, print }: DeployOptions) 
   )
   const { resource } = await savedLogin()
   const bot = await findBot(config.applicationId)
-  const listing = await callTool<Listing>(bot.token, 'discord_workflow_list', {})
+  const listing = await callTool<Listing>(bot.acting, 'discord_workflow_list', {})
   const running = new Map(
     listing.workflows.flatMap(({ name, enabled }) => (enabled ? [[name, enabled.grants]] : [])),
   )
@@ -62,14 +62,14 @@ export const deploy = async ({ directory, confirm, yes, print }: DeployOptions) 
     throw new RelayError([...added, 'Run textile deploy --yes to allow them.'].join('\n'))
   }
 
-  print(`Deploying to ${bot.name} (${config.applicationId})`)
+  print(`Deploying to ${bot.label}`)
   const published: Array<{ readonly name: string; readonly revision: number }> = []
   for (const { name, grants, secrets, database, code } of workflows) {
     const { revision, warnings } = await naming(
       `Publishing ${name} failed, so nothing was enabled`,
       () =>
         callTool<Revision & { readonly warnings: ReadonlyArray<string> }>(
-          bot.token,
+          bot.acting,
           'discord_workflow_publish',
           { name, grants, secrets, database, ...code },
           PUBLISH_TIMEOUT_MS,
@@ -88,7 +88,7 @@ export const deploy = async ({ directory, confirm, yes, print }: DeployOptions) 
 
   for (const { name, revision } of published) {
     const { route, schedules } = await naming(`Enabling ${name} failed`, () =>
-      callTool<Revision>(bot.token, 'discord_workflow_enable', { name, revision }),
+      callTool<Revision>(bot.acting, 'discord_workflow_enable', { name, revision }),
     )
     print(`Enabled ${name}, revision ${revision}`)
     if (route !== null) print(`  Route: ${new URL(route, resource)}`)
