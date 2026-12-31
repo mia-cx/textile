@@ -7,12 +7,17 @@ const href = $derived(markdownPath(page.url.pathname))
 let copied = $state(false)
 let failed = $state(false)
 
+async function twin() {
+  const response = await fetch(href, { headers: { accept: 'text/markdown' } })
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  return new Blob([await response.text()], { type: 'text/plain' })
+}
+
 async function copy() {
   failed = false
   try {
-    const response = await fetch(href, { headers: { accept: 'text/markdown' } })
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    await navigator.clipboard.writeText(await response.text())
+    // Safari lets only the click itself write to the clipboard, so the write starts here and its text follows.
+    await navigator.clipboard.write([new ClipboardItem({ 'text/plain': twin() })])
     copied = true
     setTimeout(() => (copied = false), 2000)
   } catch {

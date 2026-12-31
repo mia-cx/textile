@@ -2,6 +2,7 @@
 import { onMount } from 'svelte'
 import { advance, STILL_TIME } from './clock'
 import { FIELD_SLOT, type Field, type Point, pluckField, position } from './geometry'
+import { keepDrawing, pixelRatio } from './gpu'
 import { listen, PLUCK } from './pluck'
 import { hex, type Palette, type Renderer, type RGB, still, webgl2, webgpu } from './renderer'
 
@@ -32,11 +33,15 @@ let marks = $state<ReadonlyArray<{ text: string; x: number; y: number; below: bo
 /** The marks' elements, which ride their threads: each frame moves them, without a render. */
 const knots: HTMLElement[] = $state([])
 let kind = $state<Renderer['kind']>()
-
-/** Device pixels per CSS pixel, at most: finer than this costs fill rate without looking finer. */
-const MAX_DPR = 2
-/** How many lost GPU devices the field replaces before it stops asking for WebGPU. */
-const MAX_GPU_RECOVERIES = 1
+/** Lays the field out again, once mounted. */
+let remeasure: (() => void) | undefined
+// The target binds after this mounts, and it can change size while the field's box keeps its own.
+$effect(() => {
+  if (!target) return
+  const resize = new ResizeObserver(() => remeasure?.())
+  resize.observe(target)
+  return () => resize.disconnect()
+})
 
 /** `rgb(r, g, b)`, as computed styles report colours. */
 const rgb = (value: string): RGB => {
@@ -51,7 +56,6 @@ onMount(() => {
   let visible = false
   let frame = 0
   let time = STILL_TIME
-  let destroyed = false
   /** The canvas no longer shows the current frame: it was resized, or the still frame changed. */
   let dirty = false
   const motion = matchMedia('(prefers-reduced-motion: no-preference)')
@@ -114,7 +118,7 @@ onMount(() => {
     const rect = box.getBoundingClientRect()
     if (rect.width === 0 || rect.height === 0) return
     origin = [rect.left + scrollX, rect.top + scrollY]
-    const dpr = Math.min(devicePixelRatio, MAX_DPR)
+    const dpr = pixelRatio(rect.width, rect.height)
     canvas.width = Math.round(rect.width * dpr)
     canvas.height = Math.round(rect.height * dpr)
     const style = getComputedStyle(box)
@@ -140,50 +144,9 @@ onMount(() => {
     refresh()
   }
 
-  /** A canvas keeps its first context, so starting over, or past a failed renderer, needs a fresh one. */
-  const replaceCanvas = () => {
-    const fresh = canvas.cloneNode() as HTMLCanvasElement
-    canvas.replaceWith(fresh)
-    canvas = fresh
-  }
-
-  /**
-   * WebGPU, then WebGL2, then canvas 2D. A lost GPU device starts the field over on a new device, once; a device lost
-   * again (a new one can arrive already lost) means WebGPU isn't dependable here, so the field falls back.
-   */
-  let losses = 0
-  const start = async () => {
-    renderer = undefined
-    const attempts = losses > MAX_GPU_RECOVERIES ? [webgl2, still] : [webgpu, webgl2, still]
-    for (const attempt of attempts) {
-      try {
-        renderer = await attempt(canvas)
-      } catch (error) {
-        // Unmounted meanwhile, which clears the canvas binding: no next attempt to make room for.
-        if (destroyed) break
-        // biome-ignore lint/suspicious/noConsole: the field still draws with the next renderer; the console is where the failure gets reported.
-        console.warn('The thread field fell back to a simpler renderer.', error)
-        replaceCanvas()
-      }
-      if (renderer || destroyed) break
-    }
-    if (destroyed) return renderer?.destroy()
-    kind = renderer?.kind
-    renderer?.lost?.then(() => {
-      if (destroyed) return
-      losses += 1
-      cancelAnimationFrame(frame)
-      frame = 0
-      replaceCanvas()
-      void start()
-    })
-    measure()
-    refresh()
-  }
-
+  remeasure = measure
   const resize = new ResizeObserver(measure)
   resize.observe(box)
-  if (target) resize.observe(target)
   // Webfonts swap in after the first layout and reflow the copy that `layout` may measure.
   document.fonts.addEventListener('loadingdone', measure)
   const seen = new IntersectionObserver(([entry]) => {
@@ -202,10 +165,23 @@ onMount(() => {
   }
   document.addEventListener('visibilitychange', onVisibility)
   motion.addEventListener('change', onMotion)
-  void start()
+  const stop = keepDrawing(
+    canvas,
+    [webgpu, webgl2, still],
+    (fresh) => {
+      canvas = fresh
+    },
+    (next) => {
+      renderer = next
+      kind = next?.kind
+      measure()
+      refresh()
+    },
+  )
 
   return () => {
-    destroyed = true
+    remeasure = undefined
+    stop()
     stopListening()
     cancelAnimationFrame(frame)
     resize.disconnect()
@@ -213,7 +189,6 @@ onMount(() => {
     seen.disconnect()
     document.removeEventListener('visibilitychange', onVisibility)
     motion.removeEventListener('change', onMotion)
-    renderer?.destroy()
   }
 })
 </script>
