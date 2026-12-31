@@ -174,7 +174,7 @@ export interface RevisionAnswer {
   readonly revision: Revision
 }
 
-const UNAVAILABLE = "This couldn't be loaded. Try again in a minute."
+export const UNAVAILABLE = "This couldn't be loaded. Try again in a minute."
 
 /**
  * Ask the auth server's dashboard API for `path`, as the signed-in person. Signed out, or with a sign-in it no longer
@@ -262,7 +262,7 @@ export async function dashboardQuery<Answer = QueryAnswer>(
 }
 
 /** One dashboard API request, as the signed-in person, sending them to sign in or 404 as `dashboardApi` says. */
-async function call(locals: App.Locals, cookies: Cookies, path: string, init: RequestInit) {
+export async function call(locals: App.Locals, cookies: Cookies, path: string, init: RequestInit) {
   if (locals.env.DASHBOARD !== 'on') error(404, 'Not found')
   if (locals.session === undefined) redirect(303, '/login')
   const { issuer } = signInConfig(locals.env)

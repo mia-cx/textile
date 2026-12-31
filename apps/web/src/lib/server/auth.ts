@@ -14,6 +14,8 @@ export interface Flow {
   readonly state: string
   readonly verifier: string
   readonly clientId: string
+  /** Started from the servers' page, to list a person's servers, so it goes back there. */
+  readonly servers?: boolean
 }
 
 /** Where a sign-in that didn't finish lands: nobody turned the person away, so `/access` asks them to try again. */

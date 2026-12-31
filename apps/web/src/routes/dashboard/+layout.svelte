@@ -1,6 +1,6 @@
 <script lang="ts">
 import BotState from '#lib/components/BotState.svelte'
-import ConsoleTabs from '#lib/components/ConsoleTabs.svelte'
+import Console from '#lib/components/Console.svelte'
 import { afterNavigate } from '$app/navigation'
 import { page } from '$app/state'
 
@@ -10,113 +10,48 @@ let { data, children } = $props()
 const current = $derived(data.bots.find((bot) => bot.id === page.params.bot))
 let switching = $state(false)
 
-/** Where the console starts: a person's bots, and the agents they connected. */
-const HOME_TABS = [
-  { href: '/dashboard', label: 'Bots' },
-  { href: '/dashboard/agents', label: 'Agents' },
-]
-
 // The switcher's list closes once it has taken someone to another bot.
 afterNavigate(() => {
   switching = false
 })
 </script>
 
-<!-- Per person, and only where the auth server serves it, so none of the console is one of the site's listed pages. -->
-<svelte:head>
-  <meta name="robots" content="noindex" />
-</svelte:head>
-
-<div class="console">
-  <header class="bar">
-    <nav class="trail" aria-label="Console">
-      <a class="home" href="/dashboard"><img src="/icons/light-64.png" alt="" width="20" height="20" />textile</a>
-      {#if page.params.bot !== undefined}
-        <span class="slash" aria-hidden="true">/</span>
-        <details class="switcher" bind:open={switching}>
-          <summary>
-            {#if current !== undefined}
-              <img class="avatar" src={current.avatarUrl} alt="" width="20" height="20" />
-            {/if}
-            <span class="current">{current?.name ?? page.params.bot}</span>
-          </summary>
-          <ul class="menu" aria-label="Your bots">
-            {#each data.bots as bot (bot.id)}
-              <li>
-                <a href="/dashboard/{bot.id}" aria-current={bot.id === current?.id ? 'page' : undefined}>
-                  <img class="avatar" src={bot.avatarUrl} alt="" width="20" height="20" />
-                  <span class="menu-name">{bot.name ?? 'Unnamed bot'}</span>
-                  <BotState running={bot.running} refused={bot.refused} />
-                </a>
-              </li>
-            {/each}
-            <li class="menu-add"><a href="/dashboard#add-bot">Add a bot</a></li>
-            <li><a href="/dashboard/agents">Agents</a></li>
-            <!-- On a phone, where the bar has room for the switcher alone. -->
-            <li class="menu-account"><a href="/docs/">Docs</a></li>
-            <li class="menu-account">
-              <form method="POST" action="/logout"><button type="submit">Sign out</button></form>
-            </li>
-          </ul>
-        </details>
+{#snippet switcher()}
+  <span class="slash" aria-hidden="true">/</span>
+  <details class="switcher" bind:open={switching}>
+    <summary>
+      {#if current !== undefined}
+        <img class="avatar" src={current.avatarUrl} alt="" width="20" height="20" />
       {/if}
-    </nav>
-    <nav class="account" class:in-menu={page.params.bot !== undefined} aria-label="Account">
-      <a href="/docs/">Docs</a>
-      <form method="POST" action="/logout">
-        <button type="submit">Sign out</button>
-      </form>
-    </nav>
-  </header>
-  {#if page.params.bot === undefined}
-    <ConsoleTabs label="Bots and agents" tabs={HOME_TABS} here={page.url.pathname.replace(/\/$/, '')} />
-  {/if}
+      <span class="current">{current?.name ?? page.params.bot}</span>
+    </summary>
+    <ul class="menu" aria-label="Your bots">
+      {#each data.bots as bot (bot.id)}
+        <li>
+          <a href="/dashboard/{bot.id}" aria-current={bot.id === current?.id ? 'page' : undefined}>
+            <img class="avatar" src={bot.avatarUrl} alt="" width="20" height="20" />
+            <span class="menu-name">{bot.name ?? 'Unnamed bot'}</span>
+            <BotState running={bot.running} refused={bot.refused} />
+          </a>
+        </li>
+      {/each}
+      <li class="menu-add"><a href="/dashboard#add-bot">Add a bot</a></li>
+      <li><a href="/servers">Servers</a></li>
+      <li><a href="/dashboard/agents">Agents</a></li>
+      <!-- On a phone, where the bar has room for the switcher alone. -->
+      <li class="menu-account"><a href="/docs/">Docs</a></li>
+      <li class="menu-account">
+        <form method="POST" action="/logout"><button type="submit">Sign out</button></form>
+      </li>
+    </ul>
+  </details>
+{/snippet}
+
+<Console here={page.url.pathname.replace(/\/$/, '')} switcher={page.params.bot === undefined ? undefined : switcher}>
   {@render children()}
-</div>
+</Console>
 
 <style>
-  /* A console, denser than the site's reading pages: 15px text, rows of facts, controls where their subject is. */
-  .console {
-    min-height: 100dvh;
-    font-size: 0.9375rem;
-    line-height: 1.5;
-  }
-  .bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-    height: 3.5rem;
-    padding-inline: calc(var(--console-inset) - 0.625rem);
-  }
-  .trail,
-  .account {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    min-width: 0;
-  }
-  .home {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.5rem;
-    min-height: 2.75rem;
-    padding-inline: 0.625rem;
-    color: var(--ink);
-    font-size: 1.125rem;
-    font-weight: 600;
-    letter-spacing: -0.04em;
-    text-decoration: none;
-  }
-  /* The mark is light; on paper it would wash out, so light mode shows the name alone. */
-  .home img {
-    display: none;
-  }
-  @media (prefers-color-scheme: dark) {
-    .home img {
-      display: block;
-    }
-  }
   .slash {
     color: var(--rule-strong);
     font-size: 1.25rem;
@@ -214,39 +149,14 @@ afterNavigate(() => {
   .menu-account {
     display: none;
   }
-  .account a,
-  .account button {
-    display: inline-flex;
-    align-items: center;
-    min-height: 2.25rem;
-    padding: 0 0.625rem;
-    border-radius: var(--radius-s);
-    color: var(--muted);
-    text-decoration: none;
-    cursor: pointer;
-  }
-  .account a:hover,
-  .account button:hover {
-    background: var(--sunken);
-    color: var(--ink);
-  }
-  /* On a phone the menu spans the bar and takes the account links, and everything in both is a finger tall. */
+  /* On a phone the menu spans the bar and takes the account links, and everything in it is a finger tall. */
   @media (max-width: 40rem) {
-    .bar {
-      position: relative;
-      gap: 0.5rem;
-    }
-    .trail {
-      gap: 0;
-    }
     .switcher {
       position: static;
     }
     .switcher summary,
     .menu a,
-    .menu button,
-    .account a,
-    .account button {
+    .menu button {
       min-height: 2.75rem;
     }
     .menu {
@@ -264,14 +174,5 @@ afterNavigate(() => {
     .menu-account {
       display: block;
     }
-    .account.in-menu {
-      display: none;
-    }
-  }
-  /* The bar, the tabs, and every page line up on one column, 78rem at most, centred on a wide screen. Its percentage
-     resolves against the full-width block it pads. */
-  :global(:root) {
-    --console-gutter: clamp(1rem, 3vw, 2rem);
-    --console-inset: max(var(--console-gutter), (100% - 78rem) / 2);
   }
 </style>

@@ -83,6 +83,14 @@ answer the command, `guild` checks who may choose a role, and `role` gives it.
   that declares settings also keeps what it declares under `textile:settings`, written as it runs
   whenever that changes. Leave that key alone.
 
+### On the site
+
+A feature also shows on the site, under Servers, as a form over all its settings, with nothing more
+to write. It appears once the enabled workflow has run with it. Someone with Manage Server in a
+server the bot is in can change it there under the same rules as the command, and both read and
+write the same settings. The site shows your names and descriptions, so write them for the people
+who run servers. It lists only the channels that person can see. Users are typed as IDs.
+
 ### Register the command
 
 Register each feature's command once, and again whenever its settings change. Run a script with
