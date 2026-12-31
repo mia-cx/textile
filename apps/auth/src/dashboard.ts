@@ -37,7 +37,7 @@
 import type { DatabaseAnswer, DatabaseQuery, WorkflowManager } from '@textile/isolate/cloud'
 import type { BotRole, LinkedBot, ShardState, Storage } from '@textile/storage'
 import { botIdFromToken } from './hosts.ts'
-import { TEAM_FRESH_MS } from './team.ts'
+import { refreshTeamsOf, TEAM_FRESH_MS } from './team.ts'
 import type { Brought } from './token.ts'
 
 /** Where the dashboard's API is served. */
@@ -129,8 +129,6 @@ const RUNS_SHOWN = 50
 const SCHEDULES_SHOWN = 1000
 /** How many stored values a page of them holds. */
 const VALUES_PER_PAGE = 50
-/** How many stale teams a listing reads from Discord first, at most. */
-const TEAMS_PER_LISTING = 20
 /** How many rows a page of a table holds. */
 const ROWS_PER_PAGE = 50
 /** The rows one query answers with at most (`DATABASE_ROWS_SHOWN`), so the tables are read a page at a time. */
@@ -518,13 +516,13 @@ export const createDashboard = ({
       if (root !== 'bots') return notFound()
       const stored = await storage()
       // Teams are read again first when stale: about one bot, its own, so whoever left it is
-      // turned away; listing, the person's stale ones and some never read, so owners find theirs.
+      // turned away; listing, a moment's worth of those that may name the person.
       const now = Date.now()
-      const stale =
-        botId === undefined
-          ? await stored.teamsToCheck(userId, now - TEAM_FRESH_MS, TEAMS_PER_LISTING)
-          : [botId]
-      if (refreshTeam !== undefined) await Promise.all(stale.map(refreshTeam))
+      if (refreshTeam !== undefined) {
+        await (botId === undefined
+          ? refreshTeamsOf(stored, refreshTeam, userId)
+          : refreshTeam(botId))
+      }
       // A team not confirmed lately, as when Discord stops answering its token, grants nothing.
       const linked = await stored.linkedBots(userId, now - TEAM_FRESH_MS)
       if (botId === undefined && !writing) return json(200, { bots: await describe(linked) })

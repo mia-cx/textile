@@ -218,19 +218,28 @@ export const returnFromDiscord = async (
   return { callback, response }
 }
 
-/** The answer a browser posts from the consent page, `grant` being the page's sealed grant. */
+/**
+ * The answer a browser posts from the consent page, `grant` being the page's sealed grant, and
+ * `fields` the bots ticked and the token typed there.
+ */
 export const answerConsent = (
   relay: Relay,
   started: Awaited<ReturnType<typeof beginLogin>>,
   grant: string,
-  decision: 'allow' | 'deny',
+  decision: 'allow' | 'deny' | 'add',
   headers: Record<string, string> = { cookie: started.cookie, origin: started.origin },
+  { bots = [], token = '' }: { bots?: ReadonlyArray<string>; token?: string } = {},
 ) =>
   relay.fetch(
     new Request(`${started.origin}/authorize`, {
       method: 'POST',
       headers,
-      body: new URLSearchParams({ grant, decision }),
+      body: new URLSearchParams([
+        ['grant', grant],
+        ...bots.map((bot) => ['bot', bot]),
+        ['token', token],
+        ['decision', decision],
+      ]),
     }),
   )
 

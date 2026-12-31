@@ -87,7 +87,17 @@ const asBot = (route: string) => {
   return roles === undefined ? undefined : { user: { id: member }, roles }
 }
 
+/** Another bot with settings, whose servers Discord doesn't list until `answerSlow` is called. */
+const SLOW_BOT = '345678901234567891'
+const SLOW_TOKEN = `${Buffer.from(SLOW_BOT).toString('base64')}.G1x2y3.private-slow`
+let answerSlow = () => {}
+const slowAnswer = new Promise<void>((resolve) => (answerSlow = resolve))
+
 const discord = async (request: Request) => {
+  if (request.headers.get('authorization') === `Bot ${SLOW_TOKEN}`) {
+    await slowAnswer
+    return Response.json([])
+  }
   if (request.headers.get('authorization') !== `Bot ${TOKEN}`) {
     return oauth.fetch(request.url, await plain(request))
   }
@@ -135,6 +145,27 @@ const set = (token: string, changes: Record<string, unknown>) =>
 /** What the slash command and the feature read: the workflow's own KV. */
 const stored = async () =>
   JSON.parse((await storage.loadWorkflowValue(workflowId, `settings:autorole:${SERVER}`)) ?? 'null')
+
+/** Store bot `botId` with a workflow that has settings, and return the workflow's ID. */
+const addBot = async (botId: string, token: string) => {
+  await createTokenVault(VAULT_KEY, storage, { derivedKeys: true }).store(botId, token)
+  const published = await storage.publishWorkflow({
+    botId,
+    name: WORKFLOW,
+    source: '',
+    bundle: '',
+    packages: [],
+    grants: { operations: [], families: [], hosts: [] },
+    events: ['interactionCreate'],
+    intents: 1,
+    route: false,
+    schedules: [],
+    settings: [PUBLISHED_FEATURE],
+    actorId: owner.id,
+  })
+  await storage.setEnabledRevision(botId, WORKFLOW, 1, owner.id, new Date())
+  return published.workflowId
+}
 
 beforeAll(async () => {
   const [auth, broker] = await Promise.all([
@@ -189,23 +220,7 @@ beforeAll(async () => {
   )
   await mf.ready
 
-  await createTokenVault(VAULT_KEY, storage, { derivedKeys: true }).store(BOT, TOKEN)
-  const published = await storage.publishWorkflow({
-    botId: BOT,
-    name: WORKFLOW,
-    source: '',
-    bundle: '',
-    packages: [],
-    grants: { operations: [], families: [], hosts: [] },
-    events: ['interactionCreate'],
-    intents: 1,
-    route: false,
-    schedules: [],
-    settings: [PUBLISHED_FEATURE],
-    actorId: owner.id,
-  })
-  workflowId = published.workflowId
-  await storage.setEnabledRevision(BOT, WORKFLOW, 1, owner.id, new Date())
+  workflowId = await addBot(BOT, TOKEN)
 }, 120_000)
 
 afterAll(async () => {
@@ -239,6 +254,16 @@ describe('the panels’ servers', () => {
       },
     })
   })
+
+  it('lists the others within seconds while Discord is slow to answer about one bot', async () => {
+    await addBot(SLOW_BOT, SLOW_TOKEN)
+    try {
+      const { body } = await api(await signIn(moderator.id), 'servers')
+      expect(body.servers).toMatchObject([{ id: SERVER }])
+    } finally {
+      answerSlow()
+    }
+  }, 10_000)
 
   it('keeps a sign-in from before the scope signed in, and says what listing needs', async () => {
     const before = await signIn(moderator.id, 'identify guilds.join')

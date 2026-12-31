@@ -4,16 +4,10 @@ description: What each credential grants, where bot tokens live, what agent code
 order: 6
 ---
 
-## Two credentials, two questions
+## Who is asking, and as which bot
 
-Every HTTP request to the relay carries two credentials:
-
-```http
-Authorization: Bearer YOUR_RELAY_OAUTH_ACCESS_TOKEN
-X-Discord-Bot-Token: YOUR_DISCORD_BOT_TOKEN
-```
-
-- **The OAuth credential says which human is asking.** Login requests Discord's `identify` scope,
+- **The OAuth credential says which human is asking.** Every request to the relay carries it, as
+  `Authorization: Bearer YOUR_RELAY_OAUTH_ACCESS_TOKEN`. Login requests Discord's `identify` scope,
   plus `guilds.join` when the operator sets a community server, so sign-in can add the human to it.
   Signing in to the site also requests `guilds`, to list the servers a person manages; an agent's
   login never does. That list grants nothing. Before the site shows or changes a server's settings,
@@ -21,14 +15,25 @@ X-Discord-Bot-Token: YOUR_DISCORD_BOT_TOKEN
   Operators restrict access with `DISCORD_OAUTH_ALLOWED_USER_IDS`: unlisted accounts can't
   finish login or use credentials issued earlier. Stored tokens, scripts, workflows, and voice
   run only with that list set.
-- **The bot token says what may be done.** Login doesn't prove bot ownership or restrict a bot to
-  that human's guild permissions. Whoever holds a bot's token holds that bot's authority,
-  including managing its workflows. Discord decides each call against the bot.
+- **The agent's record says which bots it may act as.** Where central runs on Cloudflare with the
+  storage Worker and runs the tools itself, you choose the bots as you connect the agent. The agent
+  never holds their tokens: Textile acts with the ones it stores. The page offers only bots that
+  Discord says you own, or manage through the team that owns them, and it can't be answered for a
+  bot it didn't show. An agent's bots don't change once it's connected; connect it again to choose
+  others.
+- **A bot token in `X-Discord-Bot-Token` still works in place of that choice.** Whoever holds a
+  bot's token holds that bot's authority, including managing its workflows. Elsewhere, such as a
+  relay that runs without storage, it's the only way.
 
-The relay checks both with Discord on every request and caches neither result. Responses use
-`Cache-Control: no-store`. Revoking Discord authorization or resetting the bot token stops the
-next request. Neither credential belongs in a URL, a tool argument, or a log; redact both headers
-in clients and proxies.
+Neither gives the bot more than Discord does: Discord decides each call against the bot, not
+against your own permissions in a server.
+
+The relay checks with Discord on every request and caches nothing. Without a token in the request,
+it asks Discord who manages the bot now. If you've left the bot's team, or its team gives you the
+Read-only role, the request is refused, even if you once sent the bot's token. Responses use
+`Cache-Control: no-store`. Revoking Discord authorization or resetting a bot token you send stops
+the next request. A token Textile stores works again once you replace it on the dashboard. Neither
+credential belongs in a URL, a tool argument, or a log; redact both headers in clients and proxies.
 
 ## Logins
 
@@ -38,21 +43,24 @@ Discord's own refresh token, and Discord rejects a reused one, so a stolen refre
 authorization code works at most once. No login state lives in server memory.
 
 Where central runs on Cloudflare with the storage Worker, connecting an agent also records it there:
-who connected it, the name its client gave itself, when it was connected and last used, and which
-bots it called as. The relay token carries that record's ID, and central checks it on every
+who connected it, the name its client gave itself, when it was connected and last used, which bots
+it may act as, and which it called as. The relay token carries that record's ID, and central checks it on every
 request. Revoking the agent on the dashboard's Agents page refuses its next request, voice socket,
 and refresh, so it has to sign in again. A voice socket it has open closes within about a minute,
-or once the bot host can read storage again.
+or once the bot host can read storage again. So does one opened without the bot's token, once you
+no longer manage the bot.
 While storage can't be read, central answers 503 and lets no agent in. A record is deleted 31 days
 after its last use, unless a kept workflow revision was published through it: then it stays as long
 as that revision does.
 
 ## Stored bot tokens
 
-An agent's first call for a bot stores its token in the storage Worker, encrypted with the operator's
-`TOKEN_VAULT_KEY`, and so is each Gateway shard's session. Only bot hosts hold the key. Central
-replicas, which serve MCP, read each request's bot token from its `X-Discord-Bot-Token` header
-and pass it to the bot host that owns the bot, but never store one or hold the key.
+Adding a bot, on the dashboard or as you connect an agent, stores its token in the storage Worker,
+and so does an agent's first call that sends one. Tokens are encrypted with keys derived from the
+operator's `TOKEN_VAULT_KEY`, and so is each Gateway shard's session. Bot hosts hold that key. The
+broker, which calls Discord for agents and workflows, holds only the derived keys for tokens and
+workflow secrets. Central, which serves MCP, passes on a token it is given, but never stores one or
+holds a key that opens one. No page or answer shows a stored token.
 
 ## Agent code
 

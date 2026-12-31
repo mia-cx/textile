@@ -8,7 +8,7 @@ let { data, form }: PageProps = $props()
 
 const changes = pending()
 
-/** What the bots an agent used are called; one the person doesn't manage now, or that Discord can't name, by its ID. */
+/** What the bots an agent may act as, or has used, are called; one the person doesn't manage now, or that Discord can't name, by its ID. */
 const named = (ids: ReadonlyArray<string>) =>
   ids.map((id) => data.bots.find((bot) => bot.id === id)?.name ?? id).join(', ')
 </script>
@@ -40,7 +40,7 @@ const named = (ids: ReadonlyArray<string>) =>
         <thead>
           <tr>
             <th scope="col">Agent</th>
-            <th scope="col">Bots used</th>
+            <th scope="col">Bots</th>
             <th scope="col">Connected</th>
             <th scope="col">Last used</th>
             <th scope="col"><span class="sr-only">Actions</span></th>
@@ -51,7 +51,7 @@ const named = (ids: ReadonlyArray<string>) =>
             <tr>
               <!-- The client picked its own name, so its direction stays its own too. -->
               <td class="name"><bdi>{agent.name}</bdi></td>
-              <td class="muted bots" data-label={agent.bots.length === 0 ? undefined : 'Bots used'}>{agent.bots.length === 0 ? 'No bots' : named(agent.bots)}</td>
+              <td class="muted bots" data-label={agent.bots.length === 0 ? undefined : 'Bots'}>{agent.bots.length === 0 ? 'No bots' : named(agent.bots)}</td>
               <td class="muted when" data-label="Connected"><time datetime={agent.connectedAt}>{when(agent.connectedAt)}</time></td>
               <td class="muted when" data-label={agent.lastUsedAt === null ? undefined : 'Last used'}>
                 {#if agent.lastUsedAt === null}Never used{:else}<time datetime={agent.lastUsedAt}>{when(agent.lastUsedAt)}</time>{/if}

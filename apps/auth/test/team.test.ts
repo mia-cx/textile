@@ -55,10 +55,13 @@ describe('who Discord names as managing a bot', () => {
 
 describe('reading a team again', () => {
   const fakeStorage = () => {
-    const state: { checkedAt?: number; members?: ReadonlyArray<TeamMember> } = {}
+    const state: { checkedAt?: number; triedAt?: number; members?: ReadonlyArray<TeamMember> } = {}
     return {
       state,
       storage: async () => ({
+        tryBotTeam: async (_botId: string, at: number) => {
+          state.triedAt = at
+        },
         botTeamCheckedAt: async () => state.checkedAt,
         setBotTeam: async (_botId: string, members: ReadonlyArray<TeamMember>, at: number) => {
           state.members = members
@@ -90,12 +93,17 @@ describe('reading a team again', () => {
     expect(reads).toBe(2)
   })
 
-  it('keeps the team as it was when Discord can’t be asked', async () => {
+  it('keeps the team as it was when Discord can’t be asked, and records the attempt first', async () => {
     const { state, storage } = fakeStorage()
-    const refresh = teamRefresher(storage, async () => {
-      throw new Error('no stored token')
-    })
+    const refresh = teamRefresher(
+      storage,
+      async () => {
+        expect(state).toEqual({ triedAt: 1_000 })
+        throw new Error('no stored token')
+      },
+      () => 1_000,
+    )
     await refresh('bot')
-    expect(state).toEqual({})
+    expect(state).toEqual({ triedAt: 1_000 })
   })
 })

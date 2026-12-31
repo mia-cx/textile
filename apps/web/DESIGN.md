@@ -49,8 +49,8 @@ whole row opens its link. Docs and Sign out move into the switcher, whose menu s
 an edge that hides more, with the current one brought into view. Nothing scrolls the page sideways, and every target is
 44px tall.
 
-**Agents.** One table of the agents a person connected: name, bots used, connected, last used, Revoke. An agent picks its
-own name, so it's set in `<bdi>` and never stands for who made it. A bot the person doesn't manage shows by its ID. Revoke
+**Agents.** One table of the agents a person connected: name, bots, connected, last used, Revoke. Its bots are those it may
+act as, chosen as it was connected, and any it has used by sending their token. An agent picks its own name, so it's set in `<bdi>` and never stands for who made it. A bot the person doesn't manage shows by its ID. Revoke
 asks first in a small dialog that names the agent and opens on Cancel. The dialog is a popover, so it needs no JavaScript.
 
 **Servers.** `/servers` is the console's side for people who run a Discord server. A server's page has one panel per

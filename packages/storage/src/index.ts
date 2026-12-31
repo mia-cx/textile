@@ -122,7 +122,7 @@ export interface ClientGrant {
   readonly createdAt: Date
   /** To the minute; null before the client's first request. */
   readonly lastUsedAt: Date | null
-  /** The bots it called Textile as, by ID. */
+  /** The bots it may act as without their tokens, and those it called Textile as with one, by ID. */
   readonly bots: ReadonlyArray<string>
 }
 
@@ -447,9 +447,15 @@ export interface Storage {
    */
   readonly linkedBots: (userId: string, teamSince?: number) => Promise<ReadonlyArray<LinkedBot>>
   /**
+   * The bots, in ID order, that Discord named `userId` as managing when their team was last read,
+   * however long ago: enough to offer them one, never to let them act as it. A token link counts for
+   * nothing here, and nor does the Read-only role.
+   */
+  readonly managedBots: (userId: string) => Promise<ReadonlyArray<string>>
+  /**
    * Up to `limit` bots whose team to read from Discord: first those naming `userId` whose team was
-   * read before `before`, then hosted bots whose team was never read, then any other read before
-   * `before`, oldest first.
+   * read before `before`, then hosted bots whose team nobody tried to read, then any other read
+   * before `before`, each in the order last read or tried.
    */
   readonly teamsToCheck: (
     userId: string,
@@ -462,7 +468,12 @@ export interface Storage {
     members: ReadonlyArray<TeamMember>,
     checkedAt: number,
   ) => Promise<void>
-  /** When bot `botId`'s team was last read from Discord, if it ever was. */
+  /**
+   * Record that reading bot `botId`'s team is being tried at `triedAt`, before it's known to work.
+   * Nothing is recorded for a bot storage doesn't know.
+   */
+  readonly tryBotTeam: (botId: string, triedAt: number) => Promise<void>
+  /** When bot `botId`'s team was last read from Discord: 0 if only tried, undefined if never. */
   readonly botTeamCheckedAt: (botId: string) => Promise<number | undefined>
   /**
    * Bring an offline, unrefused bot online until `online.until`, with no sessions to resume, if
@@ -926,6 +937,7 @@ const REMOTE = {
   loadBot: true,
   linkBot: true,
   linkedBots: true,
+  managedBots: true,
   createClientGrant: true,
   grantedBots: true,
   useGrantedBot: true,
@@ -934,6 +946,7 @@ const REMOTE = {
   revokeClientGrant: true,
   pruneClientGrants: true,
   setBotTeam: true,
+  tryBotTeam: true,
   botTeamCheckedAt: true,
   teamsToCheck: true,
   setBotOnline: true,
