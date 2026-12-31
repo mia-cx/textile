@@ -510,6 +510,27 @@ it("lists a bot's recent changes in words, saying who made each and where", asyn
   expect(html).toMatch(/999999999999999999 disabled retired</)
 })
 
+it('shows a change of a kind only newer code knows, as after a rollback', async () => {
+  env.DASHBOARD = 'on'
+  const newer = {
+    workflowName: null,
+    action: 'a-newer-kind',
+    revision: null,
+    subject: 'something',
+    actorId: VIEWER,
+    via: 'dashboard',
+    at: '2026-12-11T16:20:00.000Z',
+  }
+  const changes = [newer, { ...newer, workflowName: 'greeter', via: 'agent' }]
+  const path = `bots/${SOLUM.id}/workflows`
+  authServer(BOTS, { [path]: { ...WORKFLOWS[path], workflows: { workflows: [], changes } } })
+  const page = await request(`/dashboard/${SOLUM.id}`, { headers: await signedIn() })
+  expect(page.status).toBe(200)
+  const html = await page.text()
+  expect(html).toMatch(/You made a change from the dashboard</)
+  expect(html).toMatch(/You made a change to greeter through an agent</)
+})
+
 it('replaces the bot’s token, only with this bot’s, never sending it back to the page', async () => {
   env.DASHBOARD = 'on'
   authServer(BOTS, { ...WORKFLOWS, tokens: { botId: SOLUM.id } })
