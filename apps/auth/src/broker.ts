@@ -21,7 +21,6 @@ export interface AgentBroker {
   readApplication(botId: string): RemoteAnswer
   /** As `readApplication`, throwing when it can't. */
   application(botId: string): unknown
-  serversAmong(botId: string, guildIds: ReadonlyArray<string>): ReadonlyArray<string>
   server(botId: string, guildId: string, userId: string): BotServer | undefined
 }
 

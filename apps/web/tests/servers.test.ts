@@ -72,6 +72,8 @@ const ANSWER = {
 let changes: Array<{ readonly path: string; readonly body: unknown }>
 /** Why it refuses changes, if it does. */
 let refusal: string | undefined
+/** What it lists while it can't ask every bot; undefined while it can. */
+let unsure: ReadonlyArray<typeof SERVER> | undefined
 
 /** The auth server behind the `AUTH` binding: it lists servers for `NEW_TOKEN` alone, whose sign-in asked Discord. */
 const authServer = async (input: string, init?: RequestInit) => {
@@ -89,7 +91,7 @@ const authServer = async (input: string, init?: RequestInit) => {
   }
   if (path === 'servers') {
     return bearer === NEW_TOKEN
-      ? Response.json({ servers: [SERVER] })
+      ? Response.json({ servers: unsure ?? [SERVER], incomplete: unsure !== undefined })
       : Response.json({ error: 'guilds_scope' }, { status: 403 })
   }
   if (path !== `servers/${SERVER.id}`) {
@@ -97,7 +99,7 @@ const authServer = async (input: string, init?: RequestInit) => {
   }
   // By the time a change was refused, someone else has greeted differently.
   return new Response(
-    JSON.stringify(ANSWER).replace(
+    JSON.stringify({ ...ANSWER, incomplete: unsure !== undefined }).replace(
       '"greeting":"Hello"',
       changes.length > 0 ? '"greeting":"Theirs"' : '$&',
     ),
@@ -113,6 +115,7 @@ const page = async (path: string, token?: string) =>
 beforeEach(() => {
   changes = []
   refusal = undefined
+  unsure = undefined
   env.DASHBOARD = 'on'
   env.AUTH = { fetch: authServer }
 })
@@ -129,6 +132,19 @@ describe('finding a server', () => {
     expect(
       (await request('/servers/999999999999999999', { headers: await signedIn() })).status,
     ).toBe(404)
+  })
+
+  it('says when a server or bot may be missing, and never that there are none', async () => {
+    expect(await page('/servers', NEW_TOKEN)).not.toContain('may be missing')
+
+    unsure = [SERVER]
+    expect(await page('/servers', NEW_TOKEN)).toContain('Some servers may be missing')
+    expect(await page(`/servers/${SERVER.id}`)).toContain('Some bots may be missing')
+
+    unsure = []
+    const none = await page('/servers', NEW_TOKEN)
+    expect(none).toContain("Your servers couldn't be checked")
+    expect(none).not.toContain('No servers to configure')
   })
 
   it('asks Discord for their servers without signing anyone out, whether they agree or cancel', async () => {

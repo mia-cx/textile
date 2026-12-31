@@ -15,7 +15,7 @@ export const TEAM_FRESH_MS = 10 * 60 * 1000
 /** How many stale teams a page listing someone's bots has read from Discord, at most. */
 const TEAMS_PER_LISTING = 20
 /** How long a page listing what several bots answer waits for them, so one slow bot can't hold it. */
-export const LISTING_WAIT_MS = 2_000
+const LISTING_WAIT_MS = 2_000
 
 /** What `work` resolves with, failing once `ms` pass. `work` goes on. */
 export const within = async <A>(ms: number, work: Promise<A>): Promise<A> => {
