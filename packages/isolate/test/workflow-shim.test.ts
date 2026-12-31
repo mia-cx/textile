@@ -158,6 +158,7 @@ describe('the discord.js shim', () => {
         intents: 1 | 512 | 32768,
         schedules: ['0 9 * * *', '30 17 * * 5', '0 0 * * *'],
         route: false,
+        settings: [],
       },
       logs: [],
     })
