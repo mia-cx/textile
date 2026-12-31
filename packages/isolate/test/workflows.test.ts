@@ -39,9 +39,9 @@ afterEach(async () => {
 
 /**
  * Isolates that run nothing: each execution waits, in its queue like the real host's, until the
- * test finishes it. They record what each run was handed.
+ * test finishes it, or without `holds` ends at once. They record what each run was handed.
  */
-const recordingIsolates = () => {
+const recordingIsolates = ({ holds = true } = {}) => {
   const runs: Array<{ execution: ScriptExecution; started: boolean; finish: () => void }> = []
   const queues = new Map<string, Promise<unknown>>()
   const host: IsolateHost = {
@@ -53,6 +53,7 @@ const recordingIsolates = () => {
         run.started = true
         return new Promise<ScriptOutcome>((resolve) => {
           run.finish = () => resolve({ outcome: 'completed', result: null, logs: [] })
+          if (!holds) run.finish()
         })
       })
       queues.set(
@@ -152,7 +153,7 @@ const dataOf = (runs: Runs, name: string) =>
 
 describe('the workflow dispatcher', () => {
   it('hands each workflow only the events and message content its own intents cover', async () => {
-    const { runs, host: isolates } = recordingIsolates()
+    const { runs, host: isolates } = recordingIsolates({ holds: false })
     const { host, enable } = await setup(isolates)
     await enable('content', GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT, [
       'messageCreate',
@@ -187,7 +188,7 @@ describe('the workflow dispatcher', () => {
   })
 
   it('hands each workflow only the cached guild state, members, and voice states its own intents would cache', async () => {
-    const { runs, host: isolates } = recordingIsolates()
+    const { runs, host: isolates } = recordingIsolates({ holds: false })
     const { host, enable } = await setup(isolates)
     const reactions = 1 << 10
     await enable('reactions', reactions, ['messageReactionRemove'])
@@ -345,7 +346,7 @@ describe('the workflow dispatcher', () => {
   })
 
   it("shows a new guild's voice states, presences, and members, and AutoMod's matched content, only under their intents", async () => {
-    const { runs, host: isolates } = recordingIsolates()
+    const { runs, host: isolates } = recordingIsolates({ holds: false })
     const { host, enable } = await setup(isolates)
     const events = ['guildCreate', 'autoModerationActionExecution']
     const both = GUILDS | AUTO_MODERATION_EXECUTION
@@ -391,7 +392,7 @@ describe('the workflow dispatcher', () => {
   })
 
   it('shows other members joining and leaving a thread only under GuildMembers, and their presences only under GuildPresences', async () => {
-    const { runs, host: isolates } = recordingIsolates()
+    const { runs, host: isolates } = recordingIsolates({ holds: false })
     const { host, enable } = await setup(isolates)
     await enable('bare', GUILDS, ['threadMembersUpdate'])
     await enable('members', GUILDS | GUILD_MEMBERS, ['threadMembersUpdate'])
@@ -435,7 +436,7 @@ describe('the workflow dispatcher', () => {
   })
 
   it('signs a userUpdate in as the bot was before it, even when its first lookup already reads the update', async () => {
-    const { runs, host: isolates } = recordingIsolates()
+    const { runs, host: isolates } = recordingIsolates({ holds: false })
     const { host, enable } = await setup(isolates)
     await enable('profile', 0, ['userUpdate'])
     const renamed = { ...BOT, username: 'renamed' }
@@ -458,14 +459,47 @@ describe('the workflow dispatcher', () => {
     host.dispatch(message('first'))
     host.dispatch(message('second'))
 
-    await vi.waitFor(() => expect(runs).toHaveLength(4))
-    for (const name of ['a', 'b']) {
-      expect(handed(runsOf(runs, name))).toEqual(['first', 'second'])
-      // Each workflow is on the first message.
-      await vi.waitFor(() =>
-        expect(runsOf(runs, name).map((r) => r.started)).toEqual([true, false]),
-      )
-    }
+    // Each workflow is on the first message.
+    await vi.waitFor(() => expect(runs.filter((run) => run.started)).toHaveLength(2))
+    expect(handed(runs)).toEqual(['first', 'first'])
+    runsOf(runs, 'a')[0]?.finish()
+    await vi.waitFor(() => expect(handed(runsOf(runs, 'a'))).toEqual(['first', 'second']))
+    expect(handed(runsOf(runs, 'b'))).toEqual(['first'])
+  })
+
+  it('runs an event that waited through an update on the revision enabled by then, and lets the one before it finish', async () => {
+    const { runs, host: isolates } = recordingIsolates()
+    const { host, enable } = await setup(isolates)
+    await enable('shop', GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT)
+    host.dispatch(message('first'))
+    host.dispatch(message('second'))
+    await vi.waitFor(() => expect(runs).toHaveLength(1))
+
+    // The next revision no longer sees message content.
+    await enable('shop', GUILDS | GUILD_MESSAGES)
+    expect(runs[0]?.execution.signal?.aborted).toBe(false)
+    runs[0]?.finish()
+
+    await vi.waitFor(() => expect(handed(runs)).toEqual(['first', '']))
+    // Disabling still stops it, whichever revision it began on.
+    await host.disable(caller, 'shop')
+    expect(runs[1]?.execution.signal?.aborted).toBe(true)
+  })
+
+  it('drops an event that waited when the revision enabled by its turn no longer listens for it', async () => {
+    const { runs, host: isolates } = recordingIsolates()
+    const { host, enable } = await setup(isolates)
+    await enable('shop', GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT)
+    host.dispatch(message('first'))
+    host.dispatch(message('second'))
+    await vi.waitFor(() => expect(runs).toHaveLength(1))
+
+    await enable('shop', GUILDS, ['guildUpdate'])
+    runs[0]?.finish()
+    host.dispatch(event('GUILD_UPDATE', { id: GUILD }))
+
+    await vi.waitFor(() => expect(runs).toHaveLength(2))
+    expect(runs[1]?.execution.input).toMatchObject({ event: { t: 'GUILD_UPDATE' } })
   })
 
   /** An interaction of `type`: 2 a command, 3 a component, 5 a modal submit. */
@@ -499,33 +533,19 @@ describe('the workflow dispatcher', () => {
     // A user install's click in a DM queues by its user, apart from the guild's.
     host.dispatch(interaction('5', 3, { user: { id: HUMAN } }))
 
-    await vi.waitFor(() => expect(runs).toHaveLength(6))
-    const started = () => Object.fromEntries(runs.map((run) => [idOf(run), run.started]))
+    const started = () => runs.filter((run) => run.started).map(idOf)
     const finish = (id: string) => runs.find((run) => idOf(run) === id)?.finish()
-    await vi.waitFor(() =>
-      expect(started()).toEqual({
-        message: true,
-        '1': true,
-        '2': false,
-        '3': false,
-        '4': true,
-        '5': true,
-      }),
-    )
-    // Every interaction takes a slot set aside for them.
-    expect(runs.map((run) => [idOf(run), run.execution.urgent])).toEqual(
-      expect.arrayContaining([
-        ['message', false],
-        ...['1', '2', '3', '4', '5'].map((id) => [id, true]),
-      ]),
-    )
+    await vi.waitFor(() => expect(started().sort()).toEqual(['1', '4', '5', 'message']))
 
-    finish('1')
-    await vi.waitFor(() => expect(started()).toMatchObject({ '2': true, '3': false }))
-    finish('2')
-    await vi.waitFor(() => expect(started()).toMatchObject({ '3': true }))
     // The message is still running throughout.
-    expect(started()).toMatchObject({ message: true })
+    finish('1')
+    await vi.waitFor(() => expect(started()).toHaveLength(5))
+    expect(started().at(-1)).toBe('2')
+    finish('2')
+    await vi.waitFor(() => expect(started()).toHaveLength(6))
+    expect(started().at(-1)).toBe('3')
+    // Every interaction takes a slot set aside for them.
+    expect(runs.filter((run) => !run.execution.urgent).map(idOf)).toEqual(['message'])
   })
 
   it("runs an interaction without waiting for another workflow to compile, counting its admission from the shard's receipt", async () => {
@@ -612,15 +632,17 @@ describe('the workflow dispatcher', () => {
 
     host.dispatch(message('first'))
     host.dispatch(message('second'))
-    await vi.waitFor(() => expect(runs).toHaveLength(2))
-    // An unrelated change in between must not orphan the signal the queued runs carry.
+    await vi.waitFor(() => expect(runs).toHaveLength(1))
+    // An unrelated change in between must not orphan the signal the run carries.
     await enable('other', GUILDS)
     await host.disable(caller, 'slow')
+    // Enabled again before the first ends, it takes new events only.
+    await host.enable(caller, 'slow', undefined, ALL_FLAGS)
 
-    expect(runs.map((r) => r.execution.signal?.aborted)).toEqual([true, true])
+    expect(runs[0]?.execution.signal?.aborted).toBe(true)
     runs[0]?.finish()
     await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(runs[1]?.started).toBe(false)
+    expect(runs).toHaveLength(1)
   })
 
   it('follows a change made elsewhere once storage says so, holding the bot without writing', async () => {
@@ -690,18 +712,21 @@ describe('the workflow dispatcher', () => {
     expect(bundles).not.toHaveBeenCalled()
   })
 
-  it('stops every queued run when the read after a change fails', async () => {
+  it('stops every run when the read after a change fails', async () => {
     const { runs, host: isolates } = recordingIsolates()
     const { storage, host, enable } = await setup(isolates)
     await enable('slow', GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT)
     host.dispatch(message('first'))
     host.dispatch(message('second'))
-    await vi.waitFor(() => expect(runs).toHaveLength(2))
+    await vi.waitFor(() => expect(runs).toHaveLength(1))
 
     vi.spyOn(storage, 'enabledRevisions').mockRejectedValueOnce(new Error('connection lost'))
     await expect(host.disable(caller, 'slow')).rejects.toThrow('connection lost')
 
-    expect(runs.map((r) => r.execution.signal?.aborted)).toEqual([true, true])
+    expect(runs[0]?.execution.signal?.aborted).toBe(true)
+    runs[0]?.finish()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(runs).toHaveLength(1)
   })
 
   it('refuses to enable a workflow that was replaced under its name while it was being checked', async () => {

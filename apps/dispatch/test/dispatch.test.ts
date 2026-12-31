@@ -817,6 +817,33 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
   const callbacksSince = async (before: number) =>
     (await discordCalls()).slice(before).filter(({ url }) => url.includes('/callback'))
 
+  it('runs scheduled work it claimed though another revision is enabled right after', async () => {
+    const LATER = `
+      export const lift = () => console.log('lifted')
+      export default { fetch: () => new Response('ok') }
+    `
+    const { workflowId } = await enable('claimed', LATER, NO_GRANTS)
+    // The claim deletes the call, and at that moment revision 2 takes over.
+    await server.sql(`CREATE TRIGGER update_on_claim AFTER DELETE ON workflow_schedules
+      WHEN old.workflow_id = '${workflowId}'
+      BEGIN UPDATE workflows SET enabled_revision = 2 WHERE id = old.workflow_id; END`)
+    const dueAt = new Date()
+    await storage.addSchedule(
+      { workflowId, handler: 'lift', payload: '{}', cron: null, dueAt },
+      1000,
+    )
+
+    try {
+      await (await worker('dispatch')).scheduled({ cron: '* * * * *' })
+    } finally {
+      await server.sql('DROP TRIGGER update_on_claim')
+    }
+
+    await expect
+      .poll(() => recorded('claimed'))
+      .toEqual([{ outcome: 'completed', error: null, logs: ['lifted'] }])
+  })
+
   it('skips an interaction whose first upload outlasts its deadline, running nothing', async () => {
     await enable('slow-upload', LISTENER, LISTENER_GRANTS)
     await uploadsTake(INTERACTION_ADMISSION_MS + 500)

@@ -14,6 +14,7 @@ import {
   EVENT_TIMEOUT_MS,
   type ForwardedInteraction,
   INTERACTION_ADMISSION_MS,
+  NOT_ENABLED,
   type RetiredWorkers,
   scheduledCall,
 } from '@textile/isolate/cloud'
@@ -76,12 +77,11 @@ const enabledRevision = async (storage: Storage, posted: DispatchedRevision) =>
     (enabled) => enabled.workflowId === posted.workflowId && enabled.revision === posted.revision,
   )
 
-const NOT_ENABLED = () => Response.json({ error: 'not_enabled' }, { status: 409 })
-
 /**
  * Run one event or tick a bot host posted, and answer once it ended. It runs only the revision
  * storage lists as its workflow's enabled one, which the run's grants and secrets come from: a
- * stale or mistaken request runs nothing, records nothing, and answers 409.
+ * stale or mistaken request runs nothing, records nothing, and answers 409, so the bot host can
+ * post the event again for the revision that runs now.
  */
 export const dispatched = async (
   env: Env,
@@ -90,7 +90,19 @@ export const dispatched = async (
 ): Promise<Response> => {
   const storage = await storageOf(env)
   const revision = await enabledRevision(storage, posted)
-  if (revision === undefined) return NOT_ENABLED()
+  return revision === undefined
+    ? Response.json({ error: 'not_enabled' }, { status: NOT_ENABLED })
+    : runRevision(env, ctx, storage, revision, posted)
+}
+
+/** Run `revision` on what `posted` carries, and answer once it ended. */
+const runRevision = async (
+  env: Env,
+  ctx: ExecutionContext,
+  storage: Storage,
+  revision: EnabledRevision,
+  posted: DispatchedRun,
+): Promise<Response> => {
   const interaction = interactionOf(posted)
   const personId = personOf(posted)
   const runId = crypto.randomUUID()
@@ -250,10 +262,11 @@ const fireWorkflow = async (
   // Read before the ticks are claimed, so while it can't be, they stay due for the next minute.
   const user =
     ticks.length === 0 ? undefined : await botOf(env, workflow.botId).user(workflow.botId)
-  // A compare-and-set: only one caller moves a cursor past a tick, so each tick runs at most once.
+  // A compare-and-set: only one caller moves a cursor past a tick, so each tick runs at most once,
+  // and only while `revision` runs. The ticks are its own from here, whatever is enabled next.
   if (!(await storage.advanceScheduleCursor(workflow, cursor, now))) return
   for (const tick of ticks) {
-    await dispatched(env, ctx, {
+    await runRevision(env, ctx, storage, revision, {
       botId: revision.botId,
       workflowId: revision.workflowId,
       revision: revision.revision,
@@ -277,7 +290,7 @@ const fireScheduled = async (
   const user = await botOf(env, schedule.botId).user(schedule.botId)
   // A compare-and-set, as the cursor's: only one caller takes a firing, so it runs at most once.
   if (!(await claimDue(storage, schedule, now))) return
-  await dispatched(env, ctx, {
+  await runRevision(env, ctx, storage, revision, {
     botId: revision.botId,
     workflowId: revision.workflowId,
     revision: revision.revision,
