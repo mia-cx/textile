@@ -89,7 +89,7 @@ export default {
     }
     if (pathname === '/scripts' && body.kind === 'probe')
       return Response.json({
-        outcome: { outcome: 'completed', result: { events: ['messageCreate'], intents: 513, route: false, schedules: [] }, logs: [] },
+        outcome: { outcome: 'completed', result: { events: ['messageCreate'], intents: 513, route: false, schedules: [], settings: [] }, logs: [] },
         denied: [],
       })
     if (pathname === '/scripts') {

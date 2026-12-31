@@ -1198,7 +1198,7 @@ export default {
 
     expect(outcome).toEqual({
       outcome: 'completed',
-      result: { schedules: [], events: [], intents: 0, route: true },
+      result: { schedules: [], events: [], intents: 0, route: true, settings: [] },
       logs: [],
     })
   })
