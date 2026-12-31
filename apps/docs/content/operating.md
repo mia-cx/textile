@@ -30,8 +30,9 @@ Run `node scripts/login.mjs https://YOUR_HOST/mcp` on the machine with your brow
 It saves the relay credential in `~/.config/discord-mcp/login.json`.
 Agents can prepare the command; the human approves the Discord login.
 
-Set `DISCORD_BOT_TOKEN` privately in your environment. This example supplies
-headers through curl's stdin, keeping credentials out of its argument list:
+This example supplies headers through curl's stdin, keeping credentials out of its argument list.
+Set `DISCORD_BOT_TOKEN` privately in your environment first. Where central runs on Cloudflare and
+you chose the bot at sign-in, leave the `X-Discord-Bot-Token` line out:
 
 ```sh
 MCP_ACCESS_TOKEN="$(node -p 'JSON.parse(require("node:fs").readFileSync(require("node:path").join(require("node:os").homedir(), ".config/discord-mcp/login.json"), "utf8")).access_token')"
@@ -65,6 +66,10 @@ the relay uses encrypted JWTs for OAuth grants and never embeds a bot token.
 - HTTP 401 means login is missing, invalid, expired, or revoked. Run the helper with `--replace`.
 - HTTP 403 `access_denied` means the human is not on this relay's allowlist. Ask the operator to update it.
 - HTTP 403 `invalid_bot_token` means fix `X-Discord-Bot-Token`; another login will not fix it.
+- Without that header, `no_bots` and `bot_not_granted` mean the login may not act as the bot: sign in
+  again and choose it. `bot_required` means name one of its bots in `bot_id`. `not_bot_manager` means
+  Discord doesn't name the human as managing the bot. A tool call gets these as its result, in words;
+  the voice and agent sockets answer with HTTP 400 or 403.
 - HTTP 429 means Discord rate-limited validation. Honor `Retry-After`.
 - HTTP 502 means Discord validation or request processing is unavailable.
 

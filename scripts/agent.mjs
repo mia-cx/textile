@@ -13,6 +13,7 @@ const USAGE = `Usage: node scripts/agent.mjs <name> [options] -- <command> [argu
 Connects an agent that speaks the Agent Client Protocol to your Discord bot, as <name>.
 For example: node scripts/agent.mjs helper -- gemini --acp
 
+  --bot ID         The bot to connect to, by application ID, if you chose several at sign-in.
   --session ID     Continue this saved session of the agent instead of starting one.
   --full-access    Allow everything the agent asks to do, without asking in Discord.
   --allow USER_ID  Also take messages from this Discord user. Anyone who can message the agent
@@ -48,6 +49,7 @@ const { values, positionals } = (() => {
       args: own,
       allowPositionals: true,
       options: {
+        bot: { type: 'string' },
         session: { type: 'string' },
         'full-access': { type: 'boolean' },
         allow: { type: 'string', multiple: true, default: [] },
@@ -67,6 +69,10 @@ if (positionals.length !== 1 || command === undefined) stop(USAGE)
 if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(name))
   stop('The name takes 1 to 32 lowercase letters, digits, and dashes.')
 if (values.allow.some((id) => !/^\d{17,20}$/.test(id))) stop('--allow takes a Discord user ID.')
+if (values.bot !== undefined && !/^\d{17,20}$/.test(values.bot))
+  stop("--bot takes the bot's application ID.")
+/** The bot named with --bot, or whichever the saved credentials act as. */
+const acting = { botId: values.bot }
 
 const log = (message) => process.stderr.write(`${message}\n`)
 
@@ -86,6 +92,7 @@ const discord = async (operationId, path, body) => {
       },
     },
     PROTOCOL,
+    acting,
   )
   if (answer?.error || answer?.result?.isError) {
     const reason = answer.error?.message ?? answer.result.content?.[0]?.text ?? 'No reason given.'
@@ -430,7 +437,8 @@ const take = (event) => {
 /** Why the relay ends a connection for good, as its broker names it (apps/broker). */
 const ENDED = {
   replaced: `Another agent connected as ${name}, so this one stopped.`,
-  signedOut: 'Your login was revoked. Run the login helper again.',
+  signedOut:
+    'Your login was revoked, or you no longer manage the bot. Run the login helper again to reconnect.',
 }
 
 /** Hold a socket to the relay until it closes. */
@@ -439,9 +447,15 @@ const connected = async () => {
   // A plain request first: it says why the relay refuses, which a WebSocket can't.
   const response = await signedIn((resource, headers) => {
     const url = new URL(`/agents/${name}`, resource)
+    if (values.bot !== undefined) url.searchParams.set('bot_id', values.bot)
     connection = { url, headers }
     return fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(30_000) })
-  })
+  }, acting)
+  // Several bots were chosen at sign-in, and the relay lists them.
+  if (response.status === 400)
+    stop(
+      `${(await response.json()).error_description}\nStart again with --bot and one of these IDs.`,
+    )
   if (response.status !== UPGRADE_REQUIRED)
     throw new Error(
       response.status === 404

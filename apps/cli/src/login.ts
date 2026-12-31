@@ -8,7 +8,8 @@ import type { AddressInfo } from 'node:net'
 import { dirname } from 'node:path'
 import { accessTokenHeaders, type IssuedTokens, type Login, RelayError } from './relay.ts'
 
-const SIGN_IN_TIMEOUT_MS = 300_000
+/** Long enough to make a bot in the Developer Portal while the page waits for its token. */
+const SIGN_IN_TIMEOUT_MS = 15 * 60_000
 
 export interface SignInOptions {
   /** The relay's MCP URL. */

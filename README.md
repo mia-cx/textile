@@ -7,8 +7,8 @@
   </picture>
 </a>
 
-A Discord HTTP API relay over MCP. Log in with Discord OAuth and supply your own
-bot token. Every tool call acts as that bot under Discord's bot permissions.
+A Discord HTTP API relay over MCP. Log in with Discord OAuth and choose your own
+bots, or supply a bot's token. Every tool call acts as one of them under Discord's bot permissions.
 
 ## Connect
 
@@ -16,18 +16,23 @@ Ask your relay operator for its MCP URL and access. This repository does not
 publish a hosted endpoint.
 
 Follow [Agent setup and OAuth login](./apps/docs/content/connecting.md) for Claude Code, Codex,
-Devin, Cursor, and other stdio MCP clients. One browser login and private bot-token
-file can serve all agents under the same OS account. The helpers need Node.js 24+
+Devin, Cursor, and other MCP clients. One browser login can serve all agents under the
+same OS account. The helpers need Node.js 24+
 but no dependency installation. They are not published to npm.
 
 ### Authentication
 
-Supply both credentials on **every HTTP MCP request**, including initialization and tool discovery:
+Every HTTP MCP request, initialization and tool discovery included, carries the login:
 
 ```http
 Authorization: Bearer YOUR_RELAY_OAUTH_ACCESS_TOKEN
-X-Discord-Bot-Token: YOUR_DISCORD_BOT_TOKEN
 ```
+
+Where central runs on Cloudflare with the storage Worker and runs the tools itself, the login names
+the bots its human chose, and requests need nothing more. The single process and the Node central
+below keep no such choice, so each request to them also carries its bot's token, as
+`X-Discord-Bot-Token: YOUR_DISCORD_BOT_TOKEN`. It works on Cloudflare too.
+[Security](./apps/docs/content/security.md) says how each request is checked.
 
 Read `access_token` from the helper's credential file for the bearer header.
 Do not append the bot token to it. The custom header has the same transport
@@ -35,7 +40,7 @@ protection as bearer auth over HTTPS. Redact both headers in clients and proxies
 Neither credential belongs in a URL, tool argument, or ordinary signed JWT.
 
 The relay checks the OAuth grant with Discord's `GET /oauth2/@me` on every request.
-It checks the bot with `GET /users/@me`, uses that token for the request,
+It checks a supplied bot token with `GET /users/@me`, uses it for the request,
 and releases the request's client. Raw Discord OAuth tokens and user-account
 tokens are not accepted as MCP bearer credentials.
 
@@ -70,7 +75,7 @@ any replica can finish any login, and restarts preserve logins in progress.
 
 The executable serves MCP revision `2026-07-28` without an initialization handshake
 or sessions. Older MCP clients can use the SDK's stateless compatibility path.
-Both paths require OAuth and bot credentials on every HTTP request.
+Both paths require OAuth and a bot token on every HTTP request to it.
 
 ## Tools
 

@@ -14,8 +14,9 @@ out to the relay, so it needs no public address or open port.
 
 ## Set it up
 
-First [connect an agent](connecting.md), which saves your login and bot token. If you connected one
-before, run `git pull` in your copy of the repository to get the script. Then:
+First [connect an agent with the stdio bridge](connecting.md#with-the-stdio-bridge), which gets the
+script and saves your login, and choose the bot there. If you connected one before, run `git pull` in
+your copy of the repository. Then:
 
 1. Have your agent publish and enable this workflow, with the `message`, `interaction`, and
    `webhook` families granted. `helper` is the name you will give the agent:
@@ -40,6 +41,8 @@ before, run `git pull` in your copy of the repository to get the script. Then:
    ```sh
    node /path/to/textile/scripts/agent.mjs helper -- gemini --acp
    ```
+
+   If you chose several bots at sign-in, name this one with `--bot APPLICATION_ID` before `--`.
 
 3. Send the bot a direct message, or mention it in a server.
 
@@ -101,8 +104,8 @@ It resolves to what became of the event:
 | `unconfirmed` | The program didn't answer within 5 seconds, and may still act on it. |
 
 The program opens a WebSocket to `/agents/<name>` on the relay's host, with the same `Authorization`
-and `X-Discord-Bot-Token` headers as `/mcp`. A name takes 1 to 32 lowercase letters, digits, and
-dashes. The socket carries JSON text:
+header as `/mcp`. If its login may act as several bots, add `?bot_id=APPLICATION_ID`. A name takes 1
+to 32 lowercase letters, digits, and dashes. The socket carries JSON text:
 
 - `{"ready":{"userId":"…"}}` comes first, with the Discord user ID of the account that signed in.
 - `{"id":"…","event":…}` is an event. Answer `{"id":"…","taken":true}`, or `false` to refuse it.
@@ -121,6 +124,6 @@ To let someone else in, start it with `--allow` and their Discord user ID. They 
 agent run any command on your computer, since they can also allow what it asks. With
 `--full-access`, it doesn't ask at all.
 
-Whoever has the bot's token can publish a workflow that hands your agent messages in your name, so
-use a bot whose token only you hold. Revoking the agent on the dashboard's Agents page disconnects
-it at the next message. Messages pass through Textile to your computer and are never stored.
+Whoever has the bot's token, or manages the bot on Discord, can publish a workflow that hands your
+agent messages in your name, so use a bot that only you hold and manage. Revoking the agent on the
+dashboard's Agents page disconnects it at the next message. Messages pass through Textile to your computer and are never stored.

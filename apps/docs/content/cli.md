@@ -32,7 +32,7 @@ Your browser opens to sign in with Discord. The login is saved in
 skip this step if you connected an agent on this computer.
 
 Give the command your bot token in the `DISCORD_BOT_TOKEN` environment variable, or
-[save it](connecting.md#2-save-your-bot-token-privately) in `~/.config/discord-mcp/bot.env`. The
+[save it](connecting.md#with-a-bot-token) in `~/.config/discord-mcp/bot.env`. The
 variable wins when both are set.
 
 ## 3. Describe your bot
