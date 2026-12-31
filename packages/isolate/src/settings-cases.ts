@@ -111,6 +111,13 @@ export const SETTINGS_CASES: ReadonlyArray<SettingsCase> = [
     refused: () => "Couldn't read `ten` as an integer for levels.",
   },
   {
+    why: 'picked items for a setting that is typed now',
+    by: 'helper',
+    setting: 'skip',
+    asked: [CHANNEL],
+    refused: () => 'That setting no longer exists.',
+  },
+  {
     why: 'channels, once each',
     by: 'helper',
     setting: 'quiet',
