@@ -1065,6 +1065,31 @@ test("staging's central Worker deploys main's head after its checks, the broker,
   assert.match(step(central, 'Deploy staging central'), /working-directory: apps\/auth\n/)
 })
 
+test('every job that uses the Cloudflare token takes it from an environment only `main` can use', () => {
+  const users = (name) => {
+    const source = workflow(name)
+    return [...source.slice(source.indexOf('\njobs:\n')).matchAll(/\n {2}([\w-]+):(?=\n)/g)]
+      .map(([, id]) => [id, job(source, id)])
+      .filter(([, body]) => body.includes('secrets.CLOUDFLARE_API_TOKEN'))
+  }
+  for (const [name, environment, count] of [
+    ['ci', 'staging', 6],
+    ['deploy', 'production', 1],
+  ]) {
+    assert.equal(users(name).length, count, name)
+    for (const [id, body] of users(name))
+      assert.ok(
+        body.includes(`\n    environment:\n      name: ${environment}\n      deployment: false\n`),
+        `${name}.yml's ${id}`,
+      )
+  }
+  // Without this, the production job's token is empty, whatever its environment holds.
+  assert.deepEqual(
+    users('release').map(([id]) => id),
+    ['deploy'],
+  )
+})
+
 test('every third-party action is pinned to a full commit SHA', () => {
   const directory = fileURLToPath(new URL('../workflows/', import.meta.url))
   for (const name of readdirSync(directory)) {

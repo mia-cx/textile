@@ -192,6 +192,8 @@ jobs:
       release_sha: ${{ needs.plan.outputs.release_sha }}
       checks_validated: ${{ needs.plan.outputs.validated == 'true' }}
       retry: ${{ inputs.retry_release_commit != '' }}
+    # Empty here: the job in deploy.yml that names environment `production` gets that environment's
+    # value, but GitHub gives it none unless the caller passes the name.
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
     # A called workflow's jobs get at most what this job grants.

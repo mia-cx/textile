@@ -270,12 +270,19 @@ jobs:
   # run can displace the head's own job; it deploys the head in its place, and staging never moves
   # back or stalls. A job whose Worker is the same since its last deploy succeeds without deploying,
   # so what waits for it can still go ahead.
+  #
+  # The Cloudflare token is a secret of GitHub environment `staging`, which only `main` can use, so
+  # each job that runs Wrangler names it. `deployment: false` keeps GitHub from recording a deployment
+  # for every such job: affected.mjs keeps the records, one environment per job.
   staging-storage:
     name: Deploy staging storage
     needs: check
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    environment:
+      name: staging
+      deployment: false
     concurrency:
       group: staging-storage
       cancel-in-progress: false
@@ -366,6 +373,9 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    environment:
+      name: staging
+      deployment: false
     concurrency:
       group: staging-bundler
       cancel-in-progress: false
@@ -451,6 +461,9 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    environment:
+      name: staging
+      deployment: false
     concurrency:
       group: staging-web
       cancel-in-progress: false
@@ -536,6 +549,9 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (vars.WORKFLOW_DISPATCH == 'on' || vars.CENTRAL_WORKER == 'on')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    environment:
+      name: staging
+      deployment: false
     concurrency:
       group: staging-broker
       cancel-in-progress: false
@@ -623,6 +639,9 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.WORKFLOW_DISPATCH == 'on' && needs.staging-broker.outputs.sha != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    environment:
+      name: staging
+      deployment: false
     concurrency:
       group: staging-workflows
       cancel-in-progress: false
@@ -711,6 +730,9 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CENTRAL_WORKER == 'on' && needs.staging-broker.outputs.sha != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    environment:
+      name: staging
+      deployment: false
     concurrency:
       group: staging-central
       cancel-in-progress: false
