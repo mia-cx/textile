@@ -17,7 +17,7 @@ import { inMemoryStorage } from '@textile/storage/testing'
 import { Effect, Layer } from 'effect'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket, WebSocketServer } from 'ws'
-import { createRelay, createTokenCheck } from '../src/relay.ts'
+import { createBotLimiters, createRelay, createTokenCheck } from '../src/relay.ts'
 import { createBotHost, forwardToBotHosts, forwardVoiceToBotHosts } from '../src/tiers.ts'
 import { createVoiceUpgrade } from '../src/voice.ts'
 import { BOT_ID, botToken, config, discordOAuth, executor, login } from './login-fixture.ts'
@@ -100,7 +100,7 @@ const start = async () => {
       bots,
       upgrade: createVoiceUpgrade({
         bots,
-        checkToken: createTokenCheck({ rest, restLayer }),
+        checkToken: createTokenCheck({ rest, restLayer, limiters: createBotLimiters(rest) }),
         grantStands: async (grantId, userId) => {
           storageState.checks++
           if (storageState.down) return undefined
