@@ -24,6 +24,7 @@ import { inMemoryStorage } from '@textile/storage/testing'
 import { Effect, Layer, Redacted } from 'effect'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { deploy } from '../../cli/src/deploy.ts'
+import { rollBack, setSecret, showLogs } from '../../cli/src/operate.ts'
 import { createBotLimiters, createRelay } from '../src/relay.ts'
 import { nodeListener } from '../src/routes.ts'
 import { botToken, config, discordOAuth, executor, login } from './login-fixture.ts'
@@ -587,6 +588,7 @@ describe('a bot deployed with the CLI', () => {
     const asked: string[] = []
     return {
       ...running,
+      directory,
       write,
       requests,
       /** Deploy, answering a question with `answer`, or with nobody there to ask. */
@@ -668,6 +670,53 @@ describe('a bot deployed with the CLI', () => {
     const listed = await (await agent(HUMAN_A))('discord_workflow_list')
     expect(listed.structuredContent.data).toMatchObject({
       workflows: [{ name: 'ping', latestRevision: 1, enabled: null }],
+    })
+  }, 30_000)
+
+  it('is run from the terminal: its secret set, its logs read, and its revisions rolled back', async () => {
+    const { deploy, directory, identifiedWith } = await project({
+      'textile.toml': toml(`${workflowToml('ping', 'ping.ts')}\nsecrets = ["API_KEY"]`),
+      'ping.ts': `
+        import { Client, Events, GatewayIntentBits } from 'discord.js'
+        import { secrets } from 'textile'
+        const client = new Client({
+          intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
+        })
+        client.on(Events.MessageCreate, async (message) => {
+          console.log(message.content, await secrets.get('API_KEY'))
+          throw new Error('No answer')
+        })`,
+    })
+    const said: string[] = []
+    const command = { directory, print: (line: string) => void said.push(line) }
+
+    await setSecret({ ...command, name: 'API_KEY', read: async () => 'hunter2-hunter2' })
+    expect(said.splice(0)).toEqual(['Set API_KEY for Welcome Bot.'])
+
+    for (let revision = 1; revision <= 3; revision += 1) expect(await deploy(true)).toBe(true)
+    await rollBack({ ...command, name: 'ping', revision: undefined })
+    await rollBack({ ...command, name: 'ping', revision: undefined })
+    expect(said.splice(0)).toEqual([
+      'Enabled ping, revision 2, with these grants:',
+      '  families: message',
+      'Enabled ping, revision 1, with these grants:',
+      '  families: message',
+    ])
+    await expect(rollBack({ ...command, name: 'ping', revision: undefined })).rejects.toThrow(
+      'textile rollback ping <revision>',
+    )
+
+    const connection = await identifiedWith(PING_INTENTS | VOICE_INTENTS)
+    // Text that clears the terminal and sets its title, as a stranger can write it.
+    connection.send(message(2, 'hi\u001b[2J\u001b]0;owned\u0007 there\rover'))
+    await vi.waitFor(async () => {
+      said.length = 0
+      await showLogs({ ...command, name: 'ping', failed: true })
+      expect(said).toEqual([
+        expect.stringMatching(/^2026-\S+ ping revision 1: MESSAGE_CREATE threw in \d+ ms$/),
+        '  hi thereover [redacted]',
+        expect.stringMatching(/^ {2}(Error: )?No answer/),
+      ])
     })
   }, 30_000)
 

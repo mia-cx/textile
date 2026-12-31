@@ -54,7 +54,7 @@ grants = { families = ["channel", "message"] }
 | --- | --- |
 | `main` | The workflow's entry file. It can import your project's other files. |
 | `grants` | What it may do: `families`, `operations`, and `hosts`, as [Grants](workflows.md#grants) explains. |
-| `secrets` | The names of the [secrets](workflows.md#secrets) it reads, as in `["WEBHOOK_SECRET"]`. Set their values before you deploy. |
+| `secrets` | The names of the [secrets](workflows.md#secrets) it reads, as in `["WEBHOOK_SECRET"]`. [Set their values](#secrets) before you deploy. |
 | `database` | `true` when it uses the bot's [database](workflows.md#database). |
 
 Events, schedules, and routes aren't listed: Textile finds them in your code.
@@ -81,8 +81,40 @@ Enabled welcome, revision 1
   without asking, as a script must.
 - A workflow you remove from `textile.toml` keeps running, and `deploy` names it. Disable it on the
   dashboard, or have an agent do it.
-- Deploying doesn't register slash commands. See
-  [Register the command](building-bots.md#register-the-command).
+- Deploying doesn't register slash commands. Register them with a script of your own that uses your
+  bot token, as for any discord.js bot, or have an agent
+  [do it](building-bots.md#register-the-command).
+
+## Secrets
+
+```sh
+textile secret set WEATHER_API_KEY
+```
+
+It asks for the value and doesn't show what you type. From a file, it's
+`textile secret set WEATHER_API_KEY < key.txt`. Never type the value into the command itself: your
+shell would keep it. List the name under the workflow's `secrets` in `textile.toml`, and set it
+before you deploy. A new value takes effect on the next run.
+
+## Logs
+
+```sh
+textile logs            # every workflow
+textile logs welcome    # one workflow
+textile logs --failed   # only runs that failed
+```
+
+It shows the 20 most recent runs, the newest last: what each ran for, how it ended, and what it
+logged. Runs stay readable for seven days.
+
+## Roll back
+
+```sh
+textile rollback welcome      # the revision that ran before
+textile rollback welcome 3    # revision 3
+```
+
+The next `textile deploy` publishes your code again, so fix it before you deploy.
 
 ## Types
 
