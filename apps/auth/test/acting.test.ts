@@ -572,7 +572,7 @@ describe('an agent that sends no bot token', () => {
         runId: 'run-1',
         botId: FIRST,
         workflowId: 'workflow-1',
-        grants: { operations: [], families: [], hosts: [] },
+        grants: { operations: [], families: [], hosts: [], agents: ['helper'] },
         secrets: [],
       },
     )
