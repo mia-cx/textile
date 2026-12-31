@@ -8,8 +8,10 @@
  * the dashboard. The token never comes back in any answer. The confirm page adds a bot the same way,
  * but only for someone Discord names as managing it (`consent.ts`).
  */
-import type { RemoteAnswer } from '@textile/discord-api/remote'
+import { type RemoteAnswer, restErrorOf } from '@textile/discord-api/remote'
 import { botIdFromToken } from './hosts.ts'
+
+const UNAUTHORIZED = 401
 
 /** A brought token's outcome: its bot, now linked, or why it was refused. */
 export type Brought = { readonly botId: string } | { readonly refused: string }
@@ -41,13 +43,14 @@ export const tokenReplacer =
       }
     }
     const verified = await verify(botId, token).catch(() => undefined)
-    if (verified === undefined) {
-      return { refused: "Discord couldn't be asked about that token. Try again in a minute." }
-    }
-    if (!verified.ok) {
+    if (!verified?.ok) {
+      // Only a 401 says the token is bad. Resetting a good one would cut off everything that uses it.
+      const error = verified === undefined ? undefined : restErrorOf(verified.error)
       return {
         refused:
-          'Discord refused that token. Reset it in the Developer Portal and paste the new one.',
+          error?._tag === 'DiscordApiError' && error.httpStatus === UNAUTHORIZED
+            ? 'Discord refused that token. Reset it in the Developer Portal and paste the new one.'
+            : "Discord couldn't be asked about that token. Try again in a minute.",
       }
     }
     const refused = refuses?.(verified.value, actorId)
