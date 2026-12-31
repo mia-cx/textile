@@ -1,7 +1,10 @@
 import { createHmac } from 'node:crypto'
 import { once } from 'node:events'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, request as httpRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import {
   type BotRuntimes,
   createBotRuntimes,
@@ -20,6 +23,7 @@ import { fixtureRegistry } from '@textile/isolate/testing'
 import { inMemoryStorage } from '@textile/storage/testing'
 import { Effect, Layer, Redacted } from 'effect'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { deploy } from '../../cli/src/deploy.ts'
 import { createBotLimiters, createRelay } from '../src/relay.ts'
 import { nodeListener } from '../src/routes.ts'
 import { botToken, config, discordOAuth, executor, login } from './login-fixture.ts'
@@ -300,7 +304,20 @@ const platform = async (shards = 1) => {
     })
   }
 
-  return { agent, calls, clock, discord, gateway, identifiedWith, log, pass, relay, workflows }
+  return {
+    agent,
+    calls,
+    clock,
+    discord,
+    gateway,
+    identifiedWith,
+    log,
+    oauth,
+    pass,
+    registry,
+    relay,
+    workflows,
+  }
 }
 
 describe('workflows', () => {
@@ -486,6 +503,217 @@ describe('workflows', () => {
         ),
       { timeout: 20_000 },
     )
+  }, 30_000)
+})
+
+describe('a bot deployed with the CLI', () => {
+  const PING_FILE = `
+    import { Client, Events, GatewayIntentBits } from 'discord.js'
+    import { answer } from './lib/answer'
+
+    const client = new Client({
+      intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
+    })
+    client.on(Events.MessageCreate, async (message) => {
+      if (message.content === 'ping') await message.reply(answer('pong'))
+    })
+    client.login(process.env.DISCORD_TOKEN)`
+  const toml = (...workflows: ReadonlyArray<string>) =>
+    [`application_id = "${BOT.id}"`, ...workflows].join('\n')
+  const workflowToml = (name: string, main: string, families = '"message"') =>
+    `[workflows.${name}]\nmain = "${main}"\ngrants = { families = [${families}] }`
+
+  /**
+   * A person's project on disk, signed in to `platform()`, whose requests to Discord and the relay
+   * stay in this process. `applicationId` is whose token they hold.
+   */
+  const project = async (files: Readonly<Record<string, string>>, applicationId = BOT.id) => {
+    const running = await platform()
+    const directory = await mkdtemp(join(tmpdir(), 'textile-deploy-'))
+    const write = async (path: string, text: string) => {
+      await mkdir(dirname(join(directory, path)), { recursive: true })
+      await writeFile(join(directory, path), text)
+    }
+    const { tarball, integrity } = running.registry.dist('shout', '1.0.0')
+    await write(
+      'package.json',
+      '{ "dependencies": { "discord.js": "^14.0.0", "shout": "^1.0.0" } }',
+    )
+    await write(
+      'package-lock.json',
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          '': {},
+          'node_modules/shout': { version: '1.0.0', resolved: tarball, integrity },
+          // Textile would refuse this development tool, which isn't from its registry.
+          'node_modules/linter': { version: '1.0.0', resolved: 'https://example.com/l.tgz' },
+        },
+      }),
+    )
+    for (const [path, text] of Object.entries(files)) await write(path, text)
+
+    running.oauth.state.userId = HUMAN_A
+    const { tokens, clientId } = await login(running.relay)
+    await write(
+      'config/login.json',
+      JSON.stringify({
+        resource: 'https://relay.test/mcp',
+        client_id: clientId,
+        access_token: tokens.access_token,
+      }),
+    )
+    vi.stubEnv('DISCORD_MCP_CONFIG_DIR', join(directory, 'config'))
+    vi.stubEnv('DISCORD_BOT_TOKEN', TOKEN)
+    const requests: string[] = []
+    const { fetch } = globalThis
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init)
+      const { host } = new URL(request.url)
+      if (host === 'discord.com') return Response.json({ id: applicationId, name: 'Welcome Bot' })
+      if (host !== 'relay.test') return fetch(request)
+      requests.push(request.url)
+      return running.relay.fetch(request)
+    })
+    cleanup.push(
+      () => rm(directory, { recursive: true, force: true }),
+      () => vi.unstubAllGlobals(),
+      () => vi.unstubAllEnvs(),
+    )
+
+    const lines: string[] = []
+    const asked: string[] = []
+    return {
+      ...running,
+      write,
+      requests,
+      /** Deploy, answering a question with `answer`, or with nobody there to ask. */
+      deploy: async (answer?: boolean) => {
+        lines.length = 0
+        asked.length = 0
+        const confirm = async (question: string) => {
+          asked.push(question)
+          return answer === true
+        }
+        return deploy({
+          directory,
+          confirm: answer === undefined ? undefined : confirm,
+          yes: false,
+          print: (line) => lines.push(line),
+        })
+      },
+      lines,
+      asked,
+    }
+  }
+
+  it('answers events with several files and a pinned package, as ES modules or CommonJS', async () => {
+    const { calls, deploy, identifiedWith, lines } = await project({
+      'textile.toml': toml(
+        workflowToml('ping', 'src/ping.ts'),
+        workflowToml('hello', 'src/hello.js'),
+      ),
+      'src/ping.ts': PING_FILE,
+      'src/lib/answer.ts': `
+        import shout from 'shout'
+        export const answer = (text: string): string => shout(text)`,
+      'src/hello.js': `
+        const { Client, Events, GatewayIntentBits } = require('discord.js')
+        const { greet } = require('./lib/greet')
+        const client = new Client({
+          intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
+        })
+        client.on(Events.MessageCreate, async (message) => {
+          if (message.content === 'ping') await message.reply(greet())
+        })`,
+      'src/lib/greet.js': `
+        const shout = require('shout')
+        exports.greet = () => shout('hello')`,
+    })
+
+    expect(await deploy(true)).toBe(true)
+    expect(lines).toEqual([
+      `Deploying to Welcome Bot (${BOT.id})`,
+      'Published ping, revision 1',
+      'Published hello, revision 1',
+      'ping asks for new grants:',
+      '  families: message',
+      'hello asks for new grants:',
+      '  families: message',
+      'Enabled ping, revision 1',
+      'Enabled hello, revision 1',
+    ])
+
+    const connection = await identifiedWith(PING_INTENTS | VOICE_INTENTS)
+    connection.send(message(2, 'ping'))
+    const replies = () =>
+      calls
+        .filter(({ route }) => route === `/channels/${CHANNEL}/messages`)
+        .map(({ body }) => (body as { content: string }).content)
+    await vi.waitFor(() => expect(replies().sort()).toEqual(['HELLO', 'PONG']))
+  }, 30_000)
+
+  it("enables nothing when one workflow fails to publish, and shows the server's reasons", async () => {
+    const { agent, deploy } = await project({
+      'textile.toml': toml(workflowToml('ping', 'ping.ts'), workflowToml('broken', 'broken.ts')),
+      'ping.ts': PING_FILE,
+      'lib/answer.ts': 'export const answer = (text: string) => text',
+      'broken.ts': "import { Client } from 'discord.js'\nnew Client({ intents: [] })",
+    })
+    await expect(deploy(true)).rejects.toThrow(
+      /^Publishing broken failed, so nothing was enabled: The workflow listens for no Gateway events[\s\S]*add a listener/,
+    )
+    const listed = await (await agent(HUMAN_A))('discord_workflow_list')
+    expect(listed.structuredContent.data).toMatchObject({
+      workflows: [{ name: 'ping', latestRevision: 1, enabled: null }],
+    })
+  }, 30_000)
+
+  it('sends Textile nothing when the token is for another application', async () => {
+    const { deploy, requests } = await project(
+      {
+        'textile.toml': toml(workflowToml('ping', 'ping.ts')),
+        'ping.ts': PING_FILE,
+        'lib/answer.ts': 'export const answer = (text: string) => text',
+      },
+      '999999999999999999',
+    )
+    await expect(deploy(true)).rejects.toThrow('belongs to Welcome Bot (999999999999999999)')
+    expect(requests).toEqual([])
+  })
+
+  it('asks only about grants the running workflow lacks, and leaves unlisted workflows running', async () => {
+    const files = {
+      'ping.ts': PING_FILE,
+      'lib/answer.ts': 'export const answer = (text: string) => text',
+    }
+    const { asked, deploy, lines, write } = await project({
+      ...files,
+      'textile.toml': toml(workflowToml('ping', 'ping.ts'), workflowToml('old', 'ping.ts')),
+    })
+    await expect(deploy()).rejects.toThrow('textile deploy --yes')
+    expect(lines).toEqual([])
+    await deploy(true)
+    expect(asked).toHaveLength(1)
+
+    await write('textile.toml', toml(workflowToml('ping', 'ping.ts')))
+    expect(await deploy()).toBe(true)
+    expect(lines).toEqual([
+      `Deploying to Welcome Bot (${BOT.id})`,
+      'Published ping, revision 2',
+      'Enabled ping, revision 2',
+      "old isn't in textile.toml and keeps running.",
+    ])
+
+    await write('textile.toml', toml(workflowToml('ping', 'ping.ts', '"message", "role"')))
+    expect(await deploy(false)).toBe(false)
+    expect(lines).toEqual([
+      `Deploying to Welcome Bot (${BOT.id})`,
+      'Published ping, revision 3',
+      'ping asks for new grants:',
+      '  families: role',
+      'Nothing was enabled.',
+    ])
   }, 30_000)
 })
 
