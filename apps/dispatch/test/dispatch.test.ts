@@ -8,7 +8,7 @@ import { Effect } from 'effect'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { dryRun } from '../../auth/test/workerd.ts'
-import { OAUTH_CALLS_PER_MINUTE } from '../../broker/src/activity.ts'
+import { OAUTH_CALLS_PER_MINUTE, REFUSED_PER_CALLER } from '../../broker/src/activity.ts'
 import {
   BUNDLER_SECRET,
   D1_POOL,
@@ -36,6 +36,9 @@ const ORIGIN = 'https://staging.textile.test'
 /** Webhook requests one caller, and all callers, may send in 10 seconds here: more than any other test sends. */
 const CALLER_LIMIT = 60
 const TOTAL_LIMIT = 150
+/** The same for Activity requests: from one zone's Workers, and from everyone. */
+const WORKER_LIMIT = 200
+const ACTIVITY_LIMIT = 400
 /** Where the dispatch Worker serves Discord Activities. */
 const ACTIVITIES = 'https://activities.textile.test'
 
@@ -347,6 +350,14 @@ beforeAll(async () => {
               simple: { limit: CALLER_LIMIT, period: 10 },
             },
             ROUTES_IN_TOTAL: { namespace_id: '2', simple: { limit: TOTAL_LIMIT, period: 10 } },
+            ACTIVITIES_PER_WORKER: {
+              namespace_id: '3',
+              simple: { limit: WORKER_LIMIT, period: 10 },
+            },
+            ACTIVITIES_IN_TOTAL: {
+              namespace_id: '4',
+              simple: { limit: ACTIVITY_LIMIT, period: 10 },
+            },
           },
           durableObjects: { BOT: { className: 'Bot', scriptName: 'broker' } },
           outboundService: 'cloudflare',
@@ -1750,6 +1761,31 @@ describe('Discord Activities', () => {
     expect((await discordCalls()).length).toBe(asked)
   })
 
+  it("stops asking Discord about one caller's bad tokens, and still signs everyone else in", async () => {
+    const junkBot = '789012345678901235'
+    await enable('board', BOARD, NO_GRANTS, [], { botId: junkBot, activity: BOARD_FILES })
+    const check = async (token: string, caller: string) =>
+      (await worker('dispatch')).fetch(`${ACTIVITIES}/${junkBot}/board/api/whoami`, {
+        headers: { authorization: `Bearer ${token}`, 'cf-connecting-ip': caller },
+      })
+
+    const junk = await Promise.all(
+      Array.from({ length: 2 * REFUSED_PER_CALLER }, (_, index) =>
+        check(`junk-${index}`, '192.0.2.50'),
+      ),
+    )
+    const [again, other] = [
+      await check('junk-again', '192.0.2.50'),
+      await check('junk-other', '192.0.2.51'),
+    ]
+
+    expect(junk.map(({ status }) => status)).toContain(503)
+    expect((await checks('junk-')).length).toBeLessThanOrEqual(REFUSED_PER_CALLER + 1)
+    expect(again.status).toBe(503)
+    // Another caller is still asked about, here with a token Discord refuses.
+    expect(other.status).toBe(401)
+  })
+
   it("bounds a burst of bad tokens to the bot's budget of Discord calls", async () => {
     const burstBot = '789012345678901234'
     await enable('board', BOARD, NO_GRANTS, [], { botId: burstBot, activity: BOARD_FILES })
@@ -1760,7 +1796,11 @@ describe('Discord Activities', () => {
       const answers = await Promise.all(
         Array.from({ length: 20 }, async (_, index) =>
           (await worker('dispatch')).fetch(`${ACTIVITIES}/${burstBot}/board/api/whoami`, {
-            headers: { authorization: `Bearer burst-${sent + index}` },
+            // Each from a caller of its own, so only the bot's budget holds them back.
+            headers: {
+              authorization: `Bearer burst-${sent + index}`,
+              'cf-connecting-ip': `203.0.113.${sent + index}`,
+            },
           }),
         ),
       )
@@ -1982,27 +2022,83 @@ describe('the hourly sweep of user Workers', () => {
   })
 })
 
-// Last, since it spends the limits every route request here shares.
-describe('a flood of webhook requests', () => {
-  /** The statuses of one request from each of `callers`, all at once, for a workflow no bot has. */
-  const flood = async (callers: ReadonlyArray<string>) => {
-    const dispatch = await worker('dispatch')
-    const answers = await Promise.all(
-      callers.map((caller) =>
-        dispatch.fetch(`${ORIGIN}/workflows/${BOT.id}/absent`, {
-          headers: { 'cf-connecting-ip': caller },
-        }),
-      ),
+/**
+ * The statuses of one request to `url` from each of `callers`, all at once. A caller is an address,
+ * or the zone of a Worker, which Cloudflare gives the address all Workers share.
+ */
+const flood = async (url: string, callers: ReadonlyArray<string>) => {
+  const dispatch = await worker('dispatch')
+  const answers = await Promise.all(
+    callers.map((caller) =>
+      dispatch.fetch(url, {
+        headers: caller.startsWith('zone:')
+          ? { 'cf-connecting-ip': '2a06:98c0:3600::103', 'cf-worker': caller.slice('zone:'.length) }
+          : { 'cf-connecting-ip': caller },
+      }),
+    ),
+  )
+  return new Set(answers.map(({ status }) => status))
+}
+const times = (count: number, caller: (index: number) => string) =>
+  Array.from({ length: count }, (_, index) => caller(index))
+
+// Last, with the next, since they spend the limits every public request here shares.
+describe('a flood of requests to the Activity host', () => {
+  const absent = `${ACTIVITIES}/${BOT.id}/absent/`
+
+  it("is turned away from one caller, but not from Discord's proxy, and from everyone past the total", async () => {
+    // Twice a limit and one more, so a flood that straddles two periods still passes it in one.
+    const one = await flood(
+      absent,
+      times(2 * CALLER_LIMIT + 1, () => '192.0.2.10'),
     )
-    return new Set(answers.map(({ status }) => status))
-  }
+    // Many people at once, behind the one address all Workers share.
+    const players = await flood(
+      absent,
+      times(CALLER_LIMIT + 1, () => 'zone:discordsays.com'),
+    )
+    const many = await flood(
+      absent,
+      times(2 * ACTIVITY_LIMIT + 1, (index) => `10.1.${index >> 8}.${index & 255}`),
+    )
+
+    expect(one).toEqual(new Set([404, 429]))
+    expect(players).toEqual(new Set([404]))
+    expect(many).toContain(503)
+    expect(many).not.toContain(429)
+  })
+})
+
+describe('a flood of webhook requests', () => {
+  const absent = `${ORIGIN}/workflows/${BOT.id}/absent`
+
+  it('counts an IPv6 network, and a zone of Workers, as one caller each', async () => {
+    const network = await flood(
+      absent,
+      times(2 * CALLER_LIMIT + 1, (index) => `2001:db8:0:1::${index.toString(16)}`),
+    )
+    const workers = await flood(
+      absent,
+      times(2 * CALLER_LIMIT + 1, () => 'zone:example.com'),
+    )
+    const others = await flood(absent, ['2001:db8:0:2::1', 'zone:example.org'])
+
+    expect(network).toContain(429)
+    expect(workers).toContain(429)
+    expect(others).not.toContain(429)
+  })
 
   it('is turned away from one caller while others are served, and from everyone past the total', async () => {
-    // Twice a limit and one more, so a flood that straddles two periods still passes it in one.
-    const one = await flood(Array.from({ length: 2 * CALLER_LIMIT + 1 }, () => '192.0.2.1'))
-    const other = await flood(['192.0.2.2'])
+    // The flood above spent the total, which starts over with the next period.
+    await new Promise((resolve) => setTimeout(resolve, 10_000 - (Date.now() % 10_000)))
+    const one = await flood(
+      absent,
+      times(2 * CALLER_LIMIT + 1, () => '192.0.2.1'),
+    )
+    const other = await flood(absent, ['192.0.2.2'])
     const many = await flood(
-      Array.from({ length: 2 * TOTAL_LIMIT + 1 }, (_, i) => `198.51.100.${i}`),
+      absent,
+      times(2 * TOTAL_LIMIT + 1, (index) => `198.51.100.${index}`),
     )
 
     expect(one).toEqual(new Set([404, 429]))

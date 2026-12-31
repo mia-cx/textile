@@ -546,7 +546,7 @@ await unschedule(id)
 
 - `when` is a duration, in milliseconds or as text like `90s`, `10m`, `2h`, or `7d`; a `Date`;
   or a five-field cron expression, in UTC, which repeats until cancelled, at most every five
-  minutes. Either way, it first fires within 366 days.
+  minutes. Either way, it first fires within 366 days, and a time already past counts as now.
 - `handler` must be a top-level export, since a later run calls it by its export name.
   `schedule()` checks the handler on every call: one that isn't an export throws, in the run
   that called it, and stores nothing. Publishing also fails, naming the handler, where it can
@@ -606,7 +606,8 @@ workflow's route answers 404. While Discord has the bot offline, its routes answ
 `Retry-After: 1`. Each bot may have eight route requests waiting or running; more get 503
 too. On Workers for Platforms, one caller may send 200 route requests in 10 seconds and then gets
 429 with `Retry-After: 10`, and all callers together get 503 past 2,000. Both are counted
-approximately, in each Cloudflare location.
+approximately, in each Cloudflare location. An IPv6 network (a /64) counts as one caller, and so do
+all the Cloudflare Workers of one zone.
 
 ### State
 
@@ -811,7 +812,12 @@ that it was issued to this bot's application, before anything runs; a request wi
 gets 401 and runs nothing. A token Discord accepted is trusted for up to a minute, and one it
 refused stays refused for 30 seconds. Each bot's sign-ins and token checks share a budget of
 calls to Discord; past it, or while Discord says to wait, a request gets 503 with `Retry-After`,
-so the client tries again then rather than signing its user out.
+so the client tries again then rather than signing its user out. So does a caller whose tokens or
+codes Discord refused ten times within a minute.
+
+The Activity host takes 4,000 requests in 10 seconds in each Cloudflare location, for every
+Activity together: 2,000 through Discord, and 200 from anyone who opens an Activity directly. Past
+their own limit, callers get 429, and past the total, 503, both with `Retry-After: 10`.
 
 The fetch handler then gets the signed-in user's Discord ID in the `x-textile-discord-user-id`
 header. Textile removes that header from everything callers send, on Activity and webhook

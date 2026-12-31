@@ -1308,7 +1308,11 @@ export const methods = (env: Env) => {
     ): Promise<ReadonlyArray<DueSchedule>> => {
       const { results } = await db
         .prepare(
-          `SELECT s.*, w.bot_id, w.name, w.enabled_revision ${DUE} ORDER BY s.due_at LIMIT ?3`,
+          // Every bot's soonest, then every bot's second, so no bot's backlog holds up another's.
+          `SELECT * FROM (
+             SELECT s.*, w.bot_id, w.name, w.enabled_revision,
+               row_number() OVER (PARTITION BY w.bot_id ORDER BY s.due_at) AS turn ${DUE}
+           ) ORDER BY turn, due_at LIMIT ?3`,
         )
         .bind(now.getTime(), botIds == null ? null : JSON.stringify(botIds), limit)
         .all<ScheduleRow & { bot_id: string; name: string; enabled_revision: number }>()

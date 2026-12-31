@@ -72,7 +72,8 @@ export const firstFiring = (
       refusal: `A schedule first fires at most ${MAX_SCHEDULE_AHEAD_DAYS} days ahead. A number is a duration in milliseconds, not a timestamp: pass a Date for a point in time.`,
     }
   }
-  return { cron: null, dueAt: new Date(at) }
+  // A past time is due now, so its age never puts it ahead of the bot's other work.
+  return { cron: null, dueAt: new Date(Math.max(at, now)) }
 }
 
 /**
