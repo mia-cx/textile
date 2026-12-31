@@ -134,11 +134,13 @@ export interface Change {
     | 'set-token'
     | 'keep-online'
     | 'go-offline'
+    | 'set-settings'
+    | 'reset-settings'
   /** The revision published or enabled; null for every other change. */
   readonly revision: number | null
   /**
    * What it touched, never a value: a secret's name, a stored value's key, a schedule's handler,
-   * or a database write's statement and table.
+   * a database write's statement and table, or a feature and the server it was configured in.
    */
   readonly subject: string | null
   /** The Discord user ID of who made it. */
@@ -184,7 +186,7 @@ export interface RevisionAnswer {
   readonly revision: Revision
 }
 
-const UNAVAILABLE = "This couldn't be loaded. Try again in a minute."
+export const UNAVAILABLE = "This couldn't be loaded. Try again in a minute."
 
 /**
  * Ask the auth server's dashboard API for `path`, as the signed-in person. Signed out, or with a sign-in it no longer
@@ -272,7 +274,7 @@ export async function dashboardQuery<Answer = QueryAnswer>(
 }
 
 /** One dashboard API request, as the signed-in person, sending them to sign in or 404 as `dashboardApi` says. */
-async function call(locals: App.Locals, cookies: Cookies, path: string, init: RequestInit) {
+export async function call(locals: App.Locals, cookies: Cookies, path: string, init: RequestInit) {
   if (locals.env.DASHBOARD !== 'on') error(404, 'Not found')
   if (locals.session === undefined) redirect(303, '/login')
   const { issuer } = signInConfig(locals.env)

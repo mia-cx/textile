@@ -33,10 +33,11 @@ away, sign-in that didn't finish, or, on a site without a dashboard, you're in.
 what runs, what failed, and what changed before they see a form. It isn't a page of the site, so it has a bar of its own
 instead of the site's header and footer, no threads, and denser type (15px, `.console-*` in `app.css`).
 
-**Shell.** The console opens on two tabs, Bots and Agents. A bot's pages have a bar that reads `textile / <bot>`; the
-bot's name opens a switcher of every bot with its state, Add a bot, and Agents. Under it, one row of tabs per bot:
-Overview, Runs, Database, Secrets, Activity, Settings. A workflow's page sits under Overview, where workflows are listed.
-Both rows are `ConsoleTabs`. Bar, tabs, and page line up on one column, 78rem at most (`--console-inset`).
+**Shell.** `Console.svelte`. The console opens on three tabs, Bots, Servers, and Agents. A bot's pages have a bar that
+reads `textile / <bot>`; the bot's name opens a switcher of every bot with its state, Add a bot, Servers, and Agents.
+Under it, one row of tabs per bot: Overview, Runs, Database, Secrets, Activity, Settings. A workflow's page sits under
+Overview, where workflows are listed. Both rows are `ConsoleTabs`. Bar, tabs, and page line up on one column, 78rem at
+most (`--console-inset`).
 
 **Panels.** A group of facts is one `.panel`: a raised surface with a rule, a head holding its name and at most one
 action, and rows between rules. Panels never nest; code and result tables inside one lose their own frame. Tables use
@@ -51,6 +52,14 @@ an edge that hides more, with the current one brought into view. Nothing scrolls
 **Agents.** One table of the agents a person connected: name, bots, connected, last used, Revoke. Its bots are those it may
 act as, chosen as it was connected, and any it has used by sending their token. An agent picks its own name, so it's set in `<bdi>` and never stands for who made it. A bot the person doesn't manage shows by its ID. Revoke
 asks first in a small dialog that names the agent and opens on Cancel. The dialog is a popover, so it needs no JavaScript.
+
+**Servers.** `/servers` is the console's side for people who run a Discord server. A server's page has one panel per
+feature of each bot in it: the feature's name and what it's for, On or Off, and a row per setting with what it's for on
+the left and its control on the right. Everything there comes from what the bot declared; names read as words ("Min
+level" for `min_level`). An empty field shows its default in grey. One role or channel is a select; several are picked
+in a dialog, whose button names them. A role the person couldn't give out is there but can't be chosen. A server's icon
+is square, where a bot's avatar is round. The result of a change has room of its own beside Save, two lines under it on
+a phone, so nothing moves when it comes. Turning a feature off deletes its settings, so it asks first, as Revoke does.
 
 **State.** Words first, colour second. A bot is Online only while every one of its shards is ready, a filled green dot;
 Running, a green ring, while Textile runs it and some aren't; otherwise Stopped or Token refused. Its Overview ends with

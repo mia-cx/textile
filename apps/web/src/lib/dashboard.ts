@@ -78,6 +78,8 @@ const DID: { readonly [action in Change['action']]: (change: Change) => string }
   'set-token': () => 'set the token',
   'keep-online': () => 'kept the bot online',
   'go-offline': () => 'let the bot go offline',
+  'set-settings': ({ subject }) => `changed the settings of ${subject}`,
+  'reset-settings': ({ subject }) => `turned off ${subject}`,
 }
 
 const FROM = { agent: ' through an agent', dashboard: ' from the dashboard' } as const

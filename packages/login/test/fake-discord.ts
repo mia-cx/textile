@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { Redacted } from 'effect'
 import { expect } from 'vitest'
-import type { LoginConfig } from '../src/index.ts'
+import type { LoginConfig, PersonGuild } from '../src/index.ts'
 
 /**
  * Discord and an OAuth client, faked for every test of the sign-in: this package's, central's in
@@ -37,6 +37,8 @@ export const discordOAuth = () => {
     scope: 'identify',
     /** The account's email, which `/users/@me` shows only to a grant with the `email` scope. */
     email: 'private-person@example.test' as string | null,
+    /** The account's servers, which `/users/@me/guilds` shows only to a grant with `guilds`. */
+    guilds: [] as ReadonlyArray<PersonGuild>,
     /** Whether the account proved it owns `email`. */
     verified: true,
     /** What `/users/@me` answers with when not 200. */
@@ -69,6 +71,11 @@ export const discordOAuth = () => {
         : {}),
     })
   }
+  /** `/users/@me/guilds`, which only a live grant with the `guilds` scope reads. */
+  const guilds = (bearer: string | undefined) =>
+    live.has(bearer ?? '') && state.scope.split(' ').includes('guilds')
+      ? Response.json(state.guilds)
+      : Response.json({ message: '401: Unauthorized', code: 0 }, { status: 401 })
   /** Discord's add-member and add-role endpoints, as the community bot meets them. */
   const addMember = (userId: string, role: string | undefined, init: RequestInit) => {
     const bot = `Bot ${Redacted.value(community.botToken)}`
@@ -133,6 +140,7 @@ export const discordOAuth = () => {
     if (path.endsWith('/@me') && !live.has(bearer ?? ''))
       return Response.json({ message: '401' }, { status: 401 })
     if (path.endsWith('/users/@me')) return profile()
+    if (path.endsWith('/users/@me/guilds')) return guilds(bearer)
     if (path.endsWith('/oauth2/@me')) {
       return Response.json({
         application: { id: state.applicationId },
