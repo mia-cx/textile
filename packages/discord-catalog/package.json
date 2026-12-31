@@ -2,7 +2,7 @@
   "name": "@mia-cx/discord-catalog",
   "version": "0.2.0",
   "description": "Every Discord HTTP API operation, the permissions Discord requires for each, and an effective-permission resolver. Runs in Node and Cloudflare Workers.",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MPL-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/mia-cx/textile.git",

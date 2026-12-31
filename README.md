@@ -387,5 +387,5 @@ removed; [workflows](#scripts-and-workflows) now run in workerd.
 ## License
 
 Copyright © 2026 Mia and the Textile contributors.
-Licensed under the [MCX License v1.0](./LICENSE).
+Licensed under the [Mozilla Public License 2.0](./LICENSE).
 Third-party code and specifications retain their original licenses.
