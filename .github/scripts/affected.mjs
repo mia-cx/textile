@@ -58,12 +58,14 @@ const undeclared = {
   'apps/web': { ships: ['apps/docs'] },
   'apps/server': {
     ships: [/^apps\/docs\/content\/building-bots\.md$/, /^deploy\//],
-    tests: [/^scripts\//],
+    // The scripts load the CLI's sign-in and relay client.
+    tests: ['apps/cli', /^scripts\//],
   },
   'apps/auth': {
     ships: [/^apps\/docs\/content\/building-bots\.md$/],
     tests: [
       'apps/broker',
+      'apps/cli',
       /^scripts\//,
       /^deploy\//,
       /^(apps|packages)\/[^/]+\/(wrangler\.jsonc|\.dev\.vars\.example)$/,

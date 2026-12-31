@@ -134,21 +134,12 @@ importers:
 
   apps/cli:
     dependencies:
-      '@effect/platform-node':
-        specifier: 4.0.0-beta.107
-        version: 4.0.0-beta.107(effect@4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713))(ioredis@5.11.1)
-      '@textile/auth':
-        specifier: workspace:*
-        version: link:../../packages/auth
-      '@textile/core':
-        specifier: workspace:*
-        version: link:../../packages/core
-      '@textile/persistence':
-        specifier: workspace:*
-        version: link:../../packages/persistence
-      effect:
-        specifier: 4.0.0-beta.107
-        version: 4.0.0-beta.107(patch_hash=ade63b8c39d250db60f7a84b03ac3052428666b873bba27a4c827905b9a1d713)
+      esbuild:
+        specifier: 0.28.1
+        version: 0.28.1
+      smol-toml:
+        specifier: 1.9.1
+        version: 1.9.1
 
   apps/dispatch:
     dependencies:

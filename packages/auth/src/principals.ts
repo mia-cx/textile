@@ -193,9 +193,7 @@ export class PrincipalStore extends Context.Service<
               if (!matched) continue
 
               if (candidate.expires_at <= at) {
-                return yield* reject(
-                  'This personal access token has expired. Issue a new one with `textile auth token create`.',
-                )
+                return yield* reject('This personal access token has expired.')
               }
 
               yield* db.execute('UPDATE personal_access_tokens SET last_used_at = ? WHERE id = ?', [
