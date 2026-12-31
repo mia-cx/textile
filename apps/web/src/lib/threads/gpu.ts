@@ -46,6 +46,75 @@ export interface Painter {
   readonly lost?: Promise<unknown>
 }
 
+/** Device pixels per CSS pixel, at most: finer than this costs fill rate without looking finer. */
+const MAX_DPR = 2
+/** A canvas's longest side, at most, in device pixels: the largest texture every WebGPU device can make. */
+const MAX_SIDE = 8192
+/** The device pixels per CSS pixel to draw a canvas of this CSS size at. */
+export const pixelRatio = (width: number, height: number) =>
+  Math.min(devicePixelRatio, MAX_DPR, MAX_SIDE / Math.max(width, height))
+
+/** What `keepDrawing` keeps on a canvas: a painter, or a renderer built on one. */
+interface Drawer {
+  destroy(): void
+  readonly lost?: Promise<unknown>
+}
+/** How many lost GPUs a canvas replaces before it stops asking for WebGPU. */
+const MAX_GPU_RECOVERIES = 1
+
+/**
+ * Keeps something drawing on `canvas`: the first of `attempts`, WebGPU's first, that can. When its GPU is lost it starts
+ * over, once with WebGPU; lost again (a new device can arrive already lost), WebGPU isn't dependable here, so the rest
+ * are tried. `started` gets each drawer, and undefined while a lost one is being replaced or when none can draw. A canvas
+ * keeps its first context, so starting over, or past an attempt that failed, takes a fresh one: `replaced` gets it. The
+ * returned function stops it all.
+ */
+export function keepDrawing<D extends Drawer>(
+  canvas: HTMLCanvasElement,
+  attempts: ReadonlyArray<(canvas: HTMLCanvasElement) => D | undefined | Promise<D | undefined>>,
+  replaced: (fresh: HTMLCanvasElement) => void,
+  started: (drawer: D | undefined) => void,
+) {
+  let current = canvas
+  let drawer: D | undefined
+  let losses = 0
+  let stopped = false
+  const replace = () => {
+    const fresh = current.cloneNode() as HTMLCanvasElement
+    current.replaceWith(fresh)
+    current = fresh
+    replaced(fresh)
+  }
+  const start = async () => {
+    for (const attempt of losses > MAX_GPU_RECOVERIES ? attempts.slice(1) : attempts) {
+      try {
+        drawer = await attempt(current)
+      } catch (error) {
+        if (stopped) return
+        // biome-ignore lint/suspicious/noConsole: the threads still draw with the next renderer; the console is where the failure gets reported.
+        console.warn('The threads fell back to a simpler renderer.', error)
+        replace()
+      }
+      if (drawer || stopped) break
+    }
+    if (stopped) return drawer?.destroy()
+    started(drawer)
+    void drawer?.lost?.then(() => {
+      if (stopped) return
+      losses += 1
+      drawer = undefined
+      started(undefined)
+      replace()
+      void start()
+    })
+  }
+  void start()
+  return () => {
+    stopped = true
+    drawer?.destroy()
+  }
+}
+
 /**
  * A bloom target's size in pixels, for a canvas: the first `level` a fixed fraction of its CSS size, each next one half
  * the one before.
@@ -120,12 +189,8 @@ export async function webgpuPainter(
   scene: Scene,
 ): Promise<Painter | undefined> {
   const gpu = await device()
-  // Only with a device: asking for the context claims the canvas, which would leave no fallback.
   if (!gpu) return undefined
-  const context = canvas.getContext('webgpu')
-  if (!context) return undefined
   const format = navigator.gpu.getPreferredCanvasFormat()
-  context.configure({ device: gpu, format, alphaMode: scene.over ? 'premultiplied' : 'opaque' })
 
   const threadModule = gpu.createShaderModule({ code: scene.wgsl })
   const bloomModule = gpu.createShaderModule({ code: bloomWgsl })
@@ -135,7 +200,7 @@ export async function webgpuPainter(
     color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
     alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
   }
-  const threads = gpu.createRenderPipeline({
+  const threadPipeline = gpu.createRenderPipelineAsync({
     layout: 'auto',
     vertex: { module: threadModule, entryPoint: 'vs' },
     fragment: { module: threadModule, entryPoint: 'fs', targets: [{ format: HDR, blend: adding }] },
@@ -148,16 +213,23 @@ export async function webgpuPainter(
     target: GPUTextureFormat,
     blend?: GPUBlendState,
   ) =>
-    gpu.createRenderPipeline({
+    gpu.createRenderPipelineAsync({
       layout: 'auto',
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint, targets: [{ format: target, blend }] },
       primitive: { topology: 'triangle-list' },
     })
-  const shrink = screen(bloomModule, 'shrink', HDR)
-  const down = screen(bloomModule, 'down', HDR)
-  const up = screen(bloomModule, 'up', HDR, adding)
-  const tone = screen(toneModule, scene.over ? 'over' : 'fs', format)
+  // Rejects when this GPU can't build one, which only the async calls report.
+  const [threads, shrink, down, up, tone] = await Promise.all([
+    threadPipeline,
+    screen(bloomModule, 'shrink', HDR),
+    screen(bloomModule, 'down', HDR),
+    screen(bloomModule, 'up', HDR, adding),
+    screen(toneModule, scene.over ? 'over' : 'fs', format),
+  ])
+  const context = canvas.getContext('webgpu')
+  if (!context) return undefined
+  context.configure({ device: gpu, format, alphaMode: scene.over ? 'premultiplied' : 'opaque' })
   const filtering = gpu.createSampler({ magFilter: 'linear', minFilter: 'linear' })
   const uniforms = gpu.createBuffer({
     size: scene.vec4s * 16,

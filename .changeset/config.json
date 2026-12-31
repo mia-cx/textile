@@ -9,7 +9,7 @@
   "ignore": [
     "@textile/auth",
     "@textile/bot-host",
-    "@textile/cli",
+    "@mia-cx/textile",
     "@textile/core",
     "@textile/discord-api",
     "@textile/discord-blueprints",

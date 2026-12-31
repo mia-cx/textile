@@ -18,6 +18,7 @@ import {
 } from './cord'
 import { type CordRenderer, cordStill, cordWebgl2, cordWebgpu } from './cordRenderer'
 import type { Point, Seam } from './geometry'
+import { keepDrawing, pixelRatio } from './gpu'
 import { listen, PLUCK } from './pluck'
 import { hex, type Palette } from './renderer'
 
@@ -67,8 +68,6 @@ const LINE_JOIN = 96
 const MARGIN = 0.15
 /** How far down the screen a section's heading is when the cord is drawn through the whole section. */
 const HEADING = 0.6
-/** Device pixels per CSS pixel, at most, as the hero's. */
-const MAX_DPR = 2
 /**
  * How far along its route the cord's tip is when it is simply drawn: far past any page, and finite, because the shaders
  * fade the cord in the span above its tip.
@@ -84,8 +83,6 @@ const SUBSTEP = 1 / 120
 const MAX_CHASE = 0.1
 /** The share of the tip's fade over which a knot comes in on the GPU, where the tone map shows the braid bright early. */
 const GPU_KNOT = 0.15
-/** How many lost GPU devices the cord replaces before it stops asking for WebGPU. */
-const MAX_GPU_RECOVERIES = 1
 
 let box: HTMLDivElement
 let canvas: HTMLCanvasElement
@@ -265,8 +262,8 @@ onMount(() => {
     const origin = box.getBoundingClientRect()
     offset = origin.top + scrollY
     corner = [origin.left + scrollX, offset]
-    const dpr = Math.min(devicePixelRatio, MAX_DPR)
     const height = Math.ceil(innerHeight * (1 + 2 * MARGIN))
+    const dpr = pixelRatio(origin.width, height)
     canvas.style.height = `${height}px`
     canvas.width = Math.round(origin.width * dpr)
     canvas.height = Math.round(height * dpr)
@@ -437,44 +434,6 @@ onMount(() => {
     wake()
   }
 
-  /** A canvas keeps its first context, so starting over, or past a failed renderer, needs a fresh one. */
-  const replaceCanvas = () => {
-    const fresh = canvas.cloneNode() as HTMLCanvasElement
-    canvas.replaceWith(fresh)
-    canvas = fresh
-  }
-
-  /** WebGPU, then WebGL2, then canvas 2D, as the hero's field starts; a lost device starts the cord over once. */
-  let losses = 0
-  const start = async () => {
-    renderer = undefined
-    const attempts =
-      losses > MAX_GPU_RECOVERIES ? [cordWebgl2, cordStill] : [cordWebgpu, cordWebgl2, cordStill]
-    for (const attempt of attempts) {
-      try {
-        renderer = await attempt(canvas)
-      } catch (error) {
-        // Unmounted meanwhile, which clears the canvas binding: no next attempt to make room for.
-        if (destroyed) break
-        // biome-ignore lint/suspicious/noConsole: the cord still draws with the next renderer; the console is where the failure gets reported.
-        console.warn('The cord fell back to a simpler renderer.', error)
-        replaceCanvas()
-      }
-      if (renderer || destroyed) break
-    }
-    if (destroyed) return renderer?.destroy()
-    kind = renderer?.kind
-    renderer?.lost?.then(() => {
-      if (destroyed) return
-      losses += 1
-      cancelAnimationFrame(frame)
-      frame = 0
-      replaceCanvas()
-      void start()
-    })
-    measure()
-  }
-
   remeasure = measure
   const resize = new ResizeObserver(measure)
   resize.observe(root)
@@ -503,10 +462,22 @@ onMount(() => {
   // The canvas is a screen tall, and the page's size can hold while the window's height changes.
   addEventListener('resize', measure)
   void document.fonts.ready.then(measure)
-  void start()
+  const stop = keepDrawing(
+    canvas,
+    [cordWebgpu, cordWebgl2, cordStill],
+    (fresh) => {
+      canvas = fresh
+    },
+    (next) => {
+      renderer = next
+      kind = next?.kind
+      measure()
+    },
+  )
 
   return () => {
     destroyed = true
+    stop()
     stopListening()
     remeasure = undefined
     cancelAnimationFrame(frame)
@@ -518,7 +489,6 @@ onMount(() => {
     motion.removeEventListener('change', onMotion)
     wide.removeEventListener('change', measure)
     removeEventListener('resize', measure)
-    renderer?.destroy()
   }
 })
 </script>

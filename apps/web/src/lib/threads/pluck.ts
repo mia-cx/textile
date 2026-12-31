@@ -97,10 +97,11 @@ let blown = Number.NEGATIVE_INFINITY
 /**
  * The pointer's path since the last pluck was cut: where it started (`x0`, `y0`, at `t0`, ms on the events' clock),
  * where it first turned back on itself, if it has (`tx`, `ty`, at `tt`, NaN if not), and the latest move along it
- * (`x1`, `y1`, at `t1`), which it keeps while there is no path (`t0` NaN), as where the pointer rests. And how long its
- * recent moves took, ms.
+ * (`x1`, `y1`, at `t1`), which it keeps while there is no path (`t0` NaN), as where the pointer rests. How long its
+ * recent moves took, ms, and which pointer it is: a mouse and a pen are in different places.
  */
 const path = {
+  pointer: -1,
   x0: 0,
   y0: 0,
   t0: Number.NaN,
@@ -227,6 +228,8 @@ const move = (event: PointerEvent) => {
     motion?.matches === true &&
     !(event.target instanceof Element && event.target.closest(GLASS))
   if (!plucking) return leave(at)
+  if (event.pointerId !== path.pointer) leave(at)
+  path.pointer = event.pointerId
   const gap = at - path.t1
   if (Number.isNaN(path.t0) || !(gap <= Math.max(PLUCK.still * 1000, 2 * path.interval))) {
     // After a pause, or from nowhere: what came before blows, and this move runs on from where the pointer was, however
@@ -293,7 +296,9 @@ let listeners = 0
 export function listen() {
   if (listeners++ === 0) {
     motion = matchMedia('(prefers-reduced-motion: no-preference)')
+    // Where the pointer was when the last field stopped listening is not where it is now.
     drop()
+    path.t1 = Number.NaN
     addEventListener('pointermove', move, { passive: true })
     addEventListener('pointerout', out, { passive: true })
     addEventListener('pointercancel', cancel, { passive: true })
