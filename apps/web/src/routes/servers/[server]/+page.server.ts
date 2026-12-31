@@ -46,7 +46,9 @@ export const actions: Actions = {
       `${pathTo(params.server, feature)}/set`,
       { changes: changesBetween(shown, now) },
     )
-    return refused === undefined ? { feature, done: 'Saved' } : fail(422, { feature, refused, now })
+    return refused === undefined
+      ? { feature, done: 'Saved' }
+      : fail(422, { feature, refused, filled: { shown, now } })
   },
   reset: async ({ locals, cookies, params, request }) => {
     const feature = featureIn(await request.formData())
@@ -57,6 +59,6 @@ export const actions: Actions = {
     )
     return refused === undefined
       ? { feature, done: 'Turned off' }
-      : fail(422, { feature, refused, now: undefined })
+      : fail(422, { feature, refused, filled: undefined })
   },
 }

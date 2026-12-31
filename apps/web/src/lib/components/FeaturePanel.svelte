@@ -27,7 +27,12 @@ let {
   /** What the last change to this feature did, or why it was refused, with the form as it was filled in. */
   result:
     | { readonly done: string }
-    | { readonly refused: string; readonly now: ReadonlyArray<Shown> | undefined }
+    | {
+        readonly refused: string
+        readonly filled:
+          | { readonly shown: ReadonlyArray<Shown>; readonly now: ReadonlyArray<Shown> }
+          | undefined
+      }
     | undefined
 } = $props()
 
@@ -44,14 +49,15 @@ const saved = () =>
 /**
  * Each control as this panel showed it, which the form carries so that only what the person changed is asked for. Only a
  * change to this feature starts it over: saving another reloads the page's data, which may bring what someone else set
- * here, while these controls still hold what they did.
+ * here, while these controls still hold what they did. A form refused without JavaScript comes back as it was filled in,
+ * and as it was first shown.
  */
-let shown = $state.raw(saved())
-/** What the controls start with: a form refused without JavaScript comes back as it was filled in. */
 // svelte-ignore state_referenced_locally
-let start = $state.raw(
-  (result !== undefined && 'refused' in result ? result.now : undefined) ?? shown,
-)
+const filled = result !== undefined && 'refused' in result ? result.filled : undefined
+let shown = $state.raw(filled?.shown ?? saved())
+/** What the controls start with. */
+// svelte-ignore state_referenced_locally
+let start = $state.raw(filled?.now ?? shown)
 
 let busy = $state(false)
 const submit: SubmitFunction = () => {

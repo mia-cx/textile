@@ -92,9 +92,16 @@ const authServer = async (input: string, init?: RequestInit) => {
       ? Response.json({ servers: [SERVER] })
       : Response.json({ error: 'guilds_scope' }, { status: 403 })
   }
-  return path === `servers/${SERVER.id}`
-    ? Response.json(ANSWER)
-    : Response.json({ error: 'not_found' }, { status: 404 })
+  if (path !== `servers/${SERVER.id}`) {
+    return Response.json({ error: 'not_found' }, { status: 404 })
+  }
+  // By the time a change was refused, someone else has greeted differently.
+  return new Response(
+    JSON.stringify(ANSWER).replace(
+      '"greeting":"Hello"',
+      changes.length > 0 ? '"greeting":"Theirs"' : '$&',
+    ),
+  )
 }
 
 const signedIn = async (token = TOKEN) => ({
@@ -215,11 +222,16 @@ describe('a feature’s form', () => {
 
   it('says why a change was refused, and keeps the form as it was filled in', async () => {
     refusal = "@Admin isn't below your highest role, so you can't give it out."
-    const response = await submit({ greeting: ['Hi & welcome'], role: [GUEST] })
+    const response = await submit({ role: [GUEST], trusted: ['1 & 2'] })
     expect(response.status).toBe(422)
     const html = await response.text()
     expect(html).toContain("@Admin isn't below your highest role")
-    expect(html).toContain('Hi &amp; welcome</textarea>')
+    expect(html).toContain('value="1 &amp; 2"')
+    // Sent again, it still asks for nothing about the greeting the person never touched.
+    expect(html).toContain('Hello</textarea>')
+    expect(html).toContain(
+      '{&quot;name&quot;:&quot;greeting&quot;,&quot;kind&quot;:&quot;text&quot;,&quot;held&quot;:[&quot;Hello&quot;]}',
+    )
     expect(html).toMatch(/<option value="523456789012345679" selected[^>]*>Guest/)
   })
 })
