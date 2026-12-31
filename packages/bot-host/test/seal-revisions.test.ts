@@ -46,7 +46,9 @@ it('seals the revisions someone checked, and none once any of them changed', asy
 
   const listed = await run()
   expect(listed).toMatchObject({ code: 0, error: '' })
-  expect(listed.out).toMatch(/greeter {2}revision 1 {2}published .* by 2{18}\n +grants \{"operations"/)
+  expect(listed.out).toMatch(
+    /greeter {2}revision 1 {2}published .* by 2{18}\n +grants \{"operations"/,
+  )
   expect(listed.out).toContain('2 unsealed revision(s)')
   expect(await unsealed()).toEqual(['counter', 'greeter'])
 

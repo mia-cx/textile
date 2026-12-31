@@ -56,7 +56,9 @@ say(`${found.length} unsealed revision(s), fingerprint ${fingerprint}`)
 
 if (flag !== undefined) {
   if (checked !== fingerprint) {
-    throw new Error('These are not the revisions you checked. Check them again; nothing was sealed.')
+    throw new Error(
+      'These are not the revisions you checked. Check them again; nothing was sealed.',
+    )
   }
   let sealed = 0
   for (const [index, revision] of found.entries()) {
