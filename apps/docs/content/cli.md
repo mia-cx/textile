@@ -35,26 +35,34 @@ Give the command your bot token in the `DISCORD_BOT_TOKEN` environment variable,
 [save it](connecting.md#2-save-your-bot-token-privately) in `~/.config/discord-mcp/bot.env`. The
 variable wins when both are set.
 
-## 3. Describe your bot
+## 3. Start your bot
 
-Put a `textile.toml` in your project's folder, beside `package.json`:
+In a new folder, or the project you have:
+
+```sh
+textile init YOUR_APPLICATION_ID
+npm install
+```
+
+The Application ID is on your bot's page in the Discord Developer Portal. `init` writes a small bot
+that answers when someone mentions it, and keeps every file you already have. It also writes
+`textile.toml`, which describes your bot:
 
 ```toml
 application_id = "123456789012345678"
 
-[workflows.welcome]
-main = "src/welcome.ts"
-grants = { families = ["channel", "message"] }
+[workflows.hello]
+main = "src/hello.ts"
+grants = { families = ["message"] }
 ```
 
-`application_id` is the Application ID on your bot's page in the Discord Developer Portal. Each
-`[workflows.<name>]` is one workflow:
+Each `[workflows.<name>]` is one workflow:
 
 | Setting | What it holds |
 | --- | --- |
 | `main` | The workflow's entry file. It can import your project's other files. |
 | `grants` | What it may do: `families`, `operations`, and `hosts`, as [Grants](workflows.md#grants) explains. |
-| `secrets` | The names of the [secrets](workflows.md#secrets) it reads, as in `["WEBHOOK_SECRET"]`. Set their values before you deploy. |
+| `secrets` | The names of the [secrets](workflows.md#secrets) it reads, as in `["WEBHOOK_SECRET"]`. [Set their values](#secrets) before you deploy. |
 | `database` | `true` when it uses the bot's [database](workflows.md#database). |
 
 Events, schedules, and routes aren't listed: Textile finds them in your code.
@@ -69,20 +77,72 @@ It publishes every workflow in `textile.toml`, then enables them:
 
 ```text
 Deploying to Welcome Bot (123456789012345678)
-Published welcome, revision 1
-welcome asks for new grants:
-  families: channel, message
+Published hello, revision 1
+hello asks for new grants:
+  families: message
 Enable with these grants? (y/N) y
-Enabled welcome, revision 1
+Enabled hello, revision 1
 ```
+
+Mention your bot in a server it's in, and it answers.
 
 - If one workflow can't be published, none is enabled, and what ran before keeps running.
 - It asks only when a workflow gets grants that its running revision lacks. `--yes` allows them
   without asking, as a script must.
 - A workflow you remove from `textile.toml` keeps running, and `deploy` names it. Disable it on the
   dashboard, or have an agent do it.
-- Deploying doesn't register slash commands. See
-  [Register the command](building-bots.md#register-the-command).
+- Deploying doesn't register slash commands. Register them with a script of your own that uses your
+  bot token, as for any discord.js bot, or have an agent
+  [do it](building-bots.md#register-the-command).
+
+## Secrets
+
+```sh
+textile secret set WEATHER_API_KEY
+```
+
+It asks for the value and doesn't show what you type. From a file, it's
+`textile secret set WEATHER_API_KEY < key.txt`. Never type the value into the command itself: your
+shell would keep it. List the name under the workflow's `secrets` in `textile.toml`, and set it
+before you deploy. A new value takes effect on the next run.
+
+## Logs
+
+```sh
+textile logs            # every workflow
+textile logs hello      # one workflow
+textile logs --failed   # only runs that failed
+```
+
+It shows the 20 most recent runs, the newest last: what each ran for, how it ended, and what it
+logged. Runs stay readable for seven days.
+
+## Roll back
+
+```sh
+textile rollback hello      # the revision that ran before
+textile rollback hello 3    # revision 3
+```
+
+The next `textile deploy` publishes your code again, so fix it before you deploy.
+
+## Types
+
+`init` also writes a `textile-types` folder, which tells your editor and `tsc` about the `textile`
+module, the Client's `schedules` option, and the `schedule` event. TypeScript finds it by itself
+unless your `tsconfig.json` has an `include` or `files` that leaves the folder out. Commit it with
+your code. In a project you had already, install the packages it needs:
+
+```sh
+npm install --save-dev typescript @types/node discord.js
+```
+
+`secrets.get` takes only the names in `textile.toml`, so write the types again when you change them
+there, and after you update the command:
+
+```sh
+textile types
+```
 
 ## npm packages
 

@@ -89,9 +89,10 @@ Register each feature's command once, and again whenever its settings change. Ru
 `discord_script_run`, granted `create_application_command`, that declares the same settings:
 
 ```ts
+import type { Client } from 'discord.js'
 import { defineSettings } from 'textile'
 
-export default async ({ client }) => {
+export default async ({ client }: { client: Client<true> }) => {
   const autorole = defineSettings({
     name: 'autorole',
     description: 'Give new members a role',
