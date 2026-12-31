@@ -483,11 +483,12 @@ client.on('schedule', async ({ cron, scheduledAt }) => {
 
 A workflow declares at most ten schedules, which together fire at most every five minutes, and
 each client hears only its own schedules. Each tick runs at most once, however many bot hosts
-there are, and schedules start when the workflow is enabled. Ticks that fall due while no host
-fires the bot's schedules, or while the bot is offline, catch up when it is back online: each
-schedule runs its most recent missed tick, late, and skips the earlier ones, and `scheduledAt`
-says when it was due. A host that stops while a tick starts can lose that tick, so schedules
-don't suit work that must never be skipped.
+there are, and schedules start when the workflow is enabled. Ticks fire on time
+while the bot is offline too, where workflows run on Workers for Platforms, as on hosted Textile. A
+relay that runs them itself holds them until the bot is back online. Ticks that nothing could fire
+catch up afterwards: each schedule runs its most recent missed tick, late, and skips the earlier
+ones, and `scheduledAt` says when it was due. A host that stops while a tick starts can lose that
+tick, so schedules don't suit work that must never be skipped.
 
 ### Later work
 
@@ -566,8 +567,9 @@ Schedules fire to the minute: each one fires once, in the minute after it falls 
 many bot hosts there are. It runs the workflow's enabled revision, so a revision that no longer
 exports the handler fails that run, and the run's error says how to cancel the schedule. A
 disabled workflow's schedules wait until it is enabled again, and deleting the workflow cancels
-them. One that falls due while the bot is offline fires late, once, when it is back online; a
-repeating one then moves on to its next firing. As with ticks, a host that stops just as a
+them. Like ticks, they fire while the bot is offline where workflows run on Workers for Platforms.
+One that nothing could fire in time fires late, once; a repeating one then moves on to its next
+firing. As with ticks, a host that stops just as a
 schedule fires can lose that firing. A bot has at most 1,000 schedules pending, and
 `discord_workflow_list` counts them and shows the soonest 20, each with its payload's size but
 not the payload, which can carry a secret.
@@ -607,8 +609,9 @@ it receives.
 Request bodies are limited to 1 MiB, and a response body over about 700 KiB fails. The
 response keeps only its status, body, and `Content-Type`, and is served with a sandbox
 content security policy, since routes share the relay's origin. A disabled or deleted
-workflow's route answers 404. While Discord has the bot offline, its routes answer 503 with
-`Retry-After: 1`. Each bot may have eight route requests waiting or running; more get 503
+workflow's route answers 404. Routes answer while the bot is offline too, where workflows run on
+Workers for Platforms; a relay that runs them itself answers 503 with `Retry-After: 1`.
+Each bot may have eight route requests waiting or running; more get 503
 too. On Workers for Platforms, one caller may send 200 route requests in 10 seconds and then gets
 429 with `Retry-After: 10`, and all callers together get 503 past 2,000. Both are counted
 approximately, in each Cloudflare location. An IPv6 network (a /64) counts as one caller, and so do
@@ -754,8 +757,9 @@ Platforms; elsewhere, publishing one fails and says so.
 
 1. **Publish the Activity.** Pass its files in `discord_workflow_publish`'s `activity`, by path:
    text as it is, other files as `{ "base64": "..." }`. It needs `index.html`, at most 200 files,
-   and 8 MiB in all. Paths under `api/` belong to the fetch handler. The result's `activity` is
-   the Activity's address on the relay's Activity host, `<Activity host>/<bot ID>/<name>`.
+   and 2 MiB in all. Serve larger assets from a host of your own, under a URL mapping of theirs.
+   Paths under `api/` belong to the fetch handler. The result's `activity` is the Activity's
+   address on the relay's Activity host, `<Activity host>/<bot ID>/<name>`.
 2. **Set it up in the Developer Portal.** Under **Activities**, turn on **Enable Activities**.
    Under **URL Mappings**, map the root, `/`, to the `activity` address from step 1. Under
    **OAuth2**, add a redirect; `https://127.0.0.1` will do, since the SDK brings the user back.

@@ -5,8 +5,12 @@ import type { ActivityFile } from '@textile/storage'
 
 /** The most files one Activity carries. */
 export const ACTIVITY_FILES_LIMIT = 200
-/** The most bytes an Activity's files take together, decoded. They are stored with the revision. */
-export const ACTIVITY_BYTES_LIMIT = 8 * 1024 * 1024
+/**
+ * The most bytes an Activity's files take together, decoded. They are stored with the revision. A
+ * publish is one request of at most 4 MiB, in which they take a third more as base64, beside the
+ * source and its lockfile.
+ */
+export const ACTIVITY_BYTES_LIMIT = 2 * 1024 * 1024
 /** Discord opens an Activity at the root of its URL mapping, which serves this file. */
 const ACTIVITY_INDEX = '/index.html'
 
