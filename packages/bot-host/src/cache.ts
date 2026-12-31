@@ -17,6 +17,11 @@ export interface GatewaySlice {
   readonly guild?: Raw
   /** The event's channel or thread. */
   readonly channel?: Raw
+  /**
+   * The type of the channel or thread the event is in, which most events leave out: the cached
+   * channel's, or else the one its latest cached message came with.
+   */
+  readonly channelType?: number
   /** A thread's parent channel. */
   readonly parent?: Raw
   /** The member who acted, or whom the event is about, with their roles. */
@@ -364,6 +369,13 @@ export const createGatewayCache = ({
     }
   }
 
+  /** A channel's type: its own when it is cached, or else as its latest message names it. */
+  const channelTypeOf = (s: Store, channelId: string | undefined, channel: Raw | undefined) => {
+    const latest = [...(s.byChannel.get(channelId ?? '') ?? [])].at(-1) ?? ''
+    const type = channel?.type ?? s.messages.get(latest)?.value.channel_type
+    return typeof type === 'number' ? type : undefined
+  }
+
   const sliceOf = (s: Store, botId: string, t: string, d: Raw): GatewaySlice | undefined => {
     const guildId = idOf(GUILD_ITSELF.has(t) ? d.id : d.guild_id)
     const channelId = idOf(CHANNEL_ITSELF.has(t) ? d.id : d.channel_id)
@@ -373,6 +385,7 @@ export const createGatewayCache = ({
         : undefined
     const guild = guildId === undefined ? undefined : s.guilds.get(guildId)
     const channel = valueIn(guild?.channels, channelId)
+    const channelType = channelTypeOf(s, channelId, channel)
     // A new thread isn't cached yet, but its payload names its parent.
     const thread = t === 'THREAD_CREATE' ? d : channel
     const parentId = THREAD_TYPES.has(thread?.type as number) ? idOf(thread?.parent_id) : undefined
@@ -397,6 +410,7 @@ export const createGatewayCache = ({
         guild: { ...guild.core.value, roles: [...guild.roles.values()].map(({ value }) => value) },
       }),
       ...(channel && { channel }),
+      ...(channelType !== undefined && { channelType }),
       ...(parent && { parent }),
       ...(member && { member }),
       ...(voiceState && { voiceState }),

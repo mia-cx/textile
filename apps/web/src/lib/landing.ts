@@ -135,9 +135,13 @@ export default async ({ client }) => {
   return 'sent'
 }`
 
-/** The notice a bot posts before it relays voice, and its buttons' replies (packages/bot-host/src/consent.ts). */
+/**
+ * The notice a bot posts before it relays voice, and its buttons' replies (packages/bot-host/src/consent.ts). The notice
+ * is on one line and without its Markdown emphasis, since the demo shows it as plain text.
+ */
 export const VOICE_NOTICE = {
-  notice: "I'm relaying voice in this channel to an AI agent.",
+  notice:
+    "Audio from this channel is being shared with a bot. The bot does not describe how it's being used. Possibilities include: AI transcriptions, storing as training data, Speech-to-Speech. You can opt out of having your voice shared with the bot below.",
   optOutHere: 'Opt out here',
   optOutAll: 'Opt out of all Textile bots',
   optedOutHere: "I won't relay your voice in this server.",

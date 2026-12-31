@@ -102,7 +102,7 @@ describe('Markdown for agents', () => {
     expect(markdown).toContain(`(${ORIGIN}/docs/workflows.md)`)
     // Sign-in is an action, not a page.
     expect(markdown).toContain(`(${ORIGIN}/login)`)
-    expect(markdown).toContain("> I'm relaying voice in this channel to an AI agent.")
+    expect(markdown).toContain('> Audio from this channel is being shared with a bot.')
     // The notice's buttons are its opt-out wording.
     expect(markdown).toContain('Opt out of all Textile bots')
   })

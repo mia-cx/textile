@@ -15,15 +15,19 @@ import {
 } from '@discordjs/voice'
 import type { RawData, WebSocket } from 'ws'
 import type { Clock } from './clock.ts'
+import type { PostedNotice } from './consent.ts'
 import { PCM_SAMPLE_RATES } from './voice-tools.ts'
 
 export { PCM_SAMPLE_RATES }
 
 type SampleRate = (typeof PCM_SAMPLE_RATES)[number]
 
-/** How an agent's audio arrives on its voice socket, chosen when it connects. */
+/**
+ * How audio travels on an agent's voice socket, chosen when it connects. `opus-rtp` is `opus` with
+ * the timing of each packet the agent hears; what the agent sends is the same in both.
+ */
 export type AudioFormat =
-  | { readonly codec: 'opus' }
+  | { readonly codec: 'opus' | 'opus-rtp' }
   | { readonly codec: 'pcm16'; readonly sampleRate: SampleRate; readonly channels: 1 | 2 }
 
 /** The largest voice socket message: about 1.3 seconds of 48 kHz stereo `pcm16`. */
@@ -36,8 +40,15 @@ const QUEUE_PACKETS = 50
 export const JOIN_TIMEOUT_MS = 15_000
 /** How long a dropped voice connection may take to come back, as when the bot is moved. */
 const RECONNECT_GRACE_MS = 5_000
+/**
+ * How often a receiving bot checks that its notice is still up. Discord only announces deleted
+ * messages to bots with the `GUILD_MESSAGES` intent, which also brings every message sent.
+ */
+export const NOTICE_CHECK_MS = 15_000
 /** Audio waiting to reach a slow agent before newer audio is dropped: a few seconds' worth. */
 const MAX_BUFFERED_BYTES = 1024 * 1024
+/** The fixed part of an RTP header, which Discord leaves unencrypted. */
+const RTP_HEADER_BYTES = 12
 /** The trailer of a DAVE end-to-end encrypted frame. */
 const DAVE_MAGIC_MARKER = Buffer.from([0xfa, 0xfa])
 /** Voice gateway opcodes for people connecting to and leaving the channel. */
@@ -62,14 +73,14 @@ const isSampleRate = (value: number): value is SampleRate =>
   (PCM_SAMPLE_RATES as ReadonlyArray<number>).includes(value)
 
 /**
- * Read the codec an agent asked for from its voice socket's query: `codec=opus`, or
+ * Read the codec an agent asked for from its voice socket's query: `codec=opus`, `codec=opus-rtp`, or
  * `codec=pcm16&sample_rate=24000&channels=1` (channels default to 1). Returns a message naming
  * what is wrong otherwise.
  */
 export const parseAudioFormat = (query: URLSearchParams): AudioFormat | string => {
   const codec = query.get('codec')
-  if (codec === 'opus') return { codec }
-  if (codec !== 'pcm16') return 'codec must be "opus" or "pcm16".'
+  if (codec === 'opus' || codec === 'opus-rtp') return { codec }
+  if (codec !== 'pcm16') return 'codec must be "opus", "opus-rtp", or "pcm16".'
   const sampleRate = Number(query.get('sample_rate'))
   const channels = Number(query.get('channels') ?? 1)
   if (!isSampleRate(sampleRate)) {
@@ -85,7 +96,7 @@ export const parseAudioFormat = (query: URLSearchParams): AudioFormat | string =
  * across messages but not samples. Mono is copied to both channels, since Discord expects stereo.
  */
 const packetizer = (format: AudioFormat): ((message: Buffer) => Buffer[] | string) => {
-  if (format.codec === 'opus') {
+  if (format.codec !== 'pcm16') {
     return (message) =>
       message.length > 0 && message.length <= MAX_OPUS_PACKET_BYTES
         ? [message]
@@ -120,16 +131,39 @@ const stereo = (mono: Buffer) => {
   return out
 }
 
+/** When a packet was sent and when it arrived. */
+interface Timing {
+  /** Its RTP header, as Discord sent it: the sender's sequence number, timestamp, and SSRC. */
+  readonly rtpHeader: Buffer
+  /** When it reached this host, on the clock's `now`. */
+  readonly arrivedAt: number
+}
+
 /**
  * What the bot hears, sent to the agent's socket: each person's audio as a binary message of their
  * user ID (8 bytes, big-endian) then one packet in the socket's codec, and events as JSON text.
- * `pcm16` decodes each person separately, at the socket's rate and channels. Audio a slow agent
- * hasn't read past `MAX_BUFFERED_BYTES` is dropped rather than queued.
+ * `opus-rtp` puts the RTP header (12 bytes) and the milliseconds from the socket opening to the
+ * packet arriving (4 bytes, big-endian) between the two. `pcm16` decodes each person separately, at
+ * the socket's rate and channels. Audio a slow agent hasn't read past `MAX_BUFFERED_BYTES` is
+ * dropped rather than queued.
  */
-const createRelay = (socket: WebSocket, format: AudioFormat, log: (message: string) => void) => {
+const createRelay = (
+  socket: WebSocket,
+  format: AudioFormat,
+  clock: Clock,
+  log: (message: string) => void,
+) => {
+  const openedAt = clock.now()
+  const timed = (packet: Buffer, { rtpHeader, arrivedAt }: Timing) => {
+    const sinceOpened = Buffer.alloc(4)
+    // A packet can arrive just before the socket that hears it.
+    sinceOpened.writeUInt32BE(Math.max(0, arrivedAt - openedAt) >>> 0)
+    return Buffer.concat([rtpHeader, sinceOpened, packet])
+  }
   const decoders = new Map<string, opus.OpusEncoder>()
-  const decode = (userId: string, packet: Buffer) => {
-    if (format.codec === 'opus') return packet
+  const encode = (userId: string, packet: Buffer, timing: Timing) => {
+    if (format.codec === 'opus-rtp') return timed(packet, timing)
+    if (format.codec !== 'pcm16') return packet
     let decoder = decoders.get(userId)
     if (decoder === undefined) {
       decoder = new opus.OpusEncoder(format.sampleRate, format.channels)
@@ -138,11 +172,11 @@ const createRelay = (socket: WebSocket, format: AudioFormat, log: (message: stri
     return decoder.decode(packet)
   }
   return {
-    audio: (userId, packet) => {
+    audio: (userId, packet, timing) => {
       if (socket.bufferedAmount > MAX_BUFFERED_BYTES) return
       let payload: Buffer
       try {
-        payload = decode(userId, packet)
+        payload = encode(userId, packet, timing)
       } catch (error) {
         return log(`Dropped a corrupt Opus packet: ${(error as Error).message}`)
       }
@@ -180,11 +214,10 @@ export interface VoiceOptions {
 
 /** What receiving voice needs from the people it relays, for this bot. */
 export interface VoiceConsent {
-  /**
-   * Post the notice in a voice channel's chat. Resolves to why it could not be posted, or
-   * `undefined` once it is up.
-   */
-  readonly notice: (channelId: string) => Promise<string | undefined>
+  /** Post the notice in a voice channel's chat, saying the bot uses the audio for `use`. */
+  readonly notice: (channelId: string, use: string | undefined) => Promise<PostedNotice>
+  /** Why a posted notice no longer lets the bot receive, or `undefined` while it may be up. */
+  readonly noticeGone: (channelId: string, messageId: string) => Promise<string | undefined>
   /** Whether a person opted out of this bot in this server, or of every bot. */
   readonly optedOut: (guildId: string, userId: string) => Promise<boolean>
 }
@@ -207,10 +240,16 @@ export interface BotVoice {
    * message for the agent when Discord does not connect the bot in time.
    *
    * With `receive`, the bot posts its notice in the channel's chat, then relays everyone who hasn't
-   * opted out to the voice socket. When the notice can't be posted, the session only sends audio.
-   * Without it, a session that was receiving stops.
+   * opted out to the voice socket. When the notice can't be posted, or once it is deleted, the
+   * session only sends audio. Without it, a session that was receiving stops. `use` says in the
+   * notice how the bot uses the audio; joining with another one posts a new notice.
    */
-  readonly join: (guildId: string, channelId: string, receive?: boolean) => Promise<Joined>
+  readonly join: (
+    guildId: string,
+    channelId: string,
+    receive?: boolean,
+    use?: string,
+  ) => Promise<Joined>
   /** Leave the server's voice channel. False when the bot was not in one. */
   readonly leave: (guildId: string) => boolean
   readonly joined: (guildId: string) => boolean
@@ -249,7 +288,7 @@ export interface Voice extends BotVoice {
 
 /** Sends what the agent hears to its socket, in the codec it chose. */
 interface Relay {
-  readonly audio: (userId: string, packet: Buffer) => void
+  readonly audio: (userId: string, packet: Buffer, timing: Timing) => void
   readonly event: (event: VoiceEvent) => void
   /** The person left the agent's hearing; drop their decoder. */
   readonly forget: (userId: string) => void
@@ -267,6 +306,14 @@ interface Person {
   shown: boolean
 }
 
+/** A notice in a voice channel's chat. */
+interface Notice {
+  readonly channelId: string
+  /** How the bot says it uses the audio, if it does. */
+  readonly use: string | undefined
+  readonly posted: Promise<PostedNotice>
+}
+
 interface Session {
   readonly guildId: string
   readonly connection: VoiceConnection
@@ -275,12 +322,15 @@ interface Session {
   socket: WebSocket | undefined
   /** The socket's side of what the bot hears, while one is attached. */
   relay: Relay | undefined
+  /** The timing of the packet the receiver is reading now. */
+  timing: Timing
   /** The channel whose chat shows the notice, while the bot relays it. */
   receiving: string | undefined
-  /** The channel the latest join asked to relay, if any. A stale notice never starts relaying. */
-  wanted: string | undefined
-  /** The notice being posted, so concurrent joins in its channel post it once. */
-  noticing: { readonly channelId: string; readonly posted: Promise<string | undefined> } | undefined
+  /**
+   * The notice of the latest join that asked to relay, up or being posted, so joins with the same
+   * one post it once. Any other notice is stale and never starts relaying.
+   */
+  notice: Notice | undefined
   /** People in the channel besides the bot, by user ID. */
   readonly people: Map<string, Person>
   /** How to close the socket once the connection is destroyed. */
@@ -414,12 +464,20 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
   /** Listen to a person, so their audio is decrypted and reaches the agent. */
   const subscribe = (session: Session, userId: string, person: Person) => {
     const stream = session.connection.receiver.subscribe(userId)
+    // The receiver hands on only the audio, and the stream may hold it a while, so each packet's
+    // timing is noted as it goes in.
+    const timings = new WeakMap<Buffer, Timing>()
+    const push = stream.push.bind(stream)
+    stream.push = (packet) => {
+      if (packet !== null) timings.set(packet, session.timing)
+      return push(packet)
+    }
     stream.on('data', (packet: Buffer) => {
       // The receiver hands on DAVE frames it couldn't decrypt: while the connection resumes, and
       // while its MLS session isn't ready. A plain Opus packet ending in the marker is rare enough
       // to lose.
       if (packet.subarray(-DAVE_MAGIC_MARKER.length).equals(DAVE_MAGIC_MARKER)) return
-      session.relay?.audio(userId, packet)
+      session.relay?.audio(userId, packet, timings.get(packet) ?? session.timing)
     })
     stream.on('error', (error) => log(`Bot ${botId} lost a speaker's audio: ${error.message}`))
     // Ended by us, or by a packet that failed transport decryption: listen again if still wanted.
@@ -519,34 +577,51 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
   }
 
   /** Post the notice, then relay everyone who hasn't opted out. */
-  const listen = async (session: Session): Promise<Joined> => {
+  const listen = async (session: Session, use: string | undefined): Promise<Joined> => {
     const channelId = session.connection.joinConfig.channelId
-    session.wanted = channelId ?? undefined
-    if (channelId === null) return { receiving: false }
-    if (session.receiving === channelId) return { receiving: true }
-    if (session.noticing?.channelId !== channelId) {
-      session.noticing = { channelId, posted: consent.notice(channelId) }
+    if (channelId === null) return deafen(session)
+    let { notice } = session
+    if (notice?.channelId !== channelId || notice.use !== use) {
+      // Nobody is relayed on what another notice says.
+      deafen(session)
+      notice = { channelId, use, posted: consent.notice(channelId, use) }
+      session.notice = notice
     }
-    const noticing = session.noticing
-    // Settled either way, so a later join posts anew rather than reusing a failure.
-    const refused = await noticing.posted.finally(() => {
-      if (session.noticing === noticing) session.noticing = undefined
-    })
-    if (refused !== undefined) return { receiving: false, reason: refused }
+    const posted = await notice.posted
+    if ('refused' in posted) {
+      // A later join posts anew rather than reusing a failure.
+      if (session.notice === notice) session.notice = undefined
+      return { receiving: false, reason: posted.refused }
+    }
     if (sessions.get(session.guildId) !== session) throw new Error(LEFT.reason)
-    // Moved, or a later join asked to only send, while the notice was posted.
-    if (session.wanted !== channelId || session.connection.joinConfig.channelId !== channelId) {
+    // Moved, or a later join asked to only send or for another notice, while this one was posted.
+    if (session.notice !== notice || session.connection.joinConfig.channelId !== channelId) {
       return { receiving: session.receiving !== undefined }
     }
     // Another join finished receiving while this one waited for the notice.
     if (session.receiving === channelId) return { receiving: true }
     // Joined deafened, so the bot is seen to listen only once the notice is up.
     if (!session.connection.rejoin({ channelId, selfDeaf: false, selfMute: false })) {
+      // Nothing watches this notice, so a retry posts anew.
+      session.notice = undefined
       return { receiving: false, reason: UNDEAFEN_FAILED }
     }
     session.receiving = channelId
     for (const userId of session.people.keys()) check(session, userId)
+    watchNotice(session, notice, posted.messageId)
     return { receiving: true }
+  }
+
+  /** Stop relaying once `notice` is deleted, for as long as the session relays on it. */
+  const watchNotice = (session: Session, notice: Notice, messageId: string) => {
+    clock.schedule(async () => {
+      if (session.notice !== notice) return
+      const gone = await consent.noticeGone(notice.channelId, messageId)
+      if (session.notice !== notice) return
+      if (gone === undefined) return watchNotice(session, notice, messageId)
+      log(`Bot ${botId} stopped receiving voice in server ${session.guildId}: ${gone}`)
+      deafen(session)
+    }, NOTICE_CHECK_MS)
   }
 
   /** Stop relaying anyone, deafened in `channelId`; the session only sends audio. */
@@ -554,7 +629,7 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
     session: Session,
     channelId = session.connection.joinConfig.channelId,
   ): Joined => {
-    session.wanted = undefined
+    session.notice = undefined
     if (session.receiving === undefined) return { receiving: false }
     session.receiving = undefined
     if (channelId !== null) {
@@ -603,9 +678,9 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
       ready: Promise.resolve(),
       socket: undefined,
       relay: undefined,
+      timing: { rtpHeader: Buffer.alloc(RTP_HEADER_BYTES), arrivedAt: clock.now() },
       receiving: undefined,
-      wanted: undefined,
-      noticing: undefined,
+      notice: undefined,
       people: new Map(),
       ending: LEFT,
       cancelGrace: () => {},
@@ -625,6 +700,14 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
       if (packet.op === CLIENT_DISCONNECT) {
         depart(session, (packet.d as { user_id: string }).user_id)
       }
+    }
+    const onUdpMessage = receiver.onUdpMessage
+    receiver.onUdpMessage = (message) => {
+      session.timing = {
+        rtpHeader: message.subarray(0, RTP_HEADER_BYTES),
+        arrivedAt: clock.now(),
+      }
+      onUdpMessage(message)
     }
     receiver.speaking.on('start', (userId: string) => {
       arrive(session, userId)
@@ -658,6 +741,7 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
       if (sessions.get(guildId) === session) sessions.delete(guildId)
       player.stop(true)
       session.receiving = undefined
+      session.notice = undefined
       switchRelay(session, undefined)
       const { socket } = session
       // Detached first, so messages still buffered on it never restart the stopped player.
@@ -693,7 +777,7 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
     if (replaced !== undefined) {
       closeSocket(replaced, VoiceClose.Replaced, 'Another voice socket replaced this one.')
     }
-    switchRelay(session, createRelay(socket, format, log))
+    switchRelay(session, createRelay(socket, format, clock, log))
     const detach = () => {
       session.socket = undefined
       switchRelay(session, undefined)
@@ -758,7 +842,7 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
     dropped: (shardId) => {
       online.delete(shardId)
     },
-    join: async (guildId, channelId, receive = false) => {
+    join: async (guildId, channelId, receive = false, use = '') => {
       await untilOnline(guildId)
       let session = sessions.get(guildId)
       if (session?.connection.joinConfig.channelId !== channelId) {
@@ -766,7 +850,7 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
         session = open(guildId, channelId)
       }
       await session.ready
-      return receive ? listen(session) : deafen(session)
+      return receive ? listen(session, use.trim() || undefined) : deafen(session)
     },
     leave: (guildId) => {
       const waited = cancelJoins(LEFT.reason, guildId)
