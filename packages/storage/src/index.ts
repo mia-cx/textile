@@ -474,6 +474,10 @@ export interface Storage {
    * minute, when it is.
    */
   readonly useClientGrant: (id: string, userId: string) => Promise<boolean>
+  /** Replace the allowlist open sockets are checked against with `userIds`, the one central has. */
+  readonly setAllowedUsers: (userIds: ReadonlyArray<string>) => Promise<void>
+  /** Whether central's allowlist names `userId`, or true until central first wrote it here. */
+  readonly isAllowedUser: (userId: string) => Promise<boolean>
   /** The agents `userId` connected that can still act, most recently used first. */
   readonly clientGrants: (userId: string) => Promise<ReadonlyArray<ClientGrant>>
   /** Revoke `userId`'s client grant `id`, if it isn't already. False when they have none by that ID. */
@@ -1017,6 +1021,8 @@ const REMOTE = {
   grantedBots: true,
   useGrantedBot: true,
   useClientGrant: true,
+  setAllowedUsers: true,
+  isAllowedUser: true,
   clientGrants: true,
   revokeClientGrant: true,
   pruneClientGrants: true,

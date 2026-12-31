@@ -399,13 +399,15 @@ else echo 'Nothing changed: that is not a Discord user ID, or the current list c
 unset list id
 ```
 
-Bot hosts need no restart: they read the list only to check that one is set. They pick up the new
-version the next time they start.
+Bot hosts need no restart: they read their copy only to check that one is set, and pick up the new
+version the next time they start. Open voice and agent sockets are checked against central's list,
+which its cron trigger writes to storage each minute.
 
 Then tell the person to sign in at `https://textile.cx/login` and to connect their agent to
 `https://textile.cx/mcp`. To remove someone, add a version without their ID and put it the same way.
-Their next request is refused, but a bot they brought online stays up until it has been idle for 24
-hours, or for as long as its workflows are enabled.
+Their next request is refused, and the sockets they have open end: a connected agent's at the first
+message a minute later, a voice socket within two minutes. A bot they brought online stays up until
+it has been idle for 24 hours, or for as long as its workflows are enabled.
 
 ## Releasing
 

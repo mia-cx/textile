@@ -235,9 +235,11 @@ export class Bot extends DurableObject<Env> {
   readonly #turns = botTurns()
   /** The agents people keep connected to the bot, which its workflows reach by name. */
   readonly #connected = agentSockets(this.ctx, async ({ userId, grantId, byGrant }) => {
+    // Any read failing fails this message, and the socket stays.
+    const storage = await this.#storage.get()
+    if (!(await storage.isAllowedUser(userId))) return false
     if (grantId === undefined) return true
-    if (!(await (await this.#storage.get()).useClientGrant(grantId, userId))) return false
-    // Either read failing fails this message, and the socket stays.
+    if (!(await storage.useClientGrant(grantId, userId))) return false
     return byGrant !== true || roleOn(await this.application(this.#botId), userId) === 'manage'
   })
   /** The read of the bot's application under way, which every caller meanwhile shares. */
