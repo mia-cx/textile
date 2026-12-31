@@ -37,7 +37,7 @@ import { Effect, Redacted } from 'effect'
 import { activitySignIn, type SignInAnswer, type TokenOwner } from './activity.ts'
 import { agentCalls } from './agent.ts'
 import { agentSockets } from './agent-sockets.ts'
-import { importKey, openEnvelope, sealEnvelope } from './envelope.ts'
+import { importKeys, openEnvelope, sealEnvelope } from './envelope.ts'
 import { previewTokens } from './previews.ts'
 import { servedValues } from './served.ts'
 import { routeSlots } from './slots.ts'
@@ -85,9 +85,9 @@ export interface Env {
   /** The storage Worker, through a service binding. */
   readonly STORAGE: Fetcher
   readonly STORAGE_SECRET: string
-  /** The bot hosts' token key, from `deriveVaultKeys`, in base64. */
+  /** The bot hosts' token key, from `deriveVaultKeys`, in base64; several, while it is changed. */
   readonly BOT_TOKEN_KEY: string
-  /** The bot hosts' workflow secret key, from `deriveVaultKeys`, in base64. */
+  /** The bot hosts' workflow secret key, the same way. */
   readonly WORKFLOW_SECRET_KEY: string
   /** Textile's own zone, which workflows can't reach by URL. */
   readonly PLATFORM_ZONE: string
@@ -197,9 +197,9 @@ export class Bot extends DurableObject<Env> {
   readonly #token = retained(async () => {
     const bot = await (await this.#storage.get()).loadBot(this.#botId)
     if (bot === undefined) throw new Error(`Bot ${this.#botId} has no stored token.`)
-    const key = await importKey(this.env.BOT_TOKEN_KEY)
+    const keys = await importKeys(this.env.BOT_TOKEN_KEY)
     const token = await openEnvelope(
-      key,
+      keys,
       this.#botId,
       bot.sealedToken,
       `Bot ${this.#botId}'s token`,
@@ -428,8 +428,8 @@ export class Bot extends DurableObject<Env> {
    */
   async setSecret(botId: string, name: string, value: string): Promise<void> {
     this.#serving(botId)
-    const key = await importKey(this.env.WORKFLOW_SECRET_KEY)
-    const sealed = await sealEnvelope(key, `secret:${botId}:${name}`, value)
+    const keys = await importKeys(this.env.WORKFLOW_SECRET_KEY)
+    const sealed = await sealEnvelope(keys, `secret:${botId}:${name}`, value)
     await (await this.#storage.get()).storeSealedSecret(botId, name, sealed)
   }
 
@@ -437,7 +437,7 @@ export class Bot extends DurableObject<Env> {
   async #secretsOf(botId: string, names: ReadonlyArray<string>) {
     if (names.length === 0) return new Map<string, string>()
     const sealed = await (await this.#storage.get()).loadSealedSecrets(botId, names)
-    const key = await importKey(this.env.WORKFLOW_SECRET_KEY)
+    const keys = await importKeys(this.env.WORKFLOW_SECRET_KEY)
     return new Map(
       await Promise.all(
         sealed.map(
@@ -446,7 +446,7 @@ export class Bot extends DurableObject<Env> {
               name,
               // As the bot hosts' vault seals it (`secretContext` in packages/bot-host).
               await openEnvelope(
-                key,
+                keys,
                 `secret:${botId}:${name}`,
                 sealedValue,
                 `Bot ${botId}'s secret ${name}`,
