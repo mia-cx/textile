@@ -41,6 +41,7 @@ export {
   type DispatchedRoute,
   type DispatchedRun,
   type DispatchedScript,
+  NOT_ENABLED,
   paramsRefusal,
   RETIRE_PATH,
   type RetiredWorkers,

@@ -155,6 +155,10 @@ Discord's privileged intents must be on in the Developer Portal first. While any
 enabled, the bot stays online without agent calls. After a restart, workflows also run the
 events Discord replays.
 
+Enabling another revision loses no events. Runs that started finish on the revision they started
+on, and an event still waiting its turn runs on the new one, if that listens for it. Disabling or
+deleting a workflow stops its runs and drops what waits.
+
 To roll back, enable an earlier revision by its number. Where workflows run as user Workers on
 Workers for Platforms, enabling a revision uploads its Worker first and switches to it only once
 the upload succeeded: when it fails, the error says why, and the revision that ran before keeps

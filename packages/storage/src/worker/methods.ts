@@ -1064,8 +1064,8 @@ export const methods = (env: Env) => {
         db
           .prepare(
             `UPDATE workflows SET enabled_revision = ?1, schedule_cursor = ?2
-             WHERE bot_id = ?3 AND name = ?4 AND (?1 IS NULL OR ?1 BETWEEN 1 AND latest_revision)
-             AND (?5 IS NULL OR id = ?5)`,
+             WHERE bot_id = ?3 AND name = ?4 AND (?5 IS NULL OR id = ?5) AND (?1 IS NULL OR EXISTS (
+               SELECT 1 FROM workflow_revisions r WHERE r.workflow_id = workflows.id AND r.revision = ?1))`,
           )
           .bind(enabled, enabled === null ? null : at.getTime(), botId, name, workflowId ?? null),
         change(botId, {

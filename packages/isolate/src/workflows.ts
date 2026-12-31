@@ -14,11 +14,12 @@ import {
   scanSourceIn,
   withRuntime,
 } from './bundle.ts'
-import type { Dispatch } from './dispatch.ts'
+import { type Dispatch, RevisionReplaced } from './dispatch.ts'
 import { fetchPublic } from './egress.ts'
 import { DISPATCHES, type GatewayDispatch, INTENT, SCHEDULE_EVENT } from './events.ts'
 import type { ForwardedInteraction } from './grants.ts'
 import {
+  type EventInput,
   type GatewayEvent,
   type GatewaySlice,
   type IsolateHost,
@@ -248,7 +249,7 @@ export interface WorkflowHost extends WorkflowManager {
    * Answer a request to an enabled workflow's route with its fetch handler, abandoning it once
    * `signal` aborts. Every failure is a bare status: 404 for a bot this host doesn't hold or a
    * workflow that isn't enabled or has no route, 503 while busy, while an enabled route's bot is
-   * offline, or when its revision stops mid-request, 504 past a deadline, and 502 when the
+   * offline, or when it stops mid-request, 504 past a deadline, and 502 when the
    * handler fails. Details go to the operator log only.
    */
   readonly serve: (
@@ -283,7 +284,10 @@ interface Enabled {
   readonly revision: EnabledRevision
   /** Replaced when compiling fails, so the next event compiles it again. */
   modules: Promise<ReadonlyArray<ScriptModule>>
-  /** Aborted once the revision stops running: its queued runs never start, running ones end. */
+  /**
+   * Aborted once the workflow stops running: its waiting events never start, running ones end. Its
+   * next revision shares it, since an update stops nothing.
+   */
   readonly stop: AbortController
 }
 
@@ -383,6 +387,18 @@ const visibleTo = (revision: EnabledRevision, kind: GatewayDispatch, event: Work
   }
 }
 
+/** What a revision hears of an event, or undefined when it doesn't listen for it. */
+const heardBy = (revision: EnabledRevision, event: WorkflowEvent): EventInput | undefined => {
+  const kind = DISPATCHES.get(event.dispatch.t)
+  if (kind === undefined || !kind.events.some((name) => revision.events.includes(name))) {
+    return undefined
+  }
+  const dispatch = visibleTo(revision, kind, event)
+  if (dispatch === undefined) return undefined
+  const slice = visibleSlice(revision, event)
+  return { event: dispatch, ...(slice && { slice }) }
+}
+
 /** The parts of a slice the bot host's guild cache fills, which discord.js caches under Guilds. */
 const GUILD_STATE: ReadonlyArray<keyof GatewaySlice> = ['guild', 'channel', 'parent', 'me']
 
@@ -476,8 +492,8 @@ export const makeWorkflowHost = ({
   const enabled = new Map<string, Promise<ReadonlyArray<Enabled>>>()
   /** Routing for one bot runs in event order, so its workflows' lines fill in event order. */
   const routing = new Map<string, Promise<void>>()
-  /** Each workflow's runs waiting to be queued, in order, by the queue they run in. */
-  const enqueuing = new WeakMap<Enabled, Map<string, Promise<void>>>()
+  /** The last event of each line, by its workflow and queue, which the next one waits for. */
+  const lines = new Map<string, Promise<void>>()
   /** Refreshes for one bot run in order, so the last change decides what the bot host holds. */
   const refreshing = new Map<string, Promise<void>>()
   /**
@@ -487,18 +503,19 @@ export const makeWorkflowHost = ({
   const users = new Map<string, { readonly token: string; readonly user: Promise<unknown> }>()
 
   /**
-   * Read the bot's enabled revisions. A revision still enabled keeps its entry from `previous`,
-   * so the stop signal its queued runs carry is the one a later change aborts.
+   * Read the bot's enabled revisions. A revision still enabled keeps its entry from `previous`, and
+   * a workflow's next revision takes its stop signal over, so a later change stops the runs of both.
    */
   const load = (botId: string, previous: ReadonlyArray<Enabled> = []) => {
     const kept = new Map(previous.map((entry) => [revisionKey(entry.revision), entry]))
+    const stops = new Map(previous.map(({ revision, stop }) => [revision.workflowId, stop]))
     const list = storage.enabledRevisions(botId).then((revisions) =>
       revisions.map(
         (revision) =>
           kept.get(revisionKey(revision)) ?? {
             revision,
             modules: dispatch === undefined ? compile(storage, revision) : NO_MODULES,
-            stop: new AbortController(),
+            stop: stops.get(revision.workflowId) ?? new AbortController(),
           },
       ),
     )
@@ -517,7 +534,7 @@ export const makeWorkflowHost = ({
 
   /**
    * Point the dispatcher at the bot's enabled revisions after a change, stopping every run of a
-   * revision that no longer runs, and tell `point` which intents hold the bot now. With
+   * workflow that no longer runs, and tell `point` which intents hold the bot now. With
    * `onlyLoaded`, a bot with nothing loaded here stays unloaded until its first event, so a bot
    * host never downloads the bundles of a bot it doesn't serve.
    */
@@ -537,7 +554,8 @@ export const makeWorkflowHost = ({
         for (const entry of previous) entry.stop.abort()
         throw error
       })
-      for (const entry of previous) if (!revisions.includes(entry)) entry.stop.abort()
+      const running = new Set(revisions.map(({ revision }) => revision.workflowId))
+      for (const { revision, stop } of previous) if (!running.has(revision.workflowId)) stop.abort()
       await point(botId, intentsOf(revisions.map(({ revision }) => revision)))
     })
     refreshing.set(
@@ -740,7 +758,8 @@ export const makeWorkflowHost = ({
 
   /**
    * Queue one workflow's run of one Gateway event, schedule tick, or scheduled call, received at
-   * `receivedAt`. Enqueues before returning, so callers keep order.
+   * `receivedAt`, resolving once it ended. Rejects with `RevisionReplaced`, having run nothing, when
+   * the dispatch Worker runs another revision by now.
    */
   const run = (
     botId: string,
@@ -798,6 +817,7 @@ export const makeWorkflowHost = ({
         .catch((error: unknown) => {
           // Disabled or deleted while queued or running.
           if (workflow.stop.signal.aborted) return
+          if (error instanceof RevisionReplaced) throw error
           const reason = clippedError(redact(String(error)))
           log(`${label} did not run${sent ? ' on the dispatch Worker' : ''}: ${reason}`)
           if (!sent) return record('skipped', reason, [])
@@ -940,66 +960,85 @@ export const makeWorkflowHost = ({
   }
 
   /**
-   * Hand the event to each workflow that listens, unless it already was. Each run waits for the
-   * bot's profile and its workflow's modules in the line of the queue it runs in, so every queue
-   * fills in the order events came, and nothing that holds up one queue's preparation holds up
-   * another's.
+   * Run a workflow on an event whose turn came, with whichever of its revisions runs now, if that
+   * one listens for it. An update made elsewhere can reach this host late, so when the dispatch
+   * Worker runs a newer revision, the bot's are read again and the event goes to that one.
+   */
+  const runTurn = async (
+    event: WorkflowEvent,
+    workflowId: string,
+    botUser: Promise<unknown>,
+    receivedAt: number,
+  ) => {
+    for (let replaced: number | undefined; ; ) {
+      const workflow = (await enabledFor(event.botId)).find(
+        ({ revision }) => revision.workflowId === workflowId,
+      )
+      const heard = workflow && heardBy(workflow.revision, event)
+      if (workflow === undefined || heard === undefined) return
+      const { revision } = workflow.revision
+      if (revision === replaced) throw new Error('its running revision could not be read')
+      const [user, modules] = await Promise.all([botUser, modulesOf(workflow)])
+      if (modules === undefined) return
+      try {
+        return await run(event.botId, event.token, heard, workflow, user, modules, receivedAt)
+      } catch (error) {
+        if (!(error instanceof RevisionReplaced)) throw error
+        replaced = revision
+        await reload(event.botId)
+      }
+    }
+  }
+
+  /**
+   * Hand the event to each workflow that listens, unless it already was. Each waits its turn in the
+   * line it runs in, where one starts once the one before it ended, so nothing in one line holds up
+   * another, and an update between two events takes effect at the second.
    */
   const route = async (event: WorkflowEvent, receivedAt: number) => {
     const { t, d } = event.dispatch
-    const kind = DISPATCHES.get(t)
-    if (kind === undefined || ACTOR_OF.get(t)?.(d) === event.botId) return
+    if (ACTOR_OF.get(t)?.(d) === event.botId) return
     // Kept whether or not a workflow listens, so no later run signs in with a stale profile.
     const userBefore = t === 'USER_UPDATE' ? updateUser(event.botId, event.token, d) : undefined
-    const matching = (await enabledFor(event.botId)).flatMap((workflow) => {
-      if (!kind.events.some((name) => workflow.revision.events.includes(name))) return []
-      const dispatch = visibleTo(workflow.revision, kind, event)
-      if (dispatch === undefined) return []
-      return [{ workflow, dispatch, slice: visibleSlice(workflow.revision, event) }]
-    })
-    if (matching.length === 0 || !isNew(event)) return
+    const listening = (await enabledFor(event.botId)).filter(
+      ({ revision }) => heardBy(revision, event) !== undefined,
+    )
+    if (listening.length === 0 || !isNew(event)) return
     const botUser = userBefore ?? userFor(event.botId, event.token)
-    for (const { workflow, dispatch, slice } of matching) {
-      const lines = enqueuing.get(workflow) ?? new Map<string, Promise<void>>()
-      enqueuing.set(workflow, lines)
-      const line = queueOf(dispatch)
-      const enqueued = (lines.get(line) ?? Promise.resolve())
-        .then(() => Promise.all([botUser, modulesOf(workflow)]))
-        .then(([user, modules]) => {
-          if (modules === undefined) return
-          void run(
-            event.botId,
-            event.token,
-            { event: dispatch, ...(slice && { slice }) },
-            workflow,
-            user,
-            modules,
-            receivedAt,
-          )
-        })
-      const settled = enqueued.catch((error: unknown) =>
-        log(`${labelOf(workflow.revision)} missed a ${t}: ${String(error)}`),
-      )
-      lines.set(line, settled)
-      void settled.then(() => {
-        if (lines.get(line) === settled) lines.delete(line)
+    // Each turn reports a failed lookup; one that waits must not leave it unhandled.
+    botUser.catch(() => {})
+    for (const { revision } of listening) {
+      const line = `${revision.workflowId}:${queueOf(event.dispatch)}`
+      const ended = (lines.get(line) ?? Promise.resolve())
+        .then(() => runTurn(event, revision.workflowId, botUser, receivedAt))
+        .catch((error: unknown) => log(`${labelOf(revision)} missed a ${t}: ${String(error)}`))
+      lines.set(line, ended)
+      void ended.then(() => {
+        if (lines.get(line) === ended) lines.delete(line)
       })
     }
   }
 
   /**
-   * Run a scheduled revision on a tick or a scheduled call, if it still runs, with the token its
-   * bot was online with as the firing was claimed.
+   * Run a scheduled workflow on a tick or a scheduled call, with the token its bot was online with
+   * as the firing was claimed. An update since then moves the firing to the revision that runs now,
+   * unless that one dropped the tick's schedule.
    */
   const fireOn = async (scheduled: NamedRevision, trigger: WorkflowTrigger, token: string) => {
     const { botId, name, revision } = scheduled
     const label = `Workflow ${name} (revision ${revision}) of bot ${botId}`
-    const find = async () =>
-      (await enabledFor(botId)).find(
-        (entry) => revisionKey(entry.revision) === revisionKey(scheduled),
-      )
-    // Another bot host enabled the revision, so this one's list is stale.
-    const workflow = (await find()) ?? (await refresh(botId).then(find))
+    const find = async (current: (entry: EnabledRevision) => boolean) =>
+      (await enabledFor(botId)).find((entry) => current(entry.revision))
+    const workflow =
+      (await find((entry) => revisionKey(entry) === revisionKey(scheduled))) ??
+      // Another revision was enabled, perhaps by another bot host, so this one's list may be stale.
+      (await refresh(botId).then(() =>
+        find(
+          ({ workflowId, schedules }) =>
+            workflowId === scheduled.workflowId &&
+            (!('tick' in trigger) || schedules.includes(trigger.tick.cron)),
+        ),
+      ))
     if (workflow === undefined) {
       log(`${label} skipped its ${causeOf(trigger)}: it no longer runs here.`)
       return
@@ -1108,8 +1147,7 @@ export const makeWorkflowHost = ({
         record = recorder(workflow.revision, event, new Date(now()), redact)
         return await runRoute(isolates, workflow, token, request, signal, record, hidden)
       } catch (error) {
-        // Replaced, disabled, or deleted while waiting or running: a retry reaches the revision
-        // that runs now, or a 404 once none does.
+        // Disabled or deleted while waiting or running: a retry gets a 404.
         if (workflow?.stop.signal.aborted && !signal.aborted) {
           return refuse(503, 'unavailable', { 'retry-after': '1' })
         }

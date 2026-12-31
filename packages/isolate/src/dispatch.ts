@@ -218,7 +218,7 @@ export interface DispatchedRun extends DispatchedRevision {
 export interface Dispatch {
   /**
    * Run one run there, resolving once it ended and was recorded. Rejects when it may not have
-   * happened: refused, or its answer lost.
+   * happened: refused, or its answer lost. A `RevisionReplaced` says it didn't.
    */
   readonly run: (run: DispatchedRun, signal: AbortSignal) => Promise<void>
   /**
@@ -250,6 +250,14 @@ export interface Dispatch {
 export class DatabaseRefusal extends Error {
   override name = 'DatabaseRefusal'
 }
+
+/** The dispatch Worker ran nothing, since the revision posted isn't its workflow's enabled one. */
+export class RevisionReplaced extends Error {
+  override name = 'RevisionReplaced'
+}
+
+/** HTTP status the dispatch Worker answers a run of a revision that isn't enabled with. */
+export const NOT_ENABLED = 409
 
 /** HTTP status the dispatch Worker answers a refused database query with. */
 export const DATABASE_REFUSED = 422
@@ -309,6 +317,9 @@ export const remoteDispatch = ({
     const answer = await response.text()
     if (response.status === DATABASE_REFUSED) {
       throw new DatabaseRefusal((JSON.parse(answer) as { error: string }).error)
+    }
+    if (response.status === NOT_ENABLED) {
+      throw new RevisionReplaced('The dispatch Worker runs another revision, or none.')
     }
     if (!response.ok) {
       throw new Error(
