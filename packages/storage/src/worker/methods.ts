@@ -4,6 +4,7 @@ import type {
   BotRanAs,
   BotRequest,
   BotRole,
+  BotsInServers,
   ChangeLogEntry,
   ChangeSource,
   CheckIn,
@@ -36,7 +37,7 @@ import type {
   WorkflowSchedule,
   WorkflowSummary,
 } from '../index.ts'
-import { REVISIONS_KEPT, shardLease } from '../index.ts'
+import { REVISIONS_KEPT, shardLease, shardOfGuild } from '../index.ts'
 import { decode, encode } from '../wire.ts'
 import type { D1Database, DurableObjectNamespace } from './cloudflare.ts'
 import type { State } from './state.ts'
@@ -58,12 +59,15 @@ const call =
   async <Method extends keyof StateMethods>(
     method: Method,
     ...args: Parameters<StateMethods[Method]>
-  ): Promise<ReturnType<StateMethods[Method]>> => {
+  ) => {
     const response = await state(env).fetch('https://state/rpc', {
       method: 'POST',
       body: encode({ method, args }),
     })
-    return (decode(await response.text()) as { result: ReturnType<StateMethods[Method]> }).result
+    const { result } = decode(await response.text()) as {
+      result: Awaited<ReturnType<StateMethods[Method]>>
+    }
+    return result
   }
 
 /**
@@ -1397,16 +1401,30 @@ export const methods = (env: Env) => {
         .all<{ key: string; value: string }>()
       return { values: results.slice(0, limit), more: results.length > limit }
     },
-    botsWithSettings: async () => {
-      // Refused intents leave the token working, so such a bot can still answer for its servers.
+    botsWithSettingsIn: async (servers: ReadonlyArray<string>): Promise<BotsInServers> => {
       const { results } = await db
         .prepare(
-          `SELECT DISTINCT w.bot_id FROM ${DECLARING_SETTINGS} JOIN bots ON bots.id = w.bot_id
-           WHERE bots.rejected_code IS NULL OR bots.rejected_code IN (${INTENT_REFUSALS})
-           ORDER BY w.bot_id`,
+          `SELECT DISTINCT bots.id, bots.shard_count
+           FROM ${DECLARING_SETTINGS} JOIN bots ON bots.id = w.bot_id
+           WHERE bots.rejected_code IS NULL ORDER BY bots.id`,
         )
-        .all<{ bot_id: string }>()
-      return results.map((row) => row.bot_id)
+        .all<Pick<BotRow, 'id' | 'shard_count'>>()
+      // The shards that would hear those servers. A bot not online yet has none to ask about.
+      const bots = results.flatMap(({ id, shard_count: count }) => {
+        if (count === null) return []
+        const shards = new Set(servers.map((server) => shardOfGuild(server, count)))
+        return [{ botId: id, leases: [...shards].map((shardId) => shardLease(id, shardId)) }]
+      })
+      const leases = bots.flatMap((bot) => bot.leases)
+      const found = leases.length === 0 ? {} : await inState('serversByShard', servers, leases)
+      return {
+        bots: bots.flatMap(({ botId, leases }) => {
+          const present = leases.flatMap((lease) => found[lease] ?? [])
+          return present.length === 0 ? [] : [{ botId, servers: present }]
+        }),
+        incomplete:
+          bots.length < results.length || leases.some((lease) => found[lease] === undefined),
+      }
     },
     declaredSettings: async (botId: string): Promise<ReadonlyArray<DeclaredSettings>> => {
       const { results } = await db
