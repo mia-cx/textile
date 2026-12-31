@@ -66,12 +66,12 @@ const readError = (
   cause: unknown,
 ): { status: number; body: unknown; retryAfterMs?: number; global?: boolean } => {
   const e = (cause ?? {}) as HttpErrorLike
-  // A RateLimitError from @discordjs/rest carries retryAfter in seconds and no HTTP status.
+  // A RateLimitError from @discordjs/rest carries retryAfter in milliseconds and no HTTP status.
   if (typeof e.retryAfter === 'number') {
     return {
       status: 429,
       body: { message: e.message ?? 'Rate limited.' },
-      retryAfterMs: Math.round(e.retryAfter * 1000),
+      retryAfterMs: Math.round(e.retryAfter),
       ...(e.global === undefined ? {} : { global: e.global }),
     }
   }
