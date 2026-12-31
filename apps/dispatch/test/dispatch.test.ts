@@ -674,6 +674,29 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
     expect(workflow?.cursor.getTime()).toBeGreaterThan(since.getTime())
   })
 
+  it("keeps a tick due while the bot's user can't be read, and fires it once it can", async () => {
+    // No token is stored for this bot yet, so its broker can't ask Discord who it is.
+    const botId = '567890123456789012'
+    const since = new Date(Date.UTC(new Date().getUTCFullYear() - 1, 11, 31))
+    await enable('yearly', LISTENER, LISTENER_GRANTS, [], {
+      schedules: ['0 0 1 1 *'],
+      since,
+      botId,
+    })
+    const dispatch = await worker('dispatch')
+    const outcomes = async () =>
+      (await storage.workflowRuns(botId, { since: new Date(0), limit: 10 })).map(
+        ({ outcome }) => outcome,
+      )
+
+    await dispatch.scheduled({ cron: '* * * * *' })
+    expect(await outcomes()).toEqual([])
+    await createTokenVault(VAULT_KEY, storage, { derivedKeys: true }).store(botId, 'late-token')
+    await dispatch.scheduled({ cron: '* * * * *' })
+
+    await expect.poll(outcomes).toEqual(['completed'])
+  })
+
   it('fires work a run scheduled once, from its cron trigger, with its payload', async () => {
     const TEMP_BAN = `
       import { schedule } from 'textile'

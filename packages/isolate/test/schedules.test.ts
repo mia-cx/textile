@@ -223,6 +223,30 @@ describe('workflow schedules', () => {
     )
   })
 
+  it('run a tick whose bot goes offline while the tick is being claimed', async () => {
+    const memory = await inMemoryStorage()
+    cleanup.push(() => memory.close())
+    let host: ReturnType<typeof botHost> | undefined
+    const storage: Storage = {
+      ...memory,
+      advanceScheduleCursor: async (...args) => {
+        const advanced = await memory.advanceScheduleCursor(...args)
+        // The 09:00 tick is claimed: no later sync would find it due.
+        if (args[2].getTime() === Date.parse('2026-11-02T09:00:00.000Z')) host?.setOnline(false)
+        return advanced
+      },
+    }
+    host = botHost(storage)
+    await host.start()
+    await enableSchedules(storage, host.host, ['0 9 * * *'])
+    await host.nextMinute()
+    await host.nextMinute()
+
+    await vi.waitFor(() =>
+      expect(host?.ticks()).toEqual([tick('0 9 * * *', '2026-11-02T09:00:00.000Z')]),
+    )
+  })
+
   it('run the revision another bot host enabled', async () => {
     const storage = await inMemoryStorage()
     cleanup.push(() => storage.close())

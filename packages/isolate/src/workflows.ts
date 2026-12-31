@@ -295,9 +295,11 @@ const compile = (storage: Storage, { workflowId, botId, name, revision }: Enable
   return modules
 }
 
+/** What names one revision, and its bot and workflow in logs. */
+type NamedRevision = Pick<EnabledRevision, 'botId' | 'workflowId' | 'name' | 'revision'>
+
 /** Identifies a revision across a delete and a republish under the same name. */
-const revisionKey = ({ name, revision, publishedAt }: EnabledRevision) =>
-  `${name}:${revision}:${publishedAt.getTime()}`
+const revisionKey = ({ workflowId, revision }: NamedRevision) => `${workflowId}:${revision}`
 
 /** `promise`, or a rejection with `signal`'s reason once it aborts first. */
 const until = <A>(promise: Promise<A>, signal: AbortSignal) =>
@@ -955,22 +957,15 @@ export const makeWorkflowHost = ({
   }
 
   /**
-   * Run a scheduled revision on a tick or a scheduled call, if it still runs and its bot is
-   * online.
+   * Run a scheduled revision on a tick or a scheduled call, if it still runs, with the token its
+   * bot was online with as the firing was claimed.
    */
-  const fireOn = async (
-    { botId, name, revision }: Pick<EnabledRevision, 'botId' | 'name' | 'revision'>,
-    trigger: WorkflowTrigger,
-  ) => {
+  const fireOn = async (scheduled: NamedRevision, trigger: WorkflowTrigger, token: string) => {
+    const { botId, name, revision } = scheduled
     const label = `Workflow ${name} (revision ${revision}) of bot ${botId}`
-    const token = bots.tokenOf(botId)
-    if (token === undefined) {
-      log(`${label} skipped its ${causeOf(trigger)}: the bot is offline.`)
-      return
-    }
     const find = async () =>
       (await enabledFor(botId)).find(
-        (entry) => entry.revision.name === name && entry.revision.revision === revision,
+        (entry) => revisionKey(entry.revision) === revisionKey(scheduled),
       )
     // Another bot host enabled the revision, so this one's list is stale.
     const workflow = (await find()) ?? (await refresh(botId).then(find))
@@ -990,11 +985,8 @@ export const makeWorkflowHost = ({
     dispatch === undefined ? modulesOf(workflow) : Promise.resolve(NO_MODULES)
 
   /** Fire `trigger` on `workflow`, telling the operator when it could not. */
-  const missable = (
-    workflow: Pick<EnabledRevision, 'botId' | 'name' | 'revision'>,
-    trigger: WorkflowTrigger,
-  ) =>
-    void fireOn(workflow, trigger).catch((error: unknown) =>
+  const missable = (workflow: NamedRevision, trigger: WorkflowTrigger, token: string) =>
+    void fireOn(workflow, trigger, token).catch((error: unknown) =>
       log(
         `Workflow ${workflow.name} of bot ${workflow.botId} missed its ${causeOf(trigger)}: ${String(error)}`,
       ),
@@ -1003,10 +995,11 @@ export const makeWorkflowHost = ({
   const scheduler = makeScheduler({
     storage,
     clock,
-    online: (botId) => bots.tokenOf(botId) !== undefined,
+    tokenOf: bots.tokenOf,
     log,
-    fire: (workflow, tick) => missable(workflow, { tick }),
-    call: (schedule: DueSchedule) => missable(schedule, { scheduled: scheduledCall(schedule) }),
+    fire: (workflow, tick, token) => missable(workflow, { tick }, token),
+    call: (schedule: DueSchedule, token) =>
+      missable(schedule, { scheduled: scheduledCall(schedule) }, token),
   })
 
   /** Load the revision once, on the dispatch Worker when there is one, calling nothing. */

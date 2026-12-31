@@ -704,6 +704,33 @@ describe('the workflow dispatcher', () => {
     expect(runs.map((r) => r.execution.signal?.aborted)).toEqual([true, true])
   })
 
+  it('refuses to enable a workflow that was replaced under its name while it was being checked', async () => {
+    const { storage, host } = await setup()
+    const publish = () =>
+      storage.publishWorkflow({
+        botId: BOT.id,
+        name: 'swap',
+        source: '',
+        grants,
+        events: ['messageCreate'],
+        intents: GUILD_MESSAGES,
+        actorId: HUMAN,
+      })
+    await publish()
+    const load = storage.loadWorkflowRevision
+    vi.spyOn(storage, 'loadWorkflowRevision').mockImplementationOnce(async (...args) => {
+      const checked = await load(...args)
+      await storage.deleteWorkflow(BOT.id, 'swap', HUMAN)
+      await publish()
+      return checked
+    })
+
+    await expect(host.enable(caller, 'swap', undefined, ALL_FLAGS)).rejects.toThrow(
+      'deleted or replaced',
+    )
+    expect(await storage.enabledRevisions(BOT.id)).toEqual([])
+  })
+
   it("never runs a re-created workflow's code under the grants listed for the one it replaced", async () => {
     const { runs, host: isolates } = recordingIsolates()
     const { storage, host, enable } = await setup(isolates)
