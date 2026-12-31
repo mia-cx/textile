@@ -48,6 +48,11 @@ export const dryRun = async (app: string, keep: (file: string) => boolean) => {
   }
 }
 
+/** The auth Worker's rate limits, letting one caller make `limit` sign-in requests a minute. */
+export const signInsPerCaller = (limit: number) => ({
+  SIGN_INS_PER_CALLER: { namespace_id: '1', simple: { limit, period: 60 as const } },
+})
+
 /** The Worker in `apps/<app>` as `wrangler deploy --env staging` would upload it. */
 export const bundle = async (app: string) => {
   // Text modules, such as the guide central serves, sit beside the bundle; wrangler's own README
@@ -56,12 +61,17 @@ export const bundle = async (app: string) => {
     app,
     (file) => file !== 'README.md' && !file.endsWith('.map'),
   )
-  const { compatibility_date, compatibility_flags } = unstable_readConfig({
+  const { compatibility_date, compatibility_flags, ratelimits } = unstable_readConfig({
     config: join(cwd, 'wrangler.jsonc'),
     env: 'staging',
   })
   return {
     ...built,
+    ratelimits: {
+      ...Object.fromEntries(ratelimits.map(({ name, ...limit }) => [name, limit])),
+      // A test file signs many people in from this one computer.
+      ...(app === 'auth' ? signInsPerCaller(10_000) : {}),
+    },
     compatibilityDate: compatibility_date,
     compatibilityFlags: compatibility_flags,
   }

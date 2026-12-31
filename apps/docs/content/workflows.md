@@ -36,7 +36,9 @@ refused call fails inside the script with HTTP 403 and is listed in the result's
 Each script runs once in a fresh workerd process with no Gateway connection and no bot token.
 Every request it makes, whatever its URL, reaches a broker in the relay. The broker matches
 Discord calls to catalog operations, checks the grants, and replays them with the request's bot
-token. Outbound HTTP reaches granted hosts on public addresses only. One bot's scripts run one at
+token. Outbound HTTP reaches granted hosts on public addresses only. Discord's API answers on
+`discord.com` alone: its other hosts are refused even when granted, except `cdn.discordapp.com`
+for files and `status.discord.com`. One bot's scripts run one at
 a time. A script is killed after `timeoutSeconds` (30 by default, 120 at most).
 
 The HTTP relay offers the tool only when `DISCORD_OAUTH_ALLOWED_USER_IDS` is set.

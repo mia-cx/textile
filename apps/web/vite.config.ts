@@ -23,11 +23,12 @@ export default defineConfig({
             entry,
             `import kit from '../cloudflare-tmp/worker.js';
 import { docsPageData } from '../../src/lib/server/docs.ts';
+import { unframed } from '../../src/lib/server/framing.ts';
 import { redirectFromWww } from '../../src/lib/server/redirect.ts';
 export default {
-  fetch(request, env, ctx) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    return redirectFromWww(url) ?? docsPageData(env.ASSETS, url) ?? kit.fetch(request, env, ctx);
+    return redirectFromWww(url) ?? unframed(await (docsPageData(env.ASSETS, url) ?? kit.fetch(request, env, ctx)));
   }
 };
 `,
