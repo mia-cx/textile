@@ -297,8 +297,9 @@ const startBotHosting = (
         const routed = placement.route({ bots, workflows })
         route = routed
         drain = async () => {
-          await workflows.close()
           const finished = async () => {
+            // Closing the schedules waits for storage, so it counts towards the limit too.
+            await workflows.close()
             await routed.settled?.()
             await workflows.settled()
             return true
@@ -317,8 +318,8 @@ const startBotHosting = (
       }),
       ({ bots, workflows }) =>
         Effect.promise(async () => {
-          // No tick fires for a bot that is going offline.
-          await workflows.close()
+          // No tick fires for a bot that is going offline. The drain waits for this, up to its limit.
+          void workflows.close()
           await bots.close()
         }),
     )

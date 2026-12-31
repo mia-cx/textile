@@ -241,6 +241,63 @@ it('keeps a bot online while two bot hosts restart in turn through a change of t
   )
 }, 120_000)
 
+it('gives up its bots within its grace period, while storage doesn’t answer its schedules', async () => {
+  const server = await storageServer()
+  cleanup.push(server.close)
+  const storage = await server.connect()
+  cleanup.push(storage.close)
+  const gateway = await fakeGateway()
+  cleanup.push(gateway.close)
+  await createTokenVault(KEY, storage).store(BOT_ID, TOKEN)
+  await createTokenVault(KEY, storage).setOnline(BOT_ID, TOKEN, {
+    shardCount: 1,
+    gatewayUrl: gateway.url,
+    until: Date.now() + 86_400_000,
+  })
+  /** Reads of the schedules, which this storage leaves waiting. */
+  const waiting: Array<() => void> = []
+  const slow = await listen(async (request, response) => {
+    let body = ''
+    for await (const chunk of request) body += String(chunk)
+    if (body.includes('scheduledWorkflows')) {
+      waiting.push(() => response.destroy())
+      return
+    }
+    const answer = await fetch(new URL(request.url ?? '/', server.connection.url), {
+      method: request.method ?? 'GET',
+      headers: { authorization: request.headers.authorization ?? '' },
+      ...(body !== '' && { body }),
+    })
+    response.writeHead(answer.status).end(await answer.text())
+  })
+  cleanup.push(() => {
+    for (const drop of waiting) drop()
+  })
+  const port = await reservedPort()
+  const host = await startHost({
+    BOT_HOSTS: `http://127.0.0.1:${port}`,
+    BOT_HOST_URL: `http://127.0.0.1:${port}`,
+    MCP_HTTP_PORT: String(port),
+    STORAGE_URL: slow,
+    STORAGE_SECRET: server.connection.secret,
+    FAKE_DISCORD_URL: await fakeRest(gateway.url),
+    TEST_CALLER: 'host',
+  })
+  cleanup.push(() => host.stop())
+  await vi.waitFor(() => expect(first(gateway.connections[0])).toBe(2), 15_000)
+  await vi.waitFor(() => expect(waiting).toHaveLength(1), 5_000)
+  const shards = () => storage.liveLeases('shard:', Date.now())
+  expect(await shards()).toHaveLength(1)
+
+  const stopping = Date.now()
+  void host.stop()
+  await vi.waitFor(() => expect(host.log()).toContain('Stopping with events still running'), 10_000)
+  await vi.waitFor(async () => expect(await shards()).toEqual([]), 2_000)
+
+  // Docker kills a container 10 seconds after it is told to stop.
+  expect(Date.now() - stopping).toBeLessThan(10_000)
+}, 60_000)
+
 it('runs every event it accepted before it stops, since the next host resumes past them', async () => {
   const server = await storageServer()
   cleanup.push(server.close)
