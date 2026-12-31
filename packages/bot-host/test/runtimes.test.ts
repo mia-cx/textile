@@ -277,6 +277,36 @@ it('runs every shard Discord recommends, one Identify per concurrency bucket at 
   await storage.close()
 })
 
+it("tells the dashboard each shard's Gateway state as its connection changes", async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(100 * HOUR)
+  // Storage reads leases by the real time, so the test's clock starts there.
+  const clock = manualClock(0.5, Date.now())
+  const bots = startHost(storage, clock, gateway.discordFetch({ shards: 2, maxConcurrency: 2 }))
+  await bots.use(BOT_ID, 'private-token-a')
+  await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/2', '1/2']))
+  await storage.linkBot(ACTOR_ID, BOT_ID, tokenMark('private-token-a'))
+  /** The states storage has once the next pass has told it. */
+  const told = async (states: ReadonlyArray<string>) => {
+    await Promise.all(gateway.connections.map((connection) => connection.delivered()))
+    clock.advance(RECONCILE_MS)
+    await vi.waitFor(async () =>
+      expect((await storage.linkedBots(ACTOR_ID, 0))[0]?.shards).toEqual(states),
+    )
+  }
+  await told(['ready', 'ready'])
+
+  // Shard 1 drops, and Discord never lets the next connection resume.
+  shardConnection(gateway, 1)?.close(4000)
+  await vi.waitFor(() => expect(shardConnection(gateway, 1)?.closeCode).toBe(4000))
+  await told(['ready', 'resuming'])
+
+  await bots.close()
+  await gateway.close()
+  expect((await storage.linkedBots(ACTOR_ID, 0))[0]?.shards).toEqual([null, null])
+  await storage.close()
+})
+
 it('identifies no more shards than half the Identifies Discord says remain', async () => {
   const storage = await inMemoryStorage()
   const gateway = await fakeGateway(100 * HOUR)

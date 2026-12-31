@@ -1,4 +1,10 @@
-import type { BotRanAs, BotRequest, Storage, VoiceOptOutChange } from '@textile/storage'
+import {
+  type BotRanAs,
+  type BotRequest,
+  type Storage,
+  shardLease,
+  type VoiceOptOutChange,
+} from '@textile/storage'
 import { shardOwner } from './assign.ts'
 import { createGatewayCache, type GatewayCache, type GatewaySlice } from './cache.ts'
 import type { Clock } from './clock.ts'
@@ -66,7 +72,6 @@ const GATEWAY_BOT_TIMEOUT_MS = 15_000
 const LIFECYCLE = 'lifecycle:'
 const HOST_LEASE = 'host:'
 const SHARD_LEASE = 'shard:'
-const shardLease = (botId: string, shardId: number) => `${SHARD_LEASE}${botId}:${shardId}`
 const botOfShardLease = (name: string) => name.slice(SHARD_LEASE.length, name.lastIndexOf(':'))
 const REST_LEASE = 'bot:'
 const restLease = (botId: string) => `${REST_LEASE}${botId}`
@@ -337,6 +342,7 @@ export const createBotRuntimes = ({
       )
     },
     leaseTtlMs,
+    (name) => running.get(name)?.shard.state(),
   )
 
   /**

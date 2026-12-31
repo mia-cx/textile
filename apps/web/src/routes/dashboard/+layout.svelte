@@ -46,7 +46,7 @@ afterNavigate(() => {
                 <a href="/dashboard/{bot.id}" aria-current={bot.id === current?.id ? 'page' : undefined}>
                   <img class="avatar" src={bot.avatarUrl} alt="" width="20" height="20" />
                   <span class="menu-name">{bot.name ?? 'Unnamed bot'}</span>
-                  <BotState running={bot.running} refused={bot.refused} />
+                  <BotState {bot} />
                 </a>
               </li>
             {/each}
@@ -75,6 +75,10 @@ afterNavigate(() => {
 </div>
 
 <style>
+  /* A page that grows past the window as its data changes moves nothing sideways. */
+  :global(html:has(.console)) {
+    scrollbar-gutter: stable;
+  }
   /* A console, denser than the site's reading pages: 15px text, rows of facts, controls where their subject is. */
   .console {
     min-height: 100dvh;

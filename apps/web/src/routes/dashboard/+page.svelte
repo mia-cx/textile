@@ -1,31 +1,19 @@
 <script lang="ts">
 import { enhance } from '$app/forms'
-import { invalidateAll } from '$app/navigation'
 import BotState from '$lib/components/BotState.svelte'
 import { pending } from '$lib/pending.svelte'
+import { pollWhile } from '$lib/poll.svelte'
 import type { PageProps } from './$types'
 
 let { data, form }: PageProps = $props()
 
 const changes = pending()
 
-/** How often, and for how long, the list is read again while a bot just added isn't on it yet. */
-const POLL_MS = 3000
-const WAIT_MS = 60_000
-
 const added = $derived(form !== null && 'added' in form ? form.added : undefined)
 const waiting = $derived(added !== undefined && !data.bots.some((bot) => bot.id === added))
 
 // A bot host stores a new bot's token a moment after Discord accepts it; until then it isn't listed.
-$effect(() => {
-  if (!waiting) return
-  const poll = setInterval(() => invalidateAll(), POLL_MS)
-  const stop = setTimeout(() => clearInterval(poll), WAIT_MS)
-  return () => {
-    clearInterval(poll)
-    clearTimeout(stop)
-  }
-})
+pollWhile(() => waiting)
 </script>
 
 <svelte:head>
@@ -62,7 +50,7 @@ $effect(() => {
                     </span>
                   </a>
                 </td>
-                <td class="side"><BotState running={bot.running} refused={bot.refused} /></td>
+                <td class="side"><BotState {bot} /></td>
                 <td class="muted role">{bot.role === 'manage' ? 'Manage' : 'Read-only'}</td>
               </tr>
             {/each}

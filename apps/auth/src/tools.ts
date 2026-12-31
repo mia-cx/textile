@@ -66,6 +66,8 @@ const PROBE_TIMEOUT_MS = 10_000
 const NO_GRANTS = { operations: [], families: [], hosts: [] }
 /** A wait nobody cancels: a publish waits for its probe, which has a deadline of its own. */
 const NEVER = new AbortController().signal
+/** Why a bot can't be let go offline. */
+const HELD_BY_WORKFLOWS = 'Enabled workflows keep it online. Disable them first.'
 /**
  * How long past its own timeout a script or probe may hold its bot's turn, should its request
  * vanish without ending it: room for the upload to the dispatch Worker.
@@ -318,6 +320,17 @@ export const dashboardWorkflowsOn = async (
         return manager.setSecret(caller, change.secret, change.value)
       case 'delete-secret':
         return manager.deleteSecret(caller, change.secret)
+      case 'keep-online':
+        await storage.holdBot(botId, caller)
+        return undefined
+      case 'go-offline': {
+        if (await storage.releaseBot(botId, caller)) {
+          // At once, whatever idle time an agent's last call left it.
+          await storage.setBotOffline(botId, { idleAt: Number.MAX_SAFE_INTEGER })
+          return undefined
+        }
+        return (await storage.enabledRevisions(botId)).length > 0 ? HELD_BY_WORKFLOWS : undefined
+      }
     }
   }
   /** A refusal as the tools tell it; its issues say what still runs and what to do next. */
