@@ -1,4 +1,4 @@
-import { ORIGIN } from '$lib/site'
+import { ORIGIN } from '#lib/site.ts'
 import type { RequestHandler } from './$types'
 
 /**

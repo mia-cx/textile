@@ -143,10 +143,9 @@ pass a `package-lock.json` as `lockfile` to pin every version. npm installs them
 public registry with install scripts off, through a proxy that reaches only the registry.
 Each revision records every package version it was built with. Publishing fails, before any
 revision is stored, on a package that can't be bundled or loaded in workerd, such as a native
-addon, and on code that can't work when each event runs in a fresh isolate: collectors,
-`awaitMessages`, and a direct `schedule()` call given a handler that isn't a top-level export
-(see [Later work](#later-work)). These checks read the workflow's own syntax, so a call built at
-runtime, or made inside a dependency, gets past them. Installs are capped at 256 MB
+addon, and on a direct `schedule()` call given a handler that isn't a top-level export (see
+[Later work](#later-work)). It only warns about names that look like discord.js's collectors,
+which [throw when a run makes one](#interactions). Installs are capped at 256 MB
 and two at a time per bot host. discord.js and `textile` always come from the platform, even
 for a package that installs its own.
 
@@ -324,7 +323,11 @@ Workflows can't listen for these discord.js events:
 and modal submits. A workflow answers the interaction it is handling with the `interaction` and
 `webhook` families: `reply`, `deferReply`, `editReply`, `followUp`, `update`, `deferUpdate`,
 `showModal`, and autocomplete's `respond`. Route components and modals by `customId` from one
-listener. Collectors and `awaitModalSubmit` wait for later events, which a run never sees.
+listener.
+
+discord.js's collectors, `awaitMessages`, `awaitReactions`, `awaitMessageComponent`, and
+`awaitModalSubmit` wait for later events, which a run never sees. Making one throws, in a package
+too, and the run's log says why. Handle the later event in its own listener instead.
 
 ```ts
 import {
@@ -446,8 +449,8 @@ each client hears only its own schedules. Each tick runs at most once, however m
 there are, and schedules start when the workflow is enabled. Ticks that fall due while no host
 fires the bot's schedules, or while the bot is offline, catch up when it is back online: each
 schedule runs its most recent missed tick, late, and skips the earlier ones, and `scheduledAt`
-says when it was due. A host that stops while a tick starts, or a bot that goes offline just
-then, can lose that tick, so schedules don't suit work that must never be skipped.
+says when it was due. A host that stops while a tick starts can lose that tick, so schedules
+don't suit work that must never be skipped.
 
 ### Later work
 
@@ -568,7 +571,9 @@ response keeps only its status, body, and `Content-Type`, and is served with a s
 content security policy, since routes share the relay's origin. A disabled or deleted
 workflow's route answers 404. While Discord has the bot offline, its routes answer 503 with
 `Retry-After: 1`. Each bot may have eight route requests waiting or running; more get 503
-too.
+too. On Workers for Platforms, one caller may send 200 route requests in 10 seconds and then gets
+429 with `Retry-After: 10`, and all callers together get 503 past 2,000. Both are counted
+approximately, in each Cloudflare location.
 
 ### State
 

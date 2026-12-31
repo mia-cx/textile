@@ -9,9 +9,9 @@ import { activityTarget } from './activities.ts'
 import { type KvStore, makeBroker, type Presence, type ScheduleStore, storedKv } from './broker.ts'
 import {
   bundleWorkflow,
-  hardCodedIdsIn,
   localBundler,
   type ScriptModule,
+  scanSourceIn,
   withRuntime,
 } from './bundle.ts'
 import type { Dispatch } from './dispatch.ts'
@@ -140,11 +140,16 @@ const PROBE_TIMEOUT_MS = 10_000
  */
 const DISPATCHED_AT_ONCE = 256
 /** A run on the dispatch Worker loads nothing here: its user Worker carries its modules. */
-const NO_MODULES: ReadonlyArray<ScriptModule> = []
+const NO_MODULES: Promise<ReadonlyArray<ScriptModule>> = Promise.resolve([])
 /** What a publish probe may call: nothing, wherever it loads. */
 const NO_GRANTS = { operations: [], families: [], hosts: [] }
 /** A wait nobody cancels: a publish waits for its probe, which has a deadline of its own. */
 const NEVER = new AbortController().signal
+/**
+ * How long this host remembers an event it ran. Past the minute a bot host keeps offering one, and
+ * the 20 seconds or so until a dead host's shards resume elsewhere and Discord replays theirs.
+ */
+const DELIVERED_MS = 2 * 60 * 1000
 /** How long a route request may wait for a process slot before it is turned away. */
 const ROUTE_ADMISSION_MS = 2_000
 
@@ -157,6 +162,11 @@ export interface WorkflowEvent {
   readonly botId: string
   readonly token: string
   readonly dispatch: GatewayEvent
+  /**
+   * Names the event, the same each time it arrives: when a bot host offers it again, or Discord
+   * replays it. Missing from a bot host from before events had one.
+   */
+  readonly id?: string
   /** What the bot's Gateway cache held for it before it applied, when it held anything. */
   readonly slice?: GatewaySlice
   /**
@@ -185,9 +195,17 @@ export interface WorkflowBots {
   readonly holds: (botId: string) => boolean
 }
 
-export interface WorkflowHostOptions {
+/**
+ * Where a host's agent code runs: in its own workerd, or, with the dispatch Worker, never on this
+ * host. As user Workers there, the dispatch Worker records the runs, serves the routes, and fires
+ * the schedules, while this host decides which workflows hear each event and keeps their order.
+ */
+type Execution =
+  | { readonly isolates: IsolateHost; readonly dispatch?: undefined }
+  | { readonly dispatch: Dispatch; readonly isolates?: undefined }
+
+export type WorkflowHostOptions = Execution & {
   readonly storage: Storage
-  readonly isolates: IsolateHost
   readonly bots: WorkflowBots
   /** The wall clock schedules fire and run records are dated by. */
   readonly clock: SchedulerClock
@@ -204,13 +222,6 @@ export interface WorkflowHostOptions {
   readonly rest: (botId: string, token: Redacted.Redacted<string>) => BorrowedRest
   /** Bots' workflow secrets, which runs read their declared ones from. */
   readonly secrets: SecretVault
-  /**
-   * Runs Gateway events as user Workers on the dispatch Worker, which records them, in place of
-   * `isolates`. This host still decides which workflows hear each event and keeps their order, and
-   * fires no schedules: the dispatch Worker's cron trigger does. Routes and publishing are
-   * unchanged.
-   */
-  readonly dispatch?: Dispatch
   /**
    * The dispatch Worker's hostname for Discord Activities, such as `activities.example.com`. With
    * `dispatch`, workflows can carry an Activity; without either, publishing one is refused.
@@ -295,9 +306,11 @@ const compile = (storage: Storage, { workflowId, botId, name, revision }: Enable
   return modules
 }
 
+/** What names one revision, and its bot and workflow in logs. */
+type NamedRevision = Pick<EnabledRevision, 'botId' | 'workflowId' | 'name' | 'revision'>
+
 /** Identifies a revision across a delete and a republish under the same name. */
-const revisionKey = ({ name, revision, publishedAt }: EnabledRevision) =>
-  `${name}:${revision}:${publishedAt.getTime()}`
+const revisionKey = ({ workflowId, revision }: NamedRevision) => `${workflowId}:${revision}`
 
 /** `promise`, or a rejection with `signal`'s reason once it aborts first. */
 const until = <A>(promise: Promise<A>, signal: AbortSignal) =>
@@ -458,7 +471,7 @@ export const makeWorkflowHost = ({
   const _activityTargetOf = (botId: string, name: string) =>
     activities === undefined ? null : activityTarget(activities, botId, name)
   /** The order and admission of runs posted to the dispatch Worker, as `isolates` keeps its own. */
-  const dispatched = dispatch === undefined ? undefined : makeRunQueue(DISPATCHED_AT_ONCE)
+  const dispatched = makeRunQueue(DISPATCHED_AT_ONCE)
   /** Each bot's enabled revisions, compiled once and dropped whenever they change. */
   const enabled = new Map<string, Promise<ReadonlyArray<Enabled>>>()
   /** Routing for one bot runs in event order, so its workflows' lines fill in event order. */
@@ -484,7 +497,7 @@ export const makeWorkflowHost = ({
         (revision) =>
           kept.get(revisionKey(revision)) ?? {
             revision,
-            modules: compile(storage, revision),
+            modules: dispatch === undefined ? compile(storage, revision) : NO_MODULES,
             stop: new AbortController(),
           },
       ),
@@ -763,7 +776,7 @@ export const makeWorkflowHost = ({
         ? { admitWithinMs: Math.max(0, INTERACTION_ADMISSION_MS - (now() - receivedAt)) }
         : {}),
     }
-    if (dispatch !== undefined && dispatched !== undefined) {
+    if (dispatch !== undefined) {
       // The dispatch Worker records every run it receives, so this host records only one it never
       // sent, and only says why one it sent may not have run.
       let sent = false
@@ -855,6 +868,7 @@ export const makeWorkflowHost = ({
    * at `signal`, or not admitted. `hidden` is what the run is redacted of, as for `brokerFor`.
    */
   const runRoute = async (
+    isolates: IsolateHost,
     workflow: Enabled,
     token: string,
     request: RouteRequest,
@@ -908,10 +922,28 @@ export const makeWorkflowHost = ({
     return refuse(502, 'workflow_failed')
   }
 
+  /** When each event workflows heard here arrived, oldest first, for `DELIVERED_MS`. */
+  const delivered = new Map<string, number>()
+
+  /** Whether `event` arrives here for the first time, which it no longer does after this. */
+  const isNew = ({ botId, id }: WorkflowEvent) => {
+    if (id === undefined) return true
+    const at = now()
+    for (const [key, arrivedAt] of delivered) {
+      if (at - arrivedAt < DELIVERED_MS) break
+      delivered.delete(key)
+    }
+    const key = `${botId}:${id}`
+    if (delivered.has(key)) return false
+    delivered.set(key, at)
+    return true
+  }
+
   /**
-   * Hand the event to each workflow that listens. Each run waits for the bot's profile and its
-   * workflow's modules in the line of the queue it runs in, so every queue fills in the order
-   * events came, and nothing that holds up one queue's preparation holds up another's.
+   * Hand the event to each workflow that listens, unless it already was. Each run waits for the
+   * bot's profile and its workflow's modules in the line of the queue it runs in, so every queue
+   * fills in the order events came, and nothing that holds up one queue's preparation holds up
+   * another's.
    */
   const route = async (event: WorkflowEvent, receivedAt: number) => {
     const { t, d } = event.dispatch
@@ -925,14 +957,14 @@ export const makeWorkflowHost = ({
       if (dispatch === undefined) return []
       return [{ workflow, dispatch, slice: visibleSlice(workflow.revision, event) }]
     })
-    if (matching.length === 0) return
+    if (matching.length === 0 || !isNew(event)) return
     const botUser = userBefore ?? userFor(event.botId, event.token)
     for (const { workflow, dispatch, slice } of matching) {
       const lines = enqueuing.get(workflow) ?? new Map<string, Promise<void>>()
       enqueuing.set(workflow, lines)
       const line = queueOf(dispatch)
       const enqueued = (lines.get(line) ?? Promise.resolve())
-        .then(() => Promise.all([botUser, eventModulesOf(workflow)]))
+        .then(() => Promise.all([botUser, modulesOf(workflow)]))
         .then(([user, modules]) => {
           if (modules === undefined) return
           void run(
@@ -956,22 +988,15 @@ export const makeWorkflowHost = ({
   }
 
   /**
-   * Run a scheduled revision on a tick or a scheduled call, if it still runs and its bot is
-   * online.
+   * Run a scheduled revision on a tick or a scheduled call, if it still runs, with the token its
+   * bot was online with as the firing was claimed.
    */
-  const fireOn = async (
-    { botId, name, revision }: Pick<EnabledRevision, 'botId' | 'name' | 'revision'>,
-    trigger: WorkflowTrigger,
-  ) => {
+  const fireOn = async (scheduled: NamedRevision, trigger: WorkflowTrigger, token: string) => {
+    const { botId, name, revision } = scheduled
     const label = `Workflow ${name} (revision ${revision}) of bot ${botId}`
-    const token = bots.tokenOf(botId)
-    if (token === undefined) {
-      log(`${label} skipped its ${causeOf(trigger)}: the bot is offline.`)
-      return
-    }
     const find = async () =>
       (await enabledFor(botId)).find(
-        (entry) => entry.revision.name === name && entry.revision.revision === revision,
+        (entry) => revisionKey(entry.revision) === revisionKey(scheduled),
       )
     // Another bot host enabled the revision, so this one's list is stale.
     const workflow = (await find()) ?? (await refresh(botId).then(find))
@@ -983,19 +1008,9 @@ export const makeWorkflowHost = ({
     if (modules !== undefined) await run(botId, token, trigger, workflow, botUser, modules)
   }
 
-  /**
-   * What an event's run needs loaded here: the revision's modules, or nothing when it runs on the
-   * dispatch Worker, whose user Worker carries them.
-   */
-  const eventModulesOf = (workflow: Enabled) =>
-    dispatch === undefined ? modulesOf(workflow) : Promise.resolve(NO_MODULES)
-
   /** Fire `trigger` on `workflow`, telling the operator when it could not. */
-  const missable = (
-    workflow: Pick<EnabledRevision, 'botId' | 'name' | 'revision'>,
-    trigger: WorkflowTrigger,
-  ) =>
-    void fireOn(workflow, trigger).catch((error: unknown) =>
+  const missable = (workflow: NamedRevision, trigger: WorkflowTrigger, token: string) =>
+    void fireOn(workflow, trigger, token).catch((error: unknown) =>
       log(
         `Workflow ${workflow.name} of bot ${workflow.botId} missed its ${causeOf(trigger)}: ${String(error)}`,
       ),
@@ -1004,16 +1019,17 @@ export const makeWorkflowHost = ({
   const scheduler = makeScheduler({
     storage,
     clock,
-    online: (botId) => bots.tokenOf(botId) !== undefined,
+    tokenOf: bots.tokenOf,
     log,
-    fire: (workflow, tick) => missable(workflow, { tick }),
-    call: (schedule: DueSchedule) => missable(schedule, { scheduled: scheduledCall(schedule) }),
+    fire: (workflow, tick, token) => missable(workflow, { tick }, token),
+    call: (schedule: DueSchedule, token) =>
+      missable(schedule, { scheduled: scheduledCall(schedule) }, token),
   })
 
   /** Load the revision once, on the dispatch Worker when there is one, calling nothing. */
   const loaded = (caller: WorkflowCaller, modules: ReadonlyArray<ScriptModule>) => {
     const queued = { botId: caller.botId, queue: `${caller.botId}:publish` }
-    if (dispatch === undefined || dispatched === undefined) {
+    if (dispatch === undefined) {
       return isolates.run({
         ...queued,
         botUser: caller.botUser,
@@ -1045,7 +1061,7 @@ export const makeWorkflowHost = ({
       storage,
       bundler,
       probe: async (caller, bundle) => loaded(caller, await withRuntime(bundle)),
-      scanIds: hardCodedIdsIn,
+      scan: scanSourceIn,
       secrets,
       dispatch,
       activityHost,
@@ -1066,6 +1082,14 @@ export const makeWorkflowHost = ({
     },
 
     serve: async (botId, name, request, signal) => {
+      if (dispatch !== undefined) {
+        // It knows the bot's routes, admits each request, and records its run.
+        return dispatch.route({ botId, name, request }, signal).catch((error: unknown) => {
+          if (signal.aborted) return refuse(504, 'workflow_timed_out')
+          log(`Bot ${botId}'s workflow ${name} did not answer HTTP ${request.method}: ${error}`)
+          return refuse(503, 'unavailable', { 'retry-after': '1' })
+        })
+      }
       const token = bots.tokenOf(botId)
       if (token === undefined) return offline(botId, name, signal)
       const waiting = serving.get(botId) ?? 0
@@ -1082,7 +1106,7 @@ export const makeWorkflowHost = ({
         workflow = await enabledRoute(botId, name, signal)
         if (workflow === undefined) return refuse(404, 'not_found')
         record = recorder(workflow.revision, event, new Date(now()), redact)
-        return await runRoute(workflow, token, request, signal, record, hidden)
+        return await runRoute(isolates, workflow, token, request, signal, record, hidden)
       } catch (error) {
         // Replaced, disabled, or deleted while waiting or running: a retry reaches the revision
         // that runs now, or a 404 once none does.

@@ -33,6 +33,9 @@ const HUMAN = '234567890123456789'
 const CHANNEL = '123456789012345678'
 const COMPATIBILITY_DATE = '2026-10-01'
 const ORIGIN = 'https://staging.textile.test'
+/** Webhook requests one caller, and all callers, may send in 10 seconds here: more than any other test sends. */
+const CALLER_LIMIT = 60
+const TOTAL_LIMIT = 150
 /** Where the dispatch Worker serves Discord Activities. */
 const ACTIVITIES = 'https://activities.textile.test'
 
@@ -338,6 +341,13 @@ beforeAll(async () => {
             STORAGE: storageBinding,
             BUNDLER: 'bundler',
           },
+          ratelimits: {
+            ROUTES_PER_CALLER: {
+              namespace_id: '1',
+              simple: { limit: CALLER_LIMIT, period: 10 },
+            },
+            ROUTES_IN_TOTAL: { namespace_id: '2', simple: { limit: TOTAL_LIMIT, period: 10 } },
+          },
           durableObjects: { BOT: { className: 'Bot', scriptName: 'broker' } },
           outboundService: 'cloudflare',
         },
@@ -429,6 +439,35 @@ describe('inbound routes on the dispatch Worker', () => {
           logs: ['posted hello'],
         }),
       ])
+  })
+
+  it('serves a route request a bot host passes on, whatever status the workflow answers, and only with the secret', async () => {
+    const REDIRECT = `
+      export default {
+        fetch: async (request) => new Response(await request.text(), { status: 302 }),
+      }
+    `
+    await enable('passed-on', REDIRECT, NO_GRANTS)
+    const passOn = async (secret: string) =>
+      remoteDispatch({ url: dispatchUrl.href, secret }).route(
+        {
+          botId: BOT.id,
+          name: 'passed-on',
+          request: {
+            method: 'POST',
+            url: `${ORIGIN}/workflows/${BOT.id}/passed-on`,
+            headers: [],
+            body: Buffer.from('hello').toString('base64'),
+          },
+        },
+        AbortSignal.timeout(20_000),
+      )
+
+    const answered = await passOn(DISPATCH_SECRET)
+
+    expect(answered.status).toBe(302)
+    expect(await answered.text()).toBe('hello')
+    await expect(passOn('wrong-secret')).rejects.toThrow('answered 401')
   })
 
   it("refuses a call the revision's grants don't cover, and records why", async () => {
@@ -672,6 +711,29 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
       .toEqual([{ outcome: 'completed', error: null, logs: ['tick 0 0 1 1 *'] }])
     const [workflow] = (await storage.scheduledWorkflows()).filter(({ name }) => name === 'yearly')
     expect(workflow?.cursor.getTime()).toBeGreaterThan(since.getTime())
+  })
+
+  it("keeps a tick due while the bot's user can't be read, and fires it once it can", async () => {
+    // No token is stored for this bot yet, so its broker can't ask Discord who it is.
+    const botId = '567890123456789012'
+    const since = new Date(Date.UTC(new Date().getUTCFullYear() - 1, 11, 31))
+    await enable('yearly', LISTENER, LISTENER_GRANTS, [], {
+      schedules: ['0 0 1 1 *'],
+      since,
+      botId,
+    })
+    const dispatch = await worker('dispatch')
+    const outcomes = async () =>
+      (await storage.workflowRuns(botId, { since: new Date(0), limit: 10 })).map(
+        ({ outcome }) => outcome,
+      )
+
+    await dispatch.scheduled({ cron: '* * * * *' })
+    expect(await outcomes()).toEqual([])
+    await createTokenVault(VAULT_KEY, storage, { derivedKeys: true }).store(botId, 'late-token')
+    await dispatch.scheduled({ cron: '* * * * *' })
+
+    await expect.poll(outcomes).toEqual(['completed'])
   })
 
   it('fires work a run scheduled once, from its cron trigger, with its payload', async () => {
@@ -1871,5 +1933,35 @@ describe('the hourly sweep of user Workers', () => {
     }
 
     expect(await names()).not.toContain(deletable)
+  })
+})
+
+// Last, since it spends the limits every route request here shares.
+describe('a flood of webhook requests', () => {
+  /** The statuses of one request from each of `callers`, all at once, for a workflow no bot has. */
+  const flood = async (callers: ReadonlyArray<string>) => {
+    const dispatch = await worker('dispatch')
+    const answers = await Promise.all(
+      callers.map((caller) =>
+        dispatch.fetch(`${ORIGIN}/workflows/${BOT.id}/absent`, {
+          headers: { 'cf-connecting-ip': caller },
+        }),
+      ),
+    )
+    return new Set(answers.map(({ status }) => status))
+  }
+
+  it('is turned away from one caller while others are served, and from everyone past the total', async () => {
+    // Twice a limit and one more, so a flood that straddles two periods still passes it in one.
+    const one = await flood(Array.from({ length: 2 * CALLER_LIMIT + 1 }, () => '192.0.2.1'))
+    const other = await flood(['192.0.2.2'])
+    const many = await flood(
+      Array.from({ length: 2 * TOTAL_LIMIT + 1 }, (_, i) => `198.51.100.${i}`),
+    )
+
+    expect(one).toEqual(new Set([404, 429]))
+    expect(other).toEqual(new Set([404]))
+    expect(many).toContain(503)
+    expect(many).not.toContain(429)
   })
 })

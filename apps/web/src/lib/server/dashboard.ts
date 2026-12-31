@@ -1,6 +1,6 @@
 import { type Cookies, error, redirect } from '@sveltejs/kit'
-import { authFetch, signInConfig } from '$lib/server/auth'
-import { endSession } from '$lib/server/session'
+import { authFetch, signInConfig } from '#lib/server/auth.ts'
+import { endSession } from '#lib/server/session.ts'
 
 /** What Textile last saw of a shard's connection to Discord. */
 export type ShardState = 'connecting' | 'ready' | 'resuming' | 'disconnected'

@@ -1,8 +1,7 @@
 <!-- A 404 renders the theme's own not-found page inside its layout. -->
 <script lang="ts">
-import { prepareHostVault } from 'virtual:svartz/host'
+import { base, prepareHostVault } from 'virtual:svartz/host'
 import SvartzRuntimePage from '@svartz/ui/runtime'
-import { base } from '$app/paths'
 import { page } from '$app/state'
 
 // Opening 404.html directly renders this page without the catchall's load, so the vault may not be prepared yet.

@@ -1,9 +1,6 @@
 import { parse } from 'acorn'
 import type { Esbuild } from './bundle.ts'
 
-const COLLECTOR_ISSUE =
-  'source: collectors and awaitMessages wait for later events, but each event runs in a fresh isolate, so they never fire. Handle the later event in its own listener.'
-
 /** discord.js names that collect later events: collector classes and the methods that make one. */
 const COLLECTORS = new Set([
   'MessageCollector',
@@ -43,21 +40,13 @@ const nameOf = (key: unknown, computed: unknown) =>
   computed !== true && isNode(key) && key.type === 'Identifier' ? String(key.name) : text(key)
 
 /**
- * A collector reached as a member, `channel.awaitMessages` or `discord.MessageCollector`, or taken
- * out by destructuring, `const { MessageCollector: C } = discord`. A data key of the same name isn't.
+ * The names `node` reads from an object: as a member, `channel.awaitMessages`, or by destructuring,
+ * `const { MessageCollector: C } = discord`. A data key isn't read.
  */
-const collects = (node: Node) => {
-  if (node.type === 'MemberExpression') {
-    return COLLECTORS.has(nameOf(node.property, node.computed) ?? '')
-  }
-  return (
-    node.type === 'ObjectPattern' &&
-    (node.properties as ReadonlyArray<Node>).some(
-      (property) =>
-        property.type === 'Property' &&
-        COLLECTORS.has(nameOf(property.key, property.computed) ?? ''),
-    )
-  )
+const namesRead = (node: Node) => {
+  if (node.type === 'MemberExpression') return [nameOf(node.property, node.computed)]
+  if (node.type !== 'ObjectPattern') return []
+  return nodeList(node.properties).map(({ key, computed }) => nameOf(key, computed))
 }
 
 /** The compiled source's syntax tree, or undefined for what acorn can't read, like deep nesting. */
@@ -88,25 +77,6 @@ const compiledSyntax = async (source: string, { transform }: Pick<Esbuild, 'tran
     logLevel: 'silent',
   }).catch(() => undefined)
   return compiled === undefined ? undefined : syntaxOf(compiled.code)
-}
-
-/**
- * What in a workflow's own source can't work when each event runs in a fresh isolate: collectors
- * and `awaitMessages`. Read from its syntax, so text that only mentions them
- * passes, and names reached through an import alias or namespace are caught. Code that builds the
- * call at runtime, or a dependency that makes it, still gets past. Source that does not compile,
- * or that the parser can't read, yields nothing here; bundling decides whether it publishes.
- */
-export const unsupportedUses = async (
-  source: string,
-  esbuild: Pick<Esbuild, 'transform'>,
-): Promise<ReadonlyArray<string>> => {
-  const syntax = await compiledSyntax(source, esbuild)
-  if (syntax === undefined) return []
-  for (const node of nodes(syntax)) {
-    if (collects(node)) return [COLLECTOR_ISSUE]
-  }
-  return []
 }
 
 const nodeList = (value: unknown) => (Array.isArray(value) ? value.filter(isNode) : [])
@@ -398,20 +368,38 @@ const literalText = (node: Node) => {
   return typeof node.value === 'string' ? node.value : String(node.raw)
 }
 
+/** What publishing warns about in a workflow's own source, each without repeats. */
+export interface SourceScan {
+  /**
+   * The Discord IDs written into its literals, such as a role in `'5234…'` or a channel in
+   * `` `/channels/1234…/messages` ``. A workflow with these likely serves the one server it was
+   * written for.
+   */
+  readonly ids: ReadonlyArray<string>
+  /**
+   * The names of discord.js's collectors it uses, which throw in a workflow. Matched by name alone,
+   * so the workflow's own `archive.awaitMessages()` counts too.
+   */
+  readonly collectors: ReadonlyArray<string>
+}
+
 /**
- * The Discord IDs written into a workflow's own literals, such as a role in `'5234…'` or a channel
- * in `` `/channels/1234…/messages` ``, in order and without repeats. Comments don't count. A
- * workflow with these likely serves the one server it was written for.
+ * Scan a source for what publishing warns about. Read from its syntax, so comments, and text that
+ * only mentions a collector, don't count. Source that doesn't compile, or that the parser can't
+ * read, yields nothing here; bundling decides whether it publishes.
  */
-export const hardCodedIds = async (
+export const scanSource = async (
   source: string,
   esbuild: Pick<Esbuild, 'transform'>,
-): Promise<ReadonlyArray<string>> => {
+): Promise<SourceScan> => {
   const syntax = await compiledSyntax(source, esbuild)
-  if (syntax === undefined) return []
   const ids = new Set<string>()
-  for (const node of nodes(syntax)) {
+  const collectors = new Set<string>()
+  for (const node of syntax === undefined ? [] : nodes(syntax)) {
     for (const [id] of (literalText(node) ?? '').matchAll(SNOWFLAKE)) ids.add(id)
+    for (const name of namesRead(node)) {
+      if (name !== undefined && COLLECTORS.has(name)) collectors.add(name)
+    }
   }
-  return [...ids]
+  return { ids: [...ids], collectors: [...collectors] }
 }

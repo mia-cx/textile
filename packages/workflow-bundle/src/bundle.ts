@@ -2,7 +2,7 @@ import type { BuildOptions, build, Message, transform } from 'esbuild'
 import { type Dependencies, type Installed, install } from './dependencies.ts'
 import { ScriptBuildError } from './errors.ts'
 import { ENTRY, GLOB_IMPORT, inMemory, NAMESPACE } from './resolve.ts'
-import { unexportedHandlers, unsupportedUses } from './unsupported.ts'
+import { unexportedHandlers } from './unsupported.ts'
 
 /** esbuild's API: the native binary in Node, or esbuild-wasm in the bundling Worker. */
 export interface Esbuild {
@@ -137,19 +137,12 @@ export interface BuiltWorkflow {
 export type Bundler = (workflow: WorkflowSource) => Promise<BuiltWorkflow>
 
 /**
- * Bundle with `esbuild` in this process, installing from `registry`: check the source for what
- * can't run in an isolate, install its dependencies, and bundle them together.
+ * Bundle with `esbuild` in this process, installing from `registry`: check the handlers the source
+ * gives `schedule()`, install its dependencies, and bundle them together.
  */
 export const makeBundler =
   (esbuild: Esbuild, registry?: string): Bundler =>
   async ({ source, dependencies, lockfile }) => {
-    const misuses = await unsupportedUses(source, esbuild)
-    if (misuses.length > 0) {
-      throw new ScriptBuildError(
-        misuses,
-        "The workflow uses discord.js features workflows can't run.",
-      )
-    }
     const handlers = await unexportedHandlers(source, esbuild)
     if (handlers.length > 0) {
       throw new ScriptBuildError(

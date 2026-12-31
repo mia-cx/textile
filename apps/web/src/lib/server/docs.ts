@@ -1,7 +1,16 @@
-import { pageOf } from '$lib/markdown-paths'
+import { pageOf } from '#lib/markdown-paths.ts'
 
 /** Where the docs site (apps/docs) is mounted; its `paths.base` is the same. */
 export const DOCS_BASE = '/docs'
+
+/**
+ * The page data the docs site fetches when someone follows a link in it, which its build wrote beside each page.
+ * The Worker asks this before SvelteKit, which takes every `__data.json` path for its own pages' data and answers 404.
+ */
+export const docsPageData = (assets: Env['ASSETS'], url: URL) =>
+  url.pathname.startsWith(`${DOCS_BASE}/`) && url.pathname.endsWith('/__data.json')
+    ? assets.fetch(url)
+    : undefined
 
 /** The Markdown copy the docs build writes for the note at a page path: `/docs/index.md` for the docs home. */
 const copyOf = (path: string) => (path === DOCS_BASE ? `${DOCS_BASE}/index.md` : `${path}.md`)

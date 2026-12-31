@@ -1,6 +1,6 @@
 <script lang="ts">
-import { stateOf } from '$lib/dashboard'
-import type { DashboardBot } from '$lib/server/dashboard'
+import { stateOf } from '#lib/dashboard.ts'
+import type { DashboardBot } from '#lib/server/dashboard.ts'
 
 /**
  * A bot's state in words beside a dot: Online while Discord shows every shard connected, Running while Textile runs it

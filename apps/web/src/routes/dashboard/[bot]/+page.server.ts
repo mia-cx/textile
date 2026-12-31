@@ -1,9 +1,9 @@
-import { fail, type RequestEvent } from '@sveltejs/kit'
-import { dashboardChange } from '$lib/server/dashboard'
-import type { Actions } from './$types'
+import { fail } from '@sveltejs/kit'
+import { dashboardChange } from '#lib/server/dashboard.ts'
+import type { Actions, RequestEvent } from './$types'
 
 const change = async (
-  { locals, cookies, params }: RequestEvent<{ bot: string }>,
+  { locals, cookies, params }: RequestEvent,
   what: 'keep-online' | 'go-offline',
 ) => {
   const path = `bots/${encodeURIComponent(params.bot)}/${what}`

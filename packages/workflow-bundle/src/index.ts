@@ -23,4 +23,4 @@ export {
   SCRIPT_PATH,
 } from './remote.ts'
 export { STUBS } from './stubs.ts'
-export { hardCodedIds, unsupportedUses } from './unsupported.ts'
+export { type SourceScan, scanSource } from './unsupported.ts'

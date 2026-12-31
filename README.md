@@ -219,7 +219,7 @@ Keep the environment file private. Rotating the encryption key invalidates all l
 | `STORAGE_SECRET` | Required with `STORAGE_URL`. The secret the storage Worker lets bot hosts in with. |
 | `BUNDLER_URL` | Optional URL of the [bundling Worker](./apps/docs/content/operating.md#the-bundling-worker-on-cloudflare), which bundles published workflows. Without it, bot hosts bundle them. |
 | `BUNDLER_SECRET` | Required with `BUNDLER_URL`. The secret the bundling Worker lets bot hosts in with. |
-| `WORKFLOW_DISPATCH_URL` | Optional URL of the dispatch Worker (`apps/dispatch`), which runs agent code as Workers for Platforms user Workers. With it, bot hosts post each workflow event there in order, and each `discord_script_run` script and publish probe, and fire no schedules, which the dispatch Worker's cron trigger fires. So they run no agent code. Without it, bot hosts run all of it in workerd. |
+| `WORKFLOW_DISPATCH_URL` | Optional URL of the dispatch Worker (`apps/dispatch`), which runs agent code as Workers for Platforms user Workers. With it, bot hosts post each workflow event there in order, and each `discord_script_run` script, publish probe, and route request that reaches them, and fire no schedules, which the dispatch Worker's cron trigger fires. So they run no agent code. Without it, as when self-hosting without Workers for Platforms, bot hosts run all of it in workerd. |
 | `ACTIVITY_HOST` | Optional hostname on which the dispatch Worker serves workflows' Discord Activities, its own `ACTIVITY_HOST`. With it and `WORKFLOW_DISPATCH_URL`, workflows can carry an Activity, and publishing shows its URL mapping target. Without either, publishing one is refused. |
 | `DISPATCH_SECRET` | Required with `WORKFLOW_DISPATCH_URL`. The secret the dispatch Worker lets bot hosts in with. Access, where it guards the dispatch Worker, takes `STORAGE_ACCESS_CLIENT_ID` and `STORAGE_ACCESS_CLIENT_SECRET`. |
 | `GATEWAY_CACHE_BYTES` | `4194304` (4 MiB). The most each bot's Gateway cache holds on a bot host, measured as JSON. Workflows' events carry slices of it. `0` turns it off. |
@@ -321,7 +321,9 @@ disagree on the list, a bot's new owner answers 503 until its old owner restarts
 A bot's shards spread across the bot hosts that are running, each shard on one host at a time.
 Each host renews its leases in storage every five seconds. When a host stops, the others
 resume its shards within five seconds; when one dies, within about 20, once its leases expire.
-Discord replays the events sent in between. A host that cannot reach storage stops its shards
+Discord replays the events sent in between. The host that runs a bot's workflows remembers each
+event for two minutes, so one that arrives again runs once, unless that host itself died in
+between. A host that cannot reach storage stops its shards
 before its leases expire, so another host never runs them at the same time. Each take of a lease
 is its own hold, and storage keeps a session write only while the hold it was made under has the
 lease, so a late write from a host, or from an earlier hold on the same host, never replaces the

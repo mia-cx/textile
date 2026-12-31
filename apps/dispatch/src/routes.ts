@@ -1,6 +1,8 @@
 /** Inbound workflow routes, `/workflows/<bot ID>/<name>`, which anyone may call. */
 import {
   answer,
+  type DispatchedRoute,
+  ROUTE_ANSWER_HEADER,
   ROUTE_DEADLINE_MS,
   ROUTE_REQUESTS_PER_BOT,
   ROUTE_TIMEOUT_MS,
@@ -60,3 +62,18 @@ export const serveRoute =
       ctx.waitUntil(bot.release(lease))
     }
   }
+
+/**
+ * Serve a route request a bot host posted, as when its relay's own `/workflows/` path gets the
+ * caller, and mark the answer as the route's own.
+ */
+export const routed = async (
+  env: Env,
+  ctx: ExecutionContext,
+  { botId, name, request }: DispatchedRoute,
+): Promise<Response> => {
+  const signal = AbortSignal.timeout(ROUTE_DEADLINE_MS)
+  const response = await serveRoute(env, ctx)(botId, name, request, signal)
+  response.headers.set(ROUTE_ANSWER_HEADER, '1')
+  return response
+}

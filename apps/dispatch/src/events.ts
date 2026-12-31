@@ -232,11 +232,12 @@ const fireWorkflow = async (
 ) => {
   const { cursor } = workflow
   if (now <= cursor) return
+  const ticks = dueTicks(workflow.schedules, cursor, now)
+  // Read before the ticks are claimed, so while it can't be, they stay due for the next minute.
+  const user =
+    ticks.length === 0 ? undefined : await botOf(env, workflow.botId).user(workflow.botId)
   // A compare-and-set: only one caller moves a cursor past a tick, so each tick runs at most once.
   if (!(await storage.advanceScheduleCursor(workflow, cursor, now))) return
-  const ticks = dueTicks(workflow.schedules, cursor, now)
-  if (ticks.length === 0) return
-  const user = await botOf(env, workflow.botId).user(workflow.botId)
   for (const tick of ticks) {
     await dispatched(env, ctx, {
       botId: revision.botId,
@@ -258,13 +259,15 @@ const fireScheduled = async (
   revision: EnabledRevision,
   now: Date,
 ) => {
+  // Read before the firing is claimed, as `fireWorkflow` reads it.
+  const user = await botOf(env, schedule.botId).user(schedule.botId)
   // A compare-and-set, as the cursor's: only one caller takes a firing, so it runs at most once.
   if (!(await claimDue(storage, schedule, now))) return
   await dispatched(env, ctx, {
     botId: revision.botId,
     workflowId: revision.workflowId,
     revision: revision.revision,
-    user: await botOf(env, schedule.botId).user(schedule.botId),
+    user,
     input: { scheduled: scheduledCall(schedule) },
     receivedAt: now.getTime(),
   })
@@ -284,10 +287,10 @@ export const fireSchedules = async (env: Env, ctx: ExecutionContext, now = new D
     storage.dueSchedules(now, DUE_PER_SYNC),
     storage.enabledRevisions(),
   ])
-  const key = ({ botId, name, revision }: Pick<EnabledRevision, 'botId' | 'name' | 'revision'>) =>
-    `${botId}:${name}:${revision}`
+  const key = ({ workflowId, revision }: Pick<EnabledRevision, 'workflowId' | 'revision'>) =>
+    `${workflowId}:${revision}`
   const revisions = new Map(enabled.map((revision) => [key(revision), revision]))
-  const firing = <A extends Pick<EnabledRevision, 'botId' | 'name' | 'revision'>>(
+  const firing = <A extends Pick<EnabledRevision, 'workflowId' | 'revision'>>(
     items: ReadonlyArray<A>,
     fire: (item: A, revision: EnabledRevision) => Promise<void>,
   ) =>

@@ -401,10 +401,11 @@ describe('workflows', () => {
         client.on('schedule', async ({ scheduledAt }) => {
           const channel = await client.channels.fetch('${DIGEST_CHANNEL}')
           await channel.send('Digest for ' + scheduledAt.toISOString().slice(0, 10))
-        })`,
+        })
+        export const ask = (channel) => channel.awaitMessages()`,
       grants: { families: ['channel', 'message'] },
     })
-    // The channel written into the source publishes, with a pointer to per-server settings.
+    // The channel written into the source and a collector's name publish, each with a warning.
     expect(published.structuredContent.data).toMatchObject({
       events: ['schedule'],
       schedules: ['0 9 * * *'],
@@ -414,6 +415,7 @@ describe('workflows', () => {
             `^source: the Discord IDs written into it, ${DIGEST_CHANNEL}, .*defineSettings`,
           ),
         ),
+        expect.stringMatching(/^source: it uses awaitMessages\. .*its own listener/),
       ],
     })
     await asA('discord_workflow_enable', { name: 'digest' })

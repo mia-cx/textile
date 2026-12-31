@@ -984,14 +984,16 @@ export const methods = (env: Env) => {
       actorId: string,
       at: Date,
       via?: ChangeSource,
+      workflowId?: string,
     ) => {
       const [updated] = await db.batch([
         db
           .prepare(
             `UPDATE workflows SET enabled_revision = ?1, schedule_cursor = ?2
-             WHERE bot_id = ?3 AND name = ?4 AND (?1 IS NULL OR ?1 BETWEEN 1 AND latest_revision)`,
+             WHERE bot_id = ?3 AND name = ?4 AND (?1 IS NULL OR ?1 BETWEEN 1 AND latest_revision)
+             AND (?5 IS NULL OR id = ?5)`,
           )
-          .bind(enabled, enabled === null ? null : at.getTime(), botId, name),
+          .bind(enabled, enabled === null ? null : at.getTime(), botId, name, workflowId ?? null),
         change(botId, {
           workflowName: name,
           action: enabled === null ? 'disable' : 'enable',
@@ -1122,7 +1124,7 @@ export const methods = (env: Env) => {
     scheduledWorkflows: async (): Promise<ReadonlyArray<ScheduledWorkflow>> => {
       const { results } = await db
         .prepare(
-          `SELECT w.bot_id, w.name, r.revision, r.schedules, w.schedule_cursor
+          `SELECT w.bot_id, w.id, w.name, r.revision, r.schedules, w.schedule_cursor
            FROM workflow_revisions r
            JOIN workflows w ON w.id = r.workflow_id AND w.enabled_revision = r.revision
            WHERE json_array_length(r.schedules) > 0 AND w.schedule_cursor IS NOT NULL
@@ -1130,6 +1132,7 @@ export const methods = (env: Env) => {
         )
         .all<{
           bot_id: string
+          id: string
           name: string
           revision: number
           schedules: string
@@ -1137,6 +1140,7 @@ export const methods = (env: Env) => {
         }>()
       return results.map((row) => ({
         botId: row.bot_id,
+        workflowId: row.id,
         name: row.name,
         revision: row.revision,
         schedules: JSON.parse(row.schedules),
@@ -1144,17 +1148,17 @@ export const methods = (env: Env) => {
       }))
     },
     advanceScheduleCursor: (
-      { botId, name, revision }: Pick<ScheduledWorkflow, 'botId' | 'name' | 'revision'>,
+      { workflowId, revision }: Pick<ScheduledWorkflow, 'workflowId' | 'revision'>,
       from: Date,
       to: Date,
     ) =>
       changed(
         db
           .prepare(
-            `UPDATE workflows SET schedule_cursor = ? WHERE bot_id = ? AND name = ?
-             AND enabled_revision = ? AND schedule_cursor = ?`,
+            `UPDATE workflows SET schedule_cursor = ?
+             WHERE id = ? AND enabled_revision = ? AND schedule_cursor = ?`,
           )
-          .bind(to.getTime(), botId, name, revision, from.getTime())
+          .bind(to.getTime(), workflowId, revision, from.getTime())
           .run(),
       ),
     addSchedule: async (

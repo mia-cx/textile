@@ -1,5 +1,5 @@
 <script lang="ts">
-import { CRON, STANDUP_POST } from '$lib/landing'
+import { CRON, STANDUP_POST } from '#lib/landing.ts'
 import Message from '../discord/Message.svelte'
 import Window from '../discord/Window.svelte'
 

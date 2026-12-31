@@ -1,5 +1,5 @@
 <script lang="ts">
-import { highlight } from '$lib/highlight'
+import { highlight } from '#lib/highlight.ts'
 
 /** A code sample on ink, highlighted by `src/lib/highlight.ts`, with its file or tool name above it when given. */
 let { source, label, title }: { source: string; label: string; title?: string } = $props()

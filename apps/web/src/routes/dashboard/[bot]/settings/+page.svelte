@@ -1,6 +1,6 @@
 <script lang="ts">
+import { pending } from '#lib/pending.svelte.ts'
 import { enhance } from '$app/forms'
-import { pending } from '$lib/pending.svelte'
 import type { PageProps } from './$types'
 
 let { data, form }: PageProps = $props()

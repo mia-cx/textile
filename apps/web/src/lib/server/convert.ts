@@ -1,5 +1,5 @@
 import { createPlugin, ELEMENT_NODE, type ElementNode, htmlToMarkdown, type Node } from '@mdream/js'
-import { markdownPath } from '$lib/markdown-paths'
+import { markdownPath } from '#lib/markdown-paths.ts'
 
 /** The layout puts each page's own content in `#content`, the skip link's target, outside the header and footer. */
 const CONTENT = '#content'

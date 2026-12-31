@@ -3,7 +3,7 @@
 // shapes. See apps/docs/research/workers-for-platforms.md.
 import type { Denial } from './broker.ts'
 import type { ScriptGrants } from './grants.ts'
-import type { ScriptOutcome, WorkflowTrigger } from './isolate-host.ts'
+import type { RouteRequest, ScriptOutcome, WorkflowTrigger } from './isolate-host.ts'
 import { EVENT_TIMEOUT_MS } from './runs.ts'
 
 /** Where bot hosts post runs on the dispatch Worker. */
@@ -47,6 +47,21 @@ export const DEPLOY_PATH = '/deploy'
 export const RETIRE_PATH = '/retire'
 /** Where bot hosts run an agent's SQL against a bot's D1 database. */
 export const DATABASE_PATH = '/database'
+/** Where bot hosts post route requests that reached them instead of the dispatch Worker. */
+export const ROUTES_PATH = '/routes'
+/**
+ * Marks an answer as the route's own, whatever its status, so a bot host never passes on one from
+ * Access or Cloudflare in between.
+ */
+export const ROUTE_ANSWER_HEADER = 'x-textile-route-answer'
+
+/** An inbound request to a workflow's route, already read and bounded. */
+export interface DispatchedRoute {
+  readonly botId: string
+  /** The workflow's name. */
+  readonly name: string
+  readonly request: RouteRequest
+}
 
 /** How long a preview token for a database write lasts, as for other destructive calls. */
 export const DATABASE_PREVIEW_TTL_MS = 60_000
@@ -224,6 +239,11 @@ export interface Dispatch {
   readonly query: (query: DatabaseQuery) => Promise<DatabaseAnswer>
   /** Run a script or probe there, resolving with how it ended. */
   readonly script: (script: DispatchedScript, signal: AbortSignal) => Promise<ScriptResult>
+  /**
+   * Serve a route request there, resolving with its answer, whatever its status. Rejects when the
+   * dispatch Worker didn't answer it.
+   */
+  readonly route: (route: DispatchedRoute, signal: AbortSignal) => Promise<Response>
 }
 
 /** The dispatch Worker refused a database query for a reason the agent can fix. */
@@ -266,8 +286,8 @@ export const remoteDispatch = ({
   access,
   fetch: send = (request) => fetch(request),
 }: DispatchConnection): Dispatch => {
-  const post = async (path: string, body: unknown, signal: AbortSignal) => {
-    const response = await send(
+  const request = (path: string, body: unknown, signal: AbortSignal) =>
+    send(
       new Request(new URL(path, url), {
         method: 'POST',
         headers: {
@@ -279,9 +299,13 @@ export const remoteDispatch = ({
           }),
         },
         body: JSON.stringify(body),
+        // A workflow may answer its route with a redirect status, which reaches its caller.
+        redirect: 'manual',
         signal,
       }),
     )
+  const post = async (path: string, body: unknown, signal: AbortSignal) => {
+    const response = await request(path, body, signal)
     const answer = await response.text()
     if (response.status === DATABASE_REFUSED) {
       throw new DatabaseRefusal((JSON.parse(answer) as { error: string }).error)
@@ -318,6 +342,12 @@ export const remoteDispatch = ({
         AbortSignal.any([signal, AbortSignal.timeout(deadline)]),
       )
       return JSON.parse(answer) as ScriptResult
+    },
+    route: async (route, signal) => {
+      const response = await request(ROUTES_PATH, route, signal)
+      if (response.headers.has(ROUTE_ANSWER_HEADER)) return response
+      await response.body?.cancel()
+      throw new Error(`The dispatch Worker answered ${response.status}, not the route.`)
     },
   }
 }

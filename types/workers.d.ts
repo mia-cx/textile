@@ -91,3 +91,8 @@ interface ScheduledController {
   /** When the cron trigger was due, in epoch milliseconds. */
   readonly scheduledTime: number
 }
+
+/** A rate limit binding: approximate, and counted apart in each Cloudflare location. */
+interface RateLimit {
+  limit(options: { readonly key: string }): Promise<{ readonly success: boolean }>
+}

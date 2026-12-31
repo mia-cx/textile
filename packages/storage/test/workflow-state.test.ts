@@ -188,6 +188,34 @@ describe('scheduled work', () => {
     expect(await add(bans)).toEqual(expect.any(String))
   })
 
+  it("moves no cursor of a workflow published again under the read one's name", async () => {
+    const { storage } = await setup()
+    const enabledAt = new Date(0)
+    const publishAndEnable = async () => {
+      await storage.publishWorkflow({
+        botId: BOT,
+        name: 'digest',
+        source: '',
+        grants,
+        events: ['schedule'],
+        intents: 0,
+        schedules: ['0 9 * * *'],
+        actorId: HUMAN,
+      })
+      await storage.setEnabledRevision(BOT, 'digest', 1, HUMAN, enabledAt)
+      const [scheduled] = await storage.scheduledWorkflows()
+      if (scheduled === undefined) throw new Error('Nothing is scheduled.')
+      return scheduled
+    }
+    const read = await publishAndEnable()
+    await storage.deleteWorkflow(BOT, 'digest', HUMAN)
+    // The same name, revision number, and cursor as the one read.
+    const replacement = await publishAndEnable()
+
+    expect(await storage.advanceScheduleCursor(read, enabledAt, new Date(DAY))).toBe(false)
+    expect(await storage.scheduledWorkflows()).toEqual([replacement])
+  })
+
   it('stays pending when its workflow is disabled between reading and claiming it', async () => {
     const { storage, publish } = await setup()
     const workflowId = await publish('bans')

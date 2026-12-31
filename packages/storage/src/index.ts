@@ -275,6 +275,7 @@ export interface ActivityFile {
 /** An enabled workflow revision that runs on schedules, and how far they have fired. */
 export interface ScheduledWorkflow {
   readonly botId: string
+  readonly workflowId: string
   readonly name: string
   readonly revision: number
   readonly schedules: ReadonlyArray<string>
@@ -531,10 +532,11 @@ export interface Storage {
   ) => Promise<ReadonlyArray<ActivityFile>>
   /**
    * Run `revision`, or nothing when null, with its schedules owing every tick after `at`, the
-   * time of the change. False when the workflow or revision does not exist. The revision that ran
-   * until now is deleted when it is older than the newest `REVISIONS_KEPT`. Any workflow change
-   * lets a bot whose intents Discord refused try again, and asks a bot host to bring an offline
-   * bot it leaves held online.
+   * time of the change. False when the workflow or revision does not exist, or, with `workflowId`,
+   * when the name is another workflow's by now, as after a delete and a republish. The revision
+   * that ran until now is deleted when it is older than the newest `REVISIONS_KEPT`. Any workflow
+   * change lets a bot whose intents Discord refused try again, and asks a bot host to bring an
+   * offline bot it leaves held online.
    */
   readonly setEnabledRevision: (
     botId: string,
@@ -543,6 +545,7 @@ export interface Storage {
     actorId: string,
     at: Date,
     via?: ChangeSource,
+    workflowId?: string,
   ) => Promise<boolean>
   /** Delete a workflow and its revisions. False when it does not exist. */
   readonly deleteWorkflow: (
@@ -574,7 +577,7 @@ export interface Storage {
    * cursor is no longer `from` or another revision runs: someone else fired those ticks.
    */
   readonly advanceScheduleCursor: (
-    workflow: Pick<ScheduledWorkflow, 'botId' | 'name' | 'revision'>,
+    workflow: Pick<ScheduledWorkflow, 'workflowId' | 'revision'>,
     from: Date,
     to: Date,
   ) => Promise<boolean>

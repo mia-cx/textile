@@ -209,7 +209,7 @@ export const workflowsOn = async (code: AgentCode, bots: DurableObjectNamespace<
           ),
         )
       ).outcome,
-    scanIds: remoteScriptTools(code.bundler).hardCodedIds,
+    scan: remoteScriptTools(code.bundler).scanSource,
     secrets: {
       // Sealed by the broker, which holds the secret key; nothing here does.
       set: (botId, name, value) => botOf(bots, botId).setSecret(botId, name, value),

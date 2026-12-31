@@ -12,7 +12,6 @@ import type {
   DispatchedScript,
   RetiredWorkers,
 } from '../src/dispatch.ts'
-import type { IsolateHost } from '../src/isolate-host.ts'
 import { makeWorkflowHost, type WorkflowEvent } from '../src/workflows.ts'
 
 const BOT = { id: '345678901234567890', username: 'textile', discriminator: '0', bot: true }
@@ -31,11 +30,6 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
 })
 
-/** Nothing runs here once runs go to the dispatch Worker. */
-const noIsolates: IsolateHost = {
-  run: () => Promise.reject(new Error('A run reached this host’s workerd.')),
-}
-
 /**
  * The dispatch Worker, as a bot host sees it: each post waits until the test finishes it. Each
  * upload records which revision storage ran as it began. Uploads and retirements fail while
@@ -46,7 +40,7 @@ const recordingDispatch = (storage: Storage) => {
   const deployed: Array<DeployedRevision & { readonly running: number | undefined }> = []
   const retired: RetiredWorkers[] = []
   const scripts: DispatchedScript[] = []
-  const failing: { upload?: string; retire?: string } = {}
+  const failing: { upload?: string; retire?: string; route?: string } = {}
   const dispatch: Dispatch = {
     run: (run) =>
       new Promise<void>((finish, fail) => {
@@ -68,6 +62,10 @@ const recordingDispatch = (storage: Storage) => {
       retired.push(workers)
     },
     query: () => Promise.reject(new Error('No database here.')),
+    route: async ({ name, request }) => {
+      if (failing.route !== undefined) throw new Error(failing.route)
+      return new Response(`${name} answered ${request.method}`, { status: 201 })
+    },
     // Every probe there finds a listener for messages.
     script: async (script) => {
       scripts.push(script)
@@ -91,7 +89,6 @@ const setup = async () => {
   const clock = manualClock(0.5, Date.parse('2026-11-02T09:00:30Z'))
   const host = makeWorkflowHost({
     storage,
-    isolates: noIsolates,
     bots: {
       hold: vi.fn(async () => {}),
       updatePresence: vi.fn(),
@@ -286,6 +283,20 @@ describe('a bot host with the dispatch Worker', () => {
     )
   })
 
+  it('runs an event once, though it arrives again, as after a lost answer or a replay', async () => {
+    const { host, posted } = await setup()
+
+    host.dispatch({ ...message('first'), id: 'session:7' })
+    host.dispatch({ ...message('first'), id: 'session:7' })
+    host.dispatch({ ...message('second'), id: 'session:8' })
+
+    // They run in order, so a repeat would be posted before the second.
+    await vi.waitFor(() => expect(posted).toHaveLength(1))
+    posted[0]?.finish()
+    await vi.waitFor(() => expect(posted).toHaveLength(2))
+    expect(carried(posted)).toEqual(['first', 'second'])
+  })
+
   it("posts an event with its cache slice, as the workflow's intents show it", async () => {
     const { host, posted } = await setup()
     const cached = { id: '900000000000000001', author: { id: HUMAN }, content: 'before' }
@@ -324,6 +335,21 @@ describe('a bot host with the dispatch Worker', () => {
       ).toEqual([{ event: 'INTERACTION_CREATE', outcome: 'skipped' }]),
     )
     expect(carried(posted)).toEqual(['sent'])
+  })
+
+  it('passes a route request to the dispatch Worker, and answers 503 while that is unreachable', async () => {
+    const { host, failing } = await setup()
+    const request = { method: 'POST', url: 'https://relay.test/', headers: [], body: '' }
+    const serve = () => host.serve(BOT.id, 'listener', request, new AbortController().signal)
+
+    const answered = await serve()
+    failing.route = 'connection refused'
+    const refused = await serve()
+
+    expect(answered.status).toBe(201)
+    expect(await answered.text()).toBe('listener answered POST')
+    expect(refused.status).toBe(503)
+    expect(refused.headers.get('retry-after')).toBe('1')
   })
 
   it('fires no schedules, which the dispatch Worker’s cron trigger fires instead', async () => {

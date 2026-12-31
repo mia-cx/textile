@@ -1,5 +1,11 @@
 /** Formatting the dashboard shares between its pages. Times render on the server, so they say UTC. */
-import type { Change, DashboardBot, Run, ShardState, WorkflowSummary } from '$lib/server/dashboard'
+import type {
+  Change,
+  DashboardBot,
+  Run,
+  ShardState,
+  WorkflowSummary,
+} from '#lib/server/dashboard.ts'
 
 /** A bot's state: online only while every shard is ready, else what Textile does with it. */
 export const stateOf = ({ running, refused, shards = [] }: DashboardBot) => {

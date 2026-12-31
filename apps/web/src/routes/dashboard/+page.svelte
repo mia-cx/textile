@@ -1,8 +1,8 @@
 <script lang="ts">
+import BotState from '#lib/components/BotState.svelte'
+import { pending } from '#lib/pending.svelte.ts'
+import { pollWhile } from '#lib/poll.svelte.ts'
 import { enhance } from '$app/forms'
-import BotState from '$lib/components/BotState.svelte'
-import { pending } from '$lib/pending.svelte'
-import { pollWhile } from '$lib/poll.svelte'
 import type { PageProps } from './$types'
 
 let { data, form }: PageProps = $props()
