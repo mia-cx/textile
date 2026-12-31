@@ -66,8 +66,11 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   limiter, voice, the capability broker, and workflow dispatch. Gateway shards spread across bot
   hosts under leases. Each shard's resume state is stored, so another host resumes it after
   failover, with missed events replayed.
-- **Runners** execute agent code in self-hosted workerd: one workerd process per script or workflow
-  execution, under a supervisor that enforces a wall-clock deadline and kills the process on
+- **Runners** execute agent code where there is no Workers for Platforms: local stdio's scripts, and
+  Textile that people host themselves. A bot host with the dispatch Worker starts none, so
+  production and staging run no agent code on Google. Miniflare can't replace them, since it only
+  proxies a dispatch namespace to a real one. A runner is one self-hosted workerd process per
+  script or workflow execution, under a supervisor that enforces a wall-clock deadline and kills the process on
   overrun. workerd has
   no per-isolate limits of its own. `globalOutbound` points at the broker, so isolates reach
   nothing else and never hold a real token.
@@ -86,7 +89,8 @@ and serialise refreshes with a lock file, and every other machine signs in separ
 ## Bots, workflows, and voice
 
 - **Bots.** An agent's first call stores the bot's token and brings it online. It goes offline
-  after 24 hours without agent calls unless workflows or voice keep it up.
+  after 24 hours without agent calls unless workflows, voice, or a manager's Keep online on the
+  dashboard keep it up. The dashboard says Online only while every shard is ready.
 - **Scripts.** `discord_script_run` runs plain discord.js once in an isolate, so many Discord
   calls cost one tool call.
 - **Workflows.** Published discord.js code with pinned npm dependencies, bundled at publish into
@@ -125,7 +129,8 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   are refused.
 - **Voice.** A bidirectional voice WebSocket relays Discord voice per speaker, with DAVE
   encryption, in Opus or PCM16. Agents bring their own speech-to-speech or local models. Receiving
-  always posts a notice first, whose buttons let anyone opt out here or from every Textile bot;
+  always posts a notice first, in which the bot may say how it uses the audio, and whose buttons let
+  anyone opt out here or from every Textile bot. Deleting the notice stops receiving;
   without the notice, a session only sends audio. Discord does not support bots receiving voice, so
   receive is best-effort. Textile never stores audio.
 - **Connected agents.** A person starts an agent on their own computer with `scripts/agent.mjs`,
@@ -155,8 +160,9 @@ deploy API; the MCP tools are one client of it, and no client sends a whole bot 
 
 - **CLI.** A `wrangler`-style CLI scaffolds a bot, runs it locally, and deploys from a terminal
   or a GitHub Actions workflow. A repo's `textile.toml` names the bot's application ID per
-  environment, its workflows, their triggers, and their grants. Each workflow publishes its source
-  and lockfile, and Textile builds the bundle, so every client produces the same revision.
+  environment, its workflows, and their grants; triggers are found in the code. The CLI joins the
+  author's own files into one module, and Textile installs the packages and builds the bundle, so
+  every client produces the same revision.
 - **Trusted publishing.** `textile login` uses the same browser sign-in and consent as MCP. CI
   holds no Textile secret: a bot trusts a repo and branch, and Actions present GitHub's OIDC
   token, as npm and PyPI do. A scoped deploy token covers other CI. Trusting a repo sets the most
@@ -191,7 +197,8 @@ per environment, with the broker as its outbound Worker. Central reaches bot hos
 Cloudflare Tunnel the cluster dials out. Cloudflare Access guards the
 hostnames of storage, the bot hosts, and the dispatch Worker's endpoints for them; staging's site is
 behind it too, and `textile.cx` is public. Every push to `main` deploys
-staging from CI, and a release deploys production's Workers, then its bot hosts, from one commit.
+to staging what it changed since the last deploy, and a release deploys production's Workers, then
+its bot hosts, from one commit. CI checks only what a push affects; a release always runs everything.
 Both sign in to GKE through Workload Identity Federation with no key; `ops/production.md` has the
 setup. Production serves the platform from the first release after that setup; until then
 `textile.cx` has only the site, sign-in and the waitlist. The two environments share a Cloudflare
@@ -217,14 +224,12 @@ recovery decision. `PLAN.md` describes that historical design.
 
 ## Next
 
-- Removing the self-hosted runners from bot hosts, which run none of production's or staging's agent
-  code, in place of isolating them further (gVisor, NetworkPolicy, per-bot cgroup limits).
 - Bot hosts shrink to keeping bots online and forwarding events, plus voice, which Workers can't
   carry. They hold the Gateway sockets, leases, and resume state, and send only the events a bot's
   workflows subscribe to, as HTTP, to the dispatch Worker, which runs them as user Workers.
-  The host keeps same-guild order itself, one delivery in flight per guild, and after a Resume
-  skips events it already delivered, tracked beside the resume state (#119); interactions bypass
-  ordinary events (#108). The seam runs one way: every Discord API call, from MCP tools,
+  The host keeps same-guild order itself, one delivery in flight per guild, and remembers each event
+  for two minutes, so one that arrives again runs once unless that host died in between;
+  interactions bypass ordinary events (#108). The seam runs one way: every Discord API call, from MCP tools,
   scripts, or workflows, goes from Cloudflare through a broker, a Durable Object per bot that
   holds the bot's REST rate limiter, never through a bot host. The broker opens the bot's token
   in memory to call Discord, so whoever can deploy the broker is a custodian of every token;
@@ -237,9 +242,8 @@ recovery decision. `PLAN.md` describes that historical design.
   dials out: central runs scripts and workflow tools on the bundling and dispatch Workers once
   `TOOLS_ON_WORKER` is `all`, which waits for the dispatch Worker. The gateway sits behind its own seam, so it can move to Rust if measurements show
   per-pod cost matters.
-- Bot hosts never bundle: the CLI bundles locally, and a publish that sends only source, as an
-  agent does over MCP, is bundled by a Worker on Cloudflare. So nothing on GKE builds user code,
-  and the Tunnel carries voice alone.
+- Bot hosts never bundle: a Worker on Cloudflare bundles every publish, from an agent or the CLI. So
+  nothing on GKE builds user code, and the Tunnel carries voice alone.
 - Staging's workflows move onto their own dispatch namespace in the same Workers for Platforms
   subscription, with a D1 per bot, so staging tests the path production runs. Cloudflare Access
   already locks the staging hostname to the owner, since staging runs `main` before release and
@@ -261,5 +265,5 @@ recovery decision. `PLAN.md` describes that historical design.
   Never hand a dashboard the bot token.
 - Real-Discord smoke tests: voice send and receive, and a workflow.
 - Renaming the repository, packages, and deployment to Textile.
-- Before public sign-up: quotas, billing, abuse handling, a host-wide limit on webhook traffic,
-  and session writes fenced per lease hold rather than per process.
+- Before public sign-up: quotas, billing, abuse handling, and a way to change the vault key without
+  losing stored tokens (#315).

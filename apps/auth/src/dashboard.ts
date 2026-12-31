@@ -116,7 +116,7 @@ interface BotUser {
   readonly avatar: string | null
 }
 
-const CDN = 'https://cdn.discordapp.com'
+export const CDN = 'https://cdn.discordapp.com'
 /** Discord's default avatars, picked by the user ID's timestamp bits. */
 const DEFAULT_AVATARS = 6n
 const ID_TIMESTAMP_SHIFT = 22n
@@ -142,12 +142,12 @@ const TABLES_SQL = `SELECT name, sql FROM sqlite_master
   WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'
   ORDER BY name`
 
-const avatarUrl = (id: string, avatar: string | null) =>
+export const avatarUrl = (id: string, avatar: string | null) =>
   avatar === null
     ? `${CDN}/embed/avatars/${(BigInt(id) >> ID_TIMESTAMP_SHIFT) % DEFAULT_AVATARS}.png`
     : `${CDN}/avatars/${id}/${avatar}.png?size=128`
 
-const isBotUser = (user: unknown): user is BotUser =>
+export const isBotUser = (user: unknown): user is BotUser =>
   typeof user === 'object' &&
   user !== null &&
   'username' in user &&
@@ -155,9 +155,9 @@ const isBotUser = (user: unknown): user is BotUser =>
   'avatar' in user &&
   (user.avatar === null || typeof user.avatar === 'string')
 
-const json = (status: number, body: unknown) =>
+export const json = (status: number, body: unknown): Response =>
   Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
-const notFound = () => json(404, { error: 'not_found' })
+export const notFound = (): Response => json(404, { error: 'not_found' })
 /** Someone whose role on the bot is `view` asked to change it. */
 const viewOnly = () =>
   json(422, {
@@ -166,7 +166,7 @@ const viewOnly = () =>
 const invalid = (error: string) => json(400, { error })
 
 /** A path's segments after the prefix, each decoded, or undefined when one won't decode. */
-const segmentsOf = (pathname: string) => {
+export const segmentsOf = (pathname: string) => {
   try {
     return pathname.slice(DASHBOARD_PREFIX.length).split('/').map(decodeURIComponent)
   } catch {

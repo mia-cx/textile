@@ -80,6 +80,16 @@ answer the command, `guild` checks who may choose a role, and `role` gives it.
 - **`command`** is the command to register. It shows only to members with Manage Server, only in
   servers.
 - **Storage:** each server's settings are one KV key, `settings:<name>:<guild ID>`.
+- **Where to call it:** at the top level. Publishing loads the workflow once and keeps what it
+  declares then with the revision.
+
+### On the site
+
+A feature also shows on the site, under Servers, as a form over all its settings, with nothing more
+to write. It appears as soon as the revision that declares it is enabled. Someone with Manage Server in a
+server the bot is in can change it there under the same rules as the command, and both read and
+write the same settings. The site shows your names and descriptions, so write them for the people
+who run servers. It lists only the channels that person can see. Users are typed as IDs.
 
 ### Register the command
 

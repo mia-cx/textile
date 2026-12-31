@@ -106,6 +106,15 @@ export {
 export { defineScriptRun, type ScriptRequest } from './script-tool.ts'
 export { withSecrets } from './secrets.ts'
 export {
+  changesTo,
+  holds,
+  roleRefusal,
+  type ServerRole,
+  type Standing,
+  settingsKey,
+  storedIn,
+} from './settings.ts'
+export {
   BUILDING_BOTS_GUIDE,
   buildingBotsGuideResource,
   relayInstructions,

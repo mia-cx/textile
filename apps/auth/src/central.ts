@@ -17,8 +17,9 @@ import {
 import type { createDiscordLogin } from '@textile/login'
 import type { ChangeSource, Storage } from '@textile/storage'
 import type { Choice, GrantedAgent, Refused } from './acting.ts'
-import { DASHBOARD_PREFIX, type Dashboard } from './dashboard.ts'
+import { DASHBOARD_PREFIX, type Dashboard, segmentsOf } from './dashboard.ts'
 import { botIdFromToken, handoffSealer, ownerOf, tokenMark } from './hosts.ts'
+import type { Servers } from './servers.ts'
 
 /** Where agents open the voice WebSocket, on the same origin as `/mcp`. */
 export const VOICE_PATH = '/voice'
@@ -112,6 +113,8 @@ export interface CentralSettings {
   readonly tools?: (() => Promise<LocalTools>) | undefined
   /** The dashboard's API, served at `/api/dashboard/*` to people signed in on the site. */
   readonly dashboard?: Dashboard | undefined
+  /** The settings panels' part of it, below `servers`. */
+  readonly servers?: Servers | undefined
 }
 
 /** The tools central runs itself: which messages they answer, and how one runs as a bot. */
@@ -347,6 +350,7 @@ export const createCentral = ({
   refreshTeam,
   tools,
   dashboard,
+  servers,
 }: CentralSettings) => {
   const names = Object.keys(hosts)
 
@@ -636,6 +640,8 @@ export const createCentral = ({
     if (authenticated.extra?.site !== true) return siteOnly()
     const userId = authenticated.extra?.discordUserId
     if (typeof userId !== 'string') return json(403, { error: 'no_discord_user' })
+    const [section, ...path] = segmentsOf(new URL(request.url).pathname) ?? []
+    if (section === 'servers' && servers !== undefined) return servers.serve(request, path, userId)
     return served.serve(request, userId)
   }
 
