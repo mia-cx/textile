@@ -554,9 +554,14 @@ export interface Storage {
   readonly invitedPeople: () => Promise<ReadonlyArray<InvitedPerson>>
   /**
    * Take away the access `userId` got by invite, and refuse them any other. Central's allowlist still
-   * lets in someone it names.
+   * lets in someone it names. Resolves whether they had joined by invite.
    */
-  readonly removePerson: (userId: string) => Promise<void>
+  readonly removePerson: (userId: string) => Promise<boolean>
+  /**
+   * Undo `removePerson`: someone who had joined by invite is in again, and anyone else may join by
+   * one again. False when `userId` wasn't removed.
+   */
+  readonly restorePerson: (userId: string) => Promise<boolean>
   /** The agents `userId` connected that can still act, most recently used first. */
   readonly clientGrants: (userId: string) => Promise<ReadonlyArray<ClientGrant>>
   /** Revoke `userId`'s client grant `id`, if it isn't already. False when they have none by that ID. */
@@ -1141,6 +1146,7 @@ const REMOTE = {
   inviteLinks: true,
   invitedPeople: true,
   removePerson: true,
+  restorePerson: true,
   clientGrants: true,
   revokeClientGrant: true,
   pruneClientGrants: true,

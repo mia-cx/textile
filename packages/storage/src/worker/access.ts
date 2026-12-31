@@ -175,13 +175,30 @@ export const accessMethods = (db: D1Database) => {
     },
     // Also someone who never joined by invite, so nobody taken off central's list comes back by one.
     removePerson: async (userId: string) => {
-      await db
+      const removed = await db
         .prepare(
           `INSERT INTO invited_people (user_id, removed_at) VALUES (?, ?)
-           ON CONFLICT (user_id) DO UPDATE SET removed_at = coalesce(removed_at, excluded.removed_at)`,
+           ON CONFLICT (user_id) DO UPDATE SET removed_at = coalesce(removed_at, excluded.removed_at)
+           RETURNING joined_at`,
         )
         .bind(userId, Date.now())
-        .run()
+        .first<{ joined_at: number | null }>()
+      return removed !== null && removed.joined_at !== null
+    },
+    // The row of someone who never joined goes, since without `removed_at` it would let them in.
+    restorePerson: async (userId: string) => {
+      const [unblocked, restored] = await db.batch([
+        db
+          .prepare('DELETE FROM invited_people WHERE user_id = ? AND joined_at IS NULL')
+          .bind(userId),
+        db
+          .prepare(
+            `UPDATE invited_people SET removed_at = NULL
+             WHERE user_id = ? AND removed_at IS NOT NULL`,
+          )
+          .bind(userId),
+      ])
+      return (unblocked?.meta.changes ?? 0) + (restored?.meta.changes ?? 0) > 0
     },
   }
 }

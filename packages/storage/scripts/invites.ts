@@ -1,4 +1,4 @@
-// The owner's invite links, and removing people (ops/production.md, Inviting people). Reads where
+// The owner's invite links, and removing people (ops/production.md, Inviting someone). Reads where
 // storage is from STORAGE_URL, STORAGE_SECRET, and, where Access guards it, STORAGE_ACCESS_CLIENT_ID
 // and STORAGE_ACCESS_CLIENT_SECRET, and the site's origin from SITE_URL.
 import { connectStorage } from '../src/index.ts'
@@ -7,7 +7,8 @@ const USAGE = `Usage:
   invites                                       every link of the owner's, and everyone who joined by invite
   invites make <name> <people> [<YYYY-MM-DD>]   a new link for that many people, until the end of that day (UTC)
   invites stop <name>                           turn a link off
-  invites remove <Discord user ID>...           take people's access away, for good`
+  invites remove <Discord user ID>...           take people's access away, and refuse them every invite
+  invites restore <Discord user ID>...          undo that`
 
 const {
   STORAGE_URL: url = '',
@@ -49,6 +50,8 @@ const list = async () => {
 const make = async (name: string, people: string, day?: string) => {
   const endsAt = day === undefined ? null : endOf(day)
   if (!/^[1-9]\d{0,5}$/.test(people) || endsAt === undefined) throw new Error(USAGE)
+  // Before the name is taken, since each works once.
+  if (endsAt !== null && endsAt.getTime() <= Date.now()) throw new Error(`${day} has passed.`)
   const code = await storage.makeInviteLink({ name, limit: Number(people), endsAt })
   if (code === undefined) throw new Error(`There already was a link named "${name}". Pick another.`)
   say(`${site}/invite/${code}`)
@@ -59,15 +62,32 @@ const stop = async (name: string) => {
   say(`"${name}" no longer lets anyone in.`)
 }
 
-const remove = async (userIds: ReadonlyArray<string>) => {
+const checkIds = (userIds: ReadonlyArray<string>) => {
   if (!userIds.every((id) => /^\d{17,21}$/.test(id))) throw new Error(USAGE)
+}
+
+const remove = async (userIds: ReadonlyArray<string>) => {
+  checkIds(userIds)
   for (const userId of userIds) {
-    await storage.removePerson(userId)
+    const joined = await storage.removePerson(userId)
     say(
-      (await storage.isAllowedUser(userId))
-        ? `${userId} still has access: take them off DISCORD_OAUTH_ALLOWED_USER_IDS too.`
-        : `${userId} no longer has access.`,
+      joined
+        ? `${userId} is removed.`
+        : `${userId} never joined by invite. No invite will let them in now. If the ID is wrong, run: invites restore ${userId}`,
     )
+    if (await storage.isAllowedUser(userId))
+      say(`${userId} still has access: take them off DISCORD_OAUTH_ALLOWED_USER_IDS too.`)
+  }
+}
+
+const restore = async (userIds: ReadonlyArray<string>) => {
+  checkIds(userIds)
+  for (const userId of userIds) {
+    const restored = await storage.restorePerson(userId)
+    const access = (await storage.isAllowedUser(userId))
+      ? 'They have access.'
+      : 'They have no access, but can join by invite.'
+    say(`${userId} ${restored ? 'is no longer removed' : "wasn't removed"}. ${access}`)
   }
 }
 
@@ -77,5 +97,6 @@ if (command === undefined) await list()
 else if (command === 'make' && first && second && args.length <= 3) await make(first, second, third)
 else if (command === 'stop' && first && args.length === 1) await stop(first)
 else if (command === 'remove' && first) await remove(args)
+else if (command === 'restore' && first) await restore(args)
 else throw new Error(USAGE)
 await storage.close()

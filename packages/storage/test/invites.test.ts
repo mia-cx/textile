@@ -167,10 +167,26 @@ describe('the owner’s script', () => {
     expect(await invites('remove', MIA)).toContain('DISCORD_OAUTH_ALLOWED_USER_IDS')
   })
 
+  it('undoes a removal, which gives nobody access they never had', async () => {
+    const code = await link()
+    await storage.useInvite(code, ANA)
+    expect(await invites('remove', ANA)).not.toContain('never joined')
+    // BO's ID, typed by mistake: they are kept out all the same, and it says so.
+    expect(await invites('remove', BO)).toContain(`${BO} never joined by invite`)
+    expect(await storage.useInvite(code, BO)).toBe(false)
+
+    await invites('restore', ANA, BO)
+    expect(await storage.isAllowedUser(ANA)).toBe(true)
+    expect(await storage.isAllowedUser(BO)).toBe(false)
+    expect(await storage.useInvite(code, BO)).toBe(true)
+  })
+
   it.each([
     ['a limit that is no number', ['make', 'post', 'many']],
     ['an end date that is none', ['make', 'post', '5', '2027-02-31']],
+    ['an end date that has passed', ['make', 'post', '5', '2026-01-31']],
     ['an ID that is none', ['remove', 'ana']],
+    ['to restore an ID that is none', ['restore', 'ana']],
     ['a link nobody made', ['stop', 'nothing']],
     ['a command it does not have', ['delete', 'post']],
   ])('refuses %s, changing nothing', async (_, args) => {
