@@ -486,20 +486,22 @@ Expect three things:
 - What the newer release stored stays, but the older one ignores it. It all counts again after the
   next release.
 
-The releases up to `server-v0.2.1` (`f4d3287`) come from before storage migrations 0012 to 0016. Their
-storage, central, and broker tests pass on the newer tables. On them:
+The releases up to `server-v0.2.1` (`f4d3287`) come from before storage migrations 0012 to 0017. Their
+storage, central, and broker tests pass on the newer tables, and they open the tokens and secrets that
+newer releases seal, unless a [vault key change](#changing-the-vault-key) is under way: finish it, or
+go back to its step 1, before rolling back to one of them. On them:
 
 | Stored since | On those releases |
 | --- | --- |
 | The bots an agent was given when it connected (0014) | Unused: the agent must send its bot's token with each request. One that connects meanwhile gets no bots, so it connects again after the next release. |
 | Bots kept online from the dashboard (0013) | Go offline 24 hours after their last call, unless they have an enabled workflow. |
 | Settings that workflows declare (0015) | `/servers` is gone. A workflow published meanwhile declares none until it is published again. |
-| Clicks on a voice opt-out (0012), tries at reading a bot's team (0016) | Unused. Opt-outs still hold. |
+| Clicks on a voice opt-out (0012), tries at reading a bot's team (0016), which bot host is storing a new token (0017) | Unused. Opt-outs still hold. A bot host that stops while it checks a new token loses it, so the person brings it again. |
 | Changes that keep a bot online, let it go offline, or set or reset its settings | A bot's dashboard page fails while its recent changes list one. MCP keeps working. |
 
 Workflows run in the older runtime within minutes, so one that uses something newer, such as
-`agents.deliver`, fails until the next release. Webhooks lose their rate limits
-(`ROUTES_PER_CALLER`, `ROUTES_IN_TOTAL`), which are part of the dispatch Worker's config.
+`agents.deliver`, fails until the next release. The rate limits on webhooks, sign-ins, and new bot
+tokens go too, because each is part of its Worker's config (`ratelimits` in `wrangler.jsonc`).
 
 #### Before the first release
 
