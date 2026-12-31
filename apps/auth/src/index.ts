@@ -128,9 +128,18 @@ const storedGrants = (storage: () => Promise<Storage>): ClientGrantStore => ({
   use: async (id, userId) => (await storage()).useClientGrant(id, userId),
 })
 
-/** Reads each bot's team through its broker with its stored token, when it's stale. */
-const teamsFrom = (bots: DurableObjectNamespace<AgentBroker>, storage: () => Promise<Storage>) =>
-  teamRefresher(storage, async (botId) => botOf(bots, botId).application(botId))
+/**
+ * Reads each bot's team through its broker with its stored token, when it's stale. A read goes on
+ * past the response of a page that stopped waiting for it, so the next one has it.
+ */
+const teamsFrom = (bots: DurableObjectNamespace<AgentBroker>, storage: () => Promise<Storage>) => {
+  const refresh = teamRefresher(storage, async (botId) => botOf(bots, botId).application(botId))
+  return (botId: string) => {
+    const reading = refresh(botId)
+    waitUntil(reading.catch(() => {}))
+    return reading
+  }
+}
 
 /**
  * The bots the confirm page offers, where agents may act as them without their tokens: central

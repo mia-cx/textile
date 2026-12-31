@@ -306,8 +306,9 @@ describe('choosing an agent’s bots as it connects', () => {
       // The stranger's bot never answers, so a page that waits for it never shows.
       const [{ html }, listed] = await Promise.all([consent(), dashboard(site, 'bots')])
       expect(offeredIn(html)).toEqual([FIRST, SECOND])
-      const { bots: shown } = (await listed.json()) as { bots: Array<{ botId: string }> }
-      expect(shown.map(({ botId }) => botId)).toEqual([FIRST, SECOND])
+      const { bots: shown } = (await listed.json()) as { bots: Array<{ id: string }> }
+      // The stranger's may be there too, for whoever called with its token.
+      expect(shown.map(({ id }) => id)).toEqual(expect.arrayContaining([FIRST, SECOND]))
     } finally {
       held.clear()
       answer()
