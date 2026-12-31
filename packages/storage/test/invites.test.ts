@@ -44,12 +44,21 @@ describe('joining by invite', () => {
   })
 
   it('gives the last invite to exactly one of the people who use it at once', async () => {
-    const code = await link(1)
-    const joined = await Promise.all(PEOPLE.map((person) => storage.useInvite(code, person)))
-    expect(joined.filter(Boolean)).toHaveLength(1)
-    const allowed = await Promise.all(PEOPLE.map(storage.isAllowedUser))
-    expect(allowed).toEqual(joined)
-    expect(await storage.inviteState(code)).toBe('used-up')
+    // Several links at once, so requests for each overlap in the Worker.
+    const races = await Promise.all(
+      Array.from({ length: 6 }, async (_, race) => ({
+        code: await storage.makeInviteLink({ name: `race ${race}`, limit: 1, endsAt: null }),
+        people: Array.from({ length: 6 }, (_, n) => `30000000000000${race}00${n}`),
+      })),
+    )
+    await Promise.all(
+      races.map(async ({ code = '', people }) => {
+        const joined = await Promise.all(people.map((person) => storage.useInvite(code, person)))
+        expect(joined.filter(Boolean)).toHaveLength(1)
+        expect(await Promise.all(people.map(storage.isAllowedUser))).toEqual(joined)
+        expect(await storage.inviteState(code)).toBe('used-up')
+      }),
+    )
   })
 
   it('refuses a link past its end date, turned off, or never made, and says which', async () => {
