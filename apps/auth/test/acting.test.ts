@@ -51,6 +51,8 @@ const discordCalls: Array<string> = []
 let refusals = 0
 /** The bots Discord won't say who manages for now, telling each call to wait two seconds. */
 const limited = new Set<string>()
+/** Whether Discord fails every call made as a bot, whatever its token. */
+let outage = false
 
 const network = async (request: Request): Promise<Response> => {
   const url = new URL(request.url)
@@ -68,6 +70,7 @@ const network = async (request: Request): Promise<Response> => {
   const named = [...bots].find(([id]) => authorization.startsWith(`Bot ${tokenOf(id, '')}`))
   if (named === undefined) return oauth.fetch(request.url, await plain(request))
   const [id, bot] = named
+  if (outage) return Response.json({ message: 'Service Unavailable' }, { status: 503 })
   if (authorization !== `Bot ${bot.token}`) {
     refusals += 1
     return Response.json({ message: '401: Unauthorized', code: 0 }, { status: 401 })
@@ -346,6 +349,21 @@ describe('choosing an agent’s bots as it connects', () => {
       expect(await storage.takeBotRequests()).toEqual([])
     }
   })
+
+  it('tells them to reset a token only once Discord refused it, not while Discord is down', async () => {
+    const token = bringing(ownedBy(HUMAN))
+    const { html, answer } = await consent()
+    outage = true
+    try {
+      const unasked = await (await answer(html, 'add', { token })).text()
+      expect(unasked).toContain('be asked about that token. Try again in a minute.')
+      expect(unasked).not.toContain('Reset it')
+    } finally {
+      outage = false
+    }
+    const refused = await (await answer(html, 'add', { token: tokenOf(NEW, 'old') })).text()
+    expect(refused).toContain('Discord refused that token. Reset it')
+  })
 })
 
 describe('an agent that sends no bot token', () => {
@@ -478,6 +496,29 @@ describe('an agent that sends no bot token', () => {
     expect(refusals - before).toBe(2)
     await storeToken(RESET, token)
     expect(await whoAmI()).toBe('Reset')
+  })
+
+  it('leaves its bot’s workflows calling Discord with a replaced token from their first call', async () => {
+    const objects = await mf.getDurableObjectNamespace('BOT', 'broker')
+    const bot = objects.get(objects.idFromName(FIRST)) as unknown as {
+      serve(request: Request, run: Record<string, unknown>): Promise<Response>
+    }
+    const callAsWorkflow = async () => {
+      const answer = await bot.serve(new Request('https://discord.com/api/v10/users/@me'), {
+        runId: 'run-1',
+        botId: FIRST,
+        workflowId: 'workflow-1',
+        grants: { operations: ['get_my_user'], families: [], hosts: [] },
+        secrets: [],
+      })
+      return { status: answer.status, body: await answer.json() }
+    }
+    const called = { status: 200, body: { id: FIRST, username: 'First', bot: true } }
+    expect(await callAsWorkflow()).toEqual(called)
+    const token = tokenOf(FIRST, 'reset')
+    bots.set(FIRST, { name: 'First', token, application: ownedBy(HUMAN) })
+    await storeToken(FIRST, token)
+    expect(await callAsWorkflow()).toEqual(called)
   })
 
   it('runs no call from a batch, which could name several bots', async () => {

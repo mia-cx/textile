@@ -89,8 +89,8 @@ security policy. See [Scripts and workflows](workflows.md).
 Before a bot receives anyone's voice, it posts a notice in the channel's chat with two buttons:
 **Opt out here**, for this bot in this server, and **Opt out of all Textile bots**. Textile
 handles those clicks itself; they never reach workflows or agents. Opted-out speakers' audio is
-dropped before it is decrypted. If the notice can't be posted, or once it is deleted, the session
-only sends audio.
+dropped before it is decrypted. If the notice can't be posted, or once it is deleted or edited,
+the session only sends audio. An opt-out is undone only from Textile's own reply to it.
 Textile never stores audio. See [Voice](voice.md).
 
 ## Permissions

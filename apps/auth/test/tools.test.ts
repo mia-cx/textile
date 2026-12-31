@@ -319,7 +319,7 @@ describe('Discord API tools on central', () => {
       )
       expect(pasted.status).toBe(422)
       expect(await pasted.json()).toEqual({
-        error: 'Too many tokens to check right now. Try again in a minute.',
+        error: "Discord couldn't be asked about that token. Try again in a minute.",
       })
       expect(await calls()).toMatchObject({ discord, arrived })
 
