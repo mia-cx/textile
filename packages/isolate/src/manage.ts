@@ -525,8 +525,15 @@ export const makeWorkflowManager = ({
         caller.actorId,
         new Date(now()),
         caller.via,
+        // The one checked above, never another published under its name meanwhile.
+        revision.workflowId,
       )
-      if (!enabled) throw invalid(`No workflow is named ${name}.`)
+      if (!enabled) {
+        throw invalid(
+          `Workflow ${name} was deleted or replaced while it was being enabled.`,
+          'name: list workflows with discord_workflow_list, then enable it again.',
+        )
+      }
       await changed(caller.botId)
       if (previous !== undefined && previous.revision !== revision.revision) {
         await retire({
