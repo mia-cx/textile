@@ -23,7 +23,7 @@ export const tokenReplacer =
     record,
   }: {
     /** Check `token` with Discord as bot `botId`'s, through its broker. */
-    readonly verify: (botId: string, token: string) => Promise<RemoteAnswer>
+    readonly verify: (botId: string, token: string, actorId: string) => Promise<RemoteAnswer>
     /** Why `actorId` may not bring the bot, going by what `verify` read, if they may not. */
     readonly refuses?: (verified: unknown, actorId: string) => string | undefined
     /** Record a call with `token`, as central does for each agent call; rejects when it can't. */
@@ -42,7 +42,7 @@ export const tokenReplacer =
         refused: "That isn't a bot token. Copy it from the bot's page in the Developer Portal.",
       }
     }
-    const verified = await verify(botId, token).catch(() => undefined)
+    const verified = await verify(botId, token, actorId).catch(() => undefined)
     if (!verified?.ok) {
       // Only a 401 says the token is bad. Resetting a good one would cut off everything that uses it.
       const error = verified === undefined ? undefined : restErrorOf(verified.error)

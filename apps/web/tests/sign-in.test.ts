@@ -21,6 +21,8 @@ function fakeAuthServer({ binding = false } = {}) {
   const access: Array<string | null> = []
   /** How each call asked for redirects to be handled. */
   const redirects: Array<RequestRedirect | undefined> = []
+  /** Whose address each call carried, or null. */
+  const visitors: Array<string | null> = []
   let challenge: string | undefined
   const answer = async (input: Request | URL | string, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input)
@@ -29,6 +31,7 @@ function fakeAuthServer({ binding = false } = {}) {
     const id = headers.get('cf-access-client-id')
     access.push(id === null ? null : `${id}:${headers.get('cf-access-client-secret')}`)
     redirects.push(init?.redirect)
+    visitors.push(headers.get('cf-connecting-ip'))
     if (url.origin !== AUTH_ORIGIN) throw new Error(`Unexpected request to ${url}`)
     if (url.pathname === '/register') {
       expect(JSON.parse(String(init?.body))).toMatchObject({
@@ -68,6 +71,7 @@ function fakeAuthServer({ binding = false } = {}) {
     calls,
     access,
     redirects,
+    visitors,
     /** What the auth server's `/authorize` would remember from the browser's visit. */
     authorized: (location: URL) => {
       challenge = location.searchParams.get('code_challenge') ?? undefined
@@ -101,6 +105,18 @@ afterEach(() => {
 })
 
 describe('Sign in through the auth server', () => {
+  // Proves the auth Worker can tell the site's visitors apart, so one can't use up everyone's sign-ins.
+  it('names its visitor to the auth server through the binding, and nobody over the internet', async () => {
+    const visit = () => request('/login', { headers: { 'cf-connecting-ip': '203.0.113.7' } })
+    const bound = fakeAuthServer({ binding: true })
+    await visit()
+    expect(bound.visitors).toEqual(['203.0.113.7'])
+    delete env.AUTH
+    const remote = fakeAuthServer()
+    await visit()
+    expect(remote.visitors).toEqual([null])
+  })
+
   it('sends people to the auth server with a registered client, S256 PKCE, and the mcp scope and resource', async () => {
     const { authorize, cookie } = await start(fakeAuthServer())
     expect(authorize.origin + authorize.pathname).toBe(`${AUTH_ORIGIN}/authorize`)

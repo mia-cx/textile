@@ -91,6 +91,8 @@ export interface Env {
   readonly WORKFLOW_SECRET_KEY: string
   /** Textile's own zone, which workflows can't reach by URL. */
   readonly PLATFORM_ZONE: string
+  /** How many tokens Discord hasn't accepted one person may have checked, across all bots. */
+  readonly NEW_TOKENS_PER_PERSON: RateLimit
   /** The outbound parameter the dispatch Worker passes with each run. */
   readonly run?: Run
 }
@@ -221,7 +223,7 @@ export class Bot extends DurableObject<Env> {
   readonly #previews = previewTokens()
   readonly #limiter = createRateLimiter(REST)
   /** Agents' calls through central, on the same buckets as the bot's workflows. */
-  readonly #agent = agentCalls(this.#limiter, REST)
+  readonly #agent = agentCalls(this.#limiter, REST, this.env.NEW_TOKENS_PER_PERSON)
   readonly #turns = botTurns()
   /** The agents people keep connected to the bot, which its workflows reach by name. */
   readonly #connected = agentSockets(this.ctx, async ({ userId, grantId, byGrant }) => {
@@ -519,15 +521,20 @@ export class Bot extends DurableObject<Env> {
    * Check an agent's bot token with Discord, as a bot host does before it runs an MCP request:
    * the bot's user, or why it's refused. Only central calls it (`agent.ts`).
    */
-  verifyAgent(botId: string, token: string): Promise<RemoteAnswer> {
+  verifyAgent(botId: string, token: string, personId: string | undefined): Promise<RemoteAnswer> {
     this.#serving(botId)
-    return this.#agent.verify(botId, token)
+    return this.#agent.verify(botId, token, { personId })
   }
 
-  /** One Discord call for an agent's MCP request, as its own token. Only central calls it. */
-  agent(botId: string, token: string, call: RemoteCall): Promise<RemoteAnswer> {
+  /** One Discord call as a token `personId` sent. Only central calls it. */
+  agent(
+    botId: string,
+    token: string,
+    call: RemoteCall,
+    personId: string | undefined,
+  ): Promise<RemoteAnswer> {
     this.#serving(botId)
-    return this.#agent.call(botId, token, call)
+    return this.#agent.call(botId, token, call, { personId })
   }
 
   /**
@@ -551,7 +558,7 @@ export class Bot extends DurableObject<Env> {
       })
     const token = await read()
     if (token === undefined) return remoteAnswer({ ok: false, error: tokenUnavailable() })
-    const answer = await this.#agent.call(botId, token, call, signal)
+    const answer = await this.#agent.call(botId, token, call, 'stored', signal)
     if (answer.ok) return answer
     const error = restErrorOf(answer.error)
     if (error._tag !== 'DiscordApiError' || error.httpStatus !== UNAUTHORIZED) return answer
@@ -559,7 +566,7 @@ export class Bot extends DurableObject<Env> {
     const current = await read()
     return current === undefined || current === token
       ? answer
-      : this.#agent.call(botId, current, call, signal)
+      : this.#agent.call(botId, current, call, 'stored', signal)
   }
 
   /** The bot's own user, which a run's client reports as `client.user`. Read once. */

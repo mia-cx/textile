@@ -18,7 +18,7 @@ import {
   returnFromDiscord,
   siteLogin,
 } from '../../../packages/login/test/fake-discord.ts'
-import { bundle, plain } from './workerd.ts'
+import { bundle, plain, signInsPerCaller } from './workerd.ts'
 
 /**
  * Central on the auth Worker, as `wrangler deploy --env staging` bundles it, in workerd: a signed-in
@@ -129,10 +129,17 @@ let server: Awaited<ReturnType<typeof storageServer>>
 let storage: Storage
 let accessToken: string
 
+/** How many sign-in requests one caller may make here a minute. */
+const SIGN_IN_LIMIT = 20
+/** Counts up, so each request comes from an address of its own unless it names one. */
+let callers = 0
 const central = {
   fetch: async (request: Request) => {
+    const sent = await plain(request)
+    callers += 1
     const response = await mf.dispatchFetch(request.url, {
-      ...(await plain(request)),
+      ...sent,
+      headers: { 'cf-connecting-ip': `caller-${callers}`, ...sent.headers },
       redirect: 'manual',
     })
     return new Response(response.body, response)
@@ -183,6 +190,7 @@ beforeAll(async () => {
           ...shared,
           name: 'central',
           ...bundled,
+          ratelimits: signInsPerCaller(SIGN_IN_LIMIT),
           bindings: {
             PUBLIC_BASE_URL: ORIGIN,
             DISCORD_OAUTH_CLIENT_ID: loginConfig.clientId,
@@ -288,6 +296,45 @@ describe('central on the auth Worker', () => {
     const foreign = await mcp(SERVING.token, { origin: 'https://elsewhere.test' })
     expect(foreign.status).toBe(403)
     expect(await foreign.json()).toEqual({ error: 'invalid_origin' })
+  })
+
+  it('stops one caller’s sign-ins past the limit before they reach Discord, and nobody else’s', async () => {
+    const from = (address: string, path: string, init: RequestInit = {}) =>
+      central.fetch(
+        new Request(`${ORIGIN}${path}`, {
+          ...init,
+          headers: { ...init.headers, 'cf-connecting-ip': address },
+        }),
+      )
+    const { discordUrl, cookie } = await beginLogin(central, ORIGIN)
+    const callback = `/auth/discord/callback?${new URLSearchParams({
+      state: discordUrl.searchParams.get('state') ?? '',
+      code: 'discord-single-use-code',
+      iss: 'https://discord.com',
+    })}`
+    const back = (address: string) => from(address, callback, { headers: { cookie } })
+
+    // One caller, from as many addresses of its /64 as it likes.
+    const spent = await Promise.all(
+      Array.from({ length: SIGN_IN_LIMIT }, (_, host) =>
+        from(`2001:db8:1:2::${host + 1}`, '/authorize'),
+      ),
+    )
+    expect(new Set(spent.map(({ status }) => status))).toEqual(new Set([400]))
+
+    const before = oauth.calls.length
+    const refused = [
+      await back('2001:db8:1:2:ffff::1'),
+      await from('2001:db8:1:2::1', '/authorize'),
+      await from('2001:db8:1:2::1', '/register', { method: 'POST', body: '{}' }),
+      await from('2001:db8:1:2::1', '/token', { method: 'POST', body: 'grant_type=x' }),
+    ]
+    expect(refused.map(({ status }) => status)).toEqual([429, 429, 429, 429])
+    expect(refused[0]?.headers.get('retry-after')).toBe('60')
+    expect(oauth.calls).toHaveLength(before)
+
+    expect((await back('2001:db8:1:3::1')).status).toBe(200)
+    expect(oauth.calls.length).toBeGreaterThan(before)
   })
 
   it('serves its health and `/mcp` metadata', async () => {

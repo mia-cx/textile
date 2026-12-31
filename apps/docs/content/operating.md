@@ -70,7 +70,12 @@ the relay uses encrypted JWTs for OAuth grants and never embeds a bot token.
   again and choose it. `bot_required` means name one of its bots in `bot_id`. `not_bot_manager` means
   Discord doesn't name the human as managing the bot. A tool call gets these as its result, in words;
   the voice and agent sockets answer with HTTP 400 or 403.
-- HTTP 429 means Discord rate-limited validation. Honor `Retry-After`.
+- HTTP 429 with `discord_rate_limited` means Discord rate-limited validation, or the human sent more
+  than 30 bot tokens in a minute that Discord hadn't accepted before. Honor `Retry-After`.
+- HTTP 429 with `too_many_requests` means one caller made more than 60 sign-in requests in a minute,
+  counting an IPv6 caller by its /64. Honor `Retry-After`.
+- HTTP 400 from `/register` or `/authorize` can mean the client's redirect is on the relay's own
+  host, a host below it, or the Activity host. Only the site's own callback may be.
 - HTTP 502 means Discord validation or request processing is unavailable.
 
 Discord permission failures appear in MCP tool results. Use
@@ -156,8 +161,9 @@ Both Workers deploy as their `env.production`, so wrangler names them `<name>-pr
 `<name>` is the top-level `name` in each `wrangler.jsonc`. As committed, `env.production` in
 `apps/auth/wrangler.jsonc` is central too. To run sign-in alone, delete its `services`,
 `durable_objects`, `TOOLS_ON_WORKER`, `ACTIVITY_HOST`, and `BOT_HOSTS`, and from `secrets.required`
-everything but the four secrets step 5 puts. In `apps/web/wrangler.jsonc`, delete `DASHBOARD`. Then
-set these in the two files:
+everything but the four secrets step 5 puts. Keep its `ratelimits`, which bound each caller's sign-in
+requests; the `namespace_id` can be any integer no other rate limit in your account uses. In
+`apps/web/wrangler.jsonc`, delete `DASHBOARD`. Then set these in the two files:
 
 | File | Field | Value |
 | --- | --- | --- |

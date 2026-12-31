@@ -371,14 +371,14 @@ const CONNECTED_HEADER = 'x-textile-connected'
  */
 const checked = async (
   bots: DurableObjectNamespace<AgentBroker>,
-  { botId, token, verified: accepted }: Admitted,
+  { botId, token, actorId, verified: accepted }: Admitted,
 ) => {
   if (token === undefined) {
     accepted?.()
     return undefined
   }
   const verified = await botOf(bots, botId)
-    .verifyAgent(botId, token)
+    .verifyAgent(botId, token, actorId)
     .catch(() => undefined)
   if (verified === undefined) {
     return json(503, { error: 'broker_unavailable' }, { 'retry-after': '1' })
@@ -519,6 +519,8 @@ export const localTools = (
 ): LocalTools => ({
   ...toolsByGrant(bots, code),
 
+  check: (admitted) => checked(bots, admitted),
+
   serves: (body) => {
     const called = body === undefined ? undefined : toolCalled(body)
     return called === undefined || !VOICE_TOOL_NAMES.has(called)
@@ -556,7 +558,9 @@ export const localTools = (
         shared,
         Layer.succeed(DiscordRest)(
           remoteDiscordRest((call) =>
-            token === undefined ? bot.agentAsStored(botId, call) : bot.agent(botId, token, call),
+            token === undefined
+              ? bot.agentAsStored(botId, call)
+              : bot.agent(botId, token, call, actorId),
           ),
         ),
         workflows === undefined || actorId === undefined

@@ -49,9 +49,17 @@ export const authFetch = (env: Env, url: string, init: RequestInit = {}) => {
   return env.AUTH ? env.AUTH.fetch(url, request) : fetch(url, request)
 }
 
-/** A sign-in's request to the auth server, which fails the sign-in when it can't be reached. */
-const toAuth = (env: Env, url: string, init: RequestInit) =>
-  authFetch(env, url, init).catch(() => error(502, UNAVAILABLE))
+/**
+ * A sign-in's request to the auth server, which fails the sign-in when it can't be reached. Through the binding, it
+ * names the address `visit` came from, whose sign-ins the auth Worker limits. Over the internet, Cloudflare names the
+ * caller itself and refuses a request that already does.
+ */
+const toAuth = (env: Env, visit: Request, url: string, init: RequestInit) => {
+  const headers = new Headers(init.headers)
+  const address = visit.headers.get('cf-connecting-ip')
+  if (env.AUTH && address !== null) headers.set('cf-connecting-ip', address)
+  return authFetch(env, url, { ...init, headers }).catch(() => error(502, UNAVAILABLE))
+}
 
 const UNAVAILABLE = 'Sign-in is unavailable right now. Try again in a minute.'
 
@@ -62,8 +70,13 @@ const base64url = (bytes: Uint8Array) =>
     .replace(/=+$/, '')
 
 /** A new sign-in: a client registration for this origin's callback, a state, and a PKCE verifier. */
-export async function startFlow(env: Env, issuer: string, origin: string): Promise<Flow> {
-  const registration = await toAuth(env, `${issuer}/register`, {
+export async function startFlow(
+  env: Env,
+  visit: Request,
+  issuer: string,
+  origin: string,
+): Promise<Flow> {
+  const registration = await toAuth(env, visit, `${issuer}/register`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -100,8 +113,15 @@ export async function authorizeUrl(issuer: string, origin: string, flow: Flow) {
 }
 
 /** Trades the callback's code for the auth server's access token, and how many seconds it lasts. */
-export async function redeem(env: Env, issuer: string, origin: string, flow: Flow, code: string) {
-  const response = await toAuth(env, `${issuer}/token`, {
+export async function redeem(
+  env: Env,
+  visit: Request,
+  issuer: string,
+  origin: string,
+  flow: Flow,
+  code: string,
+) {
+  const response = await toAuth(env, visit, `${issuer}/token`, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
