@@ -9,6 +9,8 @@ export interface DeployLimit {
   readonly secrets: ReadonlyArray<string>
   /** Whether they may use the bot's database. */
   readonly database: boolean
+  /** Whether they may answer the public, through an HTTP route or a Discord Activity. */
+  readonly public: boolean
 }
 
 /** What a person trusted, sealed as they did, so that storage keeps it but can't change it. */
@@ -42,6 +44,9 @@ export interface RepositoryToken {
   readonly repositoryId: string
   readonly ownerId: string
 }
+
+/** The repository in `commit`, `owner/name@sha`, in lower case, as GitHub's names ignore case. */
+export const repositoryOf = (commit: string) => commit.slice(0, commit.indexOf('@')).toLowerCase()
 
 /** How many repositories a bot trusts at most. */
 export const REPOSITORIES_KEPT = 10

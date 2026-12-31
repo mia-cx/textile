@@ -17,6 +17,7 @@ export {
   REPOSITORIES_KEPT,
   type RepositoryToken,
   repositoryContext,
+  repositoryOf,
   type StoredRepository,
   type TrustedRepository,
 } from './repositories.ts'
@@ -145,6 +146,11 @@ export interface SealedEnvelopes {
   readonly tokens: ReadonlyArray<{ readonly botId: string; readonly sealedToken: string }>
   readonly secrets: ReadonlyArray<SealedSecret & { readonly botId: string }>
   readonly revisions: ReadonlyArray<SealedFor & { readonly seal: string }>
+  readonly repositories: ReadonlyArray<{
+    readonly botId: string
+    readonly id: string
+    readonly seal: string
+  }>
 }
 
 /** A kept revision published before revisions were sealed. */
@@ -690,7 +696,8 @@ export interface Storage {
    * when the name is another workflow's by now, as after a delete and a republish. The revision
    * that ran until now is deleted when it is older than the newest `REVISIONS_KEPT`. Any workflow
    * change lets a bot whose intents Discord refused try again, and asks a bot host to bring an
-   * offline bot it leaves held online.
+   * offline bot it leaves held online. With `commit`, false too when its repository may not enable
+   * the workflow by itself (`mayEnable`).
    */
   readonly setEnabledRevision: (
     botId: string,
@@ -707,6 +714,11 @@ export interface Storage {
    * record, or with null that nobody does. False when the bot runs no such workflow.
    */
   readonly setDeveloped: (botId: string, name: string, actorId: string | null) => Promise<boolean>
+  /**
+   * Whether `repository` may enable workflow `workflowId` without a person: the revision enabled now
+   * is its own, or none is and nobody else has published to the workflow or disabled it.
+   */
+  readonly mayEnable: (workflowId: string, repository: string) => Promise<boolean>
   /** Delete a workflow and its revisions. False when it does not exist. */
   readonly deleteWorkflow: (
     botId: string,
@@ -732,22 +744,36 @@ export interface Storage {
       readonly via: ChangeSource
     },
   ) => Promise<void>
-  /** Trust a repository, sealed as `seal`. False when the bot trusts `REPOSITORIES_KEPT` already. */
-  readonly trustRepository: (botId: string, id: string, seal: string) => Promise<boolean>
-  /** The repositories a bot trusts, oldest first. */
-  readonly trustedRepositories: (botId: string) => Promise<ReadonlyArray<StoredRepository>>
+  /**
+   * Trust `repository`, sealed as `seal`, as entry `id`. An entry of that ID is replaced and keeps its
+   * pinned IDs. False when the bot trusts `REPOSITORIES_KEPT` others already.
+   */
+  readonly trustRepository: (
+    botId: string,
+    entry: { readonly id: string; readonly repository: string; readonly seal: string },
+  ) => Promise<boolean>
+  /** The repositories a bot trusts, oldest first, or only its entries for `repository`. */
+  readonly trustedRepositories: (
+    botId: string,
+    repository?: string,
+  ) => Promise<ReadonlyArray<StoredRepository>>
   /** False when the bot trusts no such repository. */
   readonly untrustRepository: (botId: string, id: string) => Promise<boolean>
   /**
    * Take the token of a deploy from trusted repository `id`, whose first one pins the repository's
-   * numeric IDs. `spent` when the token was used before, and `untrusted` when the IDs aren't the
-   * pinned ones or the repository was removed.
+   * numeric IDs. `spent` when the token was used before or has expired, and `untrusted` when the IDs
+   * aren't the pinned ones or the repository was removed.
    */
   readonly useTrustedRepository: (
     botId: string,
     id: string,
     token: RepositoryToken,
   ) => Promise<'used' | 'spent' | 'untrusted'>
+  /**
+   * Replace trusted repository `id`'s seal `from` with `to`, which seals the same anew. Does nothing
+   * once it has another.
+   */
+  readonly resealRepository: (id: string, from: string, to: string) => Promise<void>
   /** Every bot's enabled revisions with schedules. */
   readonly scheduledWorkflows: () => Promise<ReadonlyArray<ScheduledWorkflow>>
   /**
@@ -880,7 +906,7 @@ export interface Storage {
     to: string,
   ) => Promise<boolean>
   readonly unsealedRevisions: () => Promise<ReadonlyArray<UnsealedRevision>>
-  /** Every stored token, secret, and revision's seal whose envelope starts with `prefix`. */
+  /** Every stored token, secret, and revision's or repository's seal that starts with `prefix`. */
   readonly envelopesSealedAs: (prefix: string) => Promise<SealedEnvelopes>
   /** The envelopes of the secrets among `names` that the bot has set. */
   readonly loadSealedSecrets: (
@@ -1097,6 +1123,7 @@ const REMOTE = {
   loadActivityFiles: true,
   setEnabledRevision: true,
   setDeveloped: true,
+  mayEnable: true,
   deleteWorkflow: true,
   enabledRevisions: true,
   changeLog: true,
@@ -1105,6 +1132,7 @@ const REMOTE = {
   trustedRepositories: true,
   untrustRepository: true,
   useTrustedRepository: true,
+  resealRepository: true,
   scheduledWorkflows: true,
   advanceScheduleCursor: true,
   addSchedule: true,

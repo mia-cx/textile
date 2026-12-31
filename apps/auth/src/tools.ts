@@ -28,6 +28,7 @@ import { BodyValidators, DiscordRest, relayTools } from '@textile/discord-api/re
 import { remoteDiscordRest, restErrorOf } from '@textile/discord-api/remote'
 import {
   buildingBotsGuideResource,
+  type DeployManager,
   type DispatchConnection,
   defineScriptRun,
   makeWorkflowManager,
@@ -39,7 +40,7 @@ import {
   Workflows,
   workflowTools,
 } from '@textile/isolate/cloud'
-import type { Storage } from '@textile/storage'
+import { repositoryOf, type Storage } from '@textile/storage'
 import {
   type BundlerConnection,
   remoteBundler,
@@ -487,29 +488,39 @@ const DEPLOY_TOOLS = [
 ]
 
 /**
- * `manager` as a deploy from GitHub has it. It enables only what its own repository published, and
- * only within the most that may ask for: anything past it waits for a person on the dashboard.
+ * `manager` as a deploy from GitHub has it. It enables only what its own repository published, within
+ * the most that may ask for, and never in place of what someone else runs or made: anything else
+ * waits for a person on the dashboard. It lists workflows without the bot's changes and schedules,
+ * which name people.
  */
 const withinLimit = (
   manager: WorkflowManager,
+  storage: Pick<Storage, 'mayEnable'>,
   { repository, limit }: RepositoryRun,
   publicBaseUrl: string,
-): WorkflowManager => ({
+): DeployManager => ({
   ...manager,
+  list: async (botId) => ({ workflows: (await manager.list(botId)).workflows }),
   enable: (caller, name, requested, applicationFlags) =>
-    manager.enable(caller, name, requested, applicationFlags, (revision) => {
+    manager.enable(caller, name, requested, applicationFlags, async (revision) => {
       const number = revision.revision
-      if (revision.commit?.split('@')[0] !== repository) {
+      if (revision.commit === null || repositoryOf(revision.commit) !== repository.toLowerCase()) {
         throw new ValidationError({
           message: `Revision ${number} of workflow ${name} wasn't published by ${repository}, so it can't enable it.`,
           issues: [],
         })
       }
       const past = beyond(revision, limit)
-      if (past.length > 0) {
+      const why = [
+        ...((await storage.mayEnable(revision.workflowId, repository))
+          ? []
+          : [`the workflow isn't new, and ${repository} didn't deploy what it runs now`]),
+        ...(past.length === 0 ? [] : [`it asks for more than ${repository} may`]),
+      ]
+      if (why.length > 0) {
         const { origin } = new URL(publicBaseUrl)
         throw new ValidationError({
-          message: `Revision ${number} of workflow ${name} waits for a person: it asks for more than ${repository} may.`,
+          message: `Revision ${number} of workflow ${name} waits for a person: ${why.join(', and ')}.`,
           issues: [
             ...past,
             `Someone who manages the bot can run it on ${origin}/dashboard/${caller.botId}/workflows/${name}?revision=${number}`,
@@ -575,7 +586,8 @@ export const localTools = (
 
   runDeploy: async (request, run, publicBaseUrl) => {
     const { botId, actorId, commit } = run
-    const host = withinLimit(await workflowsOn(code, bots), run, publicBaseUrl)
+    const [manager, storage] = await Promise.all([workflowsOn(code, bots), code.storage()])
+    const host = withinLimit(manager, storage, run, publicBaseUrl)
     return serveMcp(request, {
       tools: workflowTools.filter(({ name }) => DEPLOY_TOOLS.includes(name)),
       runtime: ManagedRuntime.make(

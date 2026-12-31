@@ -60,24 +60,38 @@ jobs:
 For an [environment](cli.md#environments), add `--env staging` to the last command. Each
 environment's bot trusts the repository on its own **Deploys** tab.
 
-## When a deploy asks for more
+## When a deploy waits for you
 
-If a workflow asks for more than the repository may use, its new revision is stored but not run, and
-the job fails with a link. Open it to see the code and what it may use, then run it there, or raise
-what the repository may use on the **Deploys** tab and deploy again. The other workflows are deployed
-as usual.
+A new revision is stored but not run, and the job fails with a link, when:
+
+- **The workflow isn't the repository's.** Someone else published what it runs now, or it isn't running
+  and someone else published to it or disabled it. That includes a workflow you deployed from a
+  terminal, so its first deploy from GitHub waits.
+- **It asks for more than the repository may use.**
+
+Open the link to see the code, what sets it off, and what it may use. Run it there, and the
+repository's next deploys of that workflow run by themselves. For one that asks for more, you can also
+raise what the repository may use on the **Deploys** tab and deploy again. The other workflows are
+deployed as usual.
 
 ## Keep it safe
 
 Whoever can push to the branch can run code as your bot, within what you allowed.
 
 - Protect the branch, and require a review for changes to it.
-- Allow only what the bot needs. A workflow that can read a secret and reach a host can send the
-  secret there.
+- Allow only what the bot needs. A workflow that can read a secret can pass it on: to a host, in a
+  Discord message, or through an HTTP route or Activity, which anyone can open.
 - Build and test in another job, without `id-token: write`.
 
 Deploys run on `push` and `workflow_dispatch` only. Other triggers, such as `pull_request_target`, are
 refused, because people without write access can set them off. Forks can't deploy.
 
-A repository stops deploying when the person who added it no longer manages the bot, and when it's
-renamed or moved to another account. Add it again on the **Deploys** tab.
+## When a repository stops deploying
+
+New deploys are refused once you remove the repository, once the person who added it no longer manages
+the bot, and once it's renamed or moved to another account. For the last two, someone who manages the
+bot can add it again on the **Deploys** tab. If you delete a repository and make a new one under the
+same name, remove the old entry first.
+
+What it already deployed keeps running, with what it was allowed then. To stop that too, disable the
+workflow on its page.

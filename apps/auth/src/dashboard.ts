@@ -205,7 +205,7 @@ const LIMIT_NAMES = 200
 const limitIn = ({ limit }: Readonly<Record<string, unknown>>): DeployLimit | undefined => {
   const record = (value: unknown): Readonly<Record<string, unknown>> =>
     typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
-  const { grants, secrets, database } = record(limit)
+  const { grants, secrets, database, public: isPublic } = record(limit)
   const { families, operations, hosts, agents } = record(grants)
   const names = (value: unknown): value is ReadonlyArray<string> =>
     Array.isArray(value) &&
@@ -216,8 +216,9 @@ const limitIn = ({ limit }: Readonly<Record<string, unknown>>): DeployLimit | un
     names(hosts) &&
     names(agents) &&
     names(secrets) &&
-    typeof database === 'boolean'
-    ? { grants: { families, operations, hosts, agents }, secrets, database }
+    typeof database === 'boolean' &&
+    typeof isPublic === 'boolean'
+    ? { grants: { families, operations, hosts, agents }, secrets, database, public: isPublic }
     : undefined
 }
 

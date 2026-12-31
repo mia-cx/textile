@@ -148,7 +148,7 @@ it('seals every stored token and secret under the vault key again, unread, and n
   const options = { derivedKeys: true, log: (message: string) => logged.push(message) }
   expect(await resealStoredEnvelopes(KEY, storage, options)).toMatchObject({ resealed: 2, left: 0 })
 
-  expect(await storage.envelopesSealedAs('v1.')).toEqual({ tokens: [], secrets: [], revisions: [] })
+  expect(Object.values(await storage.envelopesSealedAs('v1.')).flat()).toEqual([])
   expect(await createTokenVault(KEY, storage).load(BOT_ID)).toMatchObject({
     token: 'old-bot-token',
   })

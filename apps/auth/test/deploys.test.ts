@@ -32,10 +32,13 @@ const BUNDLER = `export default { fetch: async (request) =>
   Response.json(new URL(request.url).pathname === '/ids'
     ? { ids: [], collectors: [] }
     : { bundle: 'bundled:' + (await request.json()).source, packages: [] }) }`
-const DISPATCH = `export default { fetch: async (request) =>
-  Response.json(new URL(request.url).pathname === '/scripts'
-    ? { outcome: { outcome: 'completed', result: { events: ['messageCreate'], intents: 513, route: false, schedules: [], settings: [] }, logs: [] }, denied: [] }
-    : {}) }`
+/** Loads any code as listening for messages, and as answering a route when it says \`fetch\`. */
+const DISPATCH = `export default { fetch: async (request) => {
+  if (new URL(request.url).pathname !== '/scripts') return Response.json({})
+  const route = (await request.json()).script.includes('fetch')
+  const result = { events: ['messageCreate'], intents: 513, route, schedules: [], settings: [] }
+  return Response.json({ outcome: { outcome: 'completed', result, logs: [] }, denied: [] })
+} }`
 
 const oauth = discordOAuth()
 /** Who Discord says owns the bot. */
@@ -130,6 +133,7 @@ const LIMIT: DeployLimit = {
   grants: { families: ['message'], operations: [], hosts: [], agents: [] },
   secrets: ['API_KEY'],
   database: false,
+  public: false,
 }
 const workflow = (name: string, more: object = {}) => ({
   name,
@@ -252,6 +256,9 @@ it('publishes and enables from a trusted repository, and records its commit', as
     'discord_workflow_publish',
   ])
   expect((await call(await sign(), 'discord_secret_list')).result).toBeUndefined()
+  // Nor who changed the bot, or what its workflows scheduled.
+  const listed = await call(await sign(), 'discord_workflow_list')
+  expect(Object.keys(listed.result?.structuredContent.data ?? {})).toEqual(['workflows'])
 })
 
 const OTHER_BOT = '345678901234567999'
@@ -384,6 +391,64 @@ it('leaves a revision that asks for more to a person, and other people’s revis
   expect(draft.result?.content[0]?.text).toContain("wasn't published by octo/bot")
 })
 
+it('leaves an HTTP route to a person unless the repository may answer the public', async () => {
+  const route = workflow('hook', { source: 'export default { fetch: () => new Response() }' })
+  const deployed = async () => {
+    await call(await sign(), 'discord_workflow_publish', route)
+    const { result } = await call(await sign(), 'discord_workflow_enable', { name: 'hook' })
+    return result?.isError ? result.content[0]?.text : 'enabled'
+  }
+  expect(await deployed()).toContain('the public: an HTTP route')
+  await dashboard('repositories/trust', { ...TRUST, limit: { ...LIMIT, public: true } })
+  expect(await deployed()).toBe('enabled')
+})
+
+it('leaves a workflow someone else runs to a person, until they run the repository’s revision', async () => {
+  const { revision } = await storage.publishWorkflow({
+    botId: BOT,
+    name: 'theirs',
+    source: '',
+    bundle: '',
+    packages: [],
+    grants: LIMIT.grants,
+    events: [],
+    intents: 0,
+    route: false,
+    schedules: [],
+    actorId: OWNER,
+  })
+  await storage.setEnabledRevision(BOT, 'theirs', revision, OWNER, new Date())
+  await call(await sign(), 'discord_workflow_publish', workflow('theirs'))
+  const refused = await call(await sign(), 'discord_workflow_enable', { name: 'theirs' })
+  expect(refused.result?.content[0]?.text).toContain(
+    "waits for a person: the workflow isn't new, and octo/bot didn't deploy what it runs now",
+  )
+
+  expect((await dashboard('workflows/theirs/enable', { revision: 2 })).status).toBe(200)
+  await call(await sign(), 'discord_workflow_publish', workflow('theirs'))
+  const enabled = await call(await sign(), 'discord_workflow_enable', { name: 'theirs' })
+  expect(enabled.result?.structuredContent.data.revision).toBe(3)
+})
+
+it('keeps the pinned repository as a person changes its limit', async () => {
+  const list = async (claims = {}) =>
+    (await call(await sign(claims), 'discord_workflow_list')).status
+  expect(await list()).toBe(200)
+  await dashboard('repositories/trust', { ...TRUST, limit: { ...LIMIT, database: true } })
+  expect(await list({ repository_id: '1002', repository_owner_id: '2003' })).toBe(403)
+  expect(await list()).toBe(200)
+})
+
+it('has a repository wait once too many of its deploys were refused, and no other', async () => {
+  const refused = { repository: 'octo/busy', repository_id: '7007' }
+  const statuses = new Set<number>()
+  for (let sent = 0; sent < 22; sent += 1) {
+    statuses.add((await call(await sign(refused), 'discord_workflow_list')).status)
+  }
+  expect([...statuses]).toEqual([403, 429])
+  expect((await call(await sign(), 'discord_workflow_list')).status).toBe(200)
+})
+
 it('takes trust only from a person on the site, and only as they sealed it', async () => {
   expect((await dashboard('repositories/trust', TRUST, agentToken)).status).toBe(403)
   const unknown = { ...LIMIT, grants: { ...LIMIT.grants, families: ['massage'] } }
@@ -438,7 +503,8 @@ it('runs `textile deploy` in a job: what may run does, and what asks for more fa
     })
   try {
     await expect(run()).rejects.toThrow(/^Enabling roles failed: .*waits for a person/)
-    expect(lines).toEqual([
+    // Besides the workflows other tests left running.
+    expect(lines.filter((line) => !line.endsWith('keeps running.'))).toEqual([
       `Deploying to application ${BOT}, environment production, from octo/bot`,
       'Published roles, revision 1',
       'Published greeter, revision 1',
@@ -447,7 +513,6 @@ it('runs `textile deploy` in a job: what may run does, and what asks for more fa
       'greeter asks for new grants:',
       '  families: message',
       'Enabled greeter, revision 1',
-      expect.stringContaining('keeps running'),
     ])
     // One token for each request: the list, two publishes, and two enables.
     expect(asked).toEqual(Array(5).fill(`${ORIGIN}/bots/${BOT}`))

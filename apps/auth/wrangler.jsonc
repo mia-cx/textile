@@ -35,8 +35,9 @@
       "migrations_dir": "migrations"
     }
   ],
-  // In each Cloudflare location: sign-in requests, per caller (src/callers.ts), and requests about someone's servers, per
-  // person (src/servers.ts). A namespace ID is any integer no other rate limit on the account uses.
+  // In each Cloudflare location: sign-in requests, per caller (src/callers.ts), requests about someone's servers, per
+  // person (src/servers.ts), and refused deploys, per GitHub repository (src/repositories.ts). A namespace ID is any
+  // integer no other rate limit on the account uses.
   "ratelimits": [
     {
       "name": "SIGN_INS_PER_CALLER",
@@ -47,6 +48,11 @@
       "name": "SERVERS_PER_PERSON",
       "namespace_id": "6223",
       "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "REFUSED_PER_REPOSITORY",
+      "namespace_id": "6224",
+      "simple": { "limit": 20, "period": 60 }
     }
   ],
   "vars": {
@@ -99,6 +105,11 @@
           "name": "SERVERS_PER_PERSON",
           "namespace_id": "6213",
           "simple": { "limit": 60, "period": 60 }
+        },
+        {
+          "name": "REFUSED_PER_REPOSITORY",
+          "namespace_id": "6214",
+          "simple": { "limit": 20, "period": 60 }
         }
       ],
       "vars": {
@@ -183,6 +194,11 @@
           "name": "SERVERS_PER_PERSON",
           "namespace_id": "6203",
           "simple": { "limit": 60, "period": 60 }
+        },
+        {
+          "name": "REFUSED_PER_REPOSITORY",
+          "namespace_id": "6204",
+          "simple": { "limit": 20, "period": 60 }
         }
       ],
       "vars": {

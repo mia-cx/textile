@@ -37,13 +37,15 @@ export interface WorkflowSummary {
         readonly events: ReadonlyArray<string>
         /** Its inbound HTTP route's path, or null without one. */
         readonly route: string | null
+        /** Its Discord Activity's URL mapping target, or null when it carries none. */
+        readonly activity: string | null
         readonly schedules: ReadonlyArray<string>
-      } & Limit)
+      } & Uses)
     | null
 }
 
-/** What a workflow may use, or the most a trusted repository's may. */
-export interface Limit {
+/** What a workflow may use. */
+export interface Uses {
   readonly grants: {
     readonly families: ReadonlyArray<string>
     readonly operations: ReadonlyArray<string>
@@ -53,6 +55,12 @@ export interface Limit {
   /** The names of the secrets it reads. */
   readonly secrets: ReadonlyArray<string>
   readonly database: boolean
+}
+
+/** The most a trusted repository's workflows may use. */
+export interface Limit extends Uses {
+  /** Whether they may answer the public, through an HTTP route or a Discord Activity. */
+  readonly public: boolean
 }
 
 /** A GitHub repository the bot trusts to deploy. */
@@ -93,12 +101,13 @@ export interface RevisionSummary {
 }
 
 /** A revision with its source and what it may use. */
-export interface Revision extends RevisionSummary, Limit {
+export interface Revision extends RevisionSummary, Uses {
   readonly source: string
   readonly packages: ReadonlyArray<string>
   readonly events: ReadonlyArray<string>
   readonly schedules: ReadonlyArray<string>
   readonly route: boolean
+  readonly activity: boolean
 }
 
 /** One run of a workflow, with its logs, tokens and secrets already redacted. */

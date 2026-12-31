@@ -6,6 +6,7 @@ import {
   type Fence,
   type OnlineBot,
   type RevisionTerms,
+  repositoryContext,
   type SealedFor,
   type Storage,
   type StoredBot,
@@ -287,19 +288,19 @@ export interface Resealed {
   readonly left: number
   /**
    * The IDs of the keys tokens and secrets are sealed under now, as their envelopes end. Revisions'
-   * terms are under the secrets' key.
+   * terms and trusted repositories are under the secrets' key.
    */
   readonly tokenKeyId: string
   readonly secretKeyId: string
 }
 
 /**
- * Seals every stored token, workflow secret, and revision's terms that aren't sealed as this vault
- * seals again: those
- * under the vault key itself, so the broker opens each without waiting for a bot host to read it
- * first, those under `alsoOpens`' keys, and those that don't name their key. Bot hosts run it in the
- * background as they start; every host may, since each envelope is replaced only while it is
- * unchanged. A failure is logged, and the envelope stays as it was until the next start or read.
+ * Seals every stored token, workflow secret, revision's terms, and trusted repository that isn't
+ * sealed as this vault seals again: those under the vault key itself, so the broker opens each without
+ * waiting for a bot host to read it first, those under `alsoOpens`' keys, and those that don't name
+ * their key. Bot hosts run it in the background as they start; every host may, since each envelope is
+ * replaced only while it is unchanged. A failure is logged, and the envelope stays as it was until the
+ * next start or read.
  */
 export const resealStoredEnvelopes = async (
   key: Buffer,
@@ -317,6 +318,8 @@ export const resealStoredEnvelopes = async (
       secrets: stored.secrets.filter(({ sealedValue }) => !secrets.current(sealedValue)),
       // A storage Worker from before revisions were sealed lists none.
       revisions: (stored.revisions ?? []).filter(({ seal }) => !secrets.current(seal)),
+      // Nor one from before repositories were trusted any of those.
+      repositories: (stored.repositories ?? []).filter(({ seal }) => !secrets.current(seal)),
     }
   }
   const found = await outdated()
@@ -357,6 +360,14 @@ export const resealStoredEnvelopes = async (
         },
       }
     }),
+    ...found.repositories.map(({ botId, id, seal }) => {
+      const context = repositoryContext(botId, id)
+      return {
+        what: `Bot ${botId}'s trusted repository ${id}`,
+        reseal: () =>
+          storage.resealRepository(id, seal, secrets.seal(context, secrets.open(context, seal))),
+      }
+    }),
   ]
   let resealed = 0
   for (const { what, reseal } of resealing) {
@@ -370,7 +381,7 @@ export const resealStoredEnvelopes = async (
   const left = await outdated()
   return {
     resealed,
-    left: left.tokens.length + left.secrets.length + left.revisions.length,
+    left: Object.values(left).flat().length,
     tokenKeyId: tokens.keyId,
     secretKeyId: secrets.keyId,
   }

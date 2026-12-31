@@ -1,16 +1,13 @@
 <script lang="ts">
-import { limitLines } from '#lib/dashboard.ts'
-import type { Limit } from '#lib/server/dashboard.ts'
+import type { Fact } from '#lib/dashboard.ts'
 
-/** What a workflow may use, or the most a trusted repository's may, a line for each kind. */
-let { limit }: { limit: Limit } = $props()
-
-const lines = $derived(limitLines(limit))
+/** What a workflow does and may use, or the most a trusted repository's may, a line for each kind. */
+let { label, facts }: { label: string; facts: ReadonlyArray<Fact> } = $props()
 </script>
 
-{#if lines.length > 0}
-  <dl aria-label="May use">
-    {#each lines as [kind, listed] (kind)}
+{#if facts.length > 0}
+  <dl aria-label={label}>
+    {#each facts as [kind, listed] (kind)}
       <div>
         <dt>{kind}</dt>
         <dd>{listed}</dd>

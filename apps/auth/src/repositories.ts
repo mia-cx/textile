@@ -7,12 +7,19 @@
 import type {
   DeployLimit,
   RepositoryToken,
-  RevisionTerms,
   Storage,
   TrustedRepository,
+  WorkflowRevision,
 } from '@textile/storage'
 import { REPOSITORIES_KEPT } from '@textile/storage'
-import { createRemoteJWKSet, decodeJwt, errors, type JWTPayload, jwtVerify } from 'jose'
+import {
+  createRemoteJWKSet,
+  customFetch,
+  decodeJwt,
+  errors,
+  type JWTPayload,
+  jwtVerify,
+} from 'jose'
 import { notManaging, type Refused } from './acting.ts'
 import { type AgentBroker, botOf } from './broker.ts'
 
@@ -21,6 +28,12 @@ const KEYS = new URL(`${ISSUER}/.well-known/jwks`)
 const HOUR_MS = 60 * 60 * 1000
 /** How often a token signed with an unknown key may have GitHub's keys read again. */
 const KEYS_COOLDOWN_MS = 60 * 1000
+/** How long after a failed read of GitHub's keys the next one waits. */
+const KEYS_RETRY_MS = 5 * 1000
+/** How long a repository waits once too many of its tokens were refused: the limit's period. */
+const REFUSED_REST_SECONDS = 60
+/** The most resting repositories one isolate remembers. */
+const RESTING_KEPT = 1_000
 const CLOCK_SKEW_SECONDS = 30
 /** How long a repository stays trusted without a deploy, whose first one pins its numeric IDs. */
 const UNUSED_MS = 7 * 24 * HOUR_MS
@@ -118,9 +131,39 @@ const githubTokenOf = (request: Request) => {
   }
 }
 
+/**
+ * GitHub's signing keys, read on first use. A failed read counts for a few seconds, so requests that
+ * need the keys meanwhile fail too instead of each asking GitHub again.
+ */
+const githubKeys = () => {
+  let failed: { readonly at: number; readonly why: unknown } | undefined
+  return createRemoteJWKSet(KEYS, {
+    cacheMaxAge: HOUR_MS,
+    cooldownDuration: KEYS_COOLDOWN_MS,
+    [customFetch]: async (url, options) => {
+      if (failed !== undefined && Date.now() - failed.at < KEYS_RETRY_MS) throw failed.why
+      try {
+        const response = await fetch(url, options)
+        if (!response.ok) throw new Error(`GitHub's keys answered HTTP ${response.status}.`)
+        failed = undefined
+        return response
+      } catch (why) {
+        failed = { at: Date.now(), why }
+        throw why
+      }
+    },
+  })
+}
+
 /** What a revision asks for past `limit`, a line for each kind. */
 export const beyond = (
-  { grants, secrets, database }: Pick<RevisionTerms, 'grants' | 'secrets' | 'database'>,
+  {
+    grants,
+    secrets,
+    database,
+    route,
+    activity,
+  }: Pick<WorkflowRevision, 'grants' | 'secrets' | 'database' | 'route' | 'activity'>,
   limit: DeployLimit,
 ): ReadonlyArray<string> => {
   const past = (kind: string, asked: ReadonlyArray<string>, most: ReadonlyArray<string>) => {
@@ -134,6 +177,8 @@ export const beyond = (
     ...past('agents', grants.agents, limit.grants.agents),
     ...past('secrets', secrets, limit.secrets),
     ...(database && !limit.database ? ["the bot's database"] : []),
+    ...(route && !limit.public ? ['the public: an HTTP route'] : []),
+    ...(activity && !limit.public ? ['the public: a Discord Activity'] : []),
   ]
 }
 
@@ -161,6 +206,7 @@ export const createRepositories = ({
   bots,
   storage,
   allowed,
+  refusals,
   log,
 }: {
   /** This Textile's origin, which a token's audience names, so one for staging counts nowhere else. */
@@ -178,14 +224,14 @@ export const createRepositories = ({
   >
   /** Whether Textile lets a person in. */
   readonly allowed: (userId: string) => boolean
+  /** How many tokens of one repository, by its GitHub ID, may be refused before it waits. */
+  readonly refusals: RateLimit
   /** Operator-facing. Never receives a token. */
   readonly log: (message: string) => void
 }): Repositories => {
-  /** GitHub's signing keys, read on first use. */
-  const keys = createRemoteJWKSet(KEYS, {
-    cacheMaxAge: HOUR_MS,
-    cooldownDuration: KEYS_COOLDOWN_MS,
-  })
+  const keys = githubKeys()
+  /** Until when each repository past `refusals` waits, by its GitHub ID. */
+  const resting = new Map<string, number>()
   const audienceOf = (botId: string) => `${new URL(publicBaseUrl).origin}/bots/${botId}`
 
   /** The bot a token's audience names, if it's for this Textile. */
@@ -211,9 +257,12 @@ export const createRepositories = ({
     }
   }
 
-  /** The bot's trusted repositories, and the IDs of those whose seal doesn't open. */
-  const opened = async (botId: string) => {
-    const stored = await (await storage()).trustedRepositories(botId)
+  /**
+   * The bot's trusted repositories, or only those stored as `repository`, and the IDs of those whose
+   * seal doesn't open.
+   */
+  const opened = async (botId: string, repository?: string) => {
+    const stored = await (await storage()).trustedRepositories(botId, repository)
     const entries = await Promise.all(
       stored.map(async (entry) => ({
         ...entry,
@@ -234,6 +283,29 @@ export const createRepositories = ({
     if (claims === undefined) {
       return refused(401, 'invalid_token', "GitHub's token has expired or isn't valid. Try again.")
     }
+    const { repository_id: repositoryId } = claims
+    const wait = Math.ceil(((resting.get(repositoryId) ?? 0) - Date.now()) / 1000)
+    if (wait > 0) {
+      return refused(
+        429,
+        'too_many_requests',
+        'Too many deploys of this repository were refused. Try again in a minute.',
+        wait,
+      )
+    }
+    const judged = await judge(claims, botId)
+    // Not when Textile or Discord couldn't answer, which says nothing about the repository.
+    if ('refused' in judged && [401, 403].includes(judged.refused.status)) {
+      if (!(await refusals.limit({ key: repositoryId })).success) {
+        if (resting.size >= RESTING_KEPT) resting.clear()
+        resting.set(repositoryId, Date.now() + REFUSED_REST_SECONDS * 1000)
+      }
+    }
+    return judged
+  }
+
+  /** The run that a token GitHub signed with `claims` stands for, or why it isn't let in. */
+  const judge = async (claims: Claims, botId: string) => {
     if (!EVENTS.includes(claims.event_name)) {
       return refused(
         403,
@@ -241,7 +313,7 @@ export const createRepositories = ({
         `A deploy runs on ${EVENTS.join(' or ')}, not on ${claims.event_name}, which people without write access can set off.`,
       )
     }
-    const { usable } = await opened(botId)
+    const { usable } = await opened(botId, claims.repository)
     const entry = usable.find(({ trusted }) => matches(trusted, claims))
     const pinned = entry?.pinned
     const renamed =
@@ -273,7 +345,7 @@ export const createRepositories = ({
         ? refused(
             401,
             'token_used',
-            "GitHub's token was used before. Each request takes a new one.",
+            "GitHub's token was used before or has expired. Each request takes a new one.",
           )
         : refused(403, 'repository_not_trusted', 'This bot no longer trusts this repository.')
     }
@@ -318,7 +390,16 @@ export const createRepositories = ({
       const mistake = mistakeIn(asked)
       if (mistake !== undefined) return mistake
       const { repository, branch, workflow, limit } = asked
-      const id = crypto.randomUUID()
+      const { usable, unusable } = await opened(botId)
+      // Trusting the same place again, as to change what it may ask for, keeps its entry and so the
+      // numeric IDs its first deploy pinned.
+      const same = usable.find(
+        ({ trusted }) =>
+          trusted.repository.toLowerCase() === repository.toLowerCase() &&
+          trusted.branch === branch &&
+          trusted.workflow === workflow,
+      )
+      const id = same?.id ?? crypto.randomUUID()
       const seal = await botOf(bots, botId).sealRepository(botId, id, {
         repository,
         branch,
@@ -327,19 +408,9 @@ export const createRepositories = ({
         addedBy: actorId,
       })
       const stored = await storage()
-      // Trusting the same place again replaces it, as to change what it may ask for.
-      // One whose seal no longer opens, as after its key changed, goes too: nobody can use or see it.
-      const { usable, unusable } = await opened(botId)
-      const same = usable.filter(
-        ({ trusted }) =>
-          trusted.repository.toLowerCase() === repository.toLowerCase() &&
-          trusted.branch === branch &&
-          trusted.workflow === workflow,
-      )
-      for (const replaced of [...unusable, ...same.map((entry) => entry.id)]) {
-        await stored.untrustRepository(botId, replaced)
-      }
-      if (!(await stored.trustRepository(botId, id, seal))) {
+      // One whose seal doesn't open, as after its key was lost, goes: nobody can use or see it.
+      for (const gone of unusable) await stored.untrustRepository(botId, gone)
+      if (!(await stored.trustRepository(botId, { id, repository, seal }))) {
         return `A bot trusts at most ${REPOSITORIES_KEPT} repositories. Remove one first.`
       }
       await stored.recordChange(botId, {
