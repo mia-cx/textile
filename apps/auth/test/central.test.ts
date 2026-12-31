@@ -423,6 +423,8 @@ describe('central on the auth Worker', () => {
           /^https:\/\/cdn\.discordapp\.com\/embed\/avatars\/\d\.png$/,
         ),
         running: false,
+        shards: [],
+        kept: false,
         refused: false,
         role: 'manage',
       },

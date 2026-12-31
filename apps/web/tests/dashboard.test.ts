@@ -218,6 +218,68 @@ it('lists the bots the signed-in person manages, with whether Textile runs each'
   )
 })
 
+it('says a bot is Online only while every shard is ready, and lists each shard on its page', async () => {
+  env.DASHBOARD = 'on'
+  const page = async (shards: ReadonlyArray<string | null>) => {
+    const bot = { ...SOLUM, shards }
+    const path = `bots/${SOLUM.id}/workflows`
+    authServer([bot], { [path]: { ...WORKFLOWS[path], bot } })
+    const headers = await signedIn()
+    const text = async (at: string) =>
+      (await (await request(at, { headers })).text())
+        .replace(/<!--.*?-->|<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+    return { list: await text('/dashboard'), bot: await text(`/dashboard/${SOLUM.id}`) }
+  }
+  const ready = await page(['ready', 'ready'])
+  expect(ready.list).toMatch(/Solum 345678901234567890 Online/)
+  expect(ready.bot).toMatch(/Shard 0 Ready Shard 1 Ready/)
+
+  const partly = await page(['ready', 'resuming', null])
+  expect(partly.list).toMatch(/Solum 345678901234567890 Running/)
+  expect(partly.bot).toMatch(/Shard 0 Ready Shard 1 Resuming Shard 2 Unknown/)
+})
+
+it('keeps a bot online or lets it go offline, and says so when its workflows keep it online', async () => {
+  env.DASHBOARD = 'on'
+  const headers = { ...(await signedIn()), origin: 'https://textile.cx' }
+  const path = `bots/${SOLUM.id}/workflows`
+  const at = `/dashboard/${SOLUM.id}`
+  const show = async (bot: object, workflows: ReadonlyArray<unknown>) => {
+    const answer = { ...WORKFLOWS[path], bot, workflows: { workflows, changes: [] } }
+    const done = { done: true }
+    authServer([bot], {
+      [path]: answer,
+      [`bots/${SOLUM.id}/keep-online`]: done,
+      [`bots/${SOLUM.id}/go-offline`]: done,
+    })
+    return (await request(at, { headers })).text()
+  }
+
+  const stopped = await show({ ...SOLUM, running: false, shards: [], kept: false }, [])
+  expect(stopped).toContain('Keep online')
+  expect(stopped).not.toContain('Let go offline')
+  const kept = await show({ ...SOLUM, shards: ['ready'], kept: true }, [])
+  expect(kept).not.toContain('Keep online')
+  expect(kept).toContain('Let go offline')
+
+  for (const action of ['keepOnline', 'goOffline'])
+    expect(
+      (await request(`${at}?/${action}`, { method: 'POST', headers, body: new FormData() })).status,
+    ).toBe(200)
+  expect(changes.map((change) => change.path)).toEqual([
+    `bots/${SOLUM.id}/keep-online`,
+    `bots/${SOLUM.id}/go-offline`,
+  ])
+
+  const enabled = { revision: 1, events: ['messageCreate'], route: null, schedules: [] }
+  const held = await show(SOLUM, [{ name: 'greeter', latestRevision: 1, enabled }])
+  expect(held).toContain('Enabled workflows keep it online.')
+  expect(held).not.toContain('Let go offline')
+  // Someone who may only look gets no buttons.
+  expect(await show({ ...SOLUM, role: 'view' }, [])).not.toContain('Let go offline')
+})
+
 it('tells someone with no bots yet how to bring one', async () => {
   env.DASHBOARD = 'on'
   authServer([])
