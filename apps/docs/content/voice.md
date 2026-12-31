@@ -18,6 +18,8 @@ models: agents bring their own. Voice needs
 2. Open a WebSocket to that path on the relay's host (`wss:` for `https:`) with the same
    `Authorization` and `X-Discord-Bot-Token` headers as `/mcp`, adding the codec to the query:
    - `codec=opus`: each binary message is one Opus packet of 20 ms, 48 kHz stereo audio.
+   - `codec=opus-rtp`: as `opus`, and each packet the agent hears comes with its
+     [timing](#timing).
    - `codec=pcm16&sample_rate=R&channels=C`: little-endian 16-bit PCM, interleaved when stereo,
      at `R` of 8000, 12000, 16000, 24000, or 48000 Hz and `C` of 1 (default) or 2. Messages may
      split frames but not samples.
@@ -68,8 +70,22 @@ opt-out. The buttons answer while the bot is online.
 
 Discord neither documents nor supports bots receiving voice, so receiving is best-effort and may
 break without notice. A speaker is heard only once Discord names their audio stream, so their
-first packets may be dropped. Packets carry no sequence numbers, so the agent can't detect loss or
-reordering. Audio a slow agent hasn't read past about 1 MiB is dropped.
+first packets may be dropped. With `opus` and `pcm16`, packets carry no sequence numbers, so the
+agent can't detect loss or reordering. Audio a slow agent hasn't read past about 1 MiB is dropped.
+
+### Timing
+
+`codec=opus-rtp` also says when each packet was spoken, so a recorder can tell silence from loss, put
+packets back in order, and keep people in step over a long call. All numbers are big-endian:
+
+| Bytes | Content |
+| --- | --- |
+| 0 to 7 | The speaker's user ID. |
+| 8 to 19 | The packet's RTP header as Discord sent it. The sequence number is in bytes 10 and 11, the timestamp, which counts at 48 kHz, in 12 to 15, and the SSRC in 16 to 19. |
+| 20 to 23 | Milliseconds from the socket opening to the packet reaching Textile. |
+| 24 on | The Opus packet. |
+
+Each speaker's sequence number and timestamp start anywhere, and both wrap around.
 
 ## Errors and closing
 

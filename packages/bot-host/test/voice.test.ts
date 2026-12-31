@@ -29,6 +29,7 @@ const HOUR = 60 * 60 * 1000
 const SILENCE = Buffer.from([0xf8, 0xff, 0xfe])
 const ALICE = FAKE_VOICE_MEMBER_ID
 const BOB = '222222222222222222'
+const CAROL = '333333333333333333'
 
 const cleanup: Array<() => unknown> = []
 afterEach(async () => {
@@ -911,6 +912,46 @@ describe('receiving voice', () => {
     expect(heard.events).toContainEqual({ type: 'speaking', user_id: ALICE, speaking: false })
   })
 
+  it('sends opus-rtp with the RTP header and arrival time of each packet, lost and swapped ones too', async () => {
+    const { voice, voiceServer, storage, clock } = await start({ members: [ALICE, BOB, CAROL] })
+    await storage.setVoiceOptOut({ everywhere: true }, CAROL, true)
+    await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)
+    await daveReady(voiceServer)
+    const { agent, socket } = await agentSocket()
+    const heard = listen(agent)
+    voice.attach(GUILD_ID, socket, { codec: 'opus-rtp' })
+    await vi.waitFor(() => joinedAll(heard.events, ALICE, BOB))
+
+    // Of Alice's four packets, the second is lost and the last two arrive swapped.
+    clock.advance(1_000)
+    const [first, lost, third, fourth] = speech(4, 0xa0) as [Buffer, Buffer, Buffer, Buffer]
+    await voiceServer.speak(ALICE, [first, lost, third, fourth], {
+      network: ([a, , c, d]) => [a, d, c].filter((packet) => packet !== undefined),
+    })
+    await vi.waitFor(() => expect(heard.from(ALICE)).toHaveLength(3))
+    clock.advance(70_000)
+    const [fromBob] = speech(1, 0xb0) as [Buffer]
+    await voiceServer.speak(BOB, [fromBob])
+    await voiceServer.speak(CAROL, speech(2, 0xc0))
+    await vi.waitFor(() => expect(heard.from(BOB)).toHaveLength(1))
+    await settle()
+
+    // RTP version 2 and payload type 120, sequence number, timestamp at 48 kHz, SSRC, then the
+    // milliseconds since the socket opened, all big-endian, then the packet. The fake numbers
+    // everyone's packets in one sequence, 20 ms apart, and gives SSRCs from 43 on.
+    const message = (sequence: number, ssrc: number, elapsed: number, packet: Buffer) => {
+      const hex = (value: number, bytes: number) => value.toString(16).padStart(bytes * 2, '0')
+      const header = `8078${hex(sequence, 2)}${hex(sequence * 960, 4)}${hex(ssrc, 4)}`
+      return `${header}${hex(elapsed, 4)}${packet.toString('hex')}`
+    }
+    expect(heard.audio.map(({ userId, payload }) => [userId, payload.toString('hex')])).toEqual([
+      [ALICE, message(1, 43, 1_000, first)],
+      [ALICE, message(4, 43, 1_000, fourth)],
+      [ALICE, message(3, 43, 1_000, third)],
+      [BOB, message(5, 44, 71_000, fromBob)],
+    ])
+  })
+
   it('decodes each speaker to pcm16 at the agent sample rate', async () => {
     const { voice, voiceServer } = await start()
     await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)
@@ -1534,6 +1575,7 @@ describe('receiving voice', () => {
 describe('the audio format an agent asks for', () => {
   it.each([
     ['codec=opus', { codec: 'opus' }],
+    ['codec=opus-rtp', { codec: 'opus-rtp' }],
     ['codec=pcm16&sample_rate=24000', { codec: 'pcm16', sampleRate: 24_000, channels: 1 }],
     [
       'codec=pcm16&sample_rate=48000&channels=2',
@@ -1543,8 +1585,8 @@ describe('the audio format an agent asks for', () => {
     ['codec=pcm16&sample_rate=44100', 'pcm16 needs sample_rate'],
     ['codec=pcm16', 'pcm16 needs sample_rate'],
     ['codec=pcm16&sample_rate=16000&channels=3', 'channels must be 1 or 2.'],
-    ['codec=mp3', 'codec must be "opus" or "pcm16".'],
-    ['', 'codec must be "opus" or "pcm16".'],
+    ['codec=mp3', 'codec must be "opus", "opus-rtp", or "pcm16".'],
+    ['', 'codec must be "opus", "opus-rtp", or "pcm16".'],
   ])('%s', (query, expected) => {
     const format = parseAudioFormat(new URLSearchParams(query))
     if (typeof expected === 'string') expect(format).toContain(expected)

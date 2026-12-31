@@ -686,7 +686,8 @@ removes one. A value a run reads is redacted from its logs and errors.
 
 `agents.connect(client, 'helper')`, with `agents` from `textile`, passes direct messages to the bot
 and messages that mention it to an agent running on someone's own computer, which answers in
-Discord by itself. [Talk to your agent](agents.md) sets it up.
+Discord by itself. [Talk to your agent](agents.md) sets it up. `agents.deliver(name, event)` hands
+an event of your own to [a program you wrote](agents.md#reach-a-program-of-your-own).
 
 ### Discord Activities
 

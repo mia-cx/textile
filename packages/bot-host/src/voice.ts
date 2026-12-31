@@ -22,9 +22,12 @@ export { PCM_SAMPLE_RATES }
 
 type SampleRate = (typeof PCM_SAMPLE_RATES)[number]
 
-/** How an agent's audio arrives on its voice socket, chosen when it connects. */
+/**
+ * How audio travels on an agent's voice socket, chosen when it connects. `opus-rtp` is `opus` with
+ * the timing of each packet the agent hears; what the agent sends is the same in both.
+ */
 export type AudioFormat =
-  | { readonly codec: 'opus' }
+  | { readonly codec: 'opus' | 'opus-rtp' }
   | { readonly codec: 'pcm16'; readonly sampleRate: SampleRate; readonly channels: 1 | 2 }
 
 /** The largest voice socket message: about 1.3 seconds of 48 kHz stereo `pcm16`. */
@@ -44,6 +47,8 @@ const RECONNECT_GRACE_MS = 5_000
 export const NOTICE_CHECK_MS = 15_000
 /** Audio waiting to reach a slow agent before newer audio is dropped: a few seconds' worth. */
 const MAX_BUFFERED_BYTES = 1024 * 1024
+/** The fixed part of an RTP header, which Discord leaves unencrypted. */
+const RTP_HEADER_BYTES = 12
 /** The trailer of a DAVE end-to-end encrypted frame. */
 const DAVE_MAGIC_MARKER = Buffer.from([0xfa, 0xfa])
 /** Voice gateway opcodes for people connecting to and leaving the channel. */
@@ -68,14 +73,14 @@ const isSampleRate = (value: number): value is SampleRate =>
   (PCM_SAMPLE_RATES as ReadonlyArray<number>).includes(value)
 
 /**
- * Read the codec an agent asked for from its voice socket's query: `codec=opus`, or
+ * Read the codec an agent asked for from its voice socket's query: `codec=opus`, `codec=opus-rtp`, or
  * `codec=pcm16&sample_rate=24000&channels=1` (channels default to 1). Returns a message naming
  * what is wrong otherwise.
  */
 export const parseAudioFormat = (query: URLSearchParams): AudioFormat | string => {
   const codec = query.get('codec')
-  if (codec === 'opus') return { codec }
-  if (codec !== 'pcm16') return 'codec must be "opus" or "pcm16".'
+  if (codec === 'opus' || codec === 'opus-rtp') return { codec }
+  if (codec !== 'pcm16') return 'codec must be "opus", "opus-rtp", or "pcm16".'
   const sampleRate = Number(query.get('sample_rate'))
   const channels = Number(query.get('channels') ?? 1)
   if (!isSampleRate(sampleRate)) {
@@ -91,7 +96,7 @@ export const parseAudioFormat = (query: URLSearchParams): AudioFormat | string =
  * across messages but not samples. Mono is copied to both channels, since Discord expects stereo.
  */
 const packetizer = (format: AudioFormat): ((message: Buffer) => Buffer[] | string) => {
-  if (format.codec === 'opus') {
+  if (format.codec !== 'pcm16') {
     return (message) =>
       message.length > 0 && message.length <= MAX_OPUS_PACKET_BYTES
         ? [message]
@@ -126,16 +131,39 @@ const stereo = (mono: Buffer) => {
   return out
 }
 
+/** When a packet was sent and when it arrived. */
+interface Timing {
+  /** Its RTP header, as Discord sent it: the sender's sequence number, timestamp, and SSRC. */
+  readonly rtpHeader: Buffer
+  /** When it reached this host, on the clock's `now`. */
+  readonly arrivedAt: number
+}
+
 /**
  * What the bot hears, sent to the agent's socket: each person's audio as a binary message of their
  * user ID (8 bytes, big-endian) then one packet in the socket's codec, and events as JSON text.
- * `pcm16` decodes each person separately, at the socket's rate and channels. Audio a slow agent
- * hasn't read past `MAX_BUFFERED_BYTES` is dropped rather than queued.
+ * `opus-rtp` puts the RTP header (12 bytes) and the milliseconds from the socket opening to the
+ * packet arriving (4 bytes, big-endian) between the two. `pcm16` decodes each person separately, at
+ * the socket's rate and channels. Audio a slow agent hasn't read past `MAX_BUFFERED_BYTES` is
+ * dropped rather than queued.
  */
-const createRelay = (socket: WebSocket, format: AudioFormat, log: (message: string) => void) => {
+const createRelay = (
+  socket: WebSocket,
+  format: AudioFormat,
+  clock: Clock,
+  log: (message: string) => void,
+) => {
+  const openedAt = clock.now()
+  const timed = (packet: Buffer, { rtpHeader, arrivedAt }: Timing) => {
+    const sinceOpened = Buffer.alloc(4)
+    // A packet can arrive just before the socket that hears it.
+    sinceOpened.writeUInt32BE(Math.max(0, arrivedAt - openedAt) >>> 0)
+    return Buffer.concat([rtpHeader, sinceOpened, packet])
+  }
   const decoders = new Map<string, opus.OpusEncoder>()
-  const decode = (userId: string, packet: Buffer) => {
-    if (format.codec === 'opus') return packet
+  const encode = (userId: string, packet: Buffer, timing: Timing) => {
+    if (format.codec === 'opus-rtp') return timed(packet, timing)
+    if (format.codec !== 'pcm16') return packet
     let decoder = decoders.get(userId)
     if (decoder === undefined) {
       decoder = new opus.OpusEncoder(format.sampleRate, format.channels)
@@ -144,11 +172,11 @@ const createRelay = (socket: WebSocket, format: AudioFormat, log: (message: stri
     return decoder.decode(packet)
   }
   return {
-    audio: (userId, packet) => {
+    audio: (userId, packet, timing) => {
       if (socket.bufferedAmount > MAX_BUFFERED_BYTES) return
       let payload: Buffer
       try {
-        payload = decode(userId, packet)
+        payload = encode(userId, packet, timing)
       } catch (error) {
         return log(`Dropped a corrupt Opus packet: ${(error as Error).message}`)
       }
@@ -260,7 +288,7 @@ export interface Voice extends BotVoice {
 
 /** Sends what the agent hears to its socket, in the codec it chose. */
 interface Relay {
-  readonly audio: (userId: string, packet: Buffer) => void
+  readonly audio: (userId: string, packet: Buffer, timing: Timing) => void
   readonly event: (event: VoiceEvent) => void
   /** The person left the agent's hearing; drop their decoder. */
   readonly forget: (userId: string) => void
@@ -294,6 +322,8 @@ interface Session {
   socket: WebSocket | undefined
   /** The socket's side of what the bot hears, while one is attached. */
   relay: Relay | undefined
+  /** The timing of the packet the receiver is reading now. */
+  timing: Timing
   /** The channel whose chat shows the notice, while the bot relays it. */
   receiving: string | undefined
   /**
@@ -434,12 +464,20 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
   /** Listen to a person, so their audio is decrypted and reaches the agent. */
   const subscribe = (session: Session, userId: string, person: Person) => {
     const stream = session.connection.receiver.subscribe(userId)
+    // The receiver hands on only the audio, and the stream may hold it a while, so each packet's
+    // timing is noted as it goes in.
+    const timings = new WeakMap<Buffer, Timing>()
+    const push = stream.push.bind(stream)
+    stream.push = (packet) => {
+      if (packet !== null) timings.set(packet, session.timing)
+      return push(packet)
+    }
     stream.on('data', (packet: Buffer) => {
       // The receiver hands on DAVE frames it couldn't decrypt: while the connection resumes, and
       // while its MLS session isn't ready. A plain Opus packet ending in the marker is rare enough
       // to lose.
       if (packet.subarray(-DAVE_MAGIC_MARKER.length).equals(DAVE_MAGIC_MARKER)) return
-      session.relay?.audio(userId, packet)
+      session.relay?.audio(userId, packet, timings.get(packet) ?? session.timing)
     })
     stream.on('error', (error) => log(`Bot ${botId} lost a speaker's audio: ${error.message}`))
     // Ended by us, or by a packet that failed transport decryption: listen again if still wanted.
@@ -640,6 +678,7 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
       ready: Promise.resolve(),
       socket: undefined,
       relay: undefined,
+      timing: { rtpHeader: Buffer.alloc(RTP_HEADER_BYTES), arrivedAt: clock.now() },
       receiving: undefined,
       notice: undefined,
       people: new Map(),
@@ -661,6 +700,14 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
       if (packet.op === CLIENT_DISCONNECT) {
         depart(session, (packet.d as { user_id: string }).user_id)
       }
+    }
+    const onUdpMessage = receiver.onUdpMessage
+    receiver.onUdpMessage = (message) => {
+      session.timing = {
+        rtpHeader: message.subarray(0, RTP_HEADER_BYTES),
+        arrivedAt: clock.now(),
+      }
+      onUdpMessage(message)
     }
     receiver.speaking.on('start', (userId: string) => {
       arrive(session, userId)
@@ -730,7 +777,7 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
     if (replaced !== undefined) {
       closeSocket(replaced, VoiceClose.Replaced, 'Another voice socket replaced this one.')
     }
-    switchRelay(session, createRelay(socket, format, log))
+    switchRelay(session, createRelay(socket, format, clock, log))
     const detach = () => {
       session.socket = undefined
       switchRelay(session, undefined)
