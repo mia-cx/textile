@@ -1007,10 +1007,15 @@ export const makeWorkflowHost = ({
     const botUser = userBefore ?? userFor(event.botId, event.token)
     // Each turn reports a failed lookup; one that waits must not leave it unhandled.
     botUser.catch(() => {})
-    for (const { revision } of listening) {
+    for (const { revision, stop } of listening) {
       const line = `${revision.workflowId}:${queueOf(event.dispatch)}`
       const ended = (lines.get(line) ?? Promise.resolve())
-        .then(() => runTurn(event, revision.workflowId, botUser, receivedAt))
+        // Disabled while it waited, it stays dropped, even once the workflow is enabled again.
+        .then(() =>
+          stop.signal.aborted
+            ? undefined
+            : runTurn(event, revision.workflowId, botUser, receivedAt),
+        )
         .catch((error: unknown) => log(`${labelOf(revision)} missed a ${t}: ${String(error)}`))
       lines.set(line, ended)
       void ended.then(() => {

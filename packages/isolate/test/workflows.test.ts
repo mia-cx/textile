@@ -636,6 +636,8 @@ describe('the workflow dispatcher', () => {
     // An unrelated change in between must not orphan the signal the run carries.
     await enable('other', GUILDS)
     await host.disable(caller, 'slow')
+    // Enabled again before the first ends, it takes new events only.
+    await host.enable(caller, 'slow', undefined, ALL_FLAGS)
 
     expect(runs[0]?.execution.signal?.aborted).toBe(true)
     runs[0]?.finish()
