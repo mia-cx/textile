@@ -846,6 +846,7 @@ export const createDiscordLogin = (
     // can start over, rather than leaving the person on an error page.
     let tokens: typeof TokenResponse.Type
     let user: Awaited<ReturnType<typeof discordUser>>
+    let joined: boolean
     let access: boolean
     try {
       tokens = await exchange({
@@ -855,16 +856,16 @@ export const createDiscordLogin = (
         code_verifier: text(flow.discordVerifier),
       })
       user = await discordUser(tokens.access_token)
+      // Everyone who signs in joins the waitlist, allowed or not, so it happens before the check.
+      ;[joined] = await Promise.all([
+        joinWaitlist?.(user.id, tokens) ?? false,
+        saveToWaitlist?.(user.id, tokens),
+      ])
       access = await allowed(user.id)
     } catch (error) {
       const outage = error instanceof DiscordUnavailable || error instanceof StorageUnavailable
       return toClient(flow, { error: outage ? 'temporarily_unavailable' : 'server_error' })
     }
-    // Everyone who signs in joins the waitlist, allowed or not, so it happens before anyone is turned away.
-    const [joined] = await Promise.all([
-      joinWaitlist?.(user.id, tokens) ?? false,
-      saveToWaitlist?.(user.id, tokens),
-    ])
     const name = user.global_name ?? user.username
     // Someone with an invite gets a code all the same, which redeems only with an invite that lets them in.
     if (!access && flow.invited !== true) {

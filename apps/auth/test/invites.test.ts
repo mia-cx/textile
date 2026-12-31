@@ -78,7 +78,10 @@ beforeAll(async () => {
           return fetch(new URL(pathname, server.connection.url), await plain(request))
         },
       },
-      outboundService: async (request: Request) => oauth.fetch(request.url, await plain(request)),
+      outboundService: async (request: Request) =>
+        new URL(request.url).hostname === 'bot-host.test'
+          ? Response.json({ from: 'the bot host' })
+          : oauth.fetch(request.url, await plain(request)),
     }),
   )
   await mf.ready
@@ -135,15 +138,38 @@ describe('joining by invite', () => {
     const token = await tokenIn(await join(await arrive(ANA), await newLink()))
     expect((await dashboard(token, 'bots')).status).toBe(200)
     // The agent's own sign-in, by a client of anyone's making, needs no invite anymore.
-    const agent = await login(central, ORIGIN)
-    const called = await central.fetch(
-      new Request(`${ORIGIN}/voice`, {
-        headers: { authorization: `Bearer ${agent.tokens.access_token}` },
-      }),
-    )
-    // Past the login: refused for not being a WebSocket.
-    expect(called.status).toBe(426)
+    const { tokens } = await login(central, ORIGIN)
+    const call = () =>
+      central.fetch(
+        new Request(`${ORIGIN}/mcp`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${tokens.access_token}`,
+            'x-discord-bot-token': `${Buffer.from('456789012345678901').toString('base64')}.G1x2y3.z`,
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+        }),
+      )
+    const answered = await call()
+    expect(answered.status).toBe(200)
+    expect(await answered.json()).toEqual({ from: 'the bot host' })
     expect(await joined()).toBe(1)
+
+    // The same login, of someone who never joined.
+    await server.sql('DELETE FROM invited_people')
+    const refused = await call()
+    expect(refused.status).toBe(403)
+    expect(await refused.json()).toMatchObject({ error: 'access_denied' })
+  })
+
+  it('lets someone finish whose sign-in failed after it spent the last invite on them', async () => {
+    const code = await newLink(1)
+    const arrived = await arrive(ANA)
+    oauth.state.status = 503
+    expect((await join(arrived, code)).status).toBe(502)
+    oauth.state.status = 200
+    expect(await (await stateOf(code)).json()).toEqual({ state: 'used-up' })
+    await tokenIn(await join(await arrive(ANA), code))
   })
 
   it('leaves someone without a link on the waitlist', async () => {
@@ -226,8 +252,11 @@ describe('while storage is down', () => {
     await siteLogin(central, ORIGIN)
 
     oauth.state.userId = ANA
+    oauth.members.delete(ANA)
     const { destination } = await finishLogin(central, await beginLogin(central, ORIGIN, SITE))
     expect(destination.searchParams.get('error')).toBe('temporarily_unavailable')
+    // They are on the waitlist all the same.
+    expect(oauth.members.get(ANA)).toEqual(new Set([community.waitlistRoleId]))
     const asked = () =>
       Promise.all([dashboard(invited, 'bots'), join(arrived, code), stateOf(code)])
     for (const unsure of await asked()) {
