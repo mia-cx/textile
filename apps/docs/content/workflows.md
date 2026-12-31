@@ -16,10 +16,11 @@ per-server settings, configuration commands, and serving many servers.
 module whose default export receives a discord.js `Client`:
 
 ```ts
-import { EmbedBuilder } from 'discord.js'
+import { type Client, EmbedBuilder } from 'discord.js'
 
-export default async ({ client }) => {
+export default async ({ client }: { client: Client<true> }) => {
   const channel = await client.channels.fetch('123456789012345678')
+  if (!channel?.isSendable()) return 'no such channel'
   for (const title of ['One', 'Two', 'Three']) {
     await channel.send({ embeds: [new EmbedBuilder().setTitle(title)] })
   }
@@ -408,9 +409,14 @@ and `contexts`. This script registers `/shop` for both kinds of install, everywh
 `create_application_command`:
 
 ```ts
-import { ApplicationIntegrationType, InteractionContextType, SlashCommandBuilder } from 'discord.js'
+import {
+  ApplicationIntegrationType,
+  type Client,
+  InteractionContextType,
+  SlashCommandBuilder,
+} from 'discord.js'
 
-export default async ({ client }) => {
+export default async ({ client }: { client: Client<true> }) => {
   await client.application.commands.create(
     new SlashCommandBuilder()
       .setName('shop')
@@ -436,10 +442,13 @@ To run on a schedule, a client lists five-field cron expressions, in UTC, in a `
 option and listens for `schedule`:
 
 ```ts
+import { Client } from 'discord.js'
+
 const client = new Client({ intents: [], schedules: ['0 9 * * *'] })
 
 client.on('schedule', async ({ cron, scheduledAt }) => {
   const channel = await client.channels.fetch('123456789012345678')
+  if (!channel?.isSendable()) return
   await channel.send(`Digest for ${scheduledAt.toISOString().slice(0, 10)}`)
 })
 ```
@@ -474,6 +483,7 @@ export async function unban({ guildId, userId }: { guildId: string; userId: stri
 
 client.on(Events.InteractionCreate, async (interaction) => {
   if (!interaction.isChatInputCommand() || interaction.commandName !== 'tempban') return
+  if (!interaction.inGuild()) return
   const user = interaction.options.getUser('user', true)
   const hours = interaction.options.getInteger('hours', true)
   // Scheduled first: if schedule() refuses, no ban is left without its end.
@@ -552,7 +562,7 @@ export default {
     if (request.headers.get('authorization') !== `Bearer ${secret}`) {
       return new Response('unauthorized', { status: 401 })
     }
-    const { text } = await request.json()
+    const { text } = (await request.json()) as { text: string }
     await client.rest.post('/channels/123456789012345678/messages', { body: { content: text } })
     return new Response('ok')
   },
@@ -582,7 +592,7 @@ A workflow keeps state between runs in its own key-value store:
 ```ts
 import { kv } from 'textile'
 
-const count = ((await kv.get('count')) ?? 0) + 1
+const count = ((await kv.get<number>('count')) ?? 0) + 1
 await kv.set('count', count)
 ```
 
@@ -824,9 +834,9 @@ one, global only, so this script edits Discord's **Launch** if it exists, grante
 `list_application_commands`, `create_application_command`, and `update_application_command`:
 
 ```ts
-import { ApplicationCommandType, EntryPointCommandHandlerType } from 'discord.js'
+import { ApplicationCommandType, type Client, EntryPointCommandHandlerType } from 'discord.js'
 
-export default async ({ client }) => {
+export default async ({ client }: { client: Client<true> }) => {
   const commands = await client.application.commands.fetch()
   const launch = commands.find(({ type }) => type === ApplicationCommandType.PrimaryEntryPoint)
   const command = {

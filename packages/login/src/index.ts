@@ -814,9 +814,8 @@ export const createDiscordLogin = (
     // Textile's Discord application, never the client that registered here, so without this step
     // any client could collect a relay credential for whoever opens its link. The pending grant is
     // sealed into the page, and only this browser's cookie, on a same-origin POST, can confirm it.
-    const offered = await offeredTo(user.id)
-    // Their only bot starts ticked. Of several, the person says which.
-    return confirmPage(grant, offered, offered.length === 1 ? offered.map(({ id }) => id) : [])
+    // None starts ticked, not even an only one: a client gets no bot the person didn't choose for it.
+    return confirmPage(grant, await offeredTo(user.id), [])
   }
 
   /** The person's bots, or none while they can't be read: they can still add one, or go on. */

@@ -111,3 +111,21 @@ it('names the teams to read again: the person’s stale ones, then hosted bots n
   expect(await storage.teamsToCheck(SOMEONE, 10_000, 10)).toEqual([BOT_ID, OTHER_BOT])
   expect(await storage.teamsToCheck(MIA, 500, 10)).toEqual([])
 })
+
+it('puts a team whose read keeps failing behind the others', async () => {
+  const storage = await inMemoryStorage()
+  cleanup.push(storage.close)
+  const NEVER_READ = '345678901234567891'
+  const READ_ONCE = '345678901234567892'
+  for (const botId of [BOT_ID, NEVER_READ, READ_ONCE])
+    await storage.storeSealedToken(botId, 'sealed', 'mark')
+  await storage.setBotTeam(BOT_ID, [], 1_000)
+  await storage.setBotTeam(READ_ONCE, [], 2_000)
+  expect(await storage.teamsToCheck(MIA, 5_000, 1)).toEqual([NEVER_READ])
+
+  // Neither read worked, so both are still to be read, after the one that wasn't tried.
+  await storage.tryBotTeam(NEVER_READ, 3_000)
+  await storage.tryBotTeam(BOT_ID, 4_000)
+  expect(await storage.teamsToCheck(MIA, 5_000, 10)).toEqual([READ_ONCE, NEVER_READ, BOT_ID])
+  expect(await storage.botTeamCheckedAt(BOT_ID)).toBe(1_000)
+})

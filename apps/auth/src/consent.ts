@@ -7,11 +7,11 @@ import { managersOf, roleOn } from '@textile/discord-api/managers'
 import type { BotChoices } from '@textile/login'
 import type { Storage } from '@textile/storage'
 import { type AgentBroker, botOf } from './broker.ts'
-import { TEAM_FRESH_MS } from './team.ts'
+import { refreshTeamsOf, within } from './team.ts'
 import { tokenReplacer } from './token.ts'
 
-/** How many stale teams are read from Discord before the page shows, at most. */
-const TEAMS_PER_PAGE = 20
+/** How long the page waits for a bot's name, which it can do without: its ID shows beside it. */
+const NAME_WAIT_MS = 1_000
 const APPLICATION = {
   method: 'GET',
   route: '/applications/@me',
@@ -48,18 +48,14 @@ export const botChoices = ({
 }): BotChoices => ({
   of: async (userId) => {
     const stored = await storage()
-    const since = Date.now() - TEAM_FRESH_MS
-    const stale = await stored.teamsToCheck(userId, since, TEAMS_PER_PAGE)
-    await Promise.all(stale.map(refreshTeam))
-    const managed = await stored.managedBots(userId, since)
+    await refreshTeamsOf(stored, refreshTeam, userId)
+    // One whose team couldn't be read again just now is offered all the same: Discord is asked again
+    // on each of the agent's requests, so someone who left it gives the agent nothing.
+    const managed = await stored.managedBots(userId)
     return Promise.all(
       managed.map(async (id) => ({
         id,
-        name: nameOf(
-          await botOf(bots, id)
-            .user(id)
-            .catch(() => undefined),
-        ),
+        name: nameOf(await within(NAME_WAIT_MS, (async () => botOf(bots, id).user(id))())),
       })),
     )
   },

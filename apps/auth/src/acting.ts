@@ -34,11 +34,6 @@ export interface Refused {
 export type Choice = { readonly botId: string } | { readonly refused: Refused }
 
 const UNAUTHORIZED = 401
-const APPLICATION = {
-  method: 'GET',
-  route: '/applications/@me',
-  operationFamily: 'application',
-} as const
 
 const refused = (status: number, error: string, message: string, retryAfter?: number) => ({
   refused: { status, error, message, ...(retryAfter === undefined ? {} : { retryAfter }) },
@@ -130,7 +125,7 @@ export const actingBots = (
             )
       }
       const application = await botOf(bots, botId)
-        .agentAsStored(botId, APPLICATION)
+        .readApplication(botId)
         .catch(() => undefined)
       if (application === undefined) return unavailable()
       if (!application.ok) return unread(application.error)

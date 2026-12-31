@@ -659,15 +659,12 @@ export const methods = (env: Env) => {
         role: row.role,
       }))
     },
-    managedBots: async (userId: string, teamSince: number): Promise<ReadonlyArray<string>> => {
+    managedBots: async (userId: string): Promise<ReadonlyArray<string>> => {
       const { results } = await db
         .prepare(
-          `SELECT bot_team.bot_id FROM bot_team
-           JOIN bot_team_checks ON bot_team_checks.bot_id = bot_team.bot_id
-           WHERE bot_team.user_id = ? AND bot_team.role = 'manage'
-           AND bot_team_checks.checked_at >= ? ORDER BY bot_team.bot_id`,
+          "SELECT bot_id FROM bot_team WHERE user_id = ? AND role = 'manage' ORDER BY bot_id",
         )
-        .bind(userId, teamSince)
+        .bind(userId)
         .all<{ bot_id: string }>()
       return results.map(({ bot_id }) => bot_id)
     },
@@ -722,23 +719,34 @@ export const methods = (env: Env) => {
       ])
     },
     teamsToCheck: async (userId: string, before: number, limit: number) => {
-      // The person's own stale teams first, then hosted bots no one has read the team of, then
-      // every other stale team, oldest first, which may name them now: a new teammate finds a bot
-      // no agent has called since they joined.
+      // The person's own stale teams first, then hosted bots no one has tried to read the team of,
+      // then every other stale team, which may name them now: a new teammate finds a bot no agent has
+      // called since they joined. Each in the order last read or tried, so one that keeps failing
+      // goes behind the rest.
       const { results } = await db
         .prepare(
           `SELECT bot_id FROM (
-             SELECT bot_team.bot_id, 0 AS pass, 0 AS checked_at FROM bot_team
+             SELECT bot_team.bot_id, 0 AS pass, max(checked_at, tried_at) AS last FROM bot_team
              JOIN bot_team_checks ON bot_team_checks.bot_id = bot_team.bot_id
              WHERE bot_team.user_id = ?1 AND bot_team_checks.checked_at < ?2
              UNION ALL SELECT bots.id, 1, 0 FROM bots
              WHERE NOT EXISTS (SELECT 1 FROM bot_team_checks WHERE bot_team_checks.bot_id = bots.id)
-             UNION ALL SELECT bot_id, 2, checked_at FROM bot_team_checks WHERE checked_at < ?2
-           ) GROUP BY bot_id ORDER BY min(pass), min(checked_at), bot_id LIMIT ?3`,
+             UNION ALL SELECT bot_id, 2, max(checked_at, tried_at) FROM bot_team_checks
+             WHERE checked_at < ?2
+           ) GROUP BY bot_id ORDER BY min(pass), min(last), bot_id LIMIT ?3`,
         )
         .bind(userId, before, limit)
         .all<{ bot_id: string }>()
       return results.map(({ bot_id }) => bot_id)
+    },
+    tryBotTeam: async (botId: string, triedAt: number) => {
+      await db
+        .prepare(
+          `INSERT INTO bot_team_checks (bot_id, checked_at, tried_at) VALUES (?, 0, ?)
+           ON CONFLICT (bot_id) DO UPDATE SET tried_at = excluded.tried_at`,
+        )
+        .bind(botId, triedAt)
+        .run()
     },
     botTeamCheckedAt: async (botId: string) => {
       const row = await db

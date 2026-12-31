@@ -1,0 +1,114 @@
+// What someone does with a bot once it's deployed: read its logs, roll a workflow back, set a secret.
+import { stripVTControlCharacters } from 'node:util'
+import { findBot } from './bot.ts'
+import { grantLines, readConfig } from './config.ts'
+import { RelayError } from './relay.ts'
+import { callTool, type Listing, type Revision } from './tools.ts'
+
+/** What every command here takes. */
+export interface CommandOptions {
+  /** The project's directory, whose textile.toml names the bot. */
+  readonly directory: string
+  /** Shows the person a line. */
+  readonly print: (line: string) => void
+}
+
+/** One run, as `discord_workflow_logs` tells it. */
+interface Run {
+  readonly workflowName: string
+  readonly revision: number
+  readonly event: string
+  readonly outcome: string
+  readonly error: string | null
+  readonly logs: ReadonlyArray<string>
+  readonly receivedAt: string
+  readonly finishedAt: string
+}
+
+const botOf = async (directory: string) => findBot((await readConfig(directory)).applicationId)
+
+/**
+ * The lines of `text` without terminal control codes. A bot often logs what strangers wrote in
+ * Discord, which could otherwise rewrite what the terminal shows.
+ */
+const plainLines = (text: string) =>
+  stripVTControlCharacters(text)
+    .split(/\r?\n/)
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what goes.
+    .map((line) => line.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, ''))
+
+/** Show the bot's most recent runs, or one workflow's, the newest last. */
+export const showLogs = async ({
+  directory,
+  print,
+  ...query
+}: CommandOptions & { readonly name?: string; readonly failed: boolean }) => {
+  const { token } = await botOf(directory)
+  const { runs } = await callTool<{ readonly runs: ReadonlyArray<Run> }>(
+    token,
+    'discord_workflow_logs',
+    query,
+  )
+  if (runs.length === 0) print(query.failed ? 'No failed runs.' : 'No runs yet.')
+  for (const run of runs.toReversed()) {
+    const { workflowName, revision, event, outcome, receivedAt, finishedAt } = run
+    const took = Date.parse(finishedAt) - Date.parse(receivedAt)
+    print(`${receivedAt} ${workflowName} revision ${revision}: ${event} ${outcome} in ${took} ms`)
+    const said = run.error === null ? run.logs : [...run.logs, run.error]
+    for (const line of said.flatMap(plainLines)) print(`  ${line}`)
+  }
+}
+
+/**
+ * Enable revision `revision` of workflow `name`, or else the last one that ran before the current
+ * one. Only an older one counts, so rolling back again goes further back.
+ */
+export const rollBack = async ({
+  directory,
+  print,
+  name,
+  revision,
+}: CommandOptions & { readonly name: string; readonly revision: number | undefined }) => {
+  const { token } = await botOf(directory)
+  const earlier = async () => {
+    const { workflows, changes } = await callTool<Listing>(token, 'discord_workflow_list', {})
+    const current = workflows.find((workflow) => workflow.name === name)?.enabled?.revision
+    if (current === undefined) {
+      throw new RelayError(
+        `${name} isn't running. Name the revision to run: textile rollback ${name} <revision>.`,
+      )
+    }
+    if (current === 1) throw new RelayError(`${name} runs revision 1, its first.`)
+    const enabled = changes.find(
+      (change) =>
+        change.workflowName === name &&
+        change.action === 'enable' &&
+        (change.revision ?? current) < current,
+    )
+    if (enabled?.revision) return enabled.revision
+    // The bot's last few changes don't reach back that far. The revision before was likely the one,
+    // but it may never have run, so the person decides.
+    throw new RelayError(
+      `Textile's recent changes don't show which revision ran before ${current}. To run revision ${current - 1}: textile rollback ${name} ${current - 1}.`,
+    )
+  }
+  const enabled = await callTool<Revision>(token, 'discord_workflow_enable', {
+    name,
+    revision: revision ?? (await earlier()),
+  })
+  print(`Enabled ${name}, revision ${enabled.revision}, with these grants:`)
+  for (const line of grantLines(enabled.grants)) print(`  ${line}`)
+}
+
+/** Store the bot's secret `name`, whose value `read` asks for once the bot is known. */
+export const setSecret = async ({
+  directory,
+  print,
+  name,
+  read,
+}: CommandOptions & { readonly name: string; readonly read: () => Promise<string> }) => {
+  const bot = await botOf(directory)
+  const value = await read()
+  await callTool(bot.token, 'discord_secret_set', { name, value })
+  print(`Set ${name} for ${bot.name}.`)
+}

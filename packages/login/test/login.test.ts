@@ -518,8 +518,11 @@ describe('Client grants', () => {
       expect(recorded.map(({ bots }) => bots)).toEqual([[SECOND.id]])
     })
 
-    it('ticks an only bot from the start', async () => {
-      expect(offeredIn((await consenting([FIRST])).html)).toEqual([[FIRST.id, true]])
+    it('leaves an only bot for them to tick', async () => {
+      const { html, answer, recorded } = await consenting([FIRST])
+      expect(offeredIn(html)).toEqual([[FIRST.id, false]])
+      expect((await answer(html, 'allow', {})).status).toBe(302)
+      expect(recorded.map(({ bots }) => bots)).toEqual([[]])
     })
 
     it('adds a bot by its token without losing the sign-in, and never shows the token', async () => {
