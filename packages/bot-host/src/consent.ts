@@ -20,6 +20,7 @@ const Buttons = {
   'undo:all': { label: 'Undo', optedOut: false, scope: 'all' },
 } as const
 type ButtonId = keyof typeof Buttons
+type ButtonScope = (typeof Buttons)[ButtonId]['scope']
 /** Own keys only: `in` would also take `toString` and the rest of Object's prototype. */
 const isButton = (id: string): id is ButtonId => Object.hasOwn(Buttons, id)
 
@@ -35,16 +36,27 @@ const Copy = {
   'undo:all': 'Textile bots can relay your voice again.',
   failed: "I couldn't save that. Try again.",
 } as const
+/** The answer to an undo that isn't the person's newest opt-out's: they stay opted out. */
+const outdated = (kind: ButtonScope) =>
+  `This button is out of date, so you're still opted out. To undo that, press "${Buttons[`opt-out:${kind}`].label}" under my voice notice again, then Undo in my reply.`
 
-const row = (...ids: ReadonlyArray<ButtonId>) => ({
-  type: ACTION_ROW,
-  components: ids.map((id) => ({
-    type: BUTTON,
-    style: SECONDARY,
-    label: Buttons[id].label,
-    custom_id: `${CONSENT_PREFIX}${id}`,
-  })),
+const button = (id: ButtonId, suffix = '') => ({
+  type: BUTTON,
+  style: SECONDARY,
+  label: Buttons[id].label,
+  custom_id: `${CONSENT_PREFIX}${id}${suffix}`,
 })
+const row = (...components: ReadonlyArray<ReturnType<typeof button>>) => ({
+  type: ACTION_ROW,
+  components,
+})
+const NOTICE_BUTTONS = [row(button('opt-out:bot'), button('opt-out:all'))]
+/**
+ * The undo of the opt-out that click `optOutId` made. The ID is what makes the button count: Discord
+ * tells only Textile about clicks on its buttons, so no workflow can name one, and storage keeps
+ * it with the opt-out, for every bot host.
+ */
+const undoRow = (kind: ButtonScope, optOutId: string) => row(button(`undo:${kind}`, `:${optOutId}`))
 
 /** A click on a button, as `INTERACTION_CREATE` carries it. */
 interface Click {
@@ -57,14 +69,31 @@ interface Click {
   readonly data?: { readonly custom_id?: string }
 }
 
-/** Discord's answer to posting the notice: the message, or what is wrong with it. */
+/** Discord's answer about the notice: the message, or what is wrong with it. */
 interface MessageAnswer {
   readonly id?: string
+  /** When the message was edited, or null. */
+  readonly edited_timestamp?: string | null
+  readonly components?: ReadonlyArray<{
+    readonly components?: ReadonlyArray<{
+      readonly custom_id?: string
+      readonly label?: string
+      readonly disabled?: boolean
+    }>
+  }>
   readonly message?: string
   readonly errors?: {
     readonly content?: { readonly _errors?: ReadonlyArray<{ readonly message?: string }> }
   }
 }
+
+/** A message's buttons as people see and use them, to compare. */
+const buttonsIn = ({ components = [] }: MessageAnswer) =>
+  JSON.stringify(
+    components
+      .flatMap((row) => row.components ?? [])
+      .map(({ custom_id, label, disabled = false }) => [custom_id, label, disabled]),
+  )
 
 export interface ConsentOptions {
   readonly storage: Pick<Storage, 'setVoiceOptOut' | 'voiceOptedOut'>
@@ -96,8 +125,8 @@ export interface Consent {
     use: string | undefined,
   ) => Promise<PostedNotice>
   /**
-   * Why a posted notice no longer lets the bot receive: someone deleted it, or the bot may not
-   * look. `undefined` while it is up, and while Discord doesn't say.
+   * Why a posted notice no longer lets the bot receive: it was deleted or edited, or the bot may
+   * not look. `undefined` while it is up as posted, and while Discord doesn't say.
    */
   readonly noticeGone: (
     botId: string,
@@ -145,29 +174,30 @@ export const createConsent = ({
     if (!response.ok) throw new Error(`Discord answered ${response.status}`)
   }
 
-  /** Record the click. Resolves to the reply that says what happened. */
+  /**
+   * Record a click that opts out, as `optOutId`, or that undoes the opt-out click `optOutId` made.
+   * Resolves to the reply that says what happened.
+   */
   const record = async (
     botId: string,
     id: ButtonId,
     guildId: string,
     userId: string,
-    clickId: string,
+    optOutId: string,
   ) => {
     const { optedOut, scope: kind } = Buttons[id]
     const scope: VoiceOptOutScope = kind === 'all' ? { everywhere: true } : { botId, guildId }
     try {
-      await storage.setVoiceOptOut(scope, userId, optedOut, clickId)
+      const done = await storage.setVoiceOptOut(scope, userId, optedOut, optOutId)
+      if (!done) return { content: outdated(kind), components: [] }
       changed({ scope, userId, optedOut })
       // Then look again, in case another host changed it since.
       if (optedOut) changed({ scope, userId, optedOut: false })
-      return {
-        content: Copy[id],
-        components: optedOut ? [row(kind === 'all' ? 'undo:all' : 'undo:bot')] : [],
-      }
+      return { content: Copy[id], components: optedOut ? [undoRow(kind, optOutId)] : [] }
     } catch (cause) {
       log(`Recording a voice opt-out for bot ${botId} failed: ${String(cause)}`)
       // A failed undo keeps its button; a failed opt-out leaves the notice's buttons to retry.
-      return { content: Copy.failed, components: optedOut ? [] : [row(id)] }
+      return { content: Copy.failed, components: optedOut ? [] : [undoRow(kind, optOutId)] }
     }
   }
 
@@ -180,6 +210,15 @@ export const createConsent = ({
     }
     if (response?.status === 403) {
       return "The bot can't check that its notice stays up in the voice channel's chat, so it only sends audio. Receiving needs Read Message History there."
+    }
+    const message = (await response?.json().catch(() => undefined)) as MessageAnswer | undefined
+    if (!response?.ok || message === undefined) return undefined
+    // Textile never edits a notice, and an edit's time stays even if the text is put back.
+    if (
+      message.edited_timestamp != null ||
+      buttonsIn(message) !== buttonsIn({ components: NOTICE_BUTTONS })
+    ) {
+      return "The bot's notice was edited in the voice channel's chat, so it only sends audio. Join again to post it anew."
     }
     return undefined
   }
@@ -218,7 +257,7 @@ export const createConsent = ({
         body: JSON.stringify({
           content: `${use ?? Copy.undescribed}\n${Copy.optOut}`,
           allowed_mentions: { parse: [] },
-          components: [row('opt-out:bot', 'opt-out:all')],
+          components: NOTICE_BUTTONS,
         }),
       }).catch(() => undefined)
       const answer = (await response?.json().catch(() => undefined)) as MessageAnswer | undefined
@@ -247,7 +286,8 @@ export const createConsent = ({
       const click = interaction as Click
       const customId = click.data?.custom_id
       if (click.type !== MESSAGE_COMPONENT || !customId?.startsWith(CONSENT_PREFIX)) return false
-      const id = customId.slice(CONSENT_PREFIX.length)
+      const [action, kind, undoes = ''] = customId.slice(CONSENT_PREFIX.length).split(':')
+      const id = `${action}:${kind}`
       const userId = click.member?.user?.id
       // Notices are only posted in servers, so a click without one isn't from a notice.
       if (!isButton(id) || click.guild_id === undefined || userId === undefined) return true
@@ -263,7 +303,7 @@ export const createConsent = ({
       )
       // Only the writes take turns: a slow reply never holds up the next click's opt-out.
       const stored = (clicks.get(userId) ?? Promise.resolve()).then(() =>
-        record(botId, id, guildId, userId, click.id),
+        record(botId, id, guildId, userId, Buttons[id].optedOut ? click.id : undoes),
       )
       clicks.set(userId, stored)
       void stored.then(() => {
