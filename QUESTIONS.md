@@ -12,7 +12,8 @@ channel (#249). The terms should say that the text has to be true. Goes under "U
 > If your bot receives voice, Textile posts a notice in the channel first. You can replace its
 > description of how the audio is used. Your description must be truthful and verifiable: say what
 > your bot really does with the audio, including whether it is recorded and how long it is kept, in a
-> way that people in the channel and Textile can check.
+> way that people in the channel and Textile can check. Your bot must not post anything that imitates
+> Textile's notice or its buttons.
 
 ### 2. Is this opt-out wording right for the privacy policy?
 
@@ -96,3 +97,9 @@ agents and people both forget the script.
 
 It's an experiment from the start of the project that nothing uses, and it causes 33 of the repo's 38
 security alerts, among them the only critical one. Git keeps it.
+
+### 11. Should GitHub require a pull request with green checks for every change to `main`?
+
+It doesn't today. Recommended: yes. Every change already goes that way, so nothing changes in how you
+or your agents work. The steps are in #333, which also lets only `main` use the Cloudflare deploy
+token. Two of them need you: making the new token in Cloudflare, and the organisation's secrets.
