@@ -473,6 +473,30 @@ it('keeps asking Discord how to shard a bot until it answers', async () => {
   await storage.close()
 })
 
+it('leaves a newer token stored when it tries an older one again', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(100 * HOUR)
+  const clock = manualClock()
+  let failing = true
+  const bots = startHost(storage, clock, async (...request) =>
+    failing ? new Response(null, { status: 500 }) : gateway.discordFetch()(...request),
+  )
+  await bots.use(BOT_ID, 'private-token-a')
+
+  // The token is reset, and another host stores the new one, before this host tries again.
+  failing = false
+  const vault = createTokenVault(KEY, storage)
+  await vault.store(BOT_ID, 'private-token-b')
+  clock.advance(60_000)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+
+  expect((await vault.load(BOT_ID))?.token).toBe('private-token-b')
+  expect(gateway.connections).toEqual([])
+  await bots.close()
+  await gateway.close()
+  await storage.close()
+})
+
 it("spreads a bot's shards across hosts, and a leaving host's shards resume on the others", async () => {
   const storage = await inMemoryStorage()
   const gateway = await fakeGateway(100 * HOUR)
