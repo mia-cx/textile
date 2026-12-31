@@ -1,5 +1,6 @@
 import type { BuiltWorkflow, Bundler } from './bundle.ts'
 import { ScriptBuildError } from './errors.ts'
+import type { SourceScan } from './unsupported.ts'
 
 /** Long enough to wait out one stalled build's turn and run its own. */
 const REMOTE_TIMEOUT_MS = 10 * 60 * 1000
@@ -27,19 +28,18 @@ export const remoteBundler =
 
 /** Where the bundling Worker compiles a one-off script's source. */
 export const SCRIPT_PATH = '/script'
-/** Where it finds the Discord IDs a source writes into its literals. */
+/** Where it finds what publishing warns about in a source: its Discord IDs and collectors. */
 export const SCAN_PATH = '/ids'
 
 /**
  * What else publishing and scripts need esbuild for, from the bundling Worker, for central on
  * Cloudflare, which can't run esbuild: compiling a script, as `compileScript` does, and finding
- * a source's hard-coded IDs, as `hardCodedIds` does.
+ * what publishing warns about in a source, as `scanSource` does.
  */
 export const remoteScriptTools = (connection: BundlerConnection) => ({
   compileScript: async (source: string) =>
     (await post<{ code: string }>(connection, SCRIPT_PATH, { source })).code,
-  hardCodedIds: async (source: string) =>
-    (await post<{ ids: ReadonlyArray<string> }>(connection, SCAN_PATH, { source })).ids,
+  scanSource: (source: string) => post<SourceScan>(connection, SCAN_PATH, { source }),
 })
 
 /** `body` posted to `path`: the answer, or the ScriptBuildError bundling here would throw. */

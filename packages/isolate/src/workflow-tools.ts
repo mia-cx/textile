@@ -1,6 +1,7 @@
 import { defineResource, defineTool, ValidationError } from '@textile/core'
 import { DiscordRest } from '@textile/discord-api/relay'
 import { REVISIONS_KEPT, type WorkflowRevision } from '@textile/storage'
+import type { SourceScan } from '@textile/workflow-bundle'
 import { Context, Effect, Schema } from 'effect'
 import {
   ACTIVITY_API_PREFIX,
@@ -128,12 +129,23 @@ export const relayInstructions = (workflows: boolean) =>
 /** IDs a warning names before it says how many more it found. */
 const IDS_SHOWN = 5
 
-/** Publishing's advice, which never fails it: some IDs, like the bot's home server, belong. */
-const warningsFor = (ids: ReadonlyArray<string>) => {
-  if (ids.length === 0) return []
+/**
+ * Publishing's advice, which never fails it: some IDs, like the bot's home server, belong, and a
+ * collector's name may be the workflow's own.
+ */
+const warningsFor = ({ ids, collectors }: SourceScan) => {
   const more = ids.length > IDS_SHOWN ? ` and ${ids.length - IDS_SHOWN} more` : ''
   return [
-    `source: the Discord IDs written into it, ${ids.slice(0, IDS_SHOWN).join(', ')}${more}, tie the workflow to one server. Keep server-specific values in per-server settings, with defineSettings from 'textile'; see ${guide}.`,
+    ...(ids.length === 0
+      ? []
+      : [
+          `source: the Discord IDs written into it, ${ids.slice(0, IDS_SHOWN).join(', ')}${more}, tie the workflow to one server. Keep server-specific values in per-server settings, with defineSettings from 'textile'; see ${guide}.`,
+        ]),
+    ...(collectors.length === 0
+      ? []
+      : [
+          `source: it uses ${collectors.join(', ')}. discord.js's collectors throw in a workflow, since they wait for later events and each event runs in a fresh isolate: handle the later event in its own listener. Ignore this if the name is your own.`,
+        ]),
   ]
 }
 
@@ -173,13 +185,13 @@ export const workflowPublish = defineTool({
   title: 'Publish a workflow',
   description: [
     `Publish discord.js code that runs as this bot on Gateway events, cron schedules, and inbound HTTP requests, even while no agent is connected. Each publish stores the workflow's next immutable revision; it runs only once enabled with discord_workflow_enable. A workflow keeps its ${REVISIONS_KEPT} most recent revisions and the one it runs; publishing past that deletes the oldest, and an older revision goes once it stops running.`,
-    `Before writing a bot, read the guide ${guide}: build every feature for many servers, keep server-specific values such as roles and channels in per-server settings people change with the feature's own slash command (\`import { defineSettings } from 'textile'\`), and never write IDs into \`source\`. The result's \`warnings\` lists what to fix, such as hard-coded IDs; they never fail the publish.`,
+    `Before writing a bot, read the guide ${guide}: build every feature for many servers, keep server-specific values such as roles and channels in per-server settings people change with the feature's own slash command (\`import { defineSettings } from 'textile'\`), and never write IDs into \`source\`. The result's \`warnings\` lists what to fix, such as hard-coded IDs and collectors; they never fail the publish.`,
     `\`source\` is a module that creates a discord.js Client at the top level and adds listeners, as an ordinary bot does; \`login()\` does nothing. It can listen for ${[...WORKFLOW_EVENTS].join(', ')}, and receives the events its Client's intents cover. No top-level await.`,
     "Import discord.js, textile, node:*, and the npm packages listed in `dependencies`; pass a `lockfile` to pin every version. Packages install without their install scripts and are bundled for the isolate; one that can't run there fails the publish. The result's `packages` lists every version installed.",
     `To run on a schedule, list up to ${MAX_SCHEDULES} five-field cron expressions, in UTC and together at least ${MIN_SCHEDULE_INTERVAL_MINUTES} minutes apart, in the Client's \`schedules\` option, and listen for \`${SCHEDULE_EVENT}\` on that Client: \`new Client({ intents: [], schedules: ['0 9 * * *'] })\`, then \`client.on('${SCHEDULE_EVENT}', async ({ cron, scheduledAt }) => { ... })\`. Each tick runs once. A tick missed while the bot host was down or the bot offline runs late, once per schedule, when the bot is back online; earlier missed ticks are skipped, and \`scheduledAt\` says when it was due.`,
     `To do something later, such as lift a temporary ban or send a reminder, \`import { schedule, unschedule } from 'textile'\` and call \`const id = await schedule(when, handler, payload)\` in a listener or fetch handler. \`when\` is a duration (milliseconds, or '90s', '10m', '2h', '7d'), a Date, or a five-field cron in UTC, which repeats; either way it first fires within 366 days. \`handler\` must be a top-level export, \`export async function lift(payload, { id, scheduledAt }) { ... }\`, since closures end with the run. schedule() checks the handler on every call and throws, storing nothing, when it isn't an export; publishing also fails, naming the handler, where it can prove the mistake, such as an inline function passed to an imported \`schedule\`. The payload is plain data that JSON keeps, at most ${SCHEDULE_PAYLOAD_LIMIT_BYTES / 1024} KiB. Each firing calls the handler once, in a fresh run, within a minute after it falls due; one missed while the bot was offline runs late, once. It runs the workflow's enabled revision; a disabled workflow's schedules wait until it is enabled again, and deleting the workflow cancels them. \`await unschedule(id)\` cancels it, resolving whether it was pending. A bot has at most ${MAX_PENDING_SCHEDULES} schedules pending; discord_workflow_list shows them. Timers (setTimeout, setInterval) never outlive the run, and a run that ends with some waiting logs a warning.`,
     `To answer webhooks, default-export a fetch handler: \`export default { async fetch(request) { return new Response('ok') } }\`. Once enabled, every request to \`/workflows/<bot ID>/<name>\` on this relay, or any path below it, runs the handler, which may call Discord through a Client created at the top level. The route is public: anyone may call it, so verify the sender yourself, for example by checking a signature over \`await request.arrayBuffer()\`. Requests carry at most ${ROUTE_BODY_LIMIT_BYTES / 1024 / 1024} MiB. The response keeps only its status, body, and Content-Type, and a body over about 700 KiB fails.`,
-    `Each event, tick, or request runs in a fresh isolate, an event or tick for at most ${EVENT_TIMEOUT_MS / 1000} seconds and a request for ${ROUTE_TIMEOUT_MS / 1000}, so nothing in memory lasts between runs: publishing refuses collectors and awaitMessages, which would never fire. Caches start empty, so listeners may receive partial objects (check \`.partial\` and fetch). Without MessageContent, guild messages arrive without content unless they mention the bot. Events of one guild run in order. The bot's own messages are not delivered.`,
+    `Each event, tick, or request runs in a fresh isolate, an event or tick for at most ${EVENT_TIMEOUT_MS / 1000} seconds and a request for ${ROUTE_TIMEOUT_MS / 1000}, so nothing in memory lasts between runs. discord.js's collectors, awaitMessages, awaitReactions, awaitMessageComponent, and awaitModalSubmit wait for later events, so they throw: handle the later event in its own listener. Caches start empty, so listeners may receive partial objects (check \`.partial\` and fetch). Without MessageContent, guild messages arrive without content unless they mention the bot. Events of one guild run in order. The bot's own messages are not delivered.`,
     `To remember things between runs, \`import { kv } from 'textile'\`: \`await kv.get(key)\` returns the stored value or undefined, \`await kv.set(key, value)\` stores any JSON value, and \`await kv.delete(key)\` removes it. State belongs to the workflow: it lasts across runs, revisions, and restarts, and goes when the workflow is deleted. Keys and values together take at most ${KV_LIMIT_BYTES / 1024} KiB, and a key at most ${KV_KEY_LIMIT_BYTES} bytes; a set past either throws and stores nothing. Only one guild's non-interaction events run in order: interactions, route requests, direct messages from different channels, and other guilds' events run at the same time, so their writes to one key can interleave and the last one wins. Read console output and failures with discord_workflow_logs.`,
     "For real data, such as balances, ledgers, or anything queried by more than its key, publish with `database: true` and `import { db } from 'textile'`: the bot's D1 database, which every workflow of the bot that declares it shares, through D1's own API (`db.prepare(sql).bind(...).first()`, `.all()`, `.run()`, `.raw()`, `db.batch([...])`, `db.exec(sql)`). `db.batch` runs its statements as one transaction, committed whole or not at all, so check and debit a balance in the same batch: insert the ledger row with its NOT NULL cost from `(SELECT ?3 FROM balances WHERE member = ?1 AND coins >= ?3)`, which fails the batch when the member can't pay, then debit. Two concurrent purchases one balance covers then never both succeed. Use the database only in listeners and fetch handlers, never while the module loads. Create and migrate its tables with discord_database_query. It needs workflows to run on Workers for Platforms.",
     "To use a credential, such as a webhook's shared secret or an API key, never write it in `source`: set it with discord_secret_set, list its name in `secrets`, and read it with `import { secrets } from 'textile'`, then `await secrets.get('NAME')` in a listener or fetch handler. A secret the workflow doesn't declare can't be read, and enabling fails while a declared one is unset.",
@@ -209,8 +221,8 @@ export const workflowPublish = defineTool({
           ...(args.activity === undefined ? {} : { activity: args.activity }),
         }),
       )
-      const ids = yield* Effect.promise(() => host.hardCodedIds(args.source))
-      return { ...describeRevision(revision, host), enabled: false, warnings: warningsFor(ids) }
+      const scan = yield* Effect.promise(() => host.scanSource(args.source))
+      return { ...describeRevision(revision, host), enabled: false, warnings: warningsFor(scan) }
     }),
 })
 

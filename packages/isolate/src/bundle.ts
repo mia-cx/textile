@@ -6,9 +6,10 @@ import {
   bundleWorkflow as bundleWith,
   compileScript,
   type Esbuild,
-  hardCodedIds,
   makeBundler,
+  type SourceScan,
   STUBS,
+  scanSource,
   WORKERD,
 } from '@textile/workflow-bundle'
 import { build, type Plugin, transform } from 'esbuild'
@@ -95,9 +96,8 @@ export const prepareScript = async (source: string): Promise<ReadonlyArray<Scrip
 export const bundleWorkflow = (source: string): Promise<string> =>
   bundleWith(source, new Map(), esbuild)
 
-/** The Discord IDs written into a workflow's literals: what per-server settings should hold. */
-export const hardCodedIdsIn = (source: string): Promise<ReadonlyArray<string>> =>
-  hardCodedIds(source, esbuild)
+/** What publishing warns about in a workflow's source. */
+export const scanSourceIn = (source: string): Promise<SourceScan> => scanSource(source, esbuild)
 
 /** Publishing's bundler in this process, installing from `registry`, npm's by default. */
 export const localBundler = (registry?: string): Bundler => makeBundler(esbuild, registry)

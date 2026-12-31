@@ -9,9 +9,9 @@ import { activityTarget } from './activities.ts'
 import { type KvStore, makeBroker, type Presence, type ScheduleStore, storedKv } from './broker.ts'
 import {
   bundleWorkflow,
-  hardCodedIdsIn,
   localBundler,
   type ScriptModule,
+  scanSourceIn,
   withRuntime,
 } from './bundle.ts'
 import type { Dispatch } from './dispatch.ts'
@@ -1061,7 +1061,7 @@ export const makeWorkflowHost = ({
       storage,
       bundler,
       probe: async (caller, bundle) => loaded(caller, await withRuntime(bundle)),
-      scanIds: hardCodedIdsIn,
+      scan: scanSourceIn,
       secrets,
       dispatch,
       activityHost,

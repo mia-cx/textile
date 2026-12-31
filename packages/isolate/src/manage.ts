@@ -12,7 +12,12 @@ import type {
   WorkflowGrants,
   WorkflowRevision,
 } from '@textile/storage'
-import { type Bundler, ScriptBuildError, type WorkflowSource } from '@textile/workflow-bundle'
+import {
+  type Bundler,
+  ScriptBuildError,
+  type SourceScan,
+  type WorkflowSource,
+} from '@textile/workflow-bundle'
 import {
   ACTIVITY_CLIENT_SECRET,
   type ActivityInput,
@@ -133,8 +138,8 @@ export interface WorkflowManager {
    * null on a relay that serves no Activities.
    */
   readonly activityTarget: (botId: string, name: string) => string | null
-  /** The Discord IDs written into the source's literals: what per-server settings should hold. */
-  readonly hardCodedIds: (source: string) => Promise<ReadonlyArray<string>>
+  /** What publishing warns about in a source. */
+  readonly scanSource: (source: string) => Promise<SourceScan>
   readonly list: (botId: string) => Promise<WorkflowListing>
   /** Seal and store a bot's secret under `name`, replacing any value it had. */
   readonly setSecret: (caller: WorkflowCaller, name: string, value: string) => Promise<void>
@@ -176,8 +181,8 @@ export interface WorkflowManagerOptions {
   readonly bundler: Bundler
   /** Load a bundled revision once, calling nothing, to learn what it listens for. */
   readonly probe: (caller: WorkflowCaller, bundle: string) => Promise<ScriptOutcome>
-  /** Find the Discord IDs a source writes into its literals. */
-  readonly scanIds: (source: string) => Promise<ReadonlyArray<string>>
+  /** Find what publishing warns about in a source. */
+  readonly scan: (source: string) => Promise<SourceScan>
   readonly secrets: Pick<SecretVault, 'set' | 'delete' | 'list'>
   /** The dispatch Worker, which serves bots' databases and runs enabled revisions as user Workers. */
   readonly dispatch?: Pick<Dispatch, 'query' | 'deploy' | 'retire'> | undefined
@@ -242,7 +247,7 @@ export const makeWorkflowManager = ({
   storage,
   bundler,
   probe: load,
-  scanIds,
+  scan,
   secrets,
   dispatch,
   activityHost,
@@ -392,7 +397,7 @@ export const makeWorkflowManager = ({
 
     activityTarget: activityTargetOf,
 
-    hardCodedIds: scanIds,
+    scanSource: scan,
 
     queryDatabase: async (caller, query) => {
       if (dispatch === undefined) {

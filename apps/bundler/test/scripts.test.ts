@@ -4,7 +4,7 @@ import { bundlerServer } from '../src/testing.ts'
 
 /**
  * What central on Cloudflare needs esbuild for, from the bundling Worker as wrangler bundles it:
- * compiling a script and finding a source's hard-coded IDs. Neither installs anything.
+ * compiling a script and finding what publishing warns about. Neither installs anything.
  */
 let worker: Awaited<ReturnType<typeof bundlerServer>>
 let tools: ReturnType<typeof remoteScriptTools>
@@ -31,9 +31,9 @@ it('answers a script that does not compile with the issues an agent can fix', as
   expect((failed as ScriptBuildError).issues.join('\n')).toMatch(/^script\.ts:1:/)
 })
 
-it('finds the Discord IDs a source writes into its literals', async () => {
-  const ids = await tools.hardCodedIds(
-    "const channel = '123456789012345678'\nexport default { fetch: () => new Response(channel) }",
+it('finds the Discord IDs and collectors in a source', async () => {
+  const scan = await tools.scanSource(
+    "const channel = '123456789012345678'\nexport const ask = (m) => m.awaitReactions(channel)",
   )
-  expect(ids).toEqual(['123456789012345678'])
+  expect(scan).toEqual({ ids: ['123456789012345678'], collectors: ['awaitReactions'] })
 })

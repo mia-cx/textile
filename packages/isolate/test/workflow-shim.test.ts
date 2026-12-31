@@ -247,6 +247,67 @@ describe('the discord.js shim', () => {
     })
   })
 
+  it('throws whenever discord.js makes a collector, and logs why even where the caller catches it', async () => {
+    const outcome = await makeIsolateHost().run({
+      botId: BOT.id,
+      queue: BOT.id,
+      botUser: BOT,
+      modules: await prepareScript(`
+import * as discord from 'discord.js'
+const client = new discord.Client({ intents: [] })
+const names = []
+const makes = async (name, make) => {
+  try {
+    await make()
+  } catch (error) {
+    names.push(name + ': ' + error.message.includes('fresh isolate'))
+  }
+}
+client.on('interactionCreate', async (i) => {
+  const { channel } = i
+  const message = channel.messages._add({ id: '900000000000000001', channel_id: channel.id })
+  await makes('awaitMessages', () => channel.awaitMessages())
+  await makes('awaitReactions', () => message.awaitReactions())
+  await makes('message.awaitMessageComponent', () => message.awaitMessageComponent())
+  await makes('channel.awaitMessageComponent', () => channel.awaitMessageComponent())
+  await makes('awaitModalSubmit', () => i.awaitModalSubmit({ time: 1_000 }))
+  await makes('createMessageCollector', () => channel.createMessageCollector())
+  await makes('createReactionCollector', () => message.createReactionCollector())
+  await makes('createMessageComponentCollector', () => message.createMessageComponentCollector())
+  await makes('InteractionCollector', () => new discord.InteractionCollector(client))
+  await makes('a class of its own', () => new (class extends discord.Collector {})(client))
+  console.log(names.join())
+  await i.awaitModalSubmit({ time: 1_000 })
+})
+`),
+      timeoutMs: 10_000,
+      input: { event: slashCommand },
+      broker: async () => new Response(null, { status: 404 }),
+    })
+
+    const why = expect.stringMatching(/fresh isolate.*its own listener/)
+    expect(outcome).toEqual({
+      outcome: 'threw',
+      error: { name: 'Error', message: why },
+      logs: [
+        ...Array(10).fill(why),
+        [
+          'awaitMessages: true',
+          'awaitReactions: true',
+          'message.awaitMessageComponent: true',
+          'channel.awaitMessageComponent: true',
+          'awaitModalSubmit: true',
+          'createMessageCollector: true',
+          'createReactionCollector: true',
+          'createMessageComponentCollector: true',
+          'InteractionCollector: true',
+          'a class of its own: true',
+        ].join(),
+        why,
+      ],
+    })
+  })
+
   /** Every event a workflow may listen for, each with a default-options client, as most are written. */
   const LOGGER = `
 import { Client } from 'discord.js'
