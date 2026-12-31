@@ -115,17 +115,74 @@ const closureOf = (roots: ReadonlyArray<string>, schemas: Record<string, unknown
   return [...seen].sort()
 }
 
-/** Rewrite `#/components/schemas/X` to `#/$defs/X` so the map is a self-contained JSON Schema. */
-const rewriteRefs = (node: unknown): unknown => {
-  if (Array.isArray(node)) return node.map(rewriteRefs)
+/** The schema an operation's inline request body gets, such as `BulkDeleteMessagesBody`. */
+const inlineBodyName = (operationId: string) =>
+  `${operationId
+    .split('_')
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join('')}Body`
+
+/**
+ * Give every request body the spec writes inline a name among the component schemas, and point the
+ * operation at it, so each body is a named schema from here on. JSON is preferred, as that is how
+ * bodies are sent; the few operations without it take their one other content type.
+ */
+const nameInlineBodies = (spec: Spec) => {
+  const { schemas } = spec.components
+  for (const pathItem of Object.values(spec.paths)) {
+    for (const method of METHODS) {
+      const op = pathItem[method.toLowerCase()] as RawOperation | undefined
+      const contents = Object.values(op?.requestBody?.content ?? {})
+      if (op === undefined || contents.some(({ schema }) => refName(schema?.$ref) !== undefined))
+        continue
+      const content = op.requestBody?.content['application/json'] ?? contents[0]
+      if (content?.schema === undefined) continue
+      const name = inlineBodyName(op.operationId)
+      if (name in schemas) throw new Error(`The spec already has a schema named ${name}.`)
+      schemas[name] = content.schema
+      content.schema = { $ref: `#/components/schemas/${name}` }
+    }
+  }
+}
+
+/** Fields holding a permission bitfield. */
+const PERMISSION_FIELDS = new Set(['allow', 'deny', 'permissions', 'default_member_permissions'])
+
+/**
+ * `schema`, the property `field`, also taking a permission bitfield as a string of digits where
+ * the spec has only an integer: the string is what Discord documents and returns.
+ */
+const withPermissionString = (field: string, schema: unknown): unknown => {
+  if (!PERMISSION_FIELDS.has(field)) return schema
+  const { type } = schema as { readonly type?: string | ReadonlyArray<string> }
+  const types = [type ?? []].flat()
+  return types.includes('integer') && !types.includes('string')
+    ? { ...(schema as object), type: [...types, 'string'], pattern: '^[0-9]+$' }
+    : schema
+}
+
+/**
+ * Rewrite `#/components/schemas/X` to `#/$defs/X` so the map is a self-contained JSON Schema, and
+ * correct what in the spec would refuse a valid body: permission bitfields only as integers, and
+ * an empty `enum`, which allows nothing.
+ */
+const rewriteSchema = (node: unknown): unknown => {
+  if (Array.isArray(node)) return node.map(rewriteSchema)
   if (node === null || typeof node !== 'object') return node
 
   const out: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
-    out[key] =
-      key === '$ref' && typeof value === 'string' && value.startsWith('#/components/schemas/')
-        ? `#/$defs/${value.slice('#/components/schemas/'.length)}`
-        : rewriteRefs(value)
+    if (key === 'enum' && Array.isArray(value) && value.length === 0) continue
+    if (key === '$ref' && typeof value === 'string') {
+      out[key] = value.replace('#/components/schemas/', '#/$defs/')
+    } else if (key === 'properties') {
+      out[key] = Object.fromEntries(
+        Object.entries(value as Record<string, unknown>).map(([field, schema]) => [
+          field,
+          withPermissionString(field, rewriteSchema(schema)),
+        ]),
+      )
+    } else out[key] = rewriteSchema(value)
   }
   return out
 }
@@ -415,6 +472,8 @@ const main = () => {
     Override
   >
 
+  nameInlineBodies(spec)
+
   // Interned token table: 3117 instances over 243 distinct strings.
   const tokenIds = new Map<string, number>()
   const internToken = (token: string): number => {
@@ -448,7 +507,7 @@ const main = () => {
 
   const definitions: Record<string, unknown> = {}
   for (const name of Object.keys(spec.components.schemas).sort()) {
-    definitions[name] = rewriteRefs(spec.components.schemas[name])
+    definitions[name] = rewriteSchema(spec.components.schemas[name])
   }
 
   writeOutput(
