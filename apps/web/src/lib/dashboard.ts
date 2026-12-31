@@ -52,6 +52,8 @@ const DID: { readonly [action in Change['action']]: (change: Change) => string }
     `cancelled a scheduled call to ${subject} in ${workflowName}`,
   'write-database': ({ subject }) => `ran ${subject} in the database`,
   'set-token': () => 'set the token',
+  'set-settings': ({ subject }) => `changed the settings of ${subject}`,
+  'reset-settings': ({ subject }) => `turned off ${subject}`,
 }
 
 const FROM = { agent: ' through an agent', dashboard: ' from the dashboard' } as const

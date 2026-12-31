@@ -128,11 +128,14 @@ export interface ChangeLogEntry {
     | 'cancel-schedule'
     | 'write-database'
     | 'set-token'
+    | 'set-settings'
+    | 'reset-settings'
   /** The revision published or enabled; null for every other change. */
   readonly revision: number | null
   /**
    * What it touched besides a workflow, never a value: a secret's name, a stored value's key, a
-   * schedule's handler, or a database write's statement and table, such as `INSERT INTO users`.
+   * schedule's handler, a database write's statement and table, such as `INSERT INTO users`, or the
+   * feature and server whose settings changed, such as `autorole in server 223456789012345678`.
    */
   readonly subject: string | null
   readonly actorId: string
@@ -624,6 +627,23 @@ export interface Storage {
     readonly values: ReadonlyArray<{ readonly key: string; readonly value: string }>
     readonly more: boolean
   }>
+  /**
+   * The bots with an enabled workflow that keeps what it declared with `defineSettings` under
+   * `key`, in ID order, but for those whose token Discord refused. A workflow whose source no
+   * longer calls it declares nothing, whatever an earlier revision kept.
+   */
+  readonly botsWithSettings: (key: string) => Promise<ReadonlyArray<string>>
+  /** What each enabled workflow of a bot `botsWithSettings` names keeps under `key`, as JSON text. */
+  readonly declaredSettings: (
+    botId: string,
+    key: string,
+  ) => Promise<
+    ReadonlyArray<{
+      readonly workflowId: string
+      readonly workflowName: string
+      readonly value: string
+    }>
+  >
   /** A workflow's stored value for `key`, as JSON text. */
   readonly loadWorkflowValue: (workflowId: string, key: string) => Promise<string | undefined>
   /**
@@ -868,6 +888,8 @@ const REMOTE = {
   pendingSchedules: true,
   workflowIdOf: true,
   listWorkflowValues: true,
+  botsWithSettings: true,
+  declaredSettings: true,
   loadWorkflowValue: true,
   storeWorkflowValue: true,
   deleteWorkflowValue: true,

@@ -10,6 +10,7 @@ import { Config, ConfigProvider, Effect } from 'effect'
 import { type AgentBroker, botOf } from './broker.ts'
 import { callRecorder, createCentral, type LocalTools, recordAgentCalls } from './central.ts'
 import { createDashboard } from './dashboard.ts'
+import { createServers } from './servers.ts'
 import { teamRefresher } from './team.ts'
 import { tokenReplacer } from './token.ts'
 
@@ -298,6 +299,21 @@ const centralFor = (
           }),
       }),
     }),
+    ...(storage !== undefined &&
+      bots !== undefined && {
+        servers: createServers({
+          storage,
+          bots: {
+            serversAmong: async (botId, guildIds) =>
+              botOf(bots, botId).serversAmong(botId, guildIds),
+            server: async (botId, guildId, userId) =>
+              botOf(bots, botId).server(botId, guildId, userId),
+            user: async (botId) => botOf(bots, botId).user(botId),
+          },
+          guilds: login.guilds,
+          log,
+        }),
+      }),
     ...(local !== undefined && { tools: local.tools }),
   })
 }

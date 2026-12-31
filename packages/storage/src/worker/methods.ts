@@ -84,6 +84,16 @@ const HELD = `EXISTS (
 )`
 /** Discord's close codes for refused intents: invalid (4013), or privileged and not allowed (4014). */
 const INTENT_REFUSALS = '4013, 4014'
+/**
+ * Each enabled workflow `w` and what it keeps under the key `?1`, while its source still calls
+ * `defineSettings` and Discord takes its bot's token: one with refused intents still works.
+ */
+const DECLARING_SETTINGS = `workflow_kv kv
+  JOIN workflows w ON w.id = kv.workflow_id AND kv.key = ?1
+  JOIN workflow_revisions r ON r.workflow_id = w.id AND r.revision = w.enabled_revision
+    AND instr(r.source, 'defineSettings') > 0
+  JOIN bots ON bots.id = w.bot_id
+    AND (bots.rejected_code IS NULL OR bots.rejected_code IN (${INTENT_REFUSALS}))`
 /** Every enabled workflow's intents, OR-ed together a bit at a time, since SQLite has no bit_or. */
 const INTENTS = `coalesce((
   WITH RECURSIVE bits(v) AS (SELECT 1 UNION ALL SELECT v * 2 FROM bits WHERE v < 1073741824)
@@ -1229,6 +1239,23 @@ export const methods = (env: Env) => {
         .bind(botId, name, after, after, limit + 1)
         .all<{ key: string; value: string }>()
       return { values: results.slice(0, limit), more: results.length > limit }
+    },
+    botsWithSettings: async (key: string) => {
+      const { results } = await db
+        .prepare(`SELECT DISTINCT w.bot_id FROM ${DECLARING_SETTINGS} ORDER BY w.bot_id`)
+        .bind(key)
+        .all<{ bot_id: string }>()
+      return results.map((row) => row.bot_id)
+    },
+    declaredSettings: async (botId: string, key: string) => {
+      const { results } = await db
+        .prepare(
+          `SELECT w.id, w.name, kv.value FROM ${DECLARING_SETTINGS}
+           WHERE w.bot_id = ?2 ORDER BY w.name`,
+        )
+        .bind(key, botId)
+        .all<{ id: string; name: string; value: string }>()
+      return results.map(({ id, name, value }) => ({ workflowId: id, workflowName: name, value }))
     },
     loadWorkflowValue: async (workflowId: string, key: string) => {
       const row = await db

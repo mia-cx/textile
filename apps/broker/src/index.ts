@@ -8,8 +8,8 @@
 import { DurableObject, RpcTarget } from 'cloudflare:workers'
 import { OperationCatalog } from '@mia-cx/discord-catalog'
 import { DiscordApiError, McpRequestContext, type Principal } from '@textile/core'
-import type { RemoteAnswer, RemoteCall } from '@textile/discord-api/remote'
-import { createRateLimiter, DiscordRest } from '@textile/discord-api/rest'
+import { outcomeOf, type RemoteAnswer, type RemoteCall } from '@textile/discord-api/remote'
+import { createRateLimiter, type DiscordRequest, DiscordRest } from '@textile/discord-api/rest'
 import {
   ACTIVITY_CLIENT_SECRET,
   AGENT_NAME,
@@ -101,6 +101,8 @@ const SERVED_TTL_MS = 10 * 60 * 1000
 const CONNECTED_HEADER = 'x-textile-connected'
 const UNAUTHORIZED = 401
 const UNAVAILABLE = 503
+/** The most of a bot's servers Discord lists at once. */
+const GUILDS_PER_PAGE = 200
 
 /** Who a workflow's Discord calls run as, for the REST client's request context. */
 const WORKFLOW_PRINCIPAL: Principal = { id: 'workflow', kind: 'discord-bot', scopes: new Set() }
@@ -503,6 +505,71 @@ export class Bot extends DurableObject<Env> {
   user(botId: string): Promise<unknown> {
     this.#serving(botId)
     return this.#user.get()
+  }
+
+  /** Discord's answer to a `GET` of `route`, or undefined where the bot may not or can't find it. */
+  async #read(
+    route: DiscordRequest['route'],
+    operationFamily: string,
+    query?: Record<string, string>,
+  ) {
+    const read = await Effect.runPromise(
+      outcomeOf(
+        this.#discord(`Bot ${this.#botId}`)(
+          {
+            method: 'GET',
+            route,
+            operationFamily,
+            ...(query === undefined ? {} : { query: new URLSearchParams(query) }),
+          },
+          AbortSignal.timeout(REST.timeoutMs),
+        ),
+      ),
+    )
+    if (read.ok) return read.value
+    const { error } = read
+    if (error._tag === 'DiscordApiError' && [403, 404].includes(error.httpStatus ?? 0))
+      return undefined
+    throw error
+  }
+
+  /**
+   * Which of the servers `guildIds` the bot is in now. Discord lists a bot's servers by ID, so a
+   * page starts at the first one still in question: never more pages than servers asked about.
+   */
+  async serversAmong(botId: string, guildIds: ReadonlyArray<string>) {
+    this.#serving(botId)
+    const found: string[] = []
+    let left = guildIds.toSorted((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1))
+    for (let first = left[0]; first !== undefined; first = left[0]) {
+      const page = (await this.#read('/users/@me/guilds', 'user', {
+        after: String(BigInt(first) - 1n),
+        limit: String(GUILDS_PER_PAGE),
+      })) as ReadonlyArray<{ readonly id: string }> | undefined
+      const ids = (page ?? []).map(({ id }) => id)
+      found.push(...left.filter((id) => ids.includes(id)))
+      const last = ids.at(-1)
+      if (last === undefined || ids.length < GUILDS_PER_PAGE) break
+      left = left.filter((id) => BigInt(id) > BigInt(last))
+    }
+    return found
+  }
+
+  /**
+   * Server `guildId` with its roles and channels, and its member `userId`, as Discord has them
+   * now, or undefined when the bot or the person isn't in it. Never kept, so what a member may do
+   * is always judged on what they are at that moment.
+   */
+  async server(botId: string, guildId: string, userId: string) {
+    // Asked first, since Discord counts what a bot is refused against it.
+    if ((await this.serversAmong(botId, [guildId])).length === 0) return undefined
+    const [guild, member, channels] = await Promise.all([
+      this.#read(`/guilds/${guildId}`, 'guild'),
+      this.#read(`/guilds/${guildId}/members/${userId}`, 'guild'),
+      this.#read(`/guilds/${guildId}/channels`, 'guild'),
+    ])
+    if (guild === undefined || member === undefined || channels === undefined) return undefined
+    return { guild, member, channels }
   }
 
   /**
