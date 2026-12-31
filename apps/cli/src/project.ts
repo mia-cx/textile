@@ -66,8 +66,12 @@ const joinFiles = async (directory: string, main: string) => {
   return { source: outputFiles.map(({ text }) => text).join(''), packages: [...new Set(packages)] }
 }
 
-/** The parts of a package-lock.json entry that say what else it needs. */
+/** The parts of a package-lock.json entry that say what else it needs, and what needs it. */
 interface LockEntry {
+  /** Only development needs it. */
+  readonly dev?: boolean
+  /** Development needs it, and a package the project ships can use it. */
+  readonly devOptional?: boolean
   readonly dependencies?: Readonly<Record<string, string>>
   readonly optionalDependencies?: Readonly<Record<string, string>>
   readonly peerDependencies?: Readonly<Record<string, string>>
@@ -88,23 +92,27 @@ export const trimLockfile = (lockfile: string, names: ReadonlyArray<string>) => 
     throw new RelayError(`${LOCKFILE} is from npm 6 or older. Run npm install with a newer npm.`)
   }
   const kept: Record<string, LockEntry> = {}
-  /** Keep the package that Node finds under `name` from `from`, nearest node_modules first. */
-  const keep = (name: string, from: string): void => {
+  /**
+   * Keep the package that Node finds under `name` from `from`, nearest node_modules first. An
+   * optional peer isn't kept when only the project's development needs it, as TypeScript often is.
+   */
+  const keep = (name: string, from: string, optionalPeer = false): void => {
     if (PROVIDED.includes(name)) return
     const path = `${from}node_modules/${name}`
     const entry = packages[path]
     if (entry === undefined) {
       // npm skips optional packages and unmet peers, and Textile names any other that's missing.
-      if (from !== '') keep(name, from.slice(0, from.lastIndexOf('node_modules/')))
+      if (from !== '') keep(name, from.slice(0, from.lastIndexOf('node_modules/')), optionalPeer)
       return
     }
-    if (kept[path] !== undefined) return
+    if (kept[path] !== undefined || (optionalPeer && (entry.dev || entry.devOptional))) return
     kept[path] = entry
-    const peers = Object.keys(entry.peerDependencies ?? {}).filter(
-      (peer) => entry.peerDependenciesMeta?.[peer]?.optional !== true,
-    )
-    const needs = { ...entry.dependencies, ...entry.optionalDependencies }
-    for (const need of [...Object.keys(needs), ...peers]) keep(need, `${path}/`)
+    for (const need of Object.keys({ ...entry.dependencies, ...entry.optionalDependencies })) {
+      keep(need, `${path}/`)
+    }
+    for (const peer of Object.keys(entry.peerDependencies ?? {})) {
+      keep(peer, `${path}/`, entry.peerDependenciesMeta?.[peer]?.optional)
+    }
   }
   for (const name of names) keep(name, '')
   return JSON.stringify({ lockfileVersion, packages: kept })

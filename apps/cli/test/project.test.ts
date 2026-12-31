@@ -21,8 +21,8 @@ it('pins only what a workflow imports, each package at the version Node would lo
         version: '1.0.0',
         dependencies: { loud: '2', 'discord.js': '14' },
         optionalDependencies: { 'only-on-windows': '1' },
-        peerDependencies: { typescript: '5', words: '1' },
-        peerDependenciesMeta: { typescript: { optional: true } },
+        peerDependencies: { typescript: '5', words: '1', colors: '1' },
+        peerDependenciesMeta: { typescript: { optional: true }, colors: { optional: true } },
       },
       'node_modules/shout/node_modules/loud': { version: '2.0.0', dependencies: { words: '1' } },
       'node_modules/loud': { version: '1.0.0' },
@@ -30,10 +30,13 @@ it('pins only what a workflow imports, each package at the version Node would lo
       'node_modules/words': { version: '1.0.0', dependencies: { shout: '1' } },
       'node_modules/discord.js': { version: '14.27.0' },
       'node_modules/chalk': { version: '1.0.0' },
-      'node_modules/typescript': { version: '5.0.0', dev: true },
+      // An optional peer the project chose to install, and one that's only a development tool.
+      'node_modules/colors': { version: '1.0.0' },
+      'node_modules/typescript': { version: '5.0.0', devOptional: true },
     },
   })
   expect(Object.keys(JSON.parse(trimLockfile(lockfile, ['shout'])).packages).sort()).toEqual([
+    'node_modules/colors',
     'node_modules/shout',
     'node_modules/shout/node_modules/loud',
     'node_modules/words',
