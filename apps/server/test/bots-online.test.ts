@@ -56,6 +56,12 @@ describe('bot hosting', () => {
       // Leases are proven in the bot-host suite; keep their lapses out of this window too.
       leaseTtlMs: 100 * HOUR,
     })
+    const recorded: Array<Promise<void>> = []
+    const use: typeof bots.use = (...call) => {
+      const done = bots.use(...call)
+      recorded.push(done)
+      return done
+    }
     const relay = createRelay(
       config,
       executor(
@@ -64,14 +70,20 @@ describe('bot hosting', () => {
             raw: undefined as never,
             request: () => Effect.succeed({ id: BOT_ID, bot: true }),
           }),
-        { bots },
+        { bots: { ...bots, use } },
       ),
       discordOAuth().fetch,
     )
     const { tokens } = await login(relay)
+    // The relay answers before a call is recorded. One recorded after the clock moved on would
+    // count from then, and keep the bot online longer.
+    const call = async () => {
+      const { status } = await relay.fetch(listTools(tokens.access_token))
+      await Promise.all(recorded)
+      return status
+    }
 
-    expect((await relay.fetch(listTools(tokens.access_token))).status).toBe(200)
-    await vi.waitFor(async () => expect(await storage.loadBot(BOT_ID)).toBeDefined())
+    expect(await call()).toBe(200)
     expect((await storage.loadBot(BOT_ID))?.sealedToken).not.toContain(TOKEN)
     expect((await vault.load(BOT_ID))?.token).toBe(TOKEN)
     await vi.waitFor(() =>
@@ -81,15 +93,10 @@ describe('bot hosting', () => {
       }),
     )
 
-    await Promise.all([
-      relay.fetch(listTools(tokens.access_token)),
-      relay.fetch(listTools(tokens.access_token)),
-    ])
+    await Promise.all([call(), call()])
     clock.advance(23 * HOUR)
-    await relay.fetch(listTools(tokens.access_token))
-    await vi.waitFor(async () =>
-      expect((await storage.loadBot(BOT_ID))?.online?.until).toBe(47 * HOUR),
-    )
+    await call()
+    expect((await storage.loadBot(BOT_ID))?.online?.until).toBe(47 * HOUR)
     // 46 hours after first use, but only 23 after the last call.
     clock.advance(23 * HOUR)
     await new Promise((resolve) => setTimeout(resolve, 100))
