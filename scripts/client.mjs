@@ -17,7 +17,9 @@ const forward = async (message) => {
   const controller = new AbortController()
   if (message.id !== undefined) controllers.set(message.id, controller)
   try {
-    for (const result of await mcpRequest(message, protocol, controller.signal)) {
+    for (const result of await mcpRequest(message, protocol, {
+      signal: controller.signal,
+    })) {
       if (message.method === 'initialize' && typeof result.result?.protocolVersion === 'string') {
         protocol = result.result.protocolVersion
       }

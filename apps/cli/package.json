@@ -1,16 +1,15 @@
 {
-  "name": "@textile/cli",
+  "name": "@mia-cx/textile",
   "version": "0.1.0",
   "private": true,
+  "description": "Deploy hand-written Discord bots to Textile from a terminal.",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "bin": {
     "textile": "./dist/bin.js"
   },
   "dependencies": {
-    "@textile/auth": "workspace:*",
-    "@textile/core": "workspace:*",
-    "@textile/persistence": "workspace:*",
-    "@effect/platform-node": "4.0.0-beta.107",
-    "effect": "4.0.0-beta.107"
+    "esbuild": "0.28.1",
+    "smol-toml": "1.9.1"
   }
 }
