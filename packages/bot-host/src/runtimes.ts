@@ -1295,8 +1295,9 @@ export const createBotRuntimes = ({
         for (const { cancel } of retries.values()) cancel()
         retries.clear()
         if (drain !== undefined) {
-          // The passes that renew the leases have stopped, so this buys the drain its time.
-          await leases
+          // The passes that renew the leases have stopped, so this buys the drain its time. Not
+          // waited for: storage may be slow, and a renewal after the release below does nothing.
+          void leases
             .renew()
             .catch((cause) => log(`Renewing this host's leases failed: ${reason(cause)}`))
           await drain()

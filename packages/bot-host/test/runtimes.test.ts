@@ -227,6 +227,24 @@ it('finishes what its shards handed on once as it closes, while it still holds t
   await storage.close()
 })
 
+it('finishes and lets go of its shards as it closes, while storage doesn’t answer a renewal', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway()
+  const clock = manualClock()
+  const drain = vi.fn(async () => {})
+  const stuck: Storage = { ...storage, renewLeases: () => new Promise(() => {}) }
+  const bots = startHost(stuck, clock, gateway.discordFetch(), { drain })
+  await bots.use(BOT_ID, 'private-token-a')
+  await vi.waitFor(() => expect(gateway.connections[0]?.received[0]?.op).toBe(2))
+
+  await bots.close()
+
+  expect(drain).toHaveBeenCalledTimes(1)
+  expect(await storage.liveLeases('shard:', clock.date())).toEqual([])
+  await gateway.close()
+  await storage.close()
+})
+
 it('brings back a bot whose session Discord invalidated just before a restart', async () => {
   const storage = await inMemoryStorage()
   const gateway = await fakeGateway()
