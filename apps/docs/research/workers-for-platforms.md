@@ -383,10 +383,13 @@ Each step keeps staging working, and each is one PR into `main`.
    running twice while both run.
 4. **Probes and scripts.** Publishing probes and `discord_script_run` go through the dispatch
    Worker. After this step, a bot host with the setting runs no user code.
-5. **Retire the runners.** The setting becomes required. `isolate-host.ts`, `egress.ts`, the
-   Node broker, the `workerd` dependency, and the scheduler's host side go. The workflow host keeps
-   only what bot hosts still do. Docs move from "workerd process" to user Workers. DIRECTION's plans
-   for gVisor, NetworkPolicy, and per-bot cgroup limits go, since no user code runs on GKE.
+5. **Keep the runners off hosts that have the dispatch Worker.** A host with the setting starts no
+   runner, and passes a route request that reaches it to the dispatch Worker (`/routes`), so none
+   of its paths runs user code. `isolate-host.ts`, `egress.ts`, the `workerd` dependency, and the
+   scheduler's host side stay for hosts without the setting: local stdio's scripts, and Textile
+   hosted without Workers for Platforms, since Miniflare only proxies a dispatch namespace to a
+   real one. DIRECTION's plans for gVisor, NetworkPolicy, and per-bot cgroup limits go, since no
+   user code runs on GKE.
 
 #150 (bundling on Cloudflare) and #142 (D1 per bot) build on step 2's upload path. #152 moves MCP
 tool calls onto the broker.

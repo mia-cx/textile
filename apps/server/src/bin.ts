@@ -227,8 +227,9 @@ const startBotHosting = (
       fetch,
       placement.fenced ? (botId) => serving?.serves(botId) ?? false : undefined,
     )
-    // Scripts run in the same slots as workflows.
-    const isolates = makeIsolateHost()
+    // With the dispatch Worker, this host runs no agent code. Without it, scripts and workflows
+    // share this host's workerd slots.
+    const execution = dispatch === undefined ? { isolates: makeIsolateHost() } : { dispatch }
     // The runtimes hand events to the workflow host, which needs the runtimes in turn.
     let route: ((event: WorkflowEvent) => void) | undefined
     let reload: ((botId: string | undefined) => void) | undefined
@@ -256,8 +257,8 @@ const startBotHosting = (
         })
         serving = bots
         const workflows = makeWorkflowHost({
+          ...execution,
           storage,
-          isolates,
           // Schedules and routes act for a bot only while this host holds its REST lease.
           bots: {
             ...bots,
@@ -266,7 +267,6 @@ const startBotHosting = (
           clock: systemClock,
           operations: catalog.all,
           ...(bundler && { bundler }),
-          ...(dispatch && { dispatch }),
           ...(activityHost !== '' && { activityHost }),
           rest: limiters.lend,
           secrets: createSecretVault(vaultKey, storage, { derivedKeys: vaultDerivedKeys, log }),
@@ -291,18 +291,18 @@ const startBotHosting = (
     // Brings the bots with enabled workflows online, wherever their shards run. After the
     // release above is in place, so a restore that fails partway still closes what it started.
     yield* Effect.promise(() => workflows.restore(placement.owns))
-    // With the dispatch Worker, scripts run there too, so this host runs no agent code.
     return {
       bots,
       workflows,
       limiters,
-      isolates,
       grantStands: (grantId: string, userId: string) =>
         storage.useClientGrant(grantId, userId).catch((error: unknown) => {
           log(`An open voice socket's client grant was not checked: ${String(error)}`)
           return undefined
         }),
-      ...(dispatch && { scriptDispatch: dispatchedScripts(dispatch) }),
+      ...(execution.dispatch === undefined
+        ? { isolates: execution.isolates }
+        : { scriptDispatch: dispatchedScripts(execution.dispatch) }),
     }
   })
 
