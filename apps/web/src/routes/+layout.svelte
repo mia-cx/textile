@@ -16,13 +16,13 @@ const MARK_BLEED = 5
 const HEADER_MARK = { ...SMALL_MARK, intensity: SMALL_MARK.intensity * 2 }
 
 /** Pages that are dark in every colour mode (they mark themselves `data-scheme="dark"`), so the browser's chrome is too. */
-const ALWAYS_DARK = new Set(['/', '/access'])
+const ALWAYS_DARK = new Set<string | null>(['/', '/access', '/invite/[code]'])
 /** `--paper` in each mode, for the browser's chrome. */
 const PAPER = { light: '#f8f7fb', dark: '#07060c' }
 </script>
 
 <svelte:head>
-  {#if ALWAYS_DARK.has(page.url.pathname)}
+  {#if ALWAYS_DARK.has(page.route.id)}
     <meta name="theme-color" content={PAPER.dark} />
   {:else}
     <meta name="theme-color" content={PAPER.light} media="(prefers-color-scheme: light)" />
@@ -47,7 +47,8 @@ const PAPER = { light: '#f8f7fb', dark: '#07060c' }
     {:else if data.signedIn}
       <a class="nav-pill" href="/access">Access</a>
     {:else}
-      <a class="nav-pill" href="/login" data-sveltekit-reload>Sign in</a>
+      <!-- An invite's page signs people in with it from here too. -->
+      <a class="nav-pill" href={page.data.login ?? '/login'} data-sveltekit-reload>Sign in</a>
     {/if}
   </nav>
 </header>

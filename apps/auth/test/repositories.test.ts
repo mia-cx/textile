@@ -48,7 +48,7 @@ const setUp = async () => {
     publicBaseUrl: ORIGIN,
     bots: { idFromName: String, get: () => bot } as unknown as DurableObjectNamespace<AgentBroker>,
     storage: async () => storage,
-    allowed: () => true,
+    allowed: async () => true,
     refusals: { limit: async () => ({ success: true }) },
     log: () => {},
   })

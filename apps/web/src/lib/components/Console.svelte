@@ -9,11 +9,12 @@ import ConsoleTabs from '#lib/components/ConsoleTabs.svelte'
  */
 let { here, switcher, children }: { here: string; switcher?: Snippet; children: Snippet } = $props()
 
-/** Where the console starts: a person's bots, the servers they configure, and the agents they connected. */
+/** Where the console starts: a person's bots, the servers they configure, the agents they connected, and their invites. */
 const TABS = [
   { href: '/dashboard', label: 'Bots' },
   { href: '/servers', label: 'Servers' },
   { href: '/dashboard/agents', label: 'Agents' },
+  { href: '/dashboard/invites', label: 'Invites' },
 ]
 </script>
 
@@ -36,7 +37,7 @@ const TABS = [
     </nav>
   </header>
   {#if switcher === undefined}
-    <ConsoleTabs label="Bots, servers, and agents" tabs={TABS} {here} />
+    <ConsoleTabs label="Bots, servers, agents, and invites" tabs={TABS} {here} />
   {/if}
   {@render children()}
 </div>

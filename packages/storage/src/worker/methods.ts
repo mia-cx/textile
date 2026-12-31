@@ -47,6 +47,7 @@ import {
   shardOfGuild,
 } from '../index.ts'
 import { decode, encode } from '../wire.ts'
+import { accessMethods } from './access.ts'
 import type { D1Database, DurableObjectNamespace } from './cloudflare.ts'
 import type { State } from './state.ts'
 
@@ -636,10 +637,7 @@ export const methods = (env: Env) => {
         .bind(JSON.stringify(userIds))
         .run()
     },
-    isAllowedUser: async (userId: string) => {
-      const list = await db.prepare('SELECT user_ids FROM allowlist').first<{ user_ids: string }>()
-      return list === null || (JSON.parse(list.user_ids) as string[]).includes(userId)
-    },
+    ...accessMethods(db),
     clientGrants: async (userId: string): Promise<ReadonlyArray<ClientGrant>> => {
       const { results } = await db
         .prepare(

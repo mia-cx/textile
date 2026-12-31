@@ -162,13 +162,14 @@ export const CLIENT_REDIRECT = 'http://127.0.0.1:45678/callback'
 /**
  * Registers a client and opens `/authorize`, which sends every client straight to Discord. `origin`
  * is the OAuth server's configured public origin; `redirect` is the client's callback, and `name`
- * what it calls itself.
+ * what it calls itself. `invited` as the site says its person came by an invite.
  */
 export const beginLogin = async (
   relay: Relay,
   origin = loginConfig.publicBaseUrl,
   redirect = CLIENT_REDIRECT,
   name = 'Test MCP client',
+  invited = false,
 ) => {
   const registered = await relay.fetch(
     new Request(`${origin}/register`, {
@@ -194,6 +195,7 @@ export const beginLogin = async (
     resource: `${origin}/mcp`,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     state: 'client-state',
+    ...(invited ? { invited: '' } : {}),
   }).toString()
   const started = await relay.fetch(new Request(authorize))
   expect(started.status).toBe(302)

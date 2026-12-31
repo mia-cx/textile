@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { InvitedPerson, InviteLink, InviteState, NewInviteLink, OwnInvite } from './invites.ts'
 import type { RepositoryToken, StoredRepository } from './repositories.ts'
 import type { SealedFor } from './terms.ts'
 import {
@@ -12,6 +13,7 @@ import {
   type ShardServers,
 } from './wire.ts'
 
+export type { InviteState } from './invites.ts'
 export {
   type DeployLimit,
   REPOSITORIES_KEPT,
@@ -519,10 +521,42 @@ export interface Storage {
    * minute, when it is.
    */
   readonly useClientGrant: (id: string, userId: string) => Promise<boolean>
-  /** Replace the allowlist open sockets are checked against with `userIds`, the one central has. */
+  /** Replace the copy of central's allowlist that `isAllowedUser` reads with `userIds`. */
   readonly setAllowedUsers: (userIds: ReadonlyArray<string>) => Promise<void>
-  /** Whether central's allowlist names `userId`, or true until central first wrote it here. */
+  /**
+   * Whether `userId` has access: central's allowlist names them, or they joined by invite and weren't
+   * removed. True for anyone until central first wrote its list here.
+   */
   readonly isAllowedUser: (userId: string) => Promise<boolean>
+  /**
+   * Whether `userId` joined by invite and wasn't removed: central's half of the same answer, for
+   * someone its own list, which is newer than the copy here, doesn't name.
+   */
+  readonly isInvited: (userId: string) => Promise<boolean>
+  readonly inviteState: (code: string) => Promise<InviteState>
+  /**
+   * Let `userId` in by the link `code`, if it's open, which spends one of its invites. Resolves
+   * whether they are in by invite now. Someone who already was spends nothing, and someone removed
+   * stays out.
+   */
+  readonly useInvite: (code: string, userId: string) => Promise<boolean>
+  /** `userId`'s own link, made on first use. */
+  readonly ownInvite: (userId: string) => Promise<OwnInvite>
+  /** Stop `userId`'s own link and make a new one, for the invites they have left. */
+  readonly replaceInvite: (userId: string) => Promise<void>
+  /** Make a link of the owner's. Resolves to its code, or to undefined when the name was ever used. */
+  readonly makeInviteLink: (link: NewInviteLink) => Promise<string | undefined>
+  /** Turn off the owner's link `name`. False when there is none. */
+  readonly stopInviteLink: (name: string) => Promise<boolean>
+  /** The links the owner made, oldest first. */
+  readonly inviteLinks: () => Promise<ReadonlyArray<InviteLink>>
+  /** Everyone who joined by invite or was removed, oldest first. */
+  readonly invitedPeople: () => Promise<ReadonlyArray<InvitedPerson>>
+  /**
+   * Take away the access `userId` got by invite, and refuse them any other. Central's allowlist still
+   * lets in someone it names.
+   */
+  readonly removePerson: (userId: string) => Promise<void>
   /** The agents `userId` connected that can still act, most recently used first. */
   readonly clientGrants: (userId: string) => Promise<ReadonlyArray<ClientGrant>>
   /** Revoke `userId`'s client grant `id`, if it isn't already. False when they have none by that ID. */
@@ -1097,6 +1131,16 @@ const REMOTE = {
   useClientGrant: true,
   setAllowedUsers: true,
   isAllowedUser: true,
+  isInvited: true,
+  inviteState: true,
+  useInvite: true,
+  ownInvite: true,
+  replaceInvite: true,
+  makeInviteLink: true,
+  stopInviteLink: true,
+  inviteLinks: true,
+  invitedPeople: true,
+  removePerson: true,
   clientGrants: true,
   revokeClientGrant: true,
   pruneClientGrants: true,

@@ -773,6 +773,47 @@ it("isn't there where the auth server has no dashboard", async () => {
   expect((await request('/dashboard', { headers: await signedIn() })).status).toBe(404)
 })
 
+it('signs out someone whose access was taken away, and says so', async () => {
+  env.DASHBOARD = 'on'
+  authServer(BOTS, { bots: Response.json({ error: 'access_denied' }, { status: 403 }) })
+  const response = await request('/dashboard', { headers: await signedIn() })
+  expect(response.headers.get('location')).toBe('/access?denied')
+  expect(response.headers.getSetCookie().join()).toMatch(
+    new RegExp(`${SESSION_COOKIE}=;.*Max-Age=0`),
+  )
+})
+
+describe('the invites page', () => {
+  const page = async () =>
+    (await request('/dashboard/invites', { headers: await signedIn() })).text()
+
+  it('shows the person their link and how many invites they have left, and replaces it', async () => {
+    env.DASHBOARD = 'on'
+    authServer(BOTS, {
+      invite: { code: 'the-code', left: 3, limit: 5 },
+      'invite/replace': { done: 'replace-invite' },
+    })
+    const html = await page()
+    expect(html).toContain('value="https://textile.cx/invite/the-code"')
+    expect(html).toContain('3 of 5 left')
+    const replaced = await request('/dashboard/invites?/replace', {
+      method: 'POST',
+      headers: { ...(await signedIn()), origin: 'https://textile.cx', accept: 'text/html' },
+      body: new URLSearchParams(),
+    })
+    expect(await replaced.text()).toContain('Your old link no longer works.')
+    expect(changes).toEqual([{ path: 'invite/replace', body: {} }])
+  })
+
+  it('offers no link once every invite is used', async () => {
+    env.DASHBOARD = 'on'
+    authServer(BOTS, { invite: { code: 'the-code', left: 0, limit: 5 } })
+    const html = await page()
+    expect(html).toContain("You've used all your invites.")
+    expect(html).not.toContain('Copy link')
+  })
+})
+
 describe('the agents page', () => {
   const AGENTS = {
     agents: [
