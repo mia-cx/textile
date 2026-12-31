@@ -49,6 +49,8 @@ const oauth = discordOAuth()
 const discordCalls: Array<string> = []
 /** The bots Discord won't say who manages for now, telling each call to wait two seconds. */
 const limited = new Set<string>()
+/** Whether Discord fails every call made as a bot, whatever its token. */
+let outage = false
 
 const network = async (request: Request): Promise<Response> => {
   const url = new URL(request.url)
@@ -66,6 +68,7 @@ const network = async (request: Request): Promise<Response> => {
   const named = [...bots].find(([id]) => authorization.startsWith(`Bot ${tokenOf(id, '')}`))
   if (named === undefined) return oauth.fetch(request.url, await plain(request))
   const [id, bot] = named
+  if (outage) return Response.json({ message: 'Service Unavailable' }, { status: 503 })
   if (authorization !== `Bot ${bot.token}`)
     return Response.json({ message: '401: Unauthorized', code: 0 }, { status: 401 })
   const route = url.pathname.replace('/api/v10', '')
@@ -341,6 +344,21 @@ describe('choosing an agent’s bots as it connects', () => {
       expect(offeredIn(refused)).toEqual([FIRST, SECOND])
       expect(await storage.takeBotRequests()).toEqual([])
     }
+  })
+
+  it('tells them to reset a token only once Discord refused it, not while Discord is down', async () => {
+    const token = bringing(ownedBy(HUMAN))
+    const { html, answer } = await consent()
+    outage = true
+    try {
+      const unasked = await (await answer(html, 'add', { token })).text()
+      expect(unasked).toContain('be asked about that token. Try again in a minute.')
+      expect(unasked).not.toContain('Reset it')
+    } finally {
+      outage = false
+    }
+    const refused = await (await answer(html, 'add', { token: tokenOf(NEW, 'old') })).text()
+    expect(refused).toContain('Discord refused that token. Reset it')
   })
 })
 
