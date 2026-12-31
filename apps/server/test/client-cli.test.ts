@@ -379,7 +379,8 @@ it.each([
   {
     status: 403,
     error: 'access_denied',
-    message: 'Discord account is not on the relay allowlist. Ask the operator for access.',
+    message:
+      'This Discord account has no access. Open an invite link and sign in there, or ask the operator.',
   },
   {
     status: 403,

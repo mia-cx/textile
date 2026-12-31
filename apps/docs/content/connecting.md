@@ -149,8 +149,8 @@ sign-in of its own; the bridges share the login and take turns refreshing it.
   A login renews while you use it. It lapses after 30 days unused,
   when you revoke the app in Discord, when you revoke the agent on the dashboard's Agents page,
   or when another machine refreshed a copy of it.
-- `access_denied` or an allowlist error: open an invite link and sign in there, or ask the operator
-  for access. Signing in repeatedly does not add your account to the allowlist.
+- `access_denied`, or a message that your Discord account has no access: open an invite link and sign
+  in there, or ask the operator. Signing in again without one doesn't give you access.
 - The client may not act as a bot, or as any bot: sign it in again and tick the bot.
 - Discord doesn't name you as the bot's owner or on its team: ask the bot's owner to add you to the
   team that owns it in the Developer Portal, with a role other than Read-only.
