@@ -112,9 +112,12 @@ export const savedBotToken = async () =>
     await readFile(join(configDirectory(), 'bot.env'), 'utf8').catch(() => ''),
   )?.[1]
 
-/** Run `task` while holding a lock file shared by every bridge using this login. */
-const locked = async <A>(task: () => Promise<A>): Promise<A> => {
-  const lock = `${loginPath()}.lock`
+/**
+ * Run `task` while holding the lock file of the login saved at `file`, which every bridge that
+ * refreshes it and every sign-in that replaces it take in turn.
+ */
+export const locked = async <A>(file: string, task: () => Promise<A>): Promise<A> => {
+  const lock = `${file}.lock`
   for (;;) {
     try {
       await writeFile(lock, String(process.pid), { flag: 'wx', mode: 0o600 })
@@ -141,7 +144,7 @@ const locked = async <A>(task: () => Promise<A>): Promise<A> => {
  * take turns: whoever finds login.json already rotated uses that result instead.
  */
 const refresh = (stale: Login) =>
-  locked(async () => {
+  locked(loginPath(), async () => {
     const current = await readLogin()
     if (current.refresh_token !== stale.refresh_token) return current
     const response = await fetch(new URL('/token', current.resource), {
@@ -162,7 +165,7 @@ const refresh = (stale: Login) =>
     if (!response.ok) {
       if ((await refusalOf(response)).error !== 'invalid_grant')
         throw new RelayError(`Discord login refresh failed (HTTP ${response.status}).`)
-      // A sign-in with --replace does not take the lock and may have rotated the file meanwhile.
+      // Someone may have moved a login made on another machine here meanwhile, without the lock.
       const latest = await readLogin()
       if (latest.refresh_token !== current.refresh_token) return latest
       throw new SignInError('Discord login expired. Run the login helper again.')
@@ -256,11 +259,54 @@ export interface McpRequestOptions extends ActingAs {
   readonly timeoutMs?: number | undefined
 }
 
+/** A JSON-RPC message to send, as far as it's read here. */
+interface OutgoingMessage {
+  readonly jsonrpc?: string
+  readonly id?: string | number | null
+  readonly method?: string
+  readonly params?: Readonly<Record<string, unknown>> & {
+    readonly arguments?: object
+    readonly _meta?: Readonly<Record<string, unknown>>
+  }
+}
+
+/** Where a request says which protocol version it speaks, from 2026-07-28 on. */
+const VERSION_META_KEY = 'io.modelcontextprotocol/protocolVersion'
+/** The parameter each method's `Mcp-Name` header repeats. */
+const NAME_PARAMS = new Map([
+  ['tools/call', 'name'],
+  ['prompts/get', 'name'],
+  ['resources/read', 'uri'],
+])
+/** What a header holds as it is; anything else goes in base64. */
+const HEADER_TEXT = /^(?!=\?base64\?)[!-~](?:[ -~]*[!-~])?$/
+
+/**
+ * The headers that say what `message` is. From 2026-07-28 on, each request names its own version, and
+ * the relay checks these against its body. An older client agrees on `protocol` once, as it
+ * initializes, and its messages name none.
+ */
+const messageHeaders = (
+  { method, params }: OutgoingMessage,
+  protocol: string,
+): Record<string, string> => {
+  const version = params?._meta?.[VERSION_META_KEY]
+  if (typeof version !== 'string' || method === undefined)
+    return { 'mcp-protocol-version': protocol }
+  const name = params?.[NAME_PARAMS.get(method) ?? '']
+  return {
+    'mcp-protocol-version': version,
+    'mcp-method': method,
+    ...(typeof name === 'string' && {
+      'mcp-name': HEADER_TEXT.test(name)
+        ? name
+        : `=?base64?${Buffer.from(name).toString('base64')}?=`,
+    }),
+  }
+}
+
 /** `message` with its tool call, if it is one, naming the bot `botId`. */
-const namingBot = (
-  message: { readonly method?: string; readonly params?: { readonly arguments?: object } },
-  botId: string,
-) =>
+const namingBot = (message: OutgoingMessage, botId: string) =>
   message.method === 'tools/call'
     ? {
         ...message,
@@ -268,9 +314,26 @@ const namingBot = (
       }
     : message
 
-/** Send one MCP `message` as `protocol`, and get the messages the relay answers it with. */
+/**
+ * The JSON-RPC error that answers `message` in a refusal's `body`, if it holds one. From 2026-07-28
+ * on, an error can come with its own HTTP status, and its code tells the client what to do next, such
+ * as which versions to try.
+ */
+const refusalTo = ({ id }: OutgoingMessage, body: string): McpMessage | undefined => {
+  try {
+    const answer = JSON.parse(body) as (McpMessage & { readonly jsonrpc?: string }) | null
+    return answer?.jsonrpc === '2.0' && answer.error && answer.id === id ? answer : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Send one MCP `message`, as `protocol` unless it names its own version, and get the messages the
+ * relay answers it with.
+ */
 export const mcpRequest = async (
-  message: object,
+  message: OutgoingMessage,
   protocol: string,
   { signal, timeoutMs = REQUEST_TIMEOUT_MS, botToken, botId }: McpRequestOptions = {},
 ): Promise<ReadonlyArray<McpMessage>> => {
@@ -282,7 +345,7 @@ export const mcpRequest = async (
           ...headers,
           accept: 'application/json, text/event-stream',
           'content-type': 'application/json',
-          'mcp-protocol-version': protocol,
+          ...messageHeaders(message, protocol),
         },
         body: JSON.stringify(botId === undefined ? message : namingBot(message, botId)),
         redirect: 'error',
@@ -290,8 +353,12 @@ export const mcpRequest = async (
       }),
     { botToken, botId },
   )
-  if (!response.ok) throw new RelayError(`Discord MCP request failed (HTTP ${response.status}).`)
   const body = await response.text()
+  if (!response.ok) {
+    const refusal = refusalTo(message, body)
+    if (refusal !== undefined) return [refusal]
+    throw new RelayError(`Discord MCP request failed (HTTP ${response.status}).`)
+  }
   if (!body.trim()) return []
   // The hosted relay completes bounded SSE responses before returning them to this client.
   return response.headers.get('content-type')?.includes('text/event-stream')

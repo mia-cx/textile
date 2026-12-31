@@ -730,6 +730,22 @@ describe('a bot deployed with the CLI', () => {
     })
   }, 30_000)
 
+  it("doesn't roll back to a revision only a deleted workflow of the same name ran", async () => {
+    const { agent, deploy, directory } = await project({
+      'textile.toml': toml(workflowToml('ping', 'ping.ts')),
+      'ping.ts': PING_FILE,
+      'lib/answer.ts': 'export const answer = (text: string) => text',
+    })
+    await deploy(true)
+    await (await agent(HUMAN_A))('discord_workflow_delete', { name: 'ping' })
+    // Made again: revision 1 is published but turned down, and revision 2 runs.
+    expect(await deploy(false)).toBe(false)
+    expect(await deploy(true)).toBe(true)
+    await expect(
+      rollBack({ directory, print: () => {}, name: 'ping', revision: undefined }),
+    ).rejects.toThrow("don't show which revision ran before 2")
+  }, 30_000)
+
   it('answers a mention as `textile init` wrote it, which keeps the files a project has', async () => {
     const { calls, deploy, directory, identifiedWith } = await project({})
     const own = await readFile(join(directory, 'package.json'), 'utf8')
