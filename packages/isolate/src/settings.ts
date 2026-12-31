@@ -303,7 +303,10 @@ export const changesTo = async (
   const roles: string[] = []
   for (const [key, value] of Object.entries(asked)) {
     const setting = Object.hasOwn(settings, key) ? settings[key] : undefined
-    if (setting === undefined) return { error: 'That setting no longer exists.' }
+    // A list picked for a setting that is no longer picked comes from a select shown before it changed.
+    if (setting === undefined || (Array.isArray(value) && !isPicked(setting))) {
+      return { error: 'That setting no longer exists.' }
+    }
     if (value === null) {
       changes[key] = undefined
       continue
