@@ -224,7 +224,7 @@ const EVENT_ID_HEADER = 'x-textile-event-id'
  * Interactions go apart from them: commands at once, and each guild's clicks and modal submits
  * in order. One its owner can't take yet is offered again each second until a minute after it
  * arrived, or two seconds for an interaction, then dropped, so an owner that is down holds up
- * at most a minute of events.
+ * at most a minute of events. `settled` resolves once every event it was given was taken or dropped.
  */
 export const routeDispatches = (
   { hosts, secret, self }: Membership & { readonly self: string },
@@ -308,7 +308,9 @@ export const routeDispatches = (
     if (count === 1)
       log(`Dropped bot ${event.botId}'s ${event.dispatch.t}: its REST owner ${failure}.`)
   }
-  return (event: WorkflowEvent) => {
+  /** Every event on its way, commands included, which no queue holds. */
+  const sending = new Set<Promise<void>>()
+  const route = (event: WorkflowEvent) => {
     const received = { ...event, receivedAt: event.receivedAt ?? Date.now() }
     // Discord wants an answer within three seconds, and the owner runs interactions apart from
     // the bot's other events, so one never waits its turn behind them here either. Commands go
@@ -320,14 +322,20 @@ export const routeDispatches = (
       received.receivedAt +
       (isInteraction ? Math.min(deadlineMs, INTERACTION_ADMISSION_MS) : deadlineMs)
     const line = interactionLine(event.dispatch)
-    if (isInteraction && line === undefined) return void send(received, deadline)
-    const key = isInteraction ? `${event.botId}:${line}` : event.botId
-    const next = (queues.get(key) ?? Promise.resolve()).then(() => send(received, deadline))
-    queues.set(key, next)
+    const key = isInteraction ? line && `${event.botId}:${line}` : event.botId
+    const before = key === undefined ? undefined : queues.get(key)
+    const next = (before ?? Promise.resolve()).then(() => send(received, deadline))
+    if (key !== undefined) queues.set(key, next)
+    sending.add(next)
     void next.then(() => {
-      if (queues.get(key) === next) queues.delete(key)
+      sending.delete(next)
+      if (key !== undefined && queues.get(key) === next) queues.delete(key)
     })
   }
+  const settled = async () => {
+    while (sending.size > 0) await Promise.all(sending)
+  }
+  return Object.assign(route, { settled })
 }
 
 /**

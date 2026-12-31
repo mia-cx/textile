@@ -240,3 +240,67 @@ it('keeps a bot online while two bot hosts restart in turn through a change of t
     new Map([['API_KEY', 'private']]),
   )
 }, 120_000)
+
+it('runs every event it accepted before it stops, since the next host resumes past them', async () => {
+  const server = await storageServer()
+  cleanup.push(server.close)
+  const storage = await server.connect()
+  cleanup.push(storage.close)
+  const gateway = await fakeGateway()
+  cleanup.push(gateway.close)
+  await createTokenVault(KEY, storage).store(BOT_ID, TOKEN)
+  await storage.publishWorkflow({
+    botId: BOT_ID,
+    name: 'listener',
+    source: '',
+    bundle: '',
+    grants: { operations: [], families: [], hosts: [] },
+    events: ['messageCreate'],
+    intents: 1 << 9,
+    actorId: '234567890123456789',
+  })
+  await storage.setEnabledRevision(BOT_ID, 'listener', 1, '234567890123456789', new Date())
+  /** The dispatch Worker: it notes each message posted, and answers when the test says so. */
+  const posted: string[] = []
+  const answers: Array<() => void> = []
+  const dispatch = await listen(async (request, response) => {
+    let body = ''
+    for await (const chunk of request) body += String(chunk)
+    posted.push(JSON.parse(body).input.event.d.id)
+    answers.push(() => response.writeHead(200).end('{}'))
+  })
+  const port = await reservedPort()
+  const host = await startHost({
+    BOT_HOSTS: `http://127.0.0.1:${port}`,
+    BOT_HOST_URL: `http://127.0.0.1:${port}`,
+    MCP_HTTP_PORT: String(port),
+    STORAGE_URL: server.connection.url,
+    STORAGE_SECRET: server.connection.secret,
+    FAKE_DISCORD_URL: await fakeRest(gateway.url),
+    TEST_CALLER: 'host',
+    WORKFLOW_DISPATCH_URL: dispatch,
+    DISPATCH_SECRET: 'dispatch-secret',
+  })
+  await vi.waitFor(() => expect(first(gateway.connections[0])).toBe(2), 15_000)
+  const say = (id: string, sequence: number) =>
+    gateway.connections[0]?.send({
+      op: 0,
+      t: 'MESSAGE_CREATE',
+      s: sequence,
+      d: { id, guild_id: '1', channel_id: '2', author: { id: '3' }, content: '', mentions: [] },
+    })
+  say('first', 2)
+  say('second', 3)
+  await vi.waitFor(() => expect(posted).toEqual(['first']), 5_000)
+
+  // The second waits for the first when the host is told to stop.
+  const stopped = host.stop()
+  await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBeDefined(), 5_000)
+  answers[0]?.()
+  await vi.waitFor(() => expect(posted).toEqual(['first', 'second']), 5_000)
+  answers[1]?.()
+  await stopped
+
+  // Another host may take the bot at once.
+  expect(await storage.liveLeases('shard:', Date.now())).toEqual([])
+}, 60_000)

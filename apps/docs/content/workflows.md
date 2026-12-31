@@ -153,7 +153,8 @@ for a package that installs its own.
 `discord_workflow_enable` runs a revision and returns its grants, intents, and schedules;
 Discord's privileged intents must be on in the Developer Portal first. While any workflow is
 enabled, the bot stays online without agent calls. After a restart, workflows also run the
-events Discord replays.
+events Discord replays. A bot host that crashes can lose the few events it had received and not
+run yet, so don't rely on an event for work that must never be missed.
 
 Enabling another revision loses no events. Runs that started finish on the revision they started
 on, and an event still waiting its turn runs on the new one, if that listens for it. Disabling or

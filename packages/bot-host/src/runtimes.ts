@@ -107,6 +107,12 @@ export interface BotRuntimesOptions {
     slice: GatewaySlice | undefined,
     id: string | undefined,
   ) => void
+  /**
+   * Finishes the dispatches handed to `onDispatch`. Called as this host closes, once no shard here
+   * receives more and before its leases go, since the next host resumes past every one of them.
+   * This host serves its bots meanwhile, for as long as its leases last: about 10 seconds.
+   */
+  readonly drain?: () => Promise<void>
   /** Each bot's Gateway cache, which every dispatch updates. A 4 MiB one per bot by default. */
   readonly cache?: GatewayCache
   /**
@@ -246,6 +252,7 @@ export const createBotRuntimes = ({
   owns = () => true,
   handoff,
   onWorkflowsChanged,
+  drain,
 }: BotRuntimesOptions): BotRuntimes => {
   const hostLease = `${HOST_LEASE}${self}`
   /** Shards this host runs, by lease name. */
@@ -1178,7 +1185,8 @@ export const createBotRuntimes = ({
   return {
     use,
     own,
-    serves: (botId) => !closed && leases.holds(restLease(botId)),
+    // While closing too, until the leases go: accepted events still run on the bot's limiter.
+    serves: (botId) => leases.holds(restLease(botId)),
     hold: async (botId, intents) => {
       if (closed) return
       if (intents === undefined) holding.delete(botId)
@@ -1283,6 +1291,13 @@ export const createBotRuntimes = ({
       await sessionWrites()
       for (const { cancel } of retries.values()) cancel()
       retries.clear()
+      if (drain !== undefined) {
+        // The passes that renew the leases have stopped, so this buys the drain its time.
+        await leases
+          .renew()
+          .catch((cause) => log(`Renewing this host's leases failed: ${reason(cause)}`))
+        await drain()
+      }
       // Other hosts take this host's shards and bots as soon as its leases are gone; if releasing
       // fails, once they expire.
       await leases
