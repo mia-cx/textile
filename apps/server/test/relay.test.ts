@@ -2,7 +2,7 @@ import { DiscordApiError, DiscordRateLimitError } from '@textile/core'
 import { DEFAULT_FAILURE_THRESHOLD, DiscordRest } from '@textile/discord-api'
 import { Effect, Layer, Redacted } from 'effect'
 import { describe, expect, it, vi } from 'vitest'
-import { createRelay } from '../src/relay.ts'
+import { createBotLimiters, createRelay, createTokenCheck } from '../src/relay.ts'
 import { BOT_ID, botToken, config, discordOAuth, executor, login } from './login-fixture.ts'
 
 const BOT_B = '456789012345678901'
@@ -333,5 +333,88 @@ describe('the stateless Discord relay', () => {
     expect((await list()).status).toBe(200)
     for (let retry = 0; retry < DEFAULT_FAILURE_THRESHOLD + 5; retry++) await list()
     expect(checks).toBe(1 + DEFAULT_FAILURE_THRESHOLD)
+  })
+})
+
+describe("a voice socket's token check", () => {
+  const rest = { timeoutMs: 1000, retries: 0, maxRateLimitWaitMs: 1000 }
+
+  /** MCP requests and voice sockets on one bot host, which reaches Discord through `discord`. */
+  const start = async (discord: typeof fetch) => {
+    const limiters = createBotLimiters(rest, discord)
+    const relay = createRelay(
+      config,
+      executor(undefined, { discordFetch: discord, limiters }),
+      discordOAuth().fetch,
+    )
+    const { tokens } = await login(relay)
+    const checkVoice = createTokenCheck({ rest, discordFetch: discord, limiters })
+    return {
+      mcp: async (token = botToken()) =>
+        (await relay.fetch(request(tokens.access_token, token, 'tools/list'))).status,
+      /** The refusal's status, or undefined once the socket may open. */
+      voice: async (token = botToken()) => (await checkVoice(token, BOT_ID))?.status,
+    }
+  }
+
+  it("stays within Discord's limit together with the bot's MCP requests", async () => {
+    // Discord allows three token checks a minute.
+    let checks = 0
+    const { mcp, voice } = await start(async () => {
+      checks += 1
+      return Response.json(
+        { id: BOT_ID, bot: true },
+        {
+          headers: {
+            'x-ratelimit-limit': '3',
+            'x-ratelimit-remaining': String(3 - checks),
+            'x-ratelimit-reset-after': '60',
+            'x-ratelimit-bucket': 'users-me',
+          },
+        },
+      )
+    })
+
+    expect([await voice(), await mcp(), await voice()]).toEqual([undefined, 200, undefined])
+    expect([await voice(), await mcp(), await voice()]).toEqual([429, 429, 429])
+    expect(checks).toBe(3)
+  })
+
+  it("trips the guard the bot's MCP requests share, which forged tokens never reach", async () => {
+    const real = botToken()
+    let limited = false
+    let checks = 0
+    const { mcp, voice } = await start(async (_input, init) => {
+      if (new Headers(init?.headers).get('authorization') !== `Bot ${real}`) {
+        return Response.json({ message: '401: Unauthorized', code: 0 }, { status: 401 })
+      }
+      if (!limited) return Response.json({ id: BOT_ID, bot: true })
+      checks += 1
+      // A sublimit's 429 leaves the bucket open, so only the guard can stop the retries.
+      return Response.json(
+        { message: 'You are being rate limited.', retry_after: 600, global: false },
+        {
+          status: 429,
+          headers: {
+            'retry-after': '600',
+            'x-ratelimit-limit': '5',
+            'x-ratelimit-remaining': '4',
+            'x-ratelimit-reset-after': '2',
+            'x-ratelimit-scope': 'user',
+          },
+        },
+      )
+    })
+
+    expect(await voice(real)).toBeUndefined()
+    for (let forged = 0; forged < DEFAULT_FAILURE_THRESHOLD + 5; forged++) {
+      expect(await voice(botToken(BOT_ID, `forged-${forged}`))).toBe(403)
+    }
+    expect(await voice(real)).toBeUndefined()
+
+    limited = true
+    for (let retry = 0; retry < DEFAULT_FAILURE_THRESHOLD + 5; retry++) await voice(real)
+    await mcp(real)
+    expect(checks).toBe(DEFAULT_FAILURE_THRESHOLD)
   })
 })
