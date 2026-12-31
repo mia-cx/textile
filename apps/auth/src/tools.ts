@@ -33,7 +33,9 @@ import {
   makeWorkflowManager,
   relayInstructions,
   remoteDispatch,
+  resolveGrants,
   storedKv,
+  type WorkflowManager,
   Workflows,
   workflowTools,
 } from '@textile/isolate/cloud'
@@ -51,6 +53,7 @@ import { type AgentBroker, botOf } from './broker.ts'
 import { type Admitted, BOT_ID, IDLE_TIMEOUT_MS, type LocalTools, toolCalled } from './central.ts'
 import type { DashboardChange, DashboardWorkflows } from './dashboard.ts'
 import { tokenMark } from './hosts.ts'
+import { beyond, type RepositoryRun } from './repositories.ts'
 
 /** What the tools reach from here, besides the broker. */
 export interface AgentCode {
@@ -346,6 +349,13 @@ export const dashboardWorkflowsOn = async (
   }
   return {
     manager,
+    unknownIn: (grants) =>
+      resolveGrants(grants).pipe(
+        Effect.as(undefined),
+        Effect.catch((error) => Effect.succeed(told(error))),
+        Effect.provide(shared),
+        Effect.runPromise,
+      ),
     change: async (botId, actorId, change) => {
       try {
         return (await make(botId, actorId, change)) ?? undefined
@@ -469,6 +479,49 @@ const namingBot = (tool: AnyToolDef, botIds: ReadonlyArray<string>): AnyToolDef 
   return { ...tool, input: Schema.Struct({ ...tool.input.fields, [BOT_ID]: botId }) }
 }
 
+/** The tools a deploy from GitHub has. */
+const DEPLOY_TOOLS = [
+  'discord_workflow_list',
+  'discord_workflow_publish',
+  'discord_workflow_enable',
+]
+
+/**
+ * `manager` as a deploy from GitHub has it. It enables only what its own repository published, and
+ * only within the most that may ask for: anything past it waits for a person on the dashboard.
+ */
+const withinLimit = (
+  manager: WorkflowManager,
+  storage: Pick<Storage, 'loadWorkflowRevision'>,
+  { repository, limit }: RepositoryRun,
+  publicBaseUrl: string,
+): WorkflowManager => ({
+  ...manager,
+  enable: async (caller, name, requested, applicationFlags) => {
+    const revision = await storage.loadWorkflowRevision(caller.botId, name, requested)
+    if (revision === undefined) return manager.enable(caller, name, requested, applicationFlags)
+    const number = revision.revision
+    if (revision.commit?.split('@')[0] !== repository) {
+      throw new ValidationError({
+        message: `Revision ${number} of workflow ${name} wasn't published by ${repository}, so it can't enable it.`,
+        issues: [],
+      })
+    }
+    const past = beyond(revision, limit)
+    if (past.length > 0) {
+      const { origin } = new URL(publicBaseUrl)
+      throw new ValidationError({
+        message: `Revision ${number} of workflow ${name} waits for a person: it asks for more than ${repository} may.`,
+        issues: [
+          ...past,
+          `Someone who manages the bot can run it on ${origin}/dashboard/${caller.botId}/workflows/${name}?revision=${number}`,
+        ],
+      })
+    }
+    return manager.enable(caller, name, number, applicationFlags)
+  },
+})
+
 /** What an agent that sends no bot token gets: its grant's bots, one of which each call acts as. */
 const toolsByGrant = (
   bots: DurableObjectNamespace<AgentBroker>,
@@ -522,6 +575,26 @@ export const localTools = (
   ...toolsByGrant(bots, code),
 
   check: (admitted) => checked(bots, admitted),
+
+  runDeploy: async (request, run, publicBaseUrl) => {
+    const { botId, actorId, commit } = run
+    const [manager, storage] = await Promise.all([workflowsOn(code, bots), code.storage()])
+    const host = withinLimit(manager, storage, run, publicBaseUrl)
+    return serveMcp(request, {
+      tools: workflowTools.filter(({ name }) => DEPLOY_TOOLS.includes(name)),
+      runtime: ManagedRuntime.make(
+        Layer.mergeAll(
+          shared,
+          Layer.succeed(DiscordRest)(
+            remoteDiscordRest((call) => botOf(bots, botId).agentAsStored(botId, call)),
+          ),
+          Layer.succeed(Workflows)({ host, actorId, commit }),
+        ),
+      ),
+      authorize: authorizeWithPrincipal(() => Effect.succeed(PRINCIPAL)),
+      workflows: true,
+    })
+  },
 
   serves: (body) => {
     const called = body === undefined ? undefined : toolCalled(body)

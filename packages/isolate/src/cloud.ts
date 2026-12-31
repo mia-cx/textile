@@ -104,7 +104,7 @@ export {
   storedSchedules,
 } from './schedules.ts'
 export { type ScriptModule, scriptModule } from './script-module.ts'
-export { defineScriptRun, type ScriptRequest } from './script-tool.ts'
+export { defineScriptRun, resolveGrants, type ScriptRequest } from './script-tool.ts'
 export { withSecrets } from './secrets.ts'
 export {
   changesTo,

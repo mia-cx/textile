@@ -19,12 +19,14 @@ import type {
   PublishWorkflow,
   RecordedWorkflowRun,
   Renewal,
+  RepositoryToken,
   RevisionSummary,
   ScheduledWorkflow,
   SealedEnvelopes,
   SealedSecret,
   SecretSummary,
   StoredBot,
+  StoredRepository,
   TeamMember,
   TokenBringer,
   UnsealedRevision,
@@ -36,7 +38,7 @@ import type {
   WorkflowSchedule,
   WorkflowSummary,
 } from '../index.ts'
-import { REVISIONS_KEPT, shardLease } from '../index.ts'
+import { REPOSITORIES_KEPT, REVISIONS_KEPT, shardLease } from '../index.ts'
 import { decode, encode } from '../wire.ts'
 import type { D1Database, DurableObjectNamespace } from './cloudflare.ts'
 import type { State } from './state.ts'
@@ -148,7 +150,7 @@ const CHECK_IN_READ_MS = 3_000
 /** A revision's columns but its source, which `enabledRevisions` leaves out with the bundle. */
 const ENABLED_COLUMNS = `w.id AS workflow_id, w.bot_id, w.name, r.revision, r.packages, r.grants,
   r.events, r.intents, r.route, r.schedules, r.secrets, r.database, r.activity, r.seal,
-  r.published_by, r.published_at`
+  r.published_by, r.published_at, r.from_commit`
 const REVISION_COLUMNS = `${ENABLED_COLUMNS}, r.source`
 /** Each enabled workflow `w` with the revision `r` it runs, where that declares features. */
 const DECLARING_SETTINGS = `workflows w
@@ -176,6 +178,7 @@ interface EnabledRow {
   seal: string | null
   published_by: string
   published_at: number
+  from_commit: string | null
 }
 
 interface RevisionRow extends EnabledRow {
@@ -199,6 +202,7 @@ const revision = (row: EnabledRow): EnabledRevision => ({
   seal: row.seal,
   publishedBy: row.published_by,
   publishedAt: new Date(row.published_at),
+  commit: row.from_commit,
 })
 
 /** A D1 row holds at most 2 MB, and a JavaScript character is at most 3 UTF-8 bytes. */
@@ -318,16 +322,24 @@ export const methods = (env: Env) => {
    */
   const change = (
     botId: string,
-    { workflowName, action, revision, subject, actorId, via }: Omit<ChangeLogEntry, 'at'>,
+    {
+      workflowName,
+      action,
+      revision,
+      subject,
+      actorId,
+      via,
+      commit = null,
+    }: Omit<ChangeLogEntry, 'at' | 'commit'> & { readonly commit?: string | null },
     afterWrite = true,
   ) =>
     db
       .prepare(
         `INSERT INTO workflow_changes
-         (bot_id, workflow_name, action, revision, subject, actor_id, via, at)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ? ${afterWrite ? 'WHERE changes() > 0' : ''}`,
+         (bot_id, workflow_name, action, revision, subject, actor_id, via, from_commit, at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? ${afterWrite ? 'WHERE changes() > 0' : ''}`,
       )
-      .bind(botId, workflowName ?? '', action, revision, subject, actorId, via, Date.now())
+      .bind(botId, workflowName ?? '', action, revision, subject, actorId, via, commit, Date.now())
   const prune = (botId: string, name: string) => db.prepare(PRUNE).bind(botId, name, REVISIONS_KEPT)
   /**
    * A revision with its bundle put back together, or null when it has no parts. One bundle is at
@@ -637,6 +649,70 @@ export const methods = (env: Env) => {
           .bind(Date.now(), id, userId)
           .run(),
       ),
+    trustRepository: (botId: string, id: string, seal: string) =>
+      changed(
+        db
+          .prepare(
+            `INSERT INTO trusted_repositories (id, bot_id, seal, added_at)
+             SELECT ?1, ?2, ?3, ?4
+             WHERE (SELECT count(*) FROM trusted_repositories WHERE bot_id = ?2) < ?5`,
+          )
+          .bind(id, botId, seal, Date.now(), REPOSITORIES_KEPT)
+          .run(),
+      ),
+    trustedRepositories: async (botId: string): Promise<ReadonlyArray<StoredRepository>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT id, seal, added_at, repository_id, owner_id, last_used_at
+           FROM trusted_repositories WHERE bot_id = ? ORDER BY added_at, id`,
+        )
+        .bind(botId)
+        .all<{
+          id: string
+          seal: string
+          added_at: number
+          repository_id: string | null
+          owner_id: string | null
+          last_used_at: number | null
+        }>()
+      return results.map((row) => ({
+        id: row.id,
+        seal: row.seal,
+        addedAt: new Date(row.added_at),
+        pinned:
+          row.repository_id === null || row.owner_id === null
+            ? null
+            : { repositoryId: row.repository_id, ownerId: row.owner_id },
+        lastUsedAt: row.last_used_at === null ? null : new Date(row.last_used_at),
+      }))
+    },
+    untrustRepository: (botId: string, id: string) =>
+      changed(
+        db
+          .prepare('DELETE FROM trusted_repositories WHERE bot_id = ? AND id = ?')
+          .bind(botId, id)
+          .run(),
+      ),
+    // One transaction, so of two requests with one token only one is new, and of two first deploys
+    // only one repository is pinned.
+    useTrustedRepository: async (botId: string, id: string, token: RepositoryToken) => {
+      const now = Date.now()
+      const [, spent, used] = await db.batch([
+        db.prepare('DELETE FROM used_repository_tokens WHERE expires_at < ?').bind(now),
+        db
+          .prepare('INSERT OR IGNORE INTO used_repository_tokens (id, expires_at) VALUES (?, ?)')
+          .bind(token.id, token.expiresAt.getTime()),
+        db
+          .prepare(
+            `UPDATE trusted_repositories SET repository_id = ?1, owner_id = ?2, last_used_at = ?3
+             WHERE bot_id = ?4 AND id = ?5 AND coalesce(repository_id, ?1) = ?1
+             AND coalesce(owner_id, ?2) = ?2 AND changes() > 0`,
+          )
+          .bind(token.repositoryId, token.ownerId, now, botId, id),
+      ])
+      if ((spent?.meta.changes ?? 0) === 0) return 'spent' as const
+      return (used?.meta.changes ?? 0) > 0 ? ('used' as const) : ('untrusted' as const)
+    },
     pruneClientGrants: async () => {
       await db
         .prepare(
@@ -957,6 +1033,7 @@ export const methods = (env: Env) => {
       actorId,
       via,
       grantId,
+      commit: from,
       botId,
       name,
       settings = [],
@@ -966,6 +1043,7 @@ export const methods = (env: Env) => {
       ...published
     }: PublishWorkflow): Promise<WorkflowRevision> => {
       const publishedAt = Date.now()
+      const commit = from ?? null
       const workflow = 'FROM workflows WHERE bot_id = ? AND name = ?'
       /** Statements storing `text` in pieces in `table`, for the revision being published. */
       const stored = (table: string, text: string) =>
@@ -990,8 +1068,8 @@ export const methods = (env: Env) => {
           .prepare(
             `INSERT INTO workflow_revisions (workflow_id, revision, source, packages, grants,
              events, intents, route, schedules, settings, secrets, database, activity, published_by,
-             published_grant, published_at)
-             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
+             published_grant, from_commit, published_at)
+             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
           )
           .bind(
             published.source,
@@ -1007,16 +1085,18 @@ export const methods = (env: Env) => {
             activity.length > 0 ? 1 : 0,
             actorId,
             grantId ?? null,
+            commit,
             publishedAt,
             botId,
             name,
           ),
         db
           .prepare(
-            `INSERT INTO workflow_changes (bot_id, workflow_name, action, revision, actor_id, via, at)
-             SELECT bot_id, name, 'publish', latest_revision, ?, ?, ? ${workflow}`,
+            `INSERT INTO workflow_changes
+             (bot_id, workflow_name, action, revision, actor_id, via, from_commit, at)
+             SELECT bot_id, name, 'publish', latest_revision, ?, ?, ?, ? ${workflow}`,
           )
-          .bind(actorId, via ?? null, publishedAt, botId, name),
+          .bind(actorId, via ?? null, commit, publishedAt, botId, name),
         ...(typeof published.bundle === 'string'
           ? stored('workflow_bundle_parts', published.bundle)
           : []),
@@ -1036,6 +1116,7 @@ export const methods = (env: Env) => {
         database,
         activity: activity.length > 0,
         seal: null,
+        commit,
         ...published,
       }
     },
@@ -1094,6 +1175,7 @@ export const methods = (env: Env) => {
       at: Date,
       via?: ChangeSource,
       workflowId?: string,
+      commit?: string,
     ) => {
       const [updated] = await db.batch([
         db
@@ -1110,6 +1192,7 @@ export const methods = (env: Env) => {
           subject: null,
           actorId,
           via: via ?? null,
+          commit: commit ?? null,
         }),
         ...workflowsChanged(botId),
         // Last, since the statements above read `changes()`. The revision that ran until now
@@ -1154,7 +1237,7 @@ export const methods = (env: Env) => {
     ): Promise<ReadonlyArray<RevisionSummary>> => {
       const { results } = await db
         .prepare(
-          `SELECT r.revision, r.published_by, r.published_at, ${PUBLISHED_CLIENT}
+          `SELECT r.revision, r.published_by, r.published_at, r.from_commit, ${PUBLISHED_CLIENT}
            FROM workflow_revisions r
            JOIN workflows w ON w.id = r.workflow_id
            WHERE w.bot_id = ? AND w.name = ? ORDER BY r.revision DESC`,
@@ -1164,6 +1247,7 @@ export const methods = (env: Env) => {
           revision: number
           published_by: string
           published_at: number
+          from_commit: string | null
           client: string | null
         }>()
       return results.map((row) => ({
@@ -1171,6 +1255,7 @@ export const methods = (env: Env) => {
         publishedBy: row.published_by,
         publishedAt: new Date(row.published_at),
         client: row.client,
+        commit: row.from_commit,
       }))
     },
     // For callers from before `changeLog`, which know workflow changes only: they read these until
@@ -1201,7 +1286,8 @@ export const methods = (env: Env) => {
     changeLog: async (botId: string, limit: number): Promise<ReadonlyArray<ChangeLogEntry>> => {
       const { results } = await db
         .prepare(
-          `SELECT workflow_name, action, revision, subject, actor_id, via, at FROM workflow_changes
+          `SELECT workflow_name, action, revision, subject, actor_id, via, from_commit, at
+           FROM workflow_changes
            WHERE bot_id = ? ORDER BY id DESC LIMIT ?`,
         )
         .bind(botId, limit)
@@ -1212,6 +1298,7 @@ export const methods = (env: Env) => {
           subject: string | null
           actor_id: string
           via: ChangeSource | null
+          from_commit: string | null
           at: number
         }>()
       return results.map((row) => ({
@@ -1221,12 +1308,15 @@ export const methods = (env: Env) => {
         subject: row.subject,
         actorId: row.actor_id,
         via: row.via,
+        commit: row.from_commit,
         at: new Date(row.at),
       }))
     },
     recordChange: async (
       botId: string,
-      recorded: Omit<ChangeLogEntry, 'revision' | 'via' | 'at'> & { readonly via: ChangeSource },
+      recorded: Omit<ChangeLogEntry, 'revision' | 'via' | 'commit' | 'at'> & {
+        readonly via: ChangeSource
+      },
     ) => {
       await change(botId, { ...recorded, revision: null }, false).run()
     },

@@ -80,6 +80,8 @@ export interface WorkflowCaller {
   readonly via: ChangeSource
   /** The client grant of the agent that made the call, recorded with a revision it publishes. */
   readonly grantId?: string | undefined
+  /** The GitHub repository and commit a deploy came from, recorded with what it publishes and enables. */
+  readonly commit?: string | undefined
 }
 
 export interface WorkflowListing {
@@ -412,6 +414,7 @@ export const makeWorkflowManager = ({
         actorId: caller.actorId,
         via: caller.via,
         grantId: caller.grantId,
+        commit: caller.commit,
       })
       // Storage numbers the revision, so it's sealed just after, from what was published here and
       // not what storage says it holds.
@@ -560,6 +563,7 @@ export const makeWorkflowManager = ({
         caller.via,
         // The one checked above, never another published under its name meanwhile.
         revision.workflowId,
+        caller.commit,
       )
       if (!enabled) {
         throw invalid(

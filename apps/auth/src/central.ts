@@ -19,6 +19,7 @@ import type { ChangeSource, Storage } from '@textile/storage'
 import type { Choice, GrantedAgent, Refused } from './acting.ts'
 import { DASHBOARD_PREFIX, type Dashboard, segmentsOf } from './dashboard.ts'
 import { botIdFromToken, handoffSealer, ownerOf, tokenMark } from './hosts.ts'
+import type { Repositories, RepositoryRun } from './repositories.ts'
 import type { Servers } from './servers.ts'
 
 /** Where agents open the voice WebSocket, on the same origin as `/mcp`. */
@@ -115,6 +116,8 @@ export interface CentralSettings {
   readonly dashboard?: Dashboard | undefined
   /** The settings panels' part of it, below `servers`. */
   readonly servers?: Servers | undefined
+  /** Lets in deploys from the GitHub repositories bots trust. Needs `tools`. */
+  readonly repositories?: Pick<Repositories, 'admit'> | undefined
 }
 
 /** The tools central runs itself: which messages they answer, and how one runs as a bot. */
@@ -130,6 +133,12 @@ export interface LocalTools {
    */
   readonly check: (admitted: Admitted) => Promise<Response | undefined>
   readonly run: (request: Request, admitted: Admitted) => Promise<Response>
+  /** Answer an MCP request of a deploy from GitHub, with only the tools and limit a deploy has. */
+  readonly runDeploy: (
+    request: Request,
+    run: RepositoryRun,
+    publicBaseUrl: string,
+  ) => Promise<Response>
   /** Open the socket that connects the agent `name` to its bot, whose workflows then reach it. */
   readonly connect: (request: Request, name: string, admitted: Admitted) => Promise<Response>
   /** The bot an agent that sent no bot token acts as, or why it may not (`acting.ts`). */
@@ -356,6 +365,7 @@ export const createCentral = ({
   tools,
   dashboard,
   servers,
+  repositories,
 }: CentralSettings) => {
   const names = Object.keys(hosts)
 
@@ -442,6 +452,8 @@ export const createCentral = ({
         },
       })
     }
+    const run = await repositories?.admit(request)
+    if (run !== undefined) return 'refused' in run ? refusal(run.refused) : mcpAsRun(request, run)
     const signedIn = await signIn(request)
     if (signedIn instanceof Response) return signedIn
     const token = request.headers.get(TOKEN_HEADER)
@@ -453,6 +465,25 @@ export const createCentral = ({
       tools !== undefined && request.method === 'POST' ? await mcpBody(request) : undefined
     if (body instanceof Response) return body
     return mcpAs(request, body, admitted, waitUntil)
+  }
+
+  /** An MCP request of a deploy from GitHub, which acts as the one bot its token was made for. */
+  const mcpAsRun = async (request: Request, run: RepositoryRun) => {
+    if (tools === undefined) return invalidBot()
+    const sent = request.method === 'POST' ? await mcpBody(request) : undefined
+    if (sent instanceof Response) return sent
+    const { asked, body } =
+      sent === undefined || toolCalled(sent) === undefined
+        ? { asked: undefined, body: sent }
+        : botNamedIn(sent)
+    if (asked !== undefined && asked !== run.botId) {
+      return refusal({
+        status: 403,
+        error: 'bot_not_granted',
+        message: `GitHub's token was made for bot ${run.botId}, not for the one this call names.`,
+      })
+    }
+    return (await tools()).runDeploy(withBody(request, body), run, publicBaseUrl)
   }
 
   /**

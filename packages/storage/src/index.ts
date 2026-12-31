@@ -1,7 +1,16 @@
 import { randomUUID } from 'node:crypto'
+import type { RepositoryToken, StoredRepository } from './repositories.ts'
 import type { SealedFor } from './terms.ts'
 import { decode, encode, FEED_PATH, RPC_PATH } from './wire.ts'
 
+export {
+  type DeployLimit,
+  REPOSITORIES_KEPT,
+  type RepositoryToken,
+  repositoryContext,
+  type StoredRepository,
+  type TrustedRepository,
+} from './repositories.ts'
 export { type RevisionTerms, type SealedFor, sealContext, termsOf } from './terms.ts'
 
 /**
@@ -57,9 +66,11 @@ export interface WorkflowRevision {
   readonly activity: boolean
   /** Its terms (`RevisionTerms`), sealed as it was published; null for one from before seals. */
   readonly seal: string | null
-  /** The Discord user ID of the human who published it. */
+  /** The Discord user ID of the human who published it, or who trusted the repository that did. */
   readonly publishedBy: string
   readonly publishedAt: Date
+  /** The GitHub repository and commit it was deployed from, as `owner/name@sha`, or null. */
+  readonly commit: string | null
 }
 
 export type SettingType = 'string' | 'integer' | 'boolean' | 'user' | 'channel' | 'role'
@@ -123,7 +134,7 @@ export type EnabledRevision = Omit<WorkflowRevision, 'source' | 'bundle'>
 
 /** A kept revision as a workflow's history lists it. */
 export interface RevisionSummary
-  extends Pick<WorkflowRevision, 'revision' | 'publishedBy' | 'publishedAt'> {
+  extends Pick<WorkflowRevision, 'revision' | 'publishedBy' | 'publishedAt' | 'commit'> {
   /**
    * The name of the agent that published it, as its client registered it, so untrusted; null when
    * no client grant was recorded with it.
@@ -159,8 +170,8 @@ export interface WorkflowSummary {
   readonly enabledRevision: number | null
 }
 
-/** Where a change came from: an agent's tool call, or a person on the dashboard. */
-export type ChangeSource = 'agent' | 'dashboard'
+/** Where a change came from: an agent's tool call, a person on the dashboard, or a trusted repository. */
+export type ChangeSource = 'agent' | 'dashboard' | 'github'
 
 /** Who brought a bot's token, and where from. */
 export interface TokenBringer {
@@ -191,6 +202,8 @@ export interface ChangeLogEntry {
     | 'go-offline'
     | 'set-settings'
     | 'reset-settings'
+    | 'trust-repository'
+    | 'untrust-repository'
   /** The revision published or enabled; null for every other change. */
   readonly revision: number | null
   /**
@@ -202,6 +215,8 @@ export interface ChangeLogEntry {
   readonly actorId: string
   /** Null for a change recorded before sources were. */
   readonly via: ChangeSource | null
+  /** The GitHub repository and commit it came from, as `owner/name@sha`, or null. */
+  readonly commit: string | null
   readonly at: Date
 }
 
@@ -317,6 +332,8 @@ export interface PublishWorkflow {
   readonly via?: ChangeSource
   /** The client grant of the agent that published it, recorded with it; none when omitted. */
   readonly grantId?: string | undefined
+  /** The repository and commit it was deployed from, recorded with it; none when omitted. */
+  readonly commit?: string | undefined
 }
 
 /** One static file of a revision's Discord Activity. */
@@ -645,6 +662,7 @@ export interface Storage {
     at: Date,
     via?: ChangeSource,
     workflowId?: string,
+    commit?: string,
   ) => Promise<boolean>
   /** Delete a workflow and its revisions. False when it does not exist. */
   readonly deleteWorkflow: (
@@ -667,8 +685,26 @@ export interface Storage {
    */
   readonly recordChange: (
     botId: string,
-    change: Omit<ChangeLogEntry, 'revision' | 'via' | 'at'> & { readonly via: ChangeSource },
+    change: Omit<ChangeLogEntry, 'revision' | 'via' | 'commit' | 'at'> & {
+      readonly via: ChangeSource
+    },
   ) => Promise<void>
+  /** Trust a repository, sealed as `seal`. False when the bot trusts `REPOSITORIES_KEPT` already. */
+  readonly trustRepository: (botId: string, id: string, seal: string) => Promise<boolean>
+  /** The repositories a bot trusts, oldest first. */
+  readonly trustedRepositories: (botId: string) => Promise<ReadonlyArray<StoredRepository>>
+  /** False when the bot trusts no such repository. */
+  readonly untrustRepository: (botId: string, id: string) => Promise<boolean>
+  /**
+   * Take the token of a deploy from trusted repository `id`, whose first one pins the repository's
+   * numeric IDs. `spent` when the token was used before, and `untrusted` when the IDs aren't the
+   * pinned ones or the repository was removed.
+   */
+  readonly useTrustedRepository: (
+    botId: string,
+    id: string,
+    token: RepositoryToken,
+  ) => Promise<'used' | 'spent' | 'untrusted'>
   /** Every bot's enabled revisions with schedules. */
   readonly scheduledWorkflows: () => Promise<ReadonlyArray<ScheduledWorkflow>>
   /**
@@ -1015,6 +1051,10 @@ const REMOTE = {
   enabledRevisions: true,
   changeLog: true,
   recordChange: true,
+  trustRepository: true,
+  trustedRepositories: true,
+  untrustRepository: true,
+  useTrustedRepository: true,
   scheduledWorkflows: true,
   advanceScheduleCursor: true,
   addSchedule: true,
@@ -1056,6 +1096,7 @@ const declaring = <R extends EnabledRevision>(revision: R): R => ({
   database: revision.database ?? false,
   activity: revision.activity ?? false,
   seal: revision.seal ?? null,
+  commit: revision.commit ?? null,
 })
 
 const rootMessage = (error: unknown): string =>

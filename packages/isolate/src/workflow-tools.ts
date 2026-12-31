@@ -30,7 +30,8 @@ import { SECRET_VALUE_LIMIT_BYTES } from './secrets.ts'
 
 /**
  * The workflows a request's bot has, wherever they're managed, the Discord user whose relay login
- * made this request, and the client grant of the agent that sent it, where the relay keeps them.
+ * made this request, and the client grant of the agent that sent it, where the relay keeps them. A
+ * deploy from GitHub has its repository and commit instead, and acts as who trusted the repository.
  */
 export class Workflows extends Context.Service<
   Workflows,
@@ -38,19 +39,21 @@ export class Workflows extends Context.Service<
     readonly host: WorkflowManager
     readonly actorId: string
     readonly grantId?: string | undefined
+    readonly commit?: string | undefined
   }
 >()('isolate/Workflows') {}
 
 /** The host and the caller: the bot this request's token belongs to, and the acting human. */
 const access = Effect.gen(function* () {
-  const { host, actorId, grantId } = yield* Workflows
+  const { host, actorId, grantId, commit } = yield* Workflows
   const rest = yield* DiscordRest
   const bot = (yield* rest.request({
     method: 'GET',
     route: '/users/@me',
     operationFamily: 'user',
   })) as { readonly id: string }
-  const caller = { botId: bot.id, botUser: bot, actorId, via: 'agent' as const, grantId }
+  const via = commit === undefined ? ('agent' as const) : ('github' as const)
+  const caller = { botId: bot.id, botUser: bot, actorId, via, grantId, commit }
   return { host, rest, caller }
 })
 
