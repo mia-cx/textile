@@ -120,6 +120,32 @@ membership details and this restriction remain operator-side, outside Git.
 See Discord's [application](https://docs.discord.com/developers/resources/application#get-current-application)
 and [Team](https://docs.discord.com/developers/topics/teams#data-models) documentation.
 
+## Invite links
+
+Where central runs [on Cloudflare](#the-auth-server-and-the-site-on-cloudflare) with the
+[storage Worker](#bot-host-storage-on-cloudflare), people can also join by opening
+`https://<your domain>/invite/<code>` and signing in with Discord. They are kept in storage, beside
+the list above, and either one gives access. A central that isn't a Worker, or runs without storage,
+has only the list.
+
+Everyone with access has a link of their own for 5 people, on the dashboard under Invites. It stops
+working when they replace it or lose access. As the operator, you make links with a name, a limit, and
+an optional last day (UTC), from a checkout with Node 24.9 or later:
+
+```sh
+export STORAGE_URL=https://<your storage hostname> SITE_URL=https://<your domain>
+export STORAGE_SECRET=<your storage secret>
+node packages/storage/scripts/invites.ts make "launch post" 50 2027-01-31
+node packages/storage/scripts/invites.ts                 # your links, and everyone who joined
+node packages/storage/scripts/invites.ts stop "launch post"
+node packages/storage/scripts/invites.ts remove <Discord user ID>
+```
+
+Set `STORAGE_ACCESS_CLIENT_ID` and `STORAGE_ACCESS_CLIENT_SECRET` too where Cloudflare Access guards
+storage. Someone removed is refused on their next request, and no invite lets them back in; the list
+above does. While storage can't be read, people on the list still get in, and everyone else is asked
+to try again.
+
 ## Community server and waitlist
 
 The relay can add everyone who signs in to a Discord server and give them a Waitlist role.

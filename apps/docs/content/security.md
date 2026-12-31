@@ -13,8 +13,9 @@ order: 6
   login never does. That list grants nothing. Before the site shows or changes a server's settings,
   Textile asks Discord, as the bot, whether that person has Manage Server there now.
   Operators restrict access with `DISCORD_OAUTH_ALLOWED_USER_IDS`: unlisted accounts can't
-  finish login or use credentials issued earlier. Stored tokens, scripts, workflows, and voice
-  run only with that list set.
+  finish login or use credentials issued earlier, unless they joined by an
+  [invite link](./operating.md#invite-links) and weren't removed. Stored tokens, scripts, workflows,
+  and voice run only with that list set.
 - **The agent's record says which bots it may act as.** Where central runs on Cloudflare with the
   storage Worker and runs the tools itself, you choose the bots as you connect the agent. The agent
   never holds their tokens: Textile acts with the ones it stores. The page offers only bots that
