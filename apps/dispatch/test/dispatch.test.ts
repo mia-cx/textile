@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module'
 import { createSecretVault, createTokenVault, deriveVaultKeys, tokenMark } from '@textile/bot-host'
-import { prepareScript, remoteDispatch } from '@textile/isolate'
+import { compileScript, remoteDispatch } from '@textile/isolate'
 import { INTERACTION_ADMISSION_MS, makeBroker, withSecrets } from '@textile/isolate/cloud'
 import {
   type ActivityFile,
@@ -78,14 +78,19 @@ const LISTENER_MS = 2_000
 
 /**
  * A workflow whose requests overlap in one isolate. `slow` starts a listener that outlasts it and
- * logs on both sides of `fast`; each answers with how many requests the isolate was serving.
+ * logs on both sides of `fast`; each answers with how many requests the isolate was serving, which
+ * only the global object, not the module, can count. After the overlap, each logs what its module
+ * holds, and that `schedule()` still knows its export: an invalid date is refused only after that.
  */
 const OVERLAP = `
 import { Client } from 'discord.js'
+import { schedule } from 'textile'
 
 const client = new Client({ intents: [] })
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-let serving = 0
+globalThis.serving ??= 0
+let current
+export const later = () => {}
 
 client.on('slow', async () => {
   await sleep(${LISTENER_MS})
@@ -97,13 +102,15 @@ export default {
     const { name } = await request.json()
     serving += 1
     const alongside = serving
+    current = name
     try {
       console.log('start', name)
       if (name === 'slow') {
         client.emit('slow')
         await sleep(${LISTENER_MS / 4})
       }
-      console.log('end', name)
+      const refused = await schedule(new Date(Number.NaN), later).catch((error) => error)
+      console.log('end', current, refused.message)
       return new Response(name + ' ' + alongside)
     } finally {
       serving -= 1
@@ -232,13 +239,6 @@ const uploadsTake = async (ms: number) =>
 const uploadsArriveAfter = async (ms: number) =>
   (await worker('cloudflare')).fetch(`https://api.test/__delay?arrival=${ms}`, { method: 'PUT' })
 
-/** The bundle publishing stores for `source`, which a revision runs as `script.js`. */
-const scriptOf = async (source: string) => {
-  const script = (await prepareScript(source)).find((module) => module.name === 'script.js')
-  if (script === undefined) throw new Error('No script module')
-  return script.source
-}
-
 let server: Awaited<ReturnType<typeof storageServer>>
 let storage: Storage
 let mf: Miniflare
@@ -292,7 +292,7 @@ const enable = async (
     botId,
     name,
     source,
-    bundle: await scriptOf(source),
+    bundle: await compileScript(source),
     packages: [],
     grants,
     events: [],
@@ -410,7 +410,7 @@ beforeAll(async () => {
           ...shared,
           name: 'bundler',
           modules: true,
-          script: fakeBundler(await scriptOf(LISTENER)),
+          script: fakeBundler(await compileScript(LISTENER)),
         },
       ],
     }),
@@ -535,7 +535,7 @@ describe('inbound routes on the dispatch Worker', () => {
     expect(await response.json()).toEqual({ error: 'not_found' })
   })
 
-  it('keeps overlapping requests in one isolate apart: what they log and what they wait for', async () => {
+  it('keeps overlapping requests in one isolate apart: their module, logs, and what they wait for', async () => {
     await enable('overlap', OVERLAP, { operations: [], families: [], hosts: [] })
     const path = `/workflows/${BOT.id}/overlap`
     // Uploads the user Worker and starts its isolate, so the two below share it.
@@ -557,9 +557,9 @@ describe('inbound routes on the dispatch Worker', () => {
           .sort(),
       )
       .toEqual([
-        ['start fast', 'end fast'],
-        ['start slow', 'end slow', 'slow listener done'],
-        ['start warm', 'end warm'],
+        ['start fast', "end fast schedule()'s `when` is an invalid Date."],
+        ['start slow', "end slow schedule()'s `when` is an invalid Date.", 'slow listener done'],
+        ['start warm', "end warm schedule()'s `when` is an invalid Date."],
       ])
   })
 
@@ -837,6 +837,33 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
   const callbacksSince = async (before: number) =>
     (await discordCalls()).slice(before).filter(({ url }) => url.includes('/callback'))
 
+  it('runs scheduled work it claimed though another revision is enabled right after', async () => {
+    const LATER = `
+      export const lift = () => console.log('lifted')
+      export default { fetch: () => new Response('ok') }
+    `
+    const { workflowId } = await enable('claimed', LATER, NO_GRANTS)
+    // The claim deletes the call, and at that moment revision 2 takes over.
+    await server.sql(`CREATE TRIGGER update_on_claim AFTER DELETE ON workflow_schedules
+      WHEN old.workflow_id = '${workflowId}'
+      BEGIN UPDATE workflows SET enabled_revision = 2 WHERE id = old.workflow_id; END`)
+    const dueAt = new Date()
+    await storage.addSchedule(
+      { workflowId, handler: 'lift', payload: '{}', cron: null, dueAt },
+      1000,
+    )
+
+    try {
+      await (await worker('dispatch')).scheduled({ cron: '* * * * *' })
+    } finally {
+      await server.sql('DROP TRIGGER update_on_claim')
+    }
+
+    await expect
+      .poll(() => recorded('claimed'))
+      .toEqual([{ outcome: 'completed', error: null, logs: ['lifted'] }])
+  })
+
   it('skips an interaction whose first upload outlasts its deadline, running nothing', async () => {
     await enable('slow-upload', LISTENER, LISTENER_GRANTS)
     await uploadsTake(INTERACTION_ADMISSION_MS + 500)
@@ -945,6 +972,52 @@ client.on('messageDelete', (message) => console.log('deleted', message.content, 
     await expect
       .poll(async () => (await recorded('deletes'))[0])
       .toEqual({ outcome: 'completed', error: null, logs: ['deleted gone now in general'] })
+  })
+
+  it('starts each run in a warm isolate with nothing of the last: its module, clients, and caches', async () => {
+    await enable(
+      'warm',
+      `
+import { Client } from 'discord.js'
+const client = new Client({ intents: [] })
+let inModule = 0
+const count = () => {
+  inModule += 1
+  globalThis.inIsolate = (globalThis.inIsolate ?? 0) + 1
+  return 'run ' + inModule + ' of the module, ' + inIsolate + ' of the isolate'
+}
+client.on('guildCreate', (guild) => console.log('joined', guild.name, count()))
+client.on('voiceStateUpdate', (before) => console.log('was in', before.channelId, count()))
+`,
+      NO_GRANTS,
+    )
+    const joined = {
+      event: {
+        t: 'GUILD_CREATE',
+        d: { id: GUILD, name: 'Textile', roles: [], channels: [], members: [], emojis: [] },
+      },
+    }
+    const voice = (channelId: string | null) => ({
+      event: {
+        t: 'VOICE_STATE_UPDATE',
+        d: { guild_id: GUILD, user_id: HUMAN, channel_id: channelId, session_id: 'session' },
+      },
+    })
+
+    for (const input of [joined, joined, voice('133456789012345678'), voice(null)]) {
+      expect(await (await post(await runOf('warm', input))).json()).toEqual({
+        outcome: 'completed',
+      })
+    }
+
+    await expect
+      .poll(async () => (await recorded('warm')).flatMap(({ logs }) => logs).sort())
+      .toEqual([
+        'joined Textile run 1 of the module, 1 of the isolate',
+        'joined Textile run 1 of the module, 2 of the isolate',
+        'was in null run 1 of the module, 3 of the isolate',
+        'was in null run 1 of the module, 4 of the isolate',
+      ])
   })
 
   it('hands voiceStateUpdate the channel a member left, from the cache slice', async () => {
@@ -1290,7 +1363,7 @@ export default async ({ client }) => {
     kind,
     botId: BOT.id,
     user: { id: BOT.id, username: BOT.username, discriminator: '0', avatar: null, bot: true },
-    script: await scriptOf(source),
+    script: await compileScript(source),
     grants: { operations: ['create_message'], families: [], hosts: [] },
     timeoutMs: 10_000,
   })
@@ -1940,7 +2013,7 @@ describe('deploying and retiring user Workers', () => {
       botId: BOT.id,
       name: 'about-to-run',
       source: LISTENER,
-      bundle: await scriptOf(LISTENER),
+      bundle: await compileScript(LISTENER),
       packages: [],
       grants: LISTENER_GRANTS,
       events: [],

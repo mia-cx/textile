@@ -65,7 +65,9 @@ holds a key that opens one. No page or answer shows a stored token.
 ## Agent code
 
 Scripts and workflows run in sandboxed [workerd](https://github.com/cloudflare/workerd)
-isolates, each run in a fresh process under a deadline. The isolate never sees the bot's token.
+isolates, each run under a deadline. An isolate runs one script, or one revision of one workflow:
+runs of that revision may share it, though each
+[evaluates the code afresh](workflows.md#what-is-fresh-in-each-run). It never sees the bot's token.
 
 - **Every request goes to the broker.** Whatever URL the code fetches, the request reaches
   Textile's broker. It matches each Discord call to a catalog operation, checks the code's

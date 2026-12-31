@@ -2,6 +2,7 @@
 export { remoteBundler } from '@textile/workflow-bundle'
 export { type Broker, type Denial, makeBroker, type Presence } from './broker.ts'
 export {
+  compileScript,
   loadRuntime,
   localBundler,
   prepareScript,

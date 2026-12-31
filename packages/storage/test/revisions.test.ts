@@ -123,6 +123,14 @@ it.each([
   },
 )
 
+it('refuses to enable a revision that was deleted, and keeps the one that runs', async () => {
+  const { storage } = await pastTheLimit()
+
+  expect(await storage.setEnabledRevision(BOT_ID, 'greeter', 2, HUMAN, new Date())).toBe(false)
+
+  expect((await storage.enabledRevisions(BOT_ID)).map(({ revision }) => revision)).toEqual([1])
+})
+
 it("prunes by reading only the workflow's own revisions, through their primary key's index", async () => {
   const server = await storageServer()
   cleanup.push(server.close)

@@ -82,13 +82,19 @@ const DID: { readonly [action in Change['action']]: (change: Change) => string }
   'reset-settings': ({ subject }) => `turned off ${subject}`,
 }
 
+/** What a change of any kind did, saying no more than that it happened, and to which workflow. */
+const changed = ({ workflowName }: Change) =>
+  workflowName === null ? 'made a change' : `made a change to ${workflowName}`
+
 const FROM = { agent: ' through an agent', dashboard: ' from the dashboard' } as const
 
 /** A change in words: "You enabled revision 2 of standup from the dashboard", or a user ID in place of "You". */
 export const described = (change: Change, viewer: string) => {
   const who = by(change.actorId, viewer)
   const from = change.via === null ? '' : FROM[change.via]
-  return `${who === 'you' ? 'You' : who} ${DID[change.action](change)}${from}`
+  // Newer code can have recorded a kind of change this site doesn't know, as after a rollback.
+  const did: ((change: Change) => string) | undefined = DID[change.action]
+  return `${who === 'you' ? 'You' : who} ${(did ?? changed)(change)}${from}`
 }
 
 /** How each run ended, in words; only a run that didn't complete is flagged. */

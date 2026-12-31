@@ -598,6 +598,38 @@ describe('scheduled calls on a bot host', () => {
     return workflowId
   }
 
+  it('fire on the revision enabled while the call was being claimed', async () => {
+    const memory = await inMemoryStorage()
+    cleanup.push(() => memory.close())
+    const workflowId = await enabledWorkflow(memory, BOT.id, 'later')
+    const storage: Storage = {
+      ...memory,
+      claimSchedule: async (...args) => {
+        const claimed = await memory.claimSchedule(...args)
+        await memory.publishWorkflow({
+          botId: BOT.id,
+          name: 'later',
+          source: '',
+          grants,
+          events: ['messageCreate'],
+          intents: 0,
+          actorId: HUMAN,
+        })
+        await memory.setEnabledRevision(BOT.id, 'later', 2, HUMAN, new Date(START))
+        return claimed
+      },
+    }
+    const id = await memory.addSchedule(
+      { workflowId, handler: 'lift', payload: '{}', cron: null, dueAt: new Date(START) },
+      10,
+    )
+    const host = botHost(storage)
+
+    await host.start()
+
+    await vi.waitFor(() => expect(host.ticks()).toMatchObject([{ scheduled: { id } }]))
+  })
+
   it("fire an online bot's call behind an offline bot's backlog, which waits", async () => {
     const server = await storageServer()
     cleanup.push(server.close)

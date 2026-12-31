@@ -4,7 +4,7 @@
  * apps/docs/research/workers-for-platforms.md.
  */
 import { createHash } from 'node:crypto'
-import type { DispatchedRevision, ScriptModule } from '@textile/isolate/cloud'
+import { type DispatchedRevision, type ScriptModule, scriptModule } from '@textile/isolate/cloud'
 import type { ActivityFile, EnabledRevision } from '@textile/storage'
 import runtimeJson from '../.runtime/modules.txt'
 
@@ -215,10 +215,6 @@ export const deploy = async (
   files: ReadonlyArray<ActivityFile> = [],
 ) => {
   const name = scriptName(revision)
-  const modules = [
-    ...runtime,
-    { name: 'script.js', type: 'commonJsModule', source: bundle } satisfies ScriptModule,
-  ]
   const assets = files.length === 0 ? undefined : await uploadAssets(env, name, files)
   const bindings: ReadonlyArray<UserWorkerBinding> = [
     ...(database === undefined ? [] : [{ type: 'd1', name: 'DB', id: database } as const]),
@@ -230,7 +226,12 @@ export const deploy = async (
       {
         method: 'PUT',
         headers: { authorization: `Bearer ${env.CLOUDFLARE_NAMESPACE_TOKEN}` },
-        body: uploadForm(modules, revisionTags(revision), bindings, assets),
+        body: uploadForm(
+          [...runtime, scriptModule(bundle)],
+          revisionTags(revision),
+          bindings,
+          assets,
+        ),
       },
     ),
     `Uploading ${name}`,
@@ -309,7 +310,7 @@ export const deployEphemeral = (env: DeployEnv, name: string, botId: string, scr
     {
       method: 'PUT',
       body: uploadForm(
-        [...runtime, { name: 'script.js', type: 'commonJsModule', source: script }],
+        [...runtime, scriptModule(script)],
         [`bot-${botId}`, ephemeralTag(Date.now())],
       ),
     },

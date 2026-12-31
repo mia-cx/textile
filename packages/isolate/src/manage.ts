@@ -563,7 +563,7 @@ export const makeWorkflowManager = ({
       )
       if (!enabled) {
         throw invalid(
-          `Workflow ${name} was deleted or replaced while it was being enabled.`,
+          `Workflow ${name}, or its revision ${revision.revision}, was deleted or replaced while it was being enabled.`,
           'name: list workflows with discord_workflow_list, then enable it again.',
         )
       }

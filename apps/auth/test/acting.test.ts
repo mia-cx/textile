@@ -53,6 +53,9 @@ let refusals = 0
 const limited = new Set<string>()
 /** Whether Discord fails every call made as a bot, whatever its token. */
 let outage = false
+/** Discord says who manages a bot only once this resolves. */
+let crowd = Promise.withResolvers<void>()
+crowd.resolve()
 
 const network = async (request: Request): Promise<Response> => {
   const url = new URL(request.url)
@@ -84,10 +87,27 @@ const network = async (request: Request): Promise<Response> => {
       { status: 429, headers: { 'retry-after': '2', 'x-ratelimit-scope': 'shared' } },
     )
   }
-  if (route === '/applications/@me')
+  if (route === '/applications/@me') {
+    await crowd.promise
     return Response.json({ id, flags: 0, bot: { id, username: bot.name }, ...bot.application })
+  }
   return Response.json({ message: 'Unknown', code: 10003 }, { status: 404 })
 }
+
+/**
+ * A Worker that asks who manages the bot its path names, 50 times at once, and fetches once all 50
+ * have reached the bot's object: calls on one stub arrive in order, so the last one's answer says so.
+ */
+const CROWD = `export default {
+  async fetch(request, { BOT }) {
+    const botId = new URL(request.url).pathname.slice(1)
+    const bot = BOT.get(BOT.idFromName(botId))
+    const reads = Array.from({ length: 50 }, () => bot.readApplication(botId))
+    await bot.denials(botId, 'none')
+    await fetch('https://crowd.test/')
+    return Response.json(await Promise.all(reads))
+  },
+}`
 
 let mf: Miniflare
 let server: Awaited<ReturnType<typeof storageServer>>
@@ -241,6 +261,16 @@ beforeAll(async () => {
           outboundService: network,
         },
         { ...unused, name: 'unused' },
+        {
+          ...unused,
+          name: 'crowd',
+          script: CROWD,
+          durableObjects: { BOT: { className: 'Bot', scriptName: 'broker' } },
+          outboundService: () => {
+            crowd.resolve()
+            return new Response(null, { status: 204 })
+          },
+        },
       ],
     }),
   )
@@ -402,17 +432,18 @@ describe('an agent that sends no bot token', () => {
   })
 
   it('shares one read of who manages the bot with everyone asking at that moment, and no later', async () => {
-    const objects = await mf.getDurableObjectNamespace('BOT', 'broker')
-    const bot = objects.get(objects.idFromName(FIRST)) as unknown as {
-      readApplication(botId: string): Promise<{ ok: boolean }>
-    }
+    const worker = await mf.getWorker('crowd')
     const reads = () => discordCalls.filter((call) => call === 'First /applications/@me').length
-    const before = reads()
-    const answers = await Promise.all(Array.from({ length: 50 }, () => bot.readApplication(FIRST)))
-    expect(answers.every(({ ok }) => ok)).toBe(true)
-    expect(reads()).toBe(before + 1)
-    await bot.readApplication(FIRST)
-    expect(reads()).toBe(before + 2)
+    const askAtOnce = async () => {
+      const before = reads()
+      crowd = Promise.withResolvers()
+      const answers = (await (await worker.fetch(`http://crowd/${FIRST}`)).json()) as Array<{
+        ok: boolean
+      }>
+      return { answered: answers.filter(({ ok }) => ok).length, reads: reads() - before }
+    }
+    expect(await askAtOnce()).toEqual({ answered: 50, reads: 1 })
+    expect(await askAtOnce()).toEqual({ answered: 50, reads: 1 })
   })
 
   it('is told the bot can’t be reached once Discord has kept it waiting for 15 seconds', async () => {
