@@ -744,6 +744,10 @@ Keep the old key in the password manager for 30 days: D1's Time Travel can resto
 was up to then, with everything under the old key. Before restoring one, save `new,old` as the secret
 again, then run `put_broker_keys` and `restart_hosts`; after it, `restart_hosts` once more.
 
+The GitHub repositories that bots trust to deploy are sealed under the old key and aren't sealed again.
+Their deploys are refused from now on, until someone adds each repository again on its bot's Deploys
+tab.
+
 A new key protects what is stored from now on. If someone may have both the old key and a copy of the
 database, they can open the tokens in that copy, so reset those bots' tokens in the Discord Developer
 Portal too.

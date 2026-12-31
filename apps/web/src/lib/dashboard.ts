@@ -2,6 +2,7 @@
 import type {
   Change,
   DashboardBot,
+  Limit,
   Run,
   ShardState,
   WorkflowSummary,
@@ -62,6 +63,41 @@ export const triggers = ({ enabled }: WorkflowSummary) =>
         ...(enabled.route === null ? [] : ['HTTP route']),
       ]
 
+/** What a workflow may use, or a repository's may at most: each kind that lists anything, and its names. */
+export const limitLines = ({ grants, secrets, database }: Limit): ReadonlyArray<[string, string]> =>
+  [
+    ['Families', grants.families] as const,
+    ['Operations', grants.operations] as const,
+    ['Hosts', grants.hosts] as const,
+    ['Agents', grants.agents] as const,
+    ['Secrets', secrets] as const,
+    ['Database', database ? ['yes'] : []] as const,
+  ].flatMap(([kind, listed]) => (listed.length === 0 ? [] : [[kind, listed.join(', ')]]))
+
+/** Everything a bot's running workflows may use together. */
+export const runningLimit = (workflows: ReadonlyArray<WorkflowSummary>): Limit => {
+  const running = workflows.flatMap(({ enabled }) => enabled ?? [])
+  const all = (of: (limit: Limit) => ReadonlyArray<string>) =>
+    [...new Set(running.flatMap(of))].sort()
+  return {
+    grants: {
+      families: all(({ grants }) => grants.families),
+      operations: all(({ grants }) => grants.operations),
+      hosts: all(({ grants }) => grants.hosts),
+      agents: all(({ grants }) => grants.agents),
+    },
+    secrets: all(({ secrets }) => secrets),
+    database: running.some(({ database }) => database),
+  }
+}
+
+const SHORT_COMMIT = 7
+/** A repository and commit as people read it: `octo/bot@c0ffee0`. */
+export const shortCommit = (commit: string) => {
+  const [repository, sha = ''] = commit.split('@')
+  return `${repository}@${sha.slice(0, SHORT_COMMIT)}`
+}
+
 /** What each change did, after who did it. A subject is a name, never a value. */
 const DID: { readonly [action in Change['action']]: (change: Change) => string } = {
   publish: ({ revision, workflowName }) => `published revision ${revision} of ${workflowName}`,
@@ -80,17 +116,26 @@ const DID: { readonly [action in Change['action']]: (change: Change) => string }
   'go-offline': () => 'let the bot go offline',
   'set-settings': ({ subject }) => `changed the settings of ${subject}`,
   'reset-settings': ({ subject }) => `turned off ${subject}`,
+  'trust-repository': ({ subject }) => `let ${subject} deploy`,
+  'untrust-repository': ({ subject }) => `stopped ${subject ?? 'a repository'} from deploying`,
 }
 
 /** What a change of any kind did, saying no more than that it happened, and to which workflow. */
 const changed = ({ workflowName }: Change) =>
   workflowName === null ? 'made a change' : `made a change to ${workflowName}`
 
-const FROM = { agent: ' through an agent', dashboard: ' from the dashboard' } as const
+const FROM = {
+  agent: ' through an agent',
+  dashboard: ' from the dashboard',
+  github: ' from GitHub',
+} as const
 
-/** A change in words: "You enabled revision 2 of standup from the dashboard", or a user ID in place of "You". */
+/**
+ * A change in words: "You enabled revision 2 of standup from the dashboard", with a user ID in place of "You", or the
+ * repository and commit for a deploy from GitHub.
+ */
 export const described = (change: Change, viewer: string) => {
-  const who = by(change.actorId, viewer)
+  const who = change.commit ? shortCommit(change.commit) : by(change.actorId, viewer)
   const from = change.via === null ? '' : FROM[change.via]
   // Newer code can have recorded a kind of change this site doesn't know, as after a rollback.
   const did: ((change: Change) => string) | undefined = DID[change.action]

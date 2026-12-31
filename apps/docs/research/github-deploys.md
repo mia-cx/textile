@@ -46,7 +46,7 @@ Central recognises a GitHub token by its `iss`, and checks in this order:
 | Signature: RS256 only, by a key in GitHub's published set | tokens GitHub didn't sign |
 | `iss` is exactly `https://token.actions.githubusercontent.com` | other issuers, including an enterprise's own |
 | `aud` is exactly `https://<this Textile>/bots/<application ID>` | tokens made for another service, for staging, or for another bot |
-| `exp`, `nbf`, `iat`, with 30 seconds of clock skew | expired tokens |
+| `exp` and `nbf`, with 30 seconds of clock skew | expired tokens |
 | `event_name` is `push` or `workflow_dispatch` | see "Events" |
 | `repository`, `ref` (`refs/heads/<branch>`), and `workflow_ref` match a trusted repository | other repositories, forks, branches, tags, and workflow files |
 | `repository_id` and `repository_owner_id` match the pinned ones | a new repository or account under an old name |
@@ -130,7 +130,7 @@ holds that token in the minutes before it expires.
 | Push access to the trusted branch | publish and run any code within the limit, as the repository's own people can | ask for more than the limit, read a secret outside it, use another bot, or change what is trusted |
 | Code in the trusted job, such as a bad dependency of a build step | the same, for as long as the job runs, since the job can ask for tokens | keep access after the job ends |
 | One leaked token | one request, on one bot, within minutes, if the deploy didn't use the token first | use it again |
-| Read access to the run's log | nothing: GitHub masks tokens, and `textile` never prints one | |
+| Read access to the run's log | nothing: `textile` never prints a token | |
 
 So the trusted branch is worth as much as the limit allows. The docs advise protecting the branch,
 giving `id-token: write` to the deploying job only, and building in a job without it.

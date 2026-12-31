@@ -62,6 +62,9 @@ const WORKFLOWS = {
             events: ['messageCreate'],
             route: `/workflows/${SOLUM.id}/greeter`,
             schedules: ['0 9 * * *'],
+            grants: { families: ['message'], operations: [], hosts: ['api.test'], agents: [] },
+            secrets: ['WEBHOOK_KEY'],
+            database: false,
           },
         },
         { name: 'retired', latestRevision: 1, enabled: null },
@@ -185,6 +188,9 @@ const WORKFLOWS = {
       events: ['messageCreate'],
       schedules: [],
       route: false,
+      grants: { families: ['message'], operations: [], hosts: ['api.test'], agents: [] },
+      secrets: ['WEBHOOK_KEY'],
+      database: false,
     },
   },
 }
@@ -496,6 +502,58 @@ describe("a workflow's data", () => {
       { path: `bots/${SOLUM.id}/secrets/set`, body: { name: 'API_KEY', value: 'private' } },
     ])
   })
+})
+
+it('lets a repository deploy with at most what is typed, starting from what the bot runs now', async () => {
+  env.DASHBOARD = 'on'
+  const path = `bots/${SOLUM.id}/repositories`
+  const refusal = Response.json({ error: 'Unknown family "massage".' }, { status: 422 })
+  const answers = { ...WORKFLOWS, [path]: { repositories: [], viewer: VIEWER } }
+  authServer(BOTS, { ...answers, [`${path}/trust`]: refusal })
+  const page = `/dashboard/${SOLUM.id}/deploys`
+  const html = await (await request(page, { headers: await signedIn() })).text()
+  expect(html).toMatch(/name="hosts"[^>]*value="api\.test"/)
+  expect(html).toMatch(/name="secrets"[^>]*value="WEBHOOK_KEY"/)
+
+  const typed = {
+    repository: 'octo/bot',
+    branch: 'main',
+    workflow: 'deploy.yml',
+    families: 'message, massage',
+    operations: '',
+    hosts: 'api.test',
+    agents: '',
+    secrets: '',
+    database: 'on',
+  }
+  const answer = await request(`${page}?/trust`, {
+    method: 'POST',
+    headers: { ...(await signedIn()), origin: 'https://textile.cx', accept: 'text/html' },
+    body: new URLSearchParams(typed),
+  })
+  const refused = await answer.text()
+  expect(refused).toContain('Unknown family')
+  expect(refused).toMatch(/name="families"[^>]*value="message, massage"/)
+  expect(changes).toEqual([
+    {
+      path: `${path}/trust`,
+      body: {
+        repository: 'octo/bot',
+        branch: 'main',
+        workflow: 'deploy.yml',
+        limit: {
+          grants: {
+            families: ['message', 'massage'],
+            operations: [],
+            hosts: ['api.test'],
+            agents: [],
+          },
+          secrets: [],
+          database: true,
+        },
+      },
+    },
+  ])
 })
 
 it("lists a bot's recent changes in words, saying who made each and where", async () => {

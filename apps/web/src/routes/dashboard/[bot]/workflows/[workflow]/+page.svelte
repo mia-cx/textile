@@ -1,6 +1,7 @@
 <script lang="ts">
 import Code from '#lib/components/Code.svelte'
-import { by, OUTCOMES, took, when } from '#lib/dashboard.ts'
+import LimitList from '#lib/components/LimitList.svelte'
+import { by, OUTCOMES, shortCommit, took, when } from '#lib/dashboard.ts'
 import { pending } from '#lib/pending.svelte.ts'
 import { enhance } from '$app/forms'
 import type { PageProps } from './$types'
@@ -24,6 +25,12 @@ const lastKey = $derived(data.values.values.at(-1)?.key)
 
 const running = $derived(data.workflow.enabled?.revision)
 const canChange = $derived(data.bot.role === 'manage')
+/** Who published the revision on show: a person, or the commit a trusted repository deployed. */
+const publisher = $derived(
+  data.revision.commit
+    ? `${shortCommit(data.revision.commit)} from GitHub`
+    : by(data.revision.publishedBy, data.viewer),
+)
 </script>
 
 {#snippet notice(where: string)}
@@ -87,9 +94,10 @@ const canChange = $derived(data.bot.role === 'manage')
       {/if}
     </div>
     <p class="published">
-      Published by {by(data.revision.publishedBy, data.viewer)}{#if data.revision.client !== null}{' '}through <bdi>{data.revision.client}</bdi>{/if} on <time datetime={data.revision.publishedAt}>{when(data.revision.publishedAt)}</time>{#if data.revision.packages.length > 0}, with
+      Published by {publisher}{#if data.revision.client !== null}{' '}through <bdi>{data.revision.client}</bdi>{/if} on <time datetime={data.revision.publishedAt}>{when(data.revision.publishedAt)}</time>{#if data.revision.packages.length > 0}, with
         <span class="packages">{data.revision.packages.join(', ')}</span>{/if}.
     </p>
+    <div class="limit"><LimitList limit={data.revision} /></div>
     <Code source={data.revision.source} label="Revision {data.revision.revision}'s source" />
   </section>
 </div>
@@ -267,6 +275,12 @@ const canChange = $derived(data.bot.role === 'manage')
     overflow-wrap: anywhere;
     padding: 0.75rem 1rem;
     font-size: 0.875rem;
+  }
+  .limit {
+    padding: 0 1rem 0.75rem;
+  }
+  .limit:empty {
+    display: none;
   }
   .packages {
     font-family: var(--font-code);
