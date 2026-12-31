@@ -95,13 +95,15 @@ const watchRenewals = (storage: Storage) => {
   return {
     storage: {
       ...storage,
-      renewLeases: async (...args) => {
-        const renewed = await storage.renewLeases(...args)
+      checkIn: async (...args) => {
+        const found = await storage.checkIn(...args)
         renewedAt.add(args[1])
-        return renewed
+        return found
       },
     } satisfies Storage,
-    renewed: (at: number) => vi.waitFor(() => expect(renewedAt).toContain(at)),
+    /** Resolve once storage answered a renewal made at `at` or later. */
+    renewed: (at: number) =>
+      vi.waitFor(() => expect(Math.max(...renewedAt)).toBeGreaterThanOrEqual(at)),
   }
 }
 
@@ -355,7 +357,7 @@ it('resumes a multi-shard bot with its stored shard count, before Discord says i
   await storage.close()
 })
 
-it('brings a bot that outgrew its shards back with Discord’s new count on the next call', async () => {
+it('gives a bot that outgrew its shards Discord’s new count by itself, without going offline', async () => {
   const storage = await inMemoryStorage()
   const gateway = await fakeGateway(100 * HOUR)
   const clock = manualClock()
@@ -366,16 +368,83 @@ it('brings a bot that outgrew its shards back with Discord’s new count on the 
 
   await bots.use(BOT_ID, 'private-token-a')
   await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/1']))
+  const before = (await storage.loadBot(BOT_ID))?.online
   shards = 2
   // Sharding required: the bot is in too many guilds for one shard.
   gateway.connections[0]?.close(4011)
-  await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(4011))
 
+  await vi.waitFor(() => {
+    clock.advance(1_000)
+    expect(identified(gateway)).toEqual(['0/1', '0/2', '1/2'])
+  })
+  // Its time online is still the agent's last call's.
+  expect((await storage.loadBot(BOT_ID))?.online).toEqual({ ...before, shardCount: 2 })
+
+  await bots.close()
+  await gateway.close()
+  await storage.close()
+})
+
+it('asks again each minute while Discord advises the shard count it refused', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(100 * HOUR)
+  const clock = manualClock()
+  let shards = 1
+  const log = vi.fn()
+  const bots = startHost(
+    storage,
+    clock,
+    (input, init) => gateway.discordFetch({ shards, maxConcurrency: 2 })(input, init),
+    { log },
+  )
   await bots.use(BOT_ID, 'private-token-a')
-  // Shard 0 waits out the turn of the last Identify in its bucket.
-  await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/1', '1/2']))
-  clock.advance(TURN_MS)
-  await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/1', '0/2', '1/2']))
+  await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/1']))
+
+  gateway.connections[0]?.close(4011)
+  await vi.waitFor(() =>
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('still advises 1')),
+  )
+  // Neither an agent call nor a workflow's new intents identify with the refused count again.
+  await bots.use(BOT_ID, 'private-token-a')
+  await enableWorkflow(storage, 'reactions', 1 << 10)
+  clock.advance(RECONCILE_MS)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect(gateway.connections).toHaveLength(1)
+
+  shards = 2
+  clock.advance(60_000)
+  await vi.waitFor(() => {
+    clock.advance(1_000)
+    expect(identified(gateway)).toEqual(['0/1', '0/2', '1/2'])
+  })
+
+  await bots.close()
+  await gateway.close()
+  await storage.close()
+})
+
+it('spends no more than half the Identifies Discord says are left on a new shard count', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(100 * HOUR)
+  const clock = manualClock()
+  let advice = { shards: 1, remaining: 1000 }
+  const bots = startHost(storage, clock, (input, init) =>
+    gateway.discordFetch({ ...advice, maxConcurrency: 4 })(input, init),
+  )
+  await bots.use(BOT_ID, 'private-token-a')
+  await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/1']))
+
+  // Its other clients spent most of the day's budget since.
+  advice = { shards: 4, remaining: 4 }
+  gateway.connections[0]?.close(4011)
+  const fresh = () => identified(gateway).filter((shard) => shard.endsWith('/4'))
+  await vi.waitFor(() => {
+    clock.advance(1_000)
+    expect(fresh()).toHaveLength(2)
+  })
+  clock.advance(10 * TURN_MS)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect(fresh()).toHaveLength(2)
 
   await bots.close()
   await gateway.close()
@@ -422,7 +491,9 @@ it("spreads a bot's shards across hosts, and a leaving host's shards resume on t
   await hostsLive(storage, clock, 3)
 
   await hosts[0]?.use(BOT_ID, 'private-token-a')
-  clock.advance(RECONCILE_MS)
+  // A pass for the other hosts, and a whole turn: a shard whose claim on one was still out while the
+  // clock moved takes the next.
+  clock.advance(TURN_MS)
   await vi.waitFor(() => expect(identified(gateway)).toHaveLength(8))
   expect(identified(gateway)).toEqual(['0/8', '1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8'])
   for (let shardId = 0; shardId < 8; shardId += 1) {
@@ -507,7 +578,7 @@ it('stops the shards of a host that cannot renew its leases before another host 
   // renewal.
   const unreliable: Storage = {
     ...a.storage,
-    renewLeases: (...args) => (reachable ? a.storage.renewLeases(...args) : refused()),
+    checkIn: (...args) => (reachable ? a.storage.checkIn(...args) : refused()),
     claimLease: (...args) => (reachable ? a.storage.claimLease(...args) : refused()),
   }
   const log = vi.fn()
@@ -532,8 +603,14 @@ it('stops the shards of a host that cannot renew its leases before another host 
   ]
   await hostsLive(storage, clock, 2)
   await hosts[0]?.use(BOT_ID, 'private-token-a')
-  clock.advance(RECONCILE_MS)
+  clock.advance(TURN_MS)
   await vi.waitFor(() => expect(identified(gateway)).toHaveLength(4))
+  // Both hosts hear that the first pass renewed their leases, which the second would else outlast.
+  const firstPass = clock.date() - TURN_MS + RECONCILE_MS
+  await a.renewed(firstPass)
+  await b.renewed(firstPass)
+  // On to the second pass.
+  clock.advance(2 * RECONCILE_MS - TURN_MS)
   // That pass renewed every shard's lease, even one queued behind a pass storage's feed started.
   const renewedUntil = clock.date() + LEASE_TTL_MS
   await vi.waitFor(async () =>
@@ -746,7 +823,7 @@ it('sets a presence on every shard of the bot, on every host', async () => {
   )
   await hostsLive(storage, clock, 2)
   await hosts[0]?.use(BOT_ID, 'private-token-a')
-  clock.advance(RECONCILE_MS)
+  clock.advance(TURN_MS)
   await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/4', '1/4', '2/4', '3/4']))
 
   const idle = { since: null, activities: [], status: 'idle', afk: false }
@@ -999,6 +1076,71 @@ it('leaves the next host’s sessions alone when Discord answers after this host
   await storage.close()
 })
 
+it('identifies shards a pass started before the call that brought the bot online finished', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(100 * HOUR)
+  const clock = manualClock()
+  let asked = 0
+  // The bot is online in storage before the call hears so, and by then a pass started its shard,
+  // which asks Discord for the limits itself. Discord never answers it.
+  const slow: Storage = {
+    ...storage,
+    setBotOnline: async (...args) => {
+      const started = await storage.setBotOnline(...args)
+      await vi.waitFor(() => expect(asked).toBe(2))
+      return started
+    },
+  }
+  const discordFetch = gateway.discordFetch()
+  const bots = startHost(slow, clock, (input, init) => {
+    if (String(input).endsWith('/gateway/bot')) asked += 1
+    return asked === 2 ? new Promise<never>(() => {}) : discordFetch(input, init)
+  })
+
+  await bots.use(BOT_ID, 'private-token-a')
+  await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/1']))
+
+  await bots.close()
+  await gateway.close()
+  await storage.close()
+})
+
+it('makes one storage request a pass while nothing changes', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(100 * HOUR)
+  const clock = manualClock()
+  const calls: string[] = []
+  const counted = Object.fromEntries(
+    Object.entries(storage).map(([name, call]) => [
+      name,
+      (...args: unknown[]) => {
+        calls.push(name)
+        return (call as (...args: unknown[]) => unknown)(...args)
+      },
+    ]),
+  ) as unknown as Storage
+  const watched = watchRenewals(counted)
+  const bots = startHost(watched.storage, clock, gateway.discordFetch())
+  await bots.use(BOT_ID, 'private-token-a')
+  await vi.waitFor(async () => expect(await storedSequences(storage)).toEqual({ 0: 1 }))
+  // The first pass after the bot came online may still have leases to claim.
+  clock.advance(RECONCILE_MS)
+  await watched.renewed(clock.date())
+  await new Promise((resolve) => setTimeout(resolve, 100))
+
+  calls.length = 0
+  for (let pass = 0; pass < 3; pass += 1) {
+    clock.advance(RECONCILE_MS)
+    await watched.renewed(clock.date())
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  expect(calls).toEqual(['checkIn', 'checkIn', 'checkIn'])
+
+  await bots.close()
+  await gateway.close()
+  await storage.close()
+})
+
 it('names the token its shards start with, even one stored during the pass', async () => {
   const storage = await inMemoryStorage()
   const gateway = await fakeGateway(1000 * HOUR)
@@ -1012,14 +1154,14 @@ it('names the token its shards start with, even one stored during the pass', asy
   let reset = true
   const racing: Storage = {
     ...storage,
-    loadOnlineBots: async () => {
-      const bots = await storage.loadOnlineBots()
+    checkIn: async (...args) => {
+      const found = await storage.checkIn(...args)
       if (reset) {
         reset = false
         await vault.store(BOT_ID, 'private-token-b')
         await online('private-token-b')
       }
-      return bots
+      return found
     },
   }
   const bots = startHost(racing, clock, gateway.discordFetch())
@@ -1037,36 +1179,42 @@ it('names the token its shards start with, even one stored during the pass', asy
   await storage.close()
 })
 
-it('takes a bot offline once for a shard Discord closed, even if that pass fails', async () => {
+it('gives a bot its new shard count once storage answers', async () => {
   const storage = await inMemoryStorage()
   const gateway = await fakeGateway(100 * HOUR)
   const clock = manualClock()
   let shards = 1
-  let failRead = false
+  let failures = 1
   const flaky: Storage = {
     ...storage,
-    loadOnlineBots: () => {
-      if (!failRead) return storage.loadOnlineBots()
-      failRead = false
+    reshardBot: (...args) => {
+      if (failures === 0) return storage.reshardBot(...args)
+      failures -= 1
       return Promise.reject(new Error('Connection terminated unexpectedly'))
     },
   }
-  const bots = startHost(flaky, clock, (input, init) =>
-    gateway.discordFetch({ shards, maxConcurrency: 2 })(input, init),
+  const log = vi.fn()
+  const bots = startHost(
+    flaky,
+    clock,
+    (input, init) => gateway.discordFetch({ shards, maxConcurrency: 2 })(input, init),
+    { log },
   )
   await bots.use(BOT_ID, 'private-token-a')
   await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/1']))
 
-  // Sharding required; the pass that takes the bot offline fails after doing so.
+  // Sharding required.
   shards = 2
-  failRead = true
   gateway.connections[0]?.close(4011)
-  await vi.waitFor(() => expect(failRead).toBe(false))
-  await bots.use(BOT_ID, 'private-token-a')
-  clock.advance(RECONCILE_MS)
+  await vi.waitFor(() =>
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('terminated unexpectedly')),
+  )
+  clock.advance(60_000)
 
-  await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/1', '1/2']))
-  expect((await storage.loadBot(BOT_ID))?.online).toMatchObject({ shardCount: 2 })
+  await vi.waitFor(() => {
+    clock.advance(1_000)
+    expect(identified(gateway)).toEqual(['0/1', '0/2', '1/2'])
+  })
 
   await bots.close()
   await gateway.close()
@@ -1115,132 +1263,6 @@ it('starts a bot’s shards while another bot’s session write is slow', async 
   await storage.close()
 })
 
-it('takes a bot offline once for all the shards Discord closed, even if that pass fails', async () => {
-  const storage = await inMemoryStorage()
-  const gateway = await fakeGateway(100 * HOUR)
-  const clock = manualClock()
-  let shards = 2
-  /** Holds the next pass at its first storage call until `resume`. */
-  let paused: Promise<void> | undefined
-  let resume = () => {}
-  const pause = () => {
-    paused = new Promise((resolve) => {
-      resume = () => {
-        paused = undefined
-        resolve()
-      }
-    })
-  }
-  let offlineCalls = 0
-  const flaky: Storage = {
-    ...storage,
-    renewLeases: async (...args) => {
-      await paused
-      return storage.renewLeases(...args)
-    },
-    setBotOffline: (...args) => {
-      offlineCalls += 1
-      if (offlineCalls !== 2) return storage.setBotOffline(...args)
-      // Storage drops the connection after the first write, and the next pass waits on it.
-      pause()
-      return Promise.reject(new Error('Connection terminated unexpectedly'))
-    },
-  }
-  const bots = startHost(flaky, clock, (input, init) =>
-    gateway.discordFetch({ shards, maxConcurrency: 2 })(input, init),
-  )
-  await bots.use(BOT_ID, 'private-token-a')
-  await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/2', '1/2']))
-
-  // Sharding required, on both shards, before the next pass.
-  pause()
-  shards = 4
-  for (const connection of gateway.connections) connection.close(4011)
-  await vi.waitFor(() => expect(gateway.connections.map((c) => c.closeCode)).toEqual([4011, 4011]))
-  // The bot host hears both closes.
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  resume()
-  clock.advance(RECONCILE_MS)
-  await vi.waitFor(async () => expect((await storage.loadBot(BOT_ID))?.online).toBeUndefined())
-  await new Promise((resolve) => setTimeout(resolve, 100))
-
-  // An agent call brings the bot back with Discord's new count before the next pass.
-  const using = bots.use(BOT_ID, 'private-token-a')
-  await vi.waitFor(async () =>
-    expect((await storage.loadBot(BOT_ID))?.online).toMatchObject({ shardCount: 4 }),
-  )
-  resume()
-  await using
-
-  await vi.waitFor(() => {
-    clock.advance(1_000)
-    expect(identified(gateway)).toContain('0/4')
-  })
-  expect((await storage.loadBot(BOT_ID))?.online).toMatchObject({ shardCount: 4 })
-
-  await bots.close()
-  await gateway.close()
-  await storage.close()
-})
-
-it('takes a bot offline once when Discord closes its shards one at a time', async () => {
-  const storage = await inMemoryStorage()
-  const gateway = await fakeGateway(100 * HOUR)
-  const clock = manualClock()
-  let shards = 2
-  let releasing: { readonly fail: () => void } | undefined
-  let armed = false
-  let offlineCalls = 0
-  const flaky: Storage = {
-    ...storage,
-    setBotOffline: (...args) => {
-      offlineCalls += 1
-      return storage.setBotOffline(...args)
-    },
-    releaseLease: (...args) => {
-      if (!armed) return storage.releaseLease(...args)
-      armed = false
-      // Storage hangs on the release, then drops the connection.
-      return new Promise((_, reject) => {
-        releasing = { fail: () => reject(new Error('Connection terminated unexpectedly')) }
-      })
-    },
-  }
-  const bots = startHost(flaky, clock, (input, init) =>
-    gateway.discordFetch({ shards, maxConcurrency: 2 })(input, init),
-  )
-  await bots.use(BOT_ID, 'private-token-a')
-  await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/2', '1/2']))
-
-  // Sharding required: shard 0 first, and shard 1 while the pass that took the bot offline is
-  // still giving shard 0's lease back.
-  shards = 4
-  armed = true
-  shardConnection(gateway, 0)?.close(4011)
-  await vi.waitFor(() => expect(releasing).toBeDefined())
-  shardConnection(gateway, 1)?.close(4011)
-  await new Promise((resolve) => setTimeout(resolve, 100))
-
-  // An agent call brings the bot back with Discord's new count, then the stuck pass fails.
-  const using = bots.use(BOT_ID, 'private-token-a')
-  await vi.waitFor(async () =>
-    expect((await storage.loadBot(BOT_ID))?.online).toMatchObject({ shardCount: 4 }),
-  )
-  releasing?.fail()
-  await using
-
-  await vi.waitFor(() => {
-    clock.advance(1_000)
-    expect(identified(gateway)).toContain('0/4')
-  })
-  expect((await storage.loadBot(BOT_ID))?.online).toMatchObject({ shardCount: 4 })
-  expect(offlineCalls).toBe(1)
-
-  await bots.close()
-  await gateway.close()
-  await storage.close()
-})
-
 it('takes a shard back from the session its last owner saved, not a write that failed before', async () => {
   const storage = await inMemoryStorage()
   const gateway = await fakeGateway(100 * HOUR)
@@ -1252,11 +1274,11 @@ it('takes a shard back from the session its last owner saved, not a write that f
   const bots = startHost(
     {
       ...storage,
-      renewLeases: async (fences, ...rest) => {
-        if (!handOver) return storage.renewLeases(fences, ...rest)
+      checkIn: async (fences, ...rest) => {
+        if (!handOver) return storage.checkIn(fences, ...rest)
         handOver = false
         // Another host takes the shard, resumes it, and saves a newer sequence, then lets go.
-        const renewed = await storage.renewLeases(
+        const found = await storage.checkIn(
           fences.filter((fence) => fence.lease !== lease),
           ...rest,
         )
@@ -1268,7 +1290,7 @@ it('takes a shard back from the session its last owner saved, not a write that f
         if (session === undefined) throw new Error('no stored session')
         await vault.storeSession(BOT_ID, 0, { ...session, sequence: 9 }, { lease, hold })
         await storage.releaseLease({ lease, hold })
-        return renewed
+        return found
       },
     },
     clock,
@@ -1303,55 +1325,39 @@ it('takes a shard back from the session its last owner saved, not a write that f
   await storage.close()
 })
 
-it('leaves a bot another host brought back online when a shard here closed before', async () => {
+it('gives a bot its new shard count once, however many hosts Discord refused shards on', async () => {
   const storage = await inMemoryStorage()
   const gateway = await fakeGateway(100 * HOUR)
   const clock = manualClock()
   let shards = 4
   const discordFetch: typeof fetch = (input, init) =>
     gateway.discordFetch({ shards, maxConcurrency: 4 })(input, init)
-  let paused: Promise<void> | undefined
-  let resume = () => {}
-  let offlineCalls = 0
-  const slow: Storage = {
-    ...storage,
-    renewLeases: async (...args) => {
-      await paused
-      return storage.renewLeases(...args)
-    },
-    setBotOffline: async (...args) => {
-      const changed = await storage.setBotOffline(...args)
-      offlineCalls += 1
-      return changed
-    },
-  }
   const hosts = ['host-a', 'host-b']
   const a = startHost(storage, clock, discordFetch, { self: 'host-a' })
-  const b = startHost(slow, clock, discordFetch, { self: 'host-b' })
+  const b = startHost(storage, clock, discordFetch, { self: 'host-b' })
   await hostsLive(storage, clock, 2)
   await a.use(BOT_ID, 'private-token-a')
-  clock.advance(RECONCILE_MS)
+  clock.advance(TURN_MS)
   await vi.waitFor(() => expect(identified(gateway)).toHaveLength(4))
   const onA = [0, 1, 2, 3].find((id) => shardOwner(hosts, BOT_ID, id) === 'host-a')
   const onB = [0, 1, 2, 3].find((id) => shardOwner(hosts, BOT_ID, id) === 'host-b')
   if (onA === undefined || onB === undefined) throw new Error('the shards did not spread')
 
-  // Sharding required on both hosts, while host b's pass is slow to start.
-  paused = new Promise((resolve) => {
-    resume = resolve
-  })
+  // Sharding required, on one shard of each host. The other two still run as before.
   shards = 8
   shardConnection(gateway, onB)?.close(4011)
   shardConnection(gateway, onA)?.close(4011)
-  await vi.waitFor(async () => expect((await storage.loadBot(BOT_ID))?.online).toBeUndefined())
-  // An agent call brings the bot back with Discord's new count.
-  await a.use(BOT_ID, 'private-token-a')
-  expect((await storage.loadBot(BOT_ID))?.online).toMatchObject({ shardCount: 8 })
 
-  paused = undefined
-  resume()
-  await vi.waitFor(() => expect(offlineCalls).toBe(1))
-  expect((await storage.loadBot(BOT_ID))?.online).toMatchObject({ shardCount: 8 })
+  // Every shard of the new count identifies, once.
+  const fresh = [0, 1, 2, 3, 4, 5, 6, 7].map((id) => `${id}/8`)
+  await vi.waitFor(() => {
+    clock.advance(1_000)
+    expect(identified(gateway).filter((shard) => shard.endsWith('/8'))).toEqual(fresh)
+  })
+  // None of the old count's is left.
+  await vi.waitFor(() =>
+    expect(gateway.connections.filter((c) => c.closeCode === undefined)).toHaveLength(8),
+  )
 
   await a.close()
   await b.close()
@@ -1371,11 +1377,11 @@ it('retries no session write that fails after the host took its shard back', asy
   const bots = startHost(
     {
       ...storage,
-      renewLeases: async (fences, ...rest) => {
-        if (!handOver) return storage.renewLeases(fences, ...rest)
+      checkIn: async (fences, ...rest) => {
+        if (!handOver) return storage.checkIn(fences, ...rest)
         handOver = false
         // Another host takes the shard, resumes it, and saves a newer sequence, then lets go.
-        const renewed = await storage.renewLeases(
+        const found = await storage.checkIn(
           fences.filter((fence) => fence.lease !== lease),
           ...rest,
         )
@@ -1387,7 +1393,7 @@ it('retries no session write that fails after the host took its shard back', asy
         if (session === undefined) throw new Error('no stored session')
         await vault.storeSession(BOT_ID, 0, { ...session, sequence: 9 }, { lease, hold })
         await storage.releaseLease({ lease, hold })
-        return renewed
+        return found
       },
     },
     clock,
@@ -1437,9 +1443,9 @@ it('takes a bot Discord rejected the token of offline, even if its workflows cha
   const bots = startHost(
     {
       ...storage,
-      renewLeases: async (...args) => {
+      checkIn: async (...args) => {
         await paused
-        return storage.renewLeases(...args)
+        return storage.checkIn(...args)
       },
     },
     clock,
@@ -1477,9 +1483,9 @@ it('leaves a bot online whose intents Discord refused after its workflows change
   const bots = startHost(
     {
       ...storage,
-      loadOnlineBots: async () => {
+      checkIn: async (...args) => {
         await paused
-        return storage.loadOnlineBots()
+        return storage.checkIn(...args)
       },
       setBotOffline: async (...args) => {
         const changed = await storage.setBotOffline(...args)
@@ -1498,10 +1504,10 @@ it('leaves a bot online whose intents Discord refused after its workflows change
   )
 
   // The workflows change, and Discord refuses the old intents while the pass for that runs.
-  await enableWorkflow(storage, 'messages', 512)
   paused = new Promise((resolve) => {
     resume = resolve
   })
+  await enableWorkflow(storage, 'messages', 512)
   clock.advance(RECONCILE_MS)
   await new Promise((resolve) => setTimeout(resolve, 100))
   gateway.connections[0]?.close(4014)

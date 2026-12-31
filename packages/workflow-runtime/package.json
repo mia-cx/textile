@@ -13,7 +13,7 @@
     "@textile/core": "workspace:*",
     "@textile/persistence": "workspace:*",
     "@textile/workflow-sdk": "workspace:*",
-    "effect": "4.0.0-beta.101",
+    "effect": "4.0.0-beta.107",
     "@textile/discord-api": "workspace:*",
     "@textile/auth": "workspace:*",
     "@textile/isolate": "workspace:*"

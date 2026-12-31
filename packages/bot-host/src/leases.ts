@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { Storage } from '@textile/storage'
+import type { CheckIn, Storage } from '@textile/storage'
 import type { Clock } from './clock.ts'
 
 /** How long a lease lasts without renewal: a dead host's work moves after at most this long. */
@@ -31,8 +31,11 @@ export interface Leases {
   readonly lastHold: (name: string) => string | undefined
   /** The names of the leases this process holds. */
   readonly names: () => ReadonlyArray<string>
-  /** Extend every lease this process holds; any it lost go to `onLost`. */
-  readonly renew: () => Promise<void>
+  /**
+   * Check in with storage: extend every lease this process holds, any it lost going to `onLost`,
+   * and resolve what else a pass reads, with the live leases that start with any of `prefixes`.
+   */
+  readonly checkIn: (prefixes: ReadonlyArray<string>) => Promise<Omit<CheckIn, 'renewed'>>
   readonly release: (name: string) => Promise<void>
   /**
    * Take `name` for `ms` if nobody holds it, this process included. Resolves 0 once taken, or the
@@ -125,12 +128,13 @@ export const createLeases = (
     hold: (name) => held.get(name)?.hold,
     lastHold: (name) => last.get(name),
     names: () => [...held.keys()],
-    renew: async () => {
+    checkIn: async (prefixes) => {
       const since = clock.date()
       const before = [...held]
       // Only these: a lease whose release failed must expire, not stay renewed with nobody on it.
       const fences = before.map(([lease, { hold }]) => ({ lease, hold }))
-      const renewed = new Set(await storage.renewLeases(fences, since, ttlMs))
+      const { renewed: names, ...read } = await storage.checkIn(fences, since, ttlMs, prefixes)
+      const renewed = new Set(names)
       for (const [name, lease] of before) {
         // Claimed again or released while renewing: that answer is newer than this one.
         if (held.get(name) !== lease) continue
@@ -142,6 +146,7 @@ export const createLeases = (
         }
       }
       lapse()
+      return read
     },
     release: async (name) => {
       const hold = held.get(name)?.hold

@@ -1,6 +1,6 @@
 {
   "name": "@textile/web",
-  "version": "0.0.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "textile.cx: the landing page, legal pages, sign-in, and the docs from apps/docs, on Cloudflare Workers",
@@ -23,8 +23,8 @@
     "@fontsource-variable/geist-mono": "5.3.0",
     "@mdream/js": "1.7.2",
     "@sveltejs/adapter-cloudflare": "8.0.4",
-    "@sveltejs/kit": "3.5.3",
-    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "@sveltejs/kit": "3.7.0",
+    "@sveltejs/vite-plugin-svelte": "7.4.0",
     "@tailwindcss/vite": "4.3.5",
     "@types/pngjs": "6.0.5",
     "@webgpu/types": "0.1.69",
@@ -33,7 +33,7 @@
     "svelte-check": "4.7.6",
     "tailwindcss": "4.3.5",
     "typescript": "6.0.3",
-    "vite": "8.4.4",
+    "vite": "8.4.6",
     "vitest": "4.1.12",
     "wrangler": "4.176.0"
   }

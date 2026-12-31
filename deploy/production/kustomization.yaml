@@ -1,0 +1,19 @@
+# Production on GKE: the bot hosts, and the Cloudflare Tunnel that carries central's requests to them.
+# Everything else runs on Cloudflare, each Worker's `env.production`. A release applies this
+# (.github/workflows/deploy.yml), with the server image set to the release commit's digest; the
+# digest below is only a fallback for rendering locally.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: textile
+resources:
+  - service-account.yaml
+  - secrets.yaml
+  - ../base
+patches:
+  - path: bot-host.yaml
+    target:
+      kind: StatefulSet
+      name: textile-bot-host
+images:
+  - name: ghcr.io/mia-cx/textile/server
+    digest: sha256:05b4c67897fe42d771c25b2e9e90f77caf41e7964c004a7ead74ffa16e0680c9

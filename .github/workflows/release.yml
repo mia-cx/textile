@@ -94,7 +94,7 @@ jobs:
           echo "release_sha=$sha" >> "$GITHUB_OUTPUT"
           version() { git show "$1:apps/$2/package.json" | jq -r .version; }
           apps=''
-          for app in auth web server; do
+          for app in auth web server broker dispatch bundler; do
             [ "$(version "$sha^1" "$app")" = "$(version "$sha" "$app")" ] || apps="$apps $app"
           done
           if [ -n "$RETRY_SHA" ] && [ -z "$apps" ]; then
@@ -194,14 +194,19 @@ jobs:
       retry: ${{ inputs.retry_release_commit != '' }}
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    # A called workflow's jobs get at most what this job grants.
     permissions:
       contents: read
       pull-requests: read
+      packages: read
+      actions: read
+      # Deploying to GKE signs in to Google Cloud with GitHub's OIDC token.
+      id-token: write
 
   # Tags mark what production runs, so they follow a successful deploy. Each app version that a
   # release up to the deployed one bumped gets `<app>-v<version>` on that release's merge commit,
-  # including releases that a newer one deployed for. The server has no production deploy yet;
-  # its tag names the commit whose `sha-<commit>` image is that release.
+  # including releases that a newer one deployed for. A server tag names the commit whose
+  # `sha-<commit>` image is that release.
   tag:
     name: Tag released apps
     needs: deploy

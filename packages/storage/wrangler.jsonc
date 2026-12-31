@@ -27,6 +27,8 @@
   ],
   "secrets": { "required": ["STORAGE_SECRET"] },
   "env": {
+    // A release deploys it first. Cloudflare Access lets in only bot hosts' service token, and its application must exist
+    // before the first deploy makes the hostname (ops/production.md).
     "production": {
       "workers_dev": false,
       "preview_urls": false,
@@ -37,8 +39,8 @@
         {
           "binding": "DB",
           "database_name": "textile-storage",
-          // Create with `wrangler d1 create textile-storage --location enam` and put its ID here (apps/docs/content/operating.md).
-          "database_id": "00000000-0000-0000-0000-000000000000",
+          // Created with `wrangler d1 create textile-storage --location enam` (ops/production.md).
+          "database_id": "81fe3ecf-900d-4cb0-b1fc-c82a243373bf",
           "migrations_dir": "migrations"
         }
       ],

@@ -12,7 +12,7 @@ import { Context, Effect, Layer, Ref, Schema } from 'effect'
  */
 export const PREVIEW_TOKEN_TTL_MS = 60_000
 
-export class PreviewTokenError extends Schema.TaggedErrorClass<PreviewTokenError>()(
+export class PreviewTokenError extends Schema.TaggedError<PreviewTokenError>()(
   'PreviewTokenError',
   { message: Schema.String, suggestion: Schema.String },
 ) {}

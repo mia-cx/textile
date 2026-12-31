@@ -38,6 +38,53 @@
   // (D1 Edit) creates and queries bots' databases; until it is set, workflows that declare one fail and say so.
   "secrets": { "required": ["STORAGE_SECRET", "CLOUDFLARE_NAMESPACE_TOKEN"] },
   "env": {
+    "production": {
+      "workers_dev": false,
+      "preview_urls": false,
+      "observability": { "enabled": true, "redact_query_string": true },
+      "triggers": { "crons": ["* * * * *"] },
+      // Custom domains, so a deploy makes their DNS records. dispatch.textile.cx is where bot hosts post events: its
+      // Cloudflare Access application must exist before the first deploy (ops/production.md). Discord Activities and
+      // workflows' HTTP routes are public.
+      "routes": [
+        { "pattern": "dispatch.textile.cx", "custom_domain": true },
+        { "pattern": "activities.textile.cx", "custom_domain": true },
+        { "pattern": "textile.cx/workflows/*", "zone_name": "textile.cx" }
+      ],
+      // Environments don't inherit bindings.
+      "dispatch_namespaces": [
+        {
+          "binding": "DISPATCHER",
+          "namespace": "textile",
+          "outbound": { "service": "textile-broker-production", "parameters": ["run"] }
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          { "name": "BOT", "class_name": "Bot", "script_name": "textile-broker-production" }
+        ]
+      },
+      "services": [
+        { "binding": "STORAGE", "service": "textile-storage-production" },
+        { "binding": "BUNDLER", "service": "textile-bundler-production" }
+      ],
+      "vars": {
+        "CLOUDFLARE_ACCOUNT_ID": "492214885e7a580ccc1d141dfdb4dc5f",
+        "DISPATCH_NAMESPACE": "textile",
+        "FIRE_SCHEDULES": "on",
+        "ACTIVITY_HOST": "activities.textile.cx"
+      },
+      // Bot hosts and central need all of these from the first deploy, so one without them is refused.
+      "secrets": {
+        "required": [
+          "STORAGE_SECRET",
+          "BUNDLER_SECRET",
+          "DISPATCH_SECRET",
+          "CLOUDFLARE_NAMESPACE_TOKEN",
+          "CLOUDFLARE_D1_TOKEN"
+        ]
+      }
+    },
     // CI deploys it on every push to `main`, once the repository variable WORKFLOW_DISPATCH is `on`.
     "staging": {
       "workers_dev": false,

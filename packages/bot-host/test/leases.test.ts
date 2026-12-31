@@ -42,7 +42,7 @@ it('lets a lease it could not release expire, rather than renewing it for nobody
   await leases.claim('host:bot-host-0')
   for (let renewal = 0; renewal < 4; renewal += 1) {
     clock.stall(LEASE_TTL_MS / 3)
-    await leases.renew()
+    await leases.checkIn([])
   }
   expect(
     await storage.claimLease('shard:345678901234567890:0', 'another', clock.date(), 1),
@@ -58,7 +58,7 @@ it('keeps one hold of a lease while extending it, and starts another once it is 
   expect(await leases.claim(name)).toBe(true)
   const first = leases.hold(name)
   expect(await leases.claim(name)).toBe(true)
-  await leases.renew()
+  await leases.checkIn([])
   expect(leases.hold(name)).toBe(first)
 
   await leases.release(name)
@@ -129,7 +129,7 @@ it('has a newer claim wait for an older one, and extend the hold it got', async 
   expect(leases.hold(name)).toBe(hold)
   // Past the older claim's reliable window, inside the newer one's.
   clock.advance(LEASE_TTL_MS / 2)
-  await leases.renew()
+  await leases.checkIn([])
   expect(leases.holds(name)).toBe(true)
   expect(onLost).not.toHaveBeenCalled()
   // Storage agrees, so no other host takes it after the older claim's expiry and before the

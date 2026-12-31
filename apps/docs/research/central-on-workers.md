@@ -210,5 +210,5 @@ variable, the route switch, retiring the Deployment, and the broker's secrets.
 
 ## Production
 
-The same Worker, `env.production`, on `textile.cx`, once production has bot hosts: its routes
-grow from OAuth's paths to central's, and its `BOT_HOSTS` names production's hosts.
+The same Worker, `env.production`, on `textile.cx`, with central's routes in its config and
+production's bot hosts in its `BOT_HOSTS`. A release deploys it after the Workers its bindings name.

@@ -1,0 +1,8 @@
+# What staging and production share: the bot hosts, and the Cloudflare Tunnel that carries central's
+# requests to them. deploy/staging and deploy/production add their namespace, hostnames, secrets and
+# service account; this doesn't deploy on its own.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - bot-host.yaml
+  - cloudflared.yaml

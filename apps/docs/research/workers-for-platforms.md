@@ -101,11 +101,16 @@ Worker, the broker, or storage.
 Uploading code can still reach data, though: an upload names its own bindings, and bindings bypass
 the outbound Worker. Whoever holds the token, or can deploy the dispatch Worker, could try to
 upload a user Worker bound to storage's D1. That is the trust boundary, and it is stated rather
-than assumed away. Staging and production share one account, so step 2 ends with a negative test
-on staging: upload, with the namespace token, a user Worker bound to `textile-storage-staging`.
-If Cloudflare refuses it, the token's reach ends at the namespace. If it accepts, production's
-namespace and data move to an account of their own before production runs user Workers, so a
-staging credential can never bind production data.
+than assumed away. It is real, too: on 11 December 2026, Cloudflare accepted an upload to
+`textile-staging`, made with staging's namespace token, of a user Worker bound to D1
+`textile-storage-staging`, which is outside the namespace. So the token's scope limits which user
+Workers it can write, not which databases those Workers can bind. `CLOUDFLARE_D1_TOKEN`, on the same
+dispatch Worker, reaches every D1 on the account directly, since D1 Edit is granted per account. In
+an account that staging and production share, either of staging's tokens reaches production's
+databases. Bot tokens and workflow secrets are sealed there.
+
+The owner accepts that: production and staging share the account, and staging's two tokens are guarded
+as production's own.
 
 **When.** On enable, the host asks the dispatch Worker to deploy the revision (`POST /deploy` with
 its bot, workflow ID, name, and number) and waits for it, before storage points at it. So an
@@ -333,9 +338,9 @@ a custodian of every token. Agent code never holds one."
 | --- | --- | --- |
 | Account | `492214885e7a580ccc1d141dfdb4dc5f` | same |
 | Dispatch namespace | `textile-staging` (`9b414247-a1f9-4129-87a6-c3e451482cc4`) | `textile`, to create |
-| Dispatch Worker | `textile-dispatch-staging` at `staging-dispatch.textile.cx` and `staging.textile.cx/workflows/*` | `textile-dispatch` at `dispatch.textile.cx` and `textile.cx/workflows/*` |
-| Broker | `textile-broker-staging`, no routes | `textile-broker`, no routes |
-| Storage binding | `textile-storage-staging` | `textile-storage` |
+| Dispatch Worker | `textile-dispatch-staging` at `staging-dispatch.textile.cx` and `staging.textile.cx/workflows/*` | `textile-dispatch-production` at `dispatch.textile.cx` and `textile.cx/workflows/*` |
+| Broker | `textile-broker-staging`, no routes | `textile-broker-production`, no routes |
+| Storage binding | `textile-storage-staging` | `textile-storage-production` |
 
 Each Worker deploys from CI as `staging-storage` does: on every push to `main` for staging, and by
 release for production. The broker deploys before the dispatch Worker, whose binding names it.
@@ -371,8 +376,7 @@ Each step keeps staging working, and each is one PR into `main`.
    binding in `connectStorage`. Bot hosts only change their vault: separate token and session
    keys, and `v1` tokens re-sealed as `v2`. The dispatch Worker deploys with no public route.
    Staging switches when the owner points the `staging.textile.cx/workflows/*` route at it instead
-   of the Tunnel, and switches back the same way. The step ends with the negative binding test
-   under [Publishing](#publishing-a-revision-as-a-user-worker).
+   of the Tunnel, and switches back the same way.
 3. **Events, interactions, and ticks.** Bot hosts with `WORKFLOW_DISPATCH_URL` set send runs to
    the dispatch Worker and deploy on enable. The dispatch Worker's cron trigger fires schedules,
    and hosts with the setting stop firing them. The cursor's compare-and-set keeps a tick from
@@ -406,25 +410,23 @@ For step 2:
    at `textile-dispatch-staging` in the dashboard. Pointing it back at no Worker reverts it.
 5. **CI token.** Check that `CLOUDFLARE_API_TOKEN` can deploy a Worker with a dispatch namespace
    binding and a Durable Object. Workers Scripts Edit on the account should cover both.
-6. **Negative binding test.** With the namespace token, upload a user Worker bound to D1
-   `textile-storage-staging`, and report whether Cloudflare accepts it.
 
 For step 3:
 
-7. **Dispatch hostname.** A proxied DNS record for `staging-dispatch.textile.cx`, as for
+6. **Dispatch hostname.** A proxied DNS record for `staging-dispatch.textile.cx`, as for
    `staging-storage`, and that hostname added to the Access application that admits the bot hosts'
    service token.
-8. **Dispatch secret.** A random `DISPATCH_SECRET`, put on the dispatch Worker and in Secret
+7. **Dispatch secret.** A random `DISPATCH_SECRET`, put on the dispatch Worker and in Secret
    Manager as `textile-staging-dispatch-secret`, which the bot host manifest mounts.
 
 For bots' databases (#142):
 
-9. **D1 token.** An account-owned API token with **D1 Edit**, which creates and queries bots'
+8. **D1 token.** An account-owned API token with **D1 Edit**, which creates and queries bots'
    databases. Put it on the dispatch Worker:
    `wrangler secret put CLOUDFLARE_D1_TOKEN --env staging`. Without it, enabling a revision that
    declares the database still succeeds, but its runs fail and say the token is missing.
-10. **Binding check.** Enable a workflow published with `database: true`, and check that the
-    namespace token's upload of a user Worker bound to the new database succeeds.
+9. **Binding check.** Enable a workflow published with `database: true`, and check that the
+   namespace token's upload of a user Worker bound to the new database succeeds.
 
 For production, the same list with `textile`, plus creating the namespace:
 `wrangler dispatch-namespace create textile`.

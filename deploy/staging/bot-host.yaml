@@ -1,168 +1,41 @@
-# Bot hosts: each owns the bots that rendezvous hashing over BOT_HOSTS gives it, holding their
-# decrypted tokens, rate limiters, Gateway shards, voice and workflows. Scripts and workflows run in
-# workerd processes inside this pod. One host per node; a stopped host's shards resume on the other
-# within seconds. Their state lives in staging's storage Worker on Cloudflare, behind Access.
-# BOT_HOSTS must match the names in apps/auth/wrangler.jsonc's `env.staging` BOT_HOSTS, central's; change both
-# together.
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: textile-bot-host
-spec:
-  serviceName: textile-bot-host
-  replicas: 2
-  # A host waiting for its node never holds back the other.
-  podManagementPolicy: Parallel
-  selector:
-    matchLabels:
-      app: textile-bot-host
-  template:
-    metadata:
-      labels:
-        app: textile-bot-host
-    spec:
-      serviceAccountName: textile-bot-host
-      automountServiceAccountToken: false
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 10001
-        runAsGroup: 10000
-        seccompProfile:
-          type: RuntimeDefault
-      affinity:
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - topologyKey: kubernetes.io/hostname
-              labelSelector:
-                matchLabels:
-                  app: textile-bot-host
-      containers:
-        - name: server
-          image: ghcr.io/mia-cx/textile/server
-          # Each file in /secrets becomes the environment variable it is named after.
-          command:
-            - /bin/sh
-            - -c
-            - |
-              for file in /secrets/*; do export "${file##*/}=$(cat "$file")"; done
-              exec node /app/apps/server/dist/bin.js
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: [ALL]
-          ports:
-            - name: http
-              containerPort: 3000
-          env:
-            - name: POD_NAME
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.name
-            - name: DISCORD_MCP_TIER
-              value: bot-host
-            - name: MCP_TRANSPORT
-              value: http
-            - name: MCP_HTTP_HOST
-              value: 0.0.0.0
-            - name: MCP_HTTP_PORT
-              value: "3000"
-            - name: BOT_HOSTS
-              value: http://textile-bot-host-0.textile-bot-host.textile-staging.svc.cluster.local:3000,http://textile-bot-host-1.textile-bot-host.textile-staging.svc.cluster.local:3000
-            - name: BOT_HOST_URL
-              value: http://$(POD_NAME).textile-bot-host.textile-staging.svc.cluster.local:3000
-            - name: STORAGE_URL
-              value: https://staging-storage.textile.cx
-            # Publishing bundles on Cloudflare, so bot hosts never build user code.
-            - name: BUNDLER_URL
-              value: https://staging-bundler.textile.cx
-            # Seal bot tokens and workflow secrets under the keys derived from TOKEN_VAULT_KEY,
-            # which the broker on Cloudflare opens; each host re-seals old envelopes as it starts.
-            - name: TOKEN_VAULT_DERIVED_KEYS
-              value: "true"
-            # Workflows run as user Workers on Workers for Platforms: bot hosts post each event's
-            # runs to the dispatch Worker, which also fires schedules, and run no agent code.
-            - name: WORKFLOW_DISPATCH_URL
-              value: https://staging-dispatch.textile.cx
-            # Where the dispatch Worker serves workflows' Discord Activities.
-            - name: ACTIVITY_HOST
-              value: staging-activities.textile.cx
-          volumeMounts:
-            - name: secrets
-              mountPath: /secrets
-              readOnly: true
-            # workerd configs, script working directories, and npm installs for workflow publishing.
-            - name: tmp
-              mountPath: /tmp
-          startupProbe:
-            httpGet:
-              path: /health/live
-              port: http
-            periodSeconds: 2
-            failureThreshold: 60
-          readinessProbe:
-            httpGet:
-              path: /health/ready
-              port: http
-            periodSeconds: 5
-          livenessProbe:
-            httpGet:
-              path: /health/live
-              port: http
-            periodSeconds: 15
-          resources:
-            requests:
-              # Autopilot's least for a pod with anti-affinity.
-              cpu: 500m
-              memory: 512Mi
-              # Covers /tmp, which Autopilot counts as ephemeral storage.
-              ephemeral-storage: 2Gi
-            limits:
-              memory: 2Gi
-      volumes:
-        - name: secrets
-          csi:
-            driver: secrets-store-gke.csi.k8s.io
-            readOnly: true
-            volumeAttributes:
-              secretProviderClass: textile-bot-host
-        - name: tmp
-          emptyDir:
-            sizeLimit: 2Gi
----
-# Headless: gives each bot host the stable name BOT_HOSTS lists.
-apiVersion: v1
-kind: Service
-metadata:
-  name: textile-bot-host
-spec:
-  clusterIP: None
-  selector:
-    app: textile-bot-host
-  ports:
-    - name: http
-      port: 3000
-      targetPort: http
----
-# The hop to a bot host is plain HTTP carrying bot tokens: only cloudflared, which carries
-# central's requests from Cloudflare to each bot host's own Tunnel hostname, and the other bot
-# host, which forwards its shards' events, reach a bot host.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: textile-bot-host
-spec:
-  podSelector:
-    matchLabels:
-      app: textile-bot-host
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - podSelector:
-            matchExpressions:
-              - key: app
-                operator: In
-                values: [textile-bot-host, cloudflared]
-      ports:
-        - protocol: TCP
-          port: 3000
+# Staging's hostnames for the bot hosts in deploy/base/bot-host.yaml. BOT_HOSTS must match the names in
+# apps/auth/wrangler.jsonc's `env.staging` BOT_HOSTS, central's; change both together.
+# A JSON patch keeps the variables' order, which BOT_HOST_URL needs: Kubernetes expands $(POD_NAME)
+# only when POD_NAME comes first. Each `test` fails the build if a variable moved.
+- op: test
+  path: /spec/template/spec/containers/0/env/5/name
+  value: BOT_HOSTS
+- op: replace
+  path: /spec/template/spec/containers/0/env/5/value
+  value: http://textile-bot-host-0.textile-bot-host.textile-staging.svc.cluster.local:3000,http://textile-bot-host-1.textile-bot-host.textile-staging.svc.cluster.local:3000
+- op: test
+  path: /spec/template/spec/containers/0/env/6/name
+  value: BOT_HOST_URL
+- op: replace
+  path: /spec/template/spec/containers/0/env/6/value
+  value: http://$(POD_NAME).textile-bot-host.textile-staging.svc.cluster.local:3000
+- op: test
+  path: /spec/template/spec/containers/0/env/7/name
+  value: STORAGE_URL
+- op: replace
+  path: /spec/template/spec/containers/0/env/7/value
+  value: https://staging-storage.textile.cx
+# Only staging's bot hosts have a bundling Worker to call. Publishing bundles there, so they never
+# build user code.
+- op: add
+  path: /spec/template/spec/containers/0/env/8
+  value:
+    name: BUNDLER_URL
+    value: https://staging-bundler.textile.cx
+- op: test
+  path: /spec/template/spec/containers/0/env/10/name
+  value: WORKFLOW_DISPATCH_URL
+- op: replace
+  path: /spec/template/spec/containers/0/env/10/value
+  value: https://staging-dispatch.textile.cx
+- op: test
+  path: /spec/template/spec/containers/0/env/11/name
+  value: ACTIVITY_HOST
+- op: replace
+  path: /spec/template/spec/containers/0/env/11/value
+  value: staging-activities.textile.cx

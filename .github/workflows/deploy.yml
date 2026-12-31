@@ -5,11 +5,16 @@ name: Deploy production
 # newest release. A retry ships exactly its commit, which rolls production back when that commit
 # is older.
 #
-# One job resolves the release, checks it unless CI already passed its exact tree on the release
-# pull request, and ships it to textile.cx in dependency order: the waitlist database's
-# migrations, the auth server, then the site, whose service binding needs the auth server live.
-# Keeping it one job means every attempt, re-runs included, resolves the newest release afresh
-# and checks what it deploys.
+# `cloudflare` resolves the release, checks it unless CI already passed its exact tree on the
+# release pull request, waits for CI to publish its server image, and ships its Workers in
+# dependency order: storage, the bundler, the broker, the dispatch Worker, central, then the site.
+# Each one's bindings name Workers before it. `gke` then rolls the bot hosts to that image. It runs
+# only in the attempt whose `cloudflare` just deployed, so every attempt resolves the newest
+# release afresh, checks what it deploys, and never pairs one release's bot hosts with another's
+# Workers.
+#
+# It needs the one-time setup in ops/production.md. Until storage's database ID is in its config,
+# `Check D1 access` stops a release before it changes anything.
 #
 # release.yml's calling job holds the `production-deploy` lock for this whole workflow, so no
 # other deploy runs between resolving the release and shipping it.
@@ -43,12 +48,17 @@ jobs:
   cloudflare:
     name: Deploy to Cloudflare
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 80
     permissions:
       contents: read
       pull-requests: read
+      # The server image, and the CI run that publishes it.
+      packages: read
+      actions: read
     outputs:
       sha: ${{ steps.target.outputs.sha }}
+      server: ${{ steps.image.outputs.server }}
+      attempt: ${{ github.run_attempt }}
     # The API token goes only to the steps that run Wrangler, so the checks and builds never see it.
     env:
       CLOUDFLARE_ACCOUNT_ID: 492214885e7a580ccc1d141dfdb4dc5f
@@ -112,25 +122,105 @@ jobs:
           pnpm check
           pnpm spec:check
 
-      # Fails in seconds on a missing or under-scoped token, before anything changes.
+      # Fails in seconds on a missing database or a token that can't reach D1. It only reads: even
+      # `migrations list` creates the migrations table, and nothing may change before the image exists.
       - name: Check D1 access
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: pnpm --dir apps/auth exec wrangler d1 migrations list textile-waitlist --remote --env production
+        run: |
+          pnpm --dir packages/storage exec wrangler d1 execute textile-storage --remote --env production --command 'SELECT 1'
+          pnpm --dir apps/auth exec wrangler d1 execute textile-waitlist --remote --env production --command 'SELECT 1'
 
       - name: Build deployment artifacts
         run: |
           pnpm build
           pnpm site:build
 
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # CI builds the release commit's image while this run checks and builds, so it may not be
+      # published yet. Waiting here, before anything changes, means a failed image build stops the
+      # whole release rather than leaving new Workers with old bot hosts.
+      - name: Wait for the server image
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/$GITHUB_REPOSITORY/server"
+          error="$(mktemp)"
+          # 60 tries, 30 seconds apart.
+          for _ in $(seq 60); do
+            # Asked before the registry, so an image published in between is still found.
+            ci="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$RELEASE_SHA" --event push --limit 1 --json status --jq '.[0].status')" || ci=''
+            if manifest="$(docker buildx imagetools inspect "$image:sha-$RELEASE_SHA" --format '{{json .Manifest}}' 2> "$error")"; then
+              echo "server=$image@$(jq -r .digest <<< "$manifest")" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            cat "$error" >&2
+            # Any other registry error is worth another try.
+            if [ "$ci" = completed ] && grep -q ': not found' "$error"; then
+              echo "::error::CI finished without publishing $image:sha-$RELEASE_SHA. Re-run CI for that commit, then re-run this run. Nothing was deployed."
+              exit 1
+            fi
+            sleep 30
+          done
+          echo "::error::$image:sha-$RELEASE_SHA wasn't published in time. Re-run this run once CI has published it. Nothing was deployed."
+          exit 1
+
+      # Bot hosts, central, the broker, and the dispatch Worker all call storage, so it goes first.
+      - name: Apply storage database migrations
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: pnpm --dir packages/storage exec wrangler d1 migrations apply textile-storage --remote --env production
+
+      # Each Worker Version carries the release commit, and its app's version when it has one, so the
+      # Cloudflare dashboard shows which release is live.
+      - name: Deploy the storage Worker
+        working-directory: packages/storage
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: >-
+          pnpm exec wrangler deploy --env production
+          --message "Release $RELEASE_SHA"
+
+      - name: Deploy the bundling Worker
+        working-directory: apps/bundler
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: >-
+          pnpm exec wrangler deploy --env production
+          --tag "v$(node -p "require('./package.json').version")"
+          --message "Release $RELEASE_SHA"
+
+      - name: Deploy the broker
+        working-directory: apps/broker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: >-
+          pnpm exec wrangler deploy --env production
+          --tag "v$(node -p "require('./package.json').version")"
+          --message "Release $RELEASE_SHA"
+
+      - name: Deploy the dispatch Worker
+        working-directory: apps/dispatch
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: >-
+          pnpm exec wrangler deploy --env production
+          --tag "v$(node -p "require('./package.json').version")"
+          --message "Release $RELEASE_SHA"
+
       - name: Apply waitlist database migrations
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: pnpm --dir apps/auth exec wrangler d1 migrations apply textile-waitlist --remote --env production
 
-      # Each Worker Version carries its app's version and the release commit, so the Cloudflare
-      # dashboard shows which release is live.
-      - name: Deploy the auth server
+      - name: Deploy central
         working-directory: apps/auth
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -152,12 +242,70 @@ jobs:
         env:
           REQUESTED_SHA: ${{ inputs.release_sha }}
         run: |
-          echo "Production runs \`$RELEASE_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "Production's Workers run \`$RELEASE_SHA\`." >> "$GITHUB_STEP_SUMMARY"
           if [ "$RELEASE_SHA" != "$REQUESTED_SHA" ]; then
             echo "This run started for \`$REQUESTED_SHA\`, which that newer release contains." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  # Bot hosts on GKE deploy here once they exist: a job that needs `cloudflare`, so central's
-  # dispatch Worker never routes to hosts older than it expects, and pins
-  # `ghcr.io/mia-cx/textile/server@<digest>` from the `sha-<release_sha>` image CI published
-  # for this commit.
+  # Bot hosts and their tunnel, from deploy/production, after the Workers they call. A job of its
+  # own, so the checks and builds never run where Google Cloud's sign-in is available.
+  gke:
+    name: Deploy to GKE
+    needs: cloudflare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Workload Identity Federation signs in to Google Cloud with GitHub's OIDC token, so no key.
+      id-token: write
+    env:
+      RELEASE_SHA: ${{ needs.cloudflare.outputs.sha }}
+    steps:
+      # Re-running only this job would reuse an earlier attempt's release, and another release may
+      # have shipped its Workers since.
+      - name: Check the Workers deployed in this attempt
+        env:
+          WORKERS_ATTEMPT: ${{ needs.cloudflare.outputs.attempt }}
+        run: |
+          if [ "$WORKERS_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]; then
+            echo "::error::Re-run all jobs, not only the failed ones, so the Workers and bot hosts deploy one release together."
+            exit 1
+          fi
+
+      - name: Check out the release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.cloudflare.outputs.sha }}
+          persist-credentials: false
+
+      # The deployer can only be assumed from this workflow on `main`, and edits only namespace
+      # `textile`.
+      - name: Sign in to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/248969293116/locations/global/workloadIdentityPools/github/providers/textile
+          service_account: textile-deployer@textile-515510.iam.gserviceaccount.com
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          install_components: gke-gcloud-auth-plugin
+
+      - name: Get cluster credentials
+        run: gcloud container clusters get-credentials textile --project=textile-515510 --location=us-east1 --dns-endpoint
+
+      - name: Apply the manifests
+        working-directory: deploy/production
+        env:
+          SERVER: ${{ needs.cloudflare.outputs.server }}
+        run: |
+          kustomize edit set image "ghcr.io/mia-cx/textile/server=$SERVER"
+          kubectl apply -k .
+
+      # A new node on Autopilot takes a few minutes, so each rollout gets ten.
+      - name: Wait for the rollouts
+        run: |
+          for workload in deployment/cloudflared statefulset/textile-bot-host; do
+            kubectl --namespace textile rollout status "$workload" --timeout=10m
+          done
+          echo "Production's bot hosts run \`$RELEASE_SHA\`." >> "$GITHUB_STEP_SUMMARY"

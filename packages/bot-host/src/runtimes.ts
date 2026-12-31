@@ -11,7 +11,13 @@ import {
 } from './identify.ts'
 import { createLeases } from './leases.ts'
 import { type Presence, type Shard, type ShardSession, startShard } from './shard.ts'
-import { type Handoff, type OnlineVaultBot, type TokenVault, tokenMark } from './vault.ts'
+import {
+  type Handoff,
+  type KnownBot,
+  type OnlineVaultBot,
+  type TokenVault,
+  tokenMark,
+} from './vault.ts'
 import { type BotVoice, createVoice, JOIN_TIMEOUT_MS, type Voice } from './voice.ts'
 
 export const IDLE_TIMEOUT_MS = 24 * 60 * 60 * 1000
@@ -35,7 +41,7 @@ const INTENT_CLOSE_CODES = new Set([4013, 4014])
 /** `GUILDS` and `GUILD_VOICE_STATES`: voice joins need the bot's own voice state updates. */
 const VOICE_INTENTS = (1 << 0) | (1 << 7)
 /** Every bot listens for its voice state, plus whatever its workflows need. */
-const intentsOf = (bot: OnlineVaultBot) => VOICE_INTENTS | bot.intents
+const intentsOf = (bot: KnownBot) => VOICE_INTENTS | bot.intents
 /**
  * How long a server's shard stays on the host whose voice asked for it without the bot joining
  * there: long enough for a join to move the shard and connect.
@@ -200,10 +206,12 @@ interface Running {
   /** Its session has started, with READY or RESUMED, and not dropped since. */
   ready: boolean
   /**
-   * Discord closed the shard for good, with `rejectedCode` when no new shard count can help, and
-   * what of the bot's state it refused (`ranAs`): a refused token is refused however the bot runs.
+   * Discord closed the shard for good with `rejectedCode`, and what of the bot's state it refused
+   * (`ranAs`): a refused token is refused however the bot runs.
    */
-  fatal?: { readonly rejectedCode?: number; readonly ranAs: BotRanAs }
+  fatal?: { readonly rejectedCode: number; readonly ranAs: BotRanAs }
+  /** Discord closed the shard over its shard count, so it stays closed until `reshard` ends it. */
+  resharding?: true
 }
 
 const reason = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
@@ -234,15 +242,22 @@ export const createBotRuntimes = ({
   const hostLease = `${HOST_LEASE}${self}`
   /** Shards this host runs, by lease name. */
   const running = new Map<string, Running>()
-  /** Each bot's Identify gate on this host, for the token its shards run with. */
+  /**
+   * Each bot's Identify gate on this host, for the token its shards run with. `cancel` stops asking
+   * Discord for its limits; shards already waiting on the gate go on only if given `instead`.
+   */
   const gates = new Map<
     string,
-    { readonly token: string; readonly gate: Promise<IdentifyGate>; readonly cancel: () => void }
+    {
+      readonly token: string
+      readonly gate: Promise<IdentifyGate>
+      readonly cancel: (instead?: IdentifyGate) => void
+    }
   >()
-  /** Pending retries of bringing a bot online, by bot. */
+  /** Pending retries of bringing a bot online, by bot, and of `reshard`, by shard lease. */
   const onlineRetries = new Map<string, () => void>()
   /** The online bots as of the last pass, by bot. */
-  let known = new Map<string, OnlineVaultBot>()
+  let known = new Map<string, KnownBot>()
   /**
    * Bots' voices on this host, with the shards they need here: by server, the shard and when the
    * voice last asked for it.
@@ -520,8 +535,7 @@ export const createBotRuntimes = ({
             })
           if (waitMs > 0) return waitMs
           // The Identify goes out now, so a turn whose claim answered late is too short: skip it.
-          const late = clock.now() - asked
-          return late > TURN_MARGIN_MS ? Math.max(TURN_MS - late, 1) : 0
+          return clock.now() - asked > TURN_MARGIN_MS ? TURN_MS : 0
         },
       },
     )
@@ -533,36 +547,78 @@ export const createBotRuntimes = ({
     known?.cancel()
     let cancelled = false
     let cancelRetry = () => {}
-    const gate = new Promise<IdentifyGate>((resolve) => {
-      const ask = () =>
-        gatewayBot(token).then(
-          (gateway) => {
-            if (cancelled) return
-            if (gateway !== undefined) return resolve(gateFor(botId, gateway.limit))
-            // Its shards stop on the next pass, once storage says the bot is offline.
-            reject(botId, token).catch((cause) =>
-              log(`Taking bot ${botId} offline failed: ${reason(cause)}`),
-            )
-          },
-          (cause) => {
-            if (cancelled) return
-            log(
-              `Bot ${botId} cannot identify yet: asking Discord for its Identify limits failed: ${reason(cause)}. Retrying in a minute.`,
-            )
-            cancelRetry = clock.schedule(ask, RETRY_MS)
-          },
-        )
-      void ask()
+    let resolve = (_gate: IdentifyGate) => {}
+    const gate = new Promise<IdentifyGate>((settle) => {
+      resolve = settle
     })
+    const ask = () =>
+      gatewayBot(token).then(
+        (gateway) => {
+          if (cancelled) return
+          if (gateway !== undefined) return resolve(gateFor(botId, gateway.limit))
+          // Its shards stop on the next pass, once storage says the bot is offline.
+          reject(botId, token).catch((cause) =>
+            log(`Taking bot ${botId} offline failed: ${reason(cause)}`),
+          )
+        },
+        (cause) => {
+          if (cancelled) return
+          log(
+            `Bot ${botId} cannot identify yet: asking Discord for its Identify limits failed: ${reason(cause)}. Retrying in a minute.`,
+          )
+          cancelRetry = clock.schedule(ask, RETRY_MS)
+        },
+      )
+    void ask()
     gates.set(botId, {
       token,
       gate,
-      cancel: () => {
+      cancel: (instead) => {
         cancelled = true
         cancelRetry()
+        if (instead !== undefined) resolve(instead)
       },
     })
     return gate
+  }
+
+  const forgetGate = (botId: string) => {
+    gates.get(botId)?.cancel()
+    gates.delete(botId)
+  }
+
+  /**
+   * Give the bot of `run`, a shard Discord closed over its shard count, the count Discord advises
+   * now. The bot stays online in storage, and each host's next pass ends its shards of the old
+   * count and starts those of the new one. Asks again each minute while Discord can't say, or
+   * still advises the count it refused.
+   */
+  const reshard = async (name: string, run: Running): Promise<void> => {
+    const { botId, token, shardCount } = run
+    // Another host's answer, or a newer token, may have ended the shard here first.
+    const over = () => closed || running.get(name) !== run
+    await write(lifecycle(botId), async () => {
+      if (over()) return
+      const gateway = await gatewayBot(token)
+      if (over()) return
+      if (gateway === undefined) return void (await reject(botId, token))
+      if (gateway.shards === shardCount) throw new Error(`Discord still advises ${shardCount}`)
+      await vault.reshard(botId, token, shardCount, {
+        shardCount: gateway.shards,
+        gatewayUrl: gateway.url,
+      })
+    }).catch((cause) => {
+      if (over()) return
+      log(`Bot ${botId} has no new shard count yet: ${reason(cause)}. Asking again in a minute.`)
+      onlineRetries.set(
+        name,
+        clock.schedule(() => {
+          onlineRetries.delete(name)
+          void reshard(name, run)
+        }, RETRY_MS),
+      )
+    })
+    await tick()
   }
 
   const start = (name: string, bot: OnlineVaultBot, shardId: number) => {
@@ -579,7 +635,7 @@ export const createBotRuntimes = ({
       intents: intentsOf(bot),
       identifies: () => identifies(botId, token),
       ...(session && { session }),
-      onSession: (next) => saveSession(botId, shardId, next && { ...next, madeWith }),
+      onSession: (next) => saveSession(botId, shardId, next && { ...next, madeWith, shardCount }),
       onReady: () => {
         run.ready = true
         log(`Bot ${botId} is online on shard ${shardId} of ${shardCount}.`)
@@ -599,23 +655,23 @@ export const createBotRuntimes = ({
           `Bot ${botId}'s shard ${shardId} is offline: the bot spent its Gateway Identify budget. Reconnecting in ${Math.ceil(waitMs / 60_000)} minutes.`,
         ),
       onFatal: (code) => {
-        const reshard = RESHARD_CLOSE_CODES.has(code)
+        if (RESHARD_CLOSE_CODES.has(code)) {
+          log(
+            `Bot ${botId} needs another shard count than ${shardCount}: Discord closed shard ${shardId} with code ${code}.`,
+          )
+          run.resharding = true
+          return void reshard(name, run)
+        }
+        const intents = INTENT_CLOSE_CODES.has(code)
         log(
-          reshard
-            ? `Bot ${botId} is offline: Discord closed shard ${shardId} with code ${code}, so its shard count is out of date. The next agent call brings it back with Discord's recommended count.`
-            : INTENT_CLOSE_CODES.has(code)
-              ? `Bot ${botId} is offline: Discord refused its Gateway intents with code ${code}. It stays offline until its workflows or its token change.`
-              : `Bot ${botId} is offline: Discord closed its Gateway session with code ${code}. It stays offline until its token changes.`,
+          intents
+            ? `Bot ${botId} is offline: Discord refused its Gateway intents with code ${code}. It stays offline until its workflows or its token change.`
+            : `Bot ${botId} is offline: Discord closed its Gateway session with code ${code}. It stays offline until its token changes.`,
         )
         // The next pass takes the bot offline, and so stops its shards on every host, unless by
-        // then it runs with another shard count or other intents than Discord refused. Recorded
-        // now: a workflow change may update the run before that pass.
-        run.fatal = reshard
-          ? { ranAs: { shardCount: run.shardCount } }
-          : {
-              rejectedCode: code,
-              ranAs: INTENT_CLOSE_CODES.has(code) ? { intents: run.intents } : {},
-            }
+        // then it runs with other intents than Discord refused. Recorded now: a workflow change
+        // may update the run before that pass.
+        run.fatal = { rejectedCode: code, ranAs: intents ? { intents: run.intents } : {} }
         void tick()
       },
     })
@@ -632,10 +688,12 @@ export const createBotRuntimes = ({
     running.set(name, run)
   }
 
-  const gatewayOf = (bot: OnlineVaultBot) => ({ intents: bot.intents, presence: bot.presence })
+  const gatewayOf = (bot: KnownBot) => ({ intents: bot.intents, presence: bot.presence })
 
   /** Give a running shard the intents and presence storage has for its bot. */
-  const update = (run: Running, bot: OnlineVaultBot) => {
+  const update = (run: Running, bot: KnownBot) => {
+    // New intents would have it identify again with the count Discord refused.
+    if (run.resharding) return
     if (run.intents !== bot.intents) run.shard.setIntents(intentsOf(bot))
     if (run.presence !== bot.presence && bot.presence !== null) {
       run.shard.updatePresence(JSON.parse(bot.presence))
@@ -652,12 +710,13 @@ export const createBotRuntimes = ({
   }
 
   /**
-   * The bots online in storage, after taking offline those a shard here was closed for good and
-   * those idle for 24 hours without workflows to hold them. Holding a bot counts as using it, so
-   * its idle timer never lapses while held: storage releases the hold the moment its last
+   * The bots a check-in found online, after taking offline those a shard here was closed for good
+   * and those idle for 24 hours without workflows to hold them. Holding a bot counts as using it,
+   * so its idle timer never lapses while held: storage releases the hold the moment its last
    * workflow is disabled, and a pass may run before the workflow host starts the timer over.
    */
-  const onlineBots = async () => {
+  const onlineBots = async (found: ReadonlyArray<KnownBot>) => {
+    let bots = found
     for (const run of running.values()) {
       if (run.fatal === undefined) continue
       await vault.setOffline(run.botId, run.token, run.fatal)
@@ -667,10 +726,12 @@ export const createBotRuntimes = ({
         ([, other]) => other.botId === run.botId && other.token === run.token,
       )
       await Promise.all(ended.map(([name, other]) => leave(name, other, true)))
+      // The check-in read it online still.
+      bots = await vault.loadOnline()
     }
     const now = clock.date()
-    const online = new Map<string, OnlineVaultBot>()
-    for (const bot of await vault.loadOnline()) {
+    const online = new Map<string, KnownBot>()
+    for (const bot of bots) {
       // Once half the timer has run, so a held bot costs a write twice a day, not every pass.
       if (bot.held && bot.until < now + IDLE_TIMEOUT_MS / 2) {
         await storage.keepBotOnline(bot.botId, now + IDLE_TIMEOUT_MS)
@@ -679,6 +740,9 @@ export const createBotRuntimes = ({
         online.set(bot.botId, bot)
       } else if (await storage.setBotOffline(bot.botId, { idleAt: now })) {
         log(`Bot ${bot.botId} went offline after 24 hours without an agent call.`)
+      } else {
+        // Used since the check-in read it, as by a voice socket here or a call on another host.
+        online.set(bot.botId, bot)
       }
     }
     return online
@@ -699,11 +763,11 @@ export const createBotRuntimes = ({
 
   /**
    * Close the voices of bots gone offline, and pin the shards the rest need to this host. Resolves
-   * the host each pinned shard must run on, by shard lease.
+   * whether that changed this host's pins.
    */
   const pinVoices = async (
-    online: ReadonlyMap<string, OnlineVaultBot>,
-    previous: ReadonlyMap<string, OnlineVaultBot>,
+    online: ReadonlyMap<string, KnownBot>,
+    previous: ReadonlyMap<string, KnownBot>,
   ) => {
     const now = clock.now()
     const wanted = new Set<string>()
@@ -719,15 +783,19 @@ export const createBotRuntimes = ({
         wanted.add(`${PIN_LEASE}${botId}:${shardId}:${self}`)
       }
     }
+    let changed = false
     for (const name of wanted) {
-      if (!leases.holds(name) && (await leases.claim(name))) pinned.add(name)
+      if (leases.holds(name)) continue
+      changed = true
+      if (await leases.claim(name)) pinned.add(name)
     }
     for (const name of pinned) {
       if (wanted.has(name)) continue
+      changed = true
       pinned.delete(name)
       await leases.release(name)
     }
-    return livePins()
+    return changed
   }
 
   /**
@@ -739,7 +807,7 @@ export const createBotRuntimes = ({
     botId: string,
     voice: Voice,
     pins: Map<string, Pin>,
-    online: ReadonlyMap<string, OnlineVaultBot>,
+    online: ReadonlyMap<string, KnownBot>,
     now: number,
   ) => {
     const shardCount = online.get(botId)?.shardCount ?? 1
@@ -760,10 +828,11 @@ export const createBotRuntimes = ({
     return kept
   }
 
-  /** The host each pinned shard must run on, by shard lease. */
-  const livePins = async () => {
+  /** The host each pinned shard must run on, by shard lease, from the live leases' names. */
+  const pinHosts = (live: ReadonlyArray<string>) => {
     const hosts = new Map<string, string>()
-    for (const name of await leases.live(PIN_LEASE)) {
+    for (const name of live) {
+      if (!name.startsWith(PIN_LEASE)) continue
       // Host names are URLs, so they hold colons too.
       const [botId = '', shardId = '', ...host] = name.slice(PIN_LEASE.length).split(':')
       const key = shardLease(botId, Number(shardId))
@@ -775,16 +844,14 @@ export const createBotRuntimes = ({
   }
 
   /** Claim and start the assigned shards no host holds. */
-  const takeOver = async (
-    assigned: ReadonlyMap<string, { bot: OnlineVaultBot; shardId: number }>,
-  ) => {
+  const takeOver = async (assigned: ReadonlyMap<string, { bot: KnownBot; shardId: number }>) => {
     // This pass may have outlasted its host lease while reading storage or handing shards over.
     if (!leases.holds(hostLease)) return
     const claimed = (
       await Promise.all(
         [...assigned].map(async ([name, { bot, shardId }]) =>
           !running.has(name) && (await leases.claim(name))
-            ? [{ name, botId: bot.botId, shardId }]
+            ? [{ name, botId: bot.botId, shardId, shardCount: bot.shardCount }]
             : [],
         ),
       )
@@ -794,11 +861,12 @@ export const createBotRuntimes = ({
     // this host may be saving one it stopped. Only those bots': another bot's write may be slow.
     await Promise.all([...new Set(claimed.map(({ botId }) => botId))].map(flushSessions))
     const fresh = new Map((await vault.loadOnline()).map((bot) => [bot.botId, bot]))
-    for (const { name, botId, shardId } of claimed) {
+    for (const { name, botId, shardId, shardCount } of claimed) {
       const bot = fresh.get(botId)
       // The read may have outlasted the lease.
       const gone = closed || !leases.holds(name)
-      if (gone || bot === undefined || bot.shardCount <= shardId) {
+      // Resharded since the pass read it: the next one starts the new count, once the old one ended.
+      if (gone || bot === undefined || bot.shardCount !== shardCount) {
         await giveUp(name)
         continue
       }
@@ -810,11 +878,11 @@ export const createBotRuntimes = ({
 
   /** Shards here assigned to this host, by lease: rendezvous over the live hosts, or a pin. */
   const assignment = (
-    online: ReadonlyMap<string, OnlineVaultBot>,
+    online: ReadonlyMap<string, KnownBot>,
     hosts: ReadonlyArray<string>,
     pins: ReadonlyMap<string, string>,
   ) => {
-    const assigned = new Map<string, { bot: OnlineVaultBot; shardId: number }>()
+    const assigned = new Map<string, { bot: KnownBot; shardId: number }>()
     for (const bot of online.values()) {
       for (let shardId = 0; shardId < bot.shardCount; shardId += 1) {
         const name = shardLease(bot.botId, shardId)
@@ -833,7 +901,7 @@ export const createBotRuntimes = ({
    * failed before starting it gives its lease back, and the REST owner of an online bot keeps the
    * bot's lease, so its schedules run here without an agent call.
    */
-  const tidyLeases = async (online: ReadonlyMap<string, OnlineVaultBot>) => {
+  const tidyLeases = async (online: ReadonlyMap<string, KnownBot>) => {
     for (const name of leases.names()) {
       if (!name.startsWith(SHARD_LEASE) || running.has(name)) continue
       // A shard stopped between passes may still be saving the session its next host starts from.
@@ -845,27 +913,40 @@ export const createBotRuntimes = ({
     }
   }
 
-  /** Renew this host's leases and run exactly the shards assigned to it among the live hosts. */
-  const reconcile = async () => {
-    await leases.renew()
-    // Beside the pass, which would otherwise wait on Discord; each starts another once it's done.
-    // A storage Worker from before requests has none to give, and the pass goes on without.
+  /** Take the requests waiting in storage. */
+  const takeRequests = async () => {
     const requests = await storage.takeBotRequests().catch((cause) => {
       log(`Taking requests to bring bots online failed: ${reason(cause)}`)
       return []
     })
+    // Beside the pass, which would otherwise wait on Discord; each starts another once it's done.
     for (const request of requests) void accept(request)
-    const member = leases.holds(hostLease) || (await leases.claim(hostLease))
-    const hosts = (await leases.live(HOST_LEASE)).map((name) => name.slice(HOST_LEASE.length))
+  }
+
+  /**
+   * Renew this host's leases and run exactly the shards assigned to it among the live hosts. A
+   * pass that finds nothing changed makes one storage request, since every host makes a pass every
+   * `RECONCILE_MS` and Cloudflare bills each request.
+   */
+  const reconcile = async () => {
+    const { live, bots } = await leases.checkIn([HOST_LEASE, PIN_LEASE])
+    if ('failed' in bots) throw new Error(`Reading the online bots failed: ${bots.failed}`)
+    if (bots.requested) await takeRequests()
+    // The check-in counted this host among the live ones only if it held its lease by then.
+    const counted = leases.holds(hostLease)
+    const member = counted || (await leases.claim(hostLease))
+    const hosts = (counted ? live : await leases.live(HOST_LEASE))
+      .filter((name) => name.startsWith(HOST_LEASE))
+      .map((name) => name.slice(HOST_LEASE.length))
     // An agent's voice socket keeps its bot online.
     for (const [botId, { voice }] of voices) {
       if (voice.streaming()) await storage.keepBotOnline(botId, clock.date() + IDLE_TIMEOUT_MS)
     }
-    const online = await onlineBots()
+    const online = await onlineBots(vault.openOnline(bots.online))
     const previous = known
     known = online
     await tidyLeases(online)
-    const pins = await pinVoices(online, previous)
+    const pins = pinHosts((await pinVoices(online, previous)) ? await leases.live(PIN_LEASE) : live)
     const assigned = member ? assignment(online, hosts, pins) : new Map()
     await Promise.all(
       [...running].flatMap(([name, run]) => {
@@ -875,15 +956,15 @@ export const createBotRuntimes = ({
           update(run, bot)
           return []
         }
+        // Every shard of a new count identifies, so ask Discord afresh how many Identifies are left.
+        if (bot !== undefined && bot.shardCount !== run.shardCount) forgetGate(run.botId)
         // Offline, a new token, or a new shard count end the session; a move hands it over.
         return [leave(name, run, !current)]
       }),
     )
     await takeOver(assigned)
-    for (const [botId, { cancel }] of gates) {
-      if ([...running.values()].some((run) => run.botId === botId)) continue
-      cancel()
-      gates.delete(botId)
+    for (const botId of gates.keys()) {
+      if (![...running.values()].some((run) => run.botId === botId)) forgetGate(botId)
     }
   }
 
@@ -949,13 +1030,12 @@ export const createBotRuntimes = ({
       until: clock.date() + IDLE_TIMEOUT_MS,
     })
     if (!started) return
-    // This host already knows the limits, should any of its shards identify.
-    gates.get(botId)?.cancel()
-    gates.set(botId, {
-      token,
-      gate: Promise.resolve(gateFor(botId, gateway.limit)),
-      cancel: () => {},
-    })
+    // This host already knows the limits, should any of its shards identify. A pass that heard of the
+    // bot first may have started them, waiting on a gate that asks Discord again: they get this one.
+    const gate = gateFor(botId, gateway.limit)
+    const asking = gates.get(botId)
+    asking?.cancel(asking.token === token ? gate : undefined)
+    gates.set(botId, { token, gate: Promise.resolve(gate), cancel: () => {} })
   }
 
   const use = async (botId: string, token: string): Promise<void> => {

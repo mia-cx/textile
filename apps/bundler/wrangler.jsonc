@@ -1,8 +1,8 @@
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
-  // The bundling Worker: publishing's npm install and esbuild, so bot hosts never bundle. Bot hosts call it over HTTPS
-  // with BUNDLER_SECRET; see apps/docs/content/operating.md. workers.dev and preview URLs are off; only
-  // `env.production` and `env.staging` have routes.
+  // The bundling Worker: publishing's npm install and esbuild, so bot hosts never bundle. Its callers send
+  // BUNDLER_SECRET; see apps/docs/content/operating.md. workers.dev and preview URLs are off, and only `env.staging` has
+  // a hostname.
   "name": "textile-bundler",
   // Not later than the workerd bundled with the pinned wrangler, as apps/web's.
   "compatibility_date": "2026-10-01",
@@ -18,11 +18,11 @@
   "vars": { "NPM_REGISTRY": "https://registry.npmjs.org/" },
   "secrets": { "required": ["BUNDLER_SECRET"] },
   "env": {
+    // No hostname: central and the dispatch Worker reach it through service bindings, and bot hosts never bundle.
     "production": {
       "workers_dev": false,
       "preview_urls": false,
       "limits": { "cpu_ms": 120000 },
-      "routes": [{ "pattern": "bundler.textile.cx", "custom_domain": true }],
       // Environments don't inherit vars or secrets.
       "vars": { "NPM_REGISTRY": "https://registry.npmjs.org/" },
       "secrets": { "required": ["BUNDLER_SECRET"] }

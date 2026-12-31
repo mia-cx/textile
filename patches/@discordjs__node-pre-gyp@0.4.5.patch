@@ -1,0 +1,72 @@
+diff --git a/lib/install.js b/lib/install.js
+index 95964808eba36cc20f46028372fefd76bef19ce6..40a7d844cf9335da65b05476de5485c47879c5c2 100644
+--- a/lib/install.js
++++ b/lib/install.js
+@@ -6,6 +6,7 @@ exports.usage = 'Attempts to install pre-built binary for module';
+ 
+ const fs = require('fs');
+ const path = require('path');
++const { Readable } = require('stream');
+ const log = require('npmlog');
+ const existsAsync = fs.exists || path.exists;
+ const versioning = require('./util/versioning.js');
+@@ -60,25 +61,13 @@ function place_binary(uri, targetDir, opts, callback) {
+ 			if (!res.ok) {
+ 				throw new Error(`response status ${res.status} ${res.statusText} on ${sanitized}`);
+ 			}
+-			const dataStream = res.body;
+-
+-			return new Promise((resolve, reject) => {
+-				let extractions = 0;
+-				const countExtractions = (entry) => {
+-					extractions += 1;
+-					log.info('install', 'unpacking %s', entry.path);
+-				};
+-
+-				dataStream.pipe(extract(targetDir, countExtractions)).on('error', (e) => {
+-					reject(e);
+-				});
+-				dataStream.on('end', () => {
+-					resolve(`extracted file count: ${extractions}`);
+-				});
+-				dataStream.on('error', (e) => {
+-					reject(e);
+-				});
+-			});
++			let extractions = 0;
++			const countExtractions = (entry) => {
++				extractions += 1;
++				log.info('install', 'unpacking %s', entry.path);
++			};
++
++			return extract(res.body, targetDir, countExtractions).then(() => `extracted file count: ${extractions}`);
+ 		})
+ 		.then((text) => {
+ 			log.info(text);
+@@ -90,11 +79,12 @@ function place_binary(uri, targetDir, opts, callback) {
+ 		});
+ }
+ 
+-function extract(to, onentry) {
++function extract(archive, to, onEntry) {
+ 	return tar.extract({
+ 		cwd: to,
+ 		strip: 1,
+-		onentry,
++		onEntry,
++		input: Readable.toWeb(archive),
+ 	});
+ }
+ 
+@@ -119,10 +109,7 @@ function extract_from_local(from, targetDir, callback) {
+ 		callback();
+ 	}
+ 
+-	fs.createReadStream(from)
+-		.pipe(extract(targetDir, countExtractions))
+-		.on('close', afterExtract)
+-		.on('error', afterExtract);
++	extract(fs.createReadStream(from), targetDir, countExtractions).then(() => afterExtract(), afterExtract);
+ }
+ 
+ function do_build(gyp, argv, callback) {

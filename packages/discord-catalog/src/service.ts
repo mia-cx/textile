@@ -11,7 +11,7 @@ import {
 } from './types.ts'
 
 /** No cataloged operation has this ID. `suggestion` tells a model what to do instead of guessing. */
-export class OperationNotFoundError extends Schema.TaggedErrorClass<OperationNotFoundError>()(
+export class OperationNotFoundError extends Schema.TaggedError<OperationNotFoundError>()(
   'OperationNotFoundError',
   {
     operationId: Schema.String,

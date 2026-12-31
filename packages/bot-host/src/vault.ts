@@ -1,5 +1,13 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto'
-import type { BotGateway, BotOnline, BotRanAs, Fence, Storage, StoredBot } from '@textile/storage'
+import type {
+  BotGateway,
+  BotOnline,
+  BotRanAs,
+  Fence,
+  OnlineBot,
+  Storage,
+  StoredBot,
+} from '@textile/storage'
 import type { ShardSession } from './shard.ts'
 
 const ALGORITHM = 'aes-256-gcm'
@@ -36,10 +44,14 @@ export interface VaultBot extends Omit<StoredBot, 'sealedToken'> {
   readonly token: string
 }
 
-/** An online bot, its token and the sessions its shards left resumable opened. */
-export interface OnlineVaultBot extends BotOnline, BotGateway {
+/** An online bot, its token opened. */
+export interface KnownBot extends BotOnline, BotGateway {
   readonly botId: string
   readonly token: string
+}
+
+/** An online bot, its token and the sessions its shards left resumable opened. */
+export interface OnlineVaultBot extends KnownBot {
   readonly sessions: ReadonlyMap<number, ShardSession>
 }
 
@@ -56,6 +68,13 @@ export interface TokenVault {
    * says nothing about its successor. Resolves whether it changed.
    */
   readonly setOnline: (botId: string, token: string, online: BotOnline) => Promise<boolean>
+  /** `reshardBot`, while `token` is still the bot's stored token. Resolves whether it changed. */
+  readonly reshard: (
+    botId: string,
+    token: string,
+    from: number,
+    to: Omit<BotOnline, 'until'>,
+  ) => Promise<boolean>
   /** `setBotOffline`, while `token` is still the bot's stored token. Resolves whether it changed. */
   readonly setOffline: (
     botId: string,
@@ -75,6 +94,8 @@ export interface TokenVault {
   readonly clearSession: (botId: string, shardId: number, fence: Fence) => Promise<void>
   /** Every online bot. Throws when the vault key differs from the one that sealed it. */
   readonly loadOnline: () => Promise<ReadonlyArray<OnlineVaultBot>>
+  /** The online bots a check-in read, opened. Throws as `loadOnline` does. */
+  readonly openOnline: (bots: ReadonlyArray<Omit<OnlineBot, 'sessions'>>) => ReadonlyArray<KnownBot>
 }
 
 /**
@@ -299,6 +320,10 @@ export const createTokenVault = (
       const sealedToken = await sealedAs(botId, token)
       return sealedToken !== undefined && storage.setBotOnline(botId, sealedToken, online)
     },
+    reshard: async (botId, token, from, to) => {
+      const sealedToken = await sealedAs(botId, token)
+      return sealedToken !== undefined && storage.reshardBot(botId, sealedToken, from, to)
+    },
     setOffline: async (botId, token, options) => {
       const sealedToken = await sealedAs(botId, token)
       return sealedToken !== undefined && storage.setBotOffline(botId, { ...options, sealedToken })
@@ -311,6 +336,8 @@ export const createTokenVault = (
         fence,
       ),
     clearSession: (botId, shardId, fence) => storage.deleteSession(botId, shardId, fence),
+    openOnline: (bots) =>
+      bots.map(({ sealedToken, ...bot }) => ({ ...bot, token: opened(bot.botId, sealedToken) })),
     loadOnline: async () =>
       (await storage.loadOnlineBots()).map(({ sealedToken, sessions: shards, ...bot }) => {
         const token = opened(bot.botId, sealedToken)
@@ -332,6 +359,8 @@ export const createTokenVault = (
                 sessions.open(sessionContext(bot.botId, shardId), sealedSession),
               )
               if (made.madeWith !== madeWith) return []
+              // Every bot ran one shard until sessions carried the count.
+              if ((made.shardCount ?? 1) !== bot.shardCount) return []
               const session = { sessionId, resumeGatewayUrl, sequence, intents, madeWith }
               return [[shardId, stale === true ? { ...session, stale } : session]]
             }),

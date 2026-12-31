@@ -14,7 +14,7 @@ host, and its WebSocket is joined to the agent's as it is. A workflow route need
 here, then sent to the owner, until the dispatch Worker takes the route. The Worker holds no bot tokens.
 [Central on Workers](../docs/research/central-on-workers.md) has the design.
 
-The sign-in itself is `packages/login`, the same code central serves on staging. Its tests run there.
+`env.production` and `env.staging` are both central. The sign-in itself is `packages/login`. Its tests run there.
 `test/auth-server.test.ts` runs this Worker in workerd, as wrangler bundles it, with Discord faked, and
 `test/central.test.ts` runs its staging build with fake bot hosts behind it.
 

@@ -11,7 +11,7 @@ import { Schema } from 'effect'
  * happened, why, and what to do next — the last clause is the one that stops retry loops.
  */
 
-export class ConfigurationError extends Schema.TaggedErrorClass<ConfigurationError>()(
+export class ConfigurationError extends Schema.TaggedError<ConfigurationError>()(
   'ConfigurationError',
   {
     variable: Schema.String,
@@ -19,14 +19,14 @@ export class ConfigurationError extends Schema.TaggedErrorClass<ConfigurationErr
   },
 ) {}
 
-export class AuthenticationError extends Schema.TaggedErrorClass<AuthenticationError>()(
+export class AuthenticationError extends Schema.TaggedError<AuthenticationError>()(
   'AuthenticationError',
   {
     message: Schema.String,
   },
 ) {}
 
-export class AuthorizationError extends Schema.TaggedErrorClass<AuthorizationError>()(
+export class AuthorizationError extends Schema.TaggedError<AuthorizationError>()(
   'AuthorizationError',
   {
     message: Schema.String,
@@ -34,13 +34,13 @@ export class AuthorizationError extends Schema.TaggedErrorClass<AuthorizationErr
   },
 ) {}
 
-export class ValidationError extends Schema.TaggedErrorClass<ValidationError>()('ValidationError', {
+export class ValidationError extends Schema.TaggedError<ValidationError>()('ValidationError', {
   message: Schema.String,
   /** `path.to.field: reason` lines, already flattened for a model to act on. */
   issues: Schema.Array(Schema.String),
 }) {}
 
-export class DiscordApiError extends Schema.TaggedErrorClass<DiscordApiError>()('DiscordApiError', {
+export class DiscordApiError extends Schema.TaggedError<DiscordApiError>()('DiscordApiError', {
   message: Schema.String,
   httpStatus: Schema.optionalKey(Schema.Int),
   /** Discord's own JSON error code, e.g. 50035 invalid form body. */
@@ -51,7 +51,7 @@ export class DiscordApiError extends Schema.TaggedErrorClass<DiscordApiError>()(
   suggestion: Schema.optionalKey(Schema.String),
 }) {}
 
-export class DiscordPermissionError extends Schema.TaggedErrorClass<DiscordPermissionError>()(
+export class DiscordPermissionError extends Schema.TaggedError<DiscordPermissionError>()(
   'DiscordPermissionError',
   {
     message: Schema.String,
@@ -60,7 +60,7 @@ export class DiscordPermissionError extends Schema.TaggedErrorClass<DiscordPermi
   },
 ) {}
 
-export class DiscordRateLimitError extends Schema.TaggedErrorClass<DiscordRateLimitError>()(
+export class DiscordRateLimitError extends Schema.TaggedError<DiscordRateLimitError>()(
   'DiscordRateLimitError',
   {
     message: Schema.String,
@@ -72,7 +72,7 @@ export class DiscordRateLimitError extends Schema.TaggedErrorClass<DiscordRateLi
 /** Owned by the published catalog, whose lookups fail with it. */
 export { OperationNotFoundError }
 
-export class RateGuardTrippedError extends Schema.TaggedErrorClass<RateGuardTrippedError>()(
+export class RateGuardTrippedError extends Schema.TaggedError<RateGuardTrippedError>()(
   'RateGuardTrippedError',
   {
     message: Schema.String,
@@ -82,7 +82,7 @@ export class RateGuardTrippedError extends Schema.TaggedErrorClass<RateGuardTrip
   },
 ) {}
 
-export class DiscordGatewayError extends Schema.TaggedErrorClass<DiscordGatewayError>()(
+export class DiscordGatewayError extends Schema.TaggedError<DiscordGatewayError>()(
   'DiscordGatewayError',
   {
     message: Schema.String,
@@ -90,13 +90,10 @@ export class DiscordGatewayError extends Schema.TaggedErrorClass<DiscordGatewayE
   },
 ) {}
 
-export class PersistenceError extends Schema.TaggedErrorClass<PersistenceError>()(
-  'PersistenceError',
-  {
-    operation: Schema.String,
-    message: Schema.String,
-  },
-) {}
+export class PersistenceError extends Schema.TaggedError<PersistenceError>()('PersistenceError', {
+  operation: Schema.String,
+  message: Schema.String,
+}) {}
 
 /**
  * A sandbox build, start, or policy failure.
@@ -104,7 +101,7 @@ export class PersistenceError extends Schema.TaggedErrorClass<PersistenceError>(
  * `phase` is what an operator needs first: a build that failed to compile is a workflow author's
  * problem, an engine failure is the operator's.
  */
-export class SandboxError extends Schema.TaggedErrorClass<SandboxError>()('SandboxError', {
+export class SandboxError extends Schema.TaggedError<SandboxError>()('SandboxError', {
   message: Schema.String,
   phase: Schema.Literals(['engine', 'build', 'start', 'protocol', 'policy']),
   diagnostics: Schema.optionalKey(Schema.Array(Schema.String)),

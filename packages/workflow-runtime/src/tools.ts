@@ -184,7 +184,7 @@ const DraftInput = Schema.Struct({
     description:
       'npm version ranges, resolved from the configured registry. Git, file, and link specifiers are refused.',
   }),
-  requestedGrants: Schema.optionalKey(Schema.Unknown).annotate({
+  requestedGrants: Schema.optionalKey(Schema.Unknown).annotateKey({
     description:
       'What the author believes the workflow needs. Advisory only — workflow_grant is what decides.',
   }),
@@ -367,7 +367,7 @@ export const workflowPublish = defineTool<typeof RevisionInput.Type, unknown, De
 const GrantInput = Schema.Struct({
   slug: Slug,
   revision: Schema.Int,
-  grant: Schema.Unknown.annotate({
+  grant: Schema.Unknown.annotateKey({
     description:
       'The full WorkflowGrant. Empty target lists mean no access, not unrestricted access — an omitted guildIds grants no guilds.',
   }),
@@ -708,7 +708,7 @@ export const workflowDelete = defineTool<typeof SlugInput.Type, unknown, Deps>({
 
 const InvokeInput = Schema.Struct({
   slug: Slug,
-  payload: Schema.optionalKey(Schema.Unknown).annotate({
+  payload: Schema.optionalKey(Schema.Unknown).annotateKey({
     description: 'Decoded against the workflow’s manual trigger schema before the handler runs.',
   }),
 })
