@@ -55,7 +55,7 @@ export const botChoices = ({
     return Promise.all(
       managed.map(async (id) => ({
         id,
-        name: nameOf(await within(NAME_WAIT_MS, (async () => botOf(bots, id).user(id))())),
+        name: nameOf(await within(NAME_WAIT_MS, botOf(bots, id).user(id)).catch(() => undefined)),
       })),
     )
   },

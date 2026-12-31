@@ -117,14 +117,12 @@ const APPLICATION = {
   operationFamily: 'application',
 } as const
 
+const unavailable = (message: string) =>
+  new DiscordApiError({ message, httpStatus: UNAVAILABLE, retryable: true, issues: [] })
 /** What a call gets while the stored token can't be read, as before a bot host stored it. */
-const tokenUnavailable = () =>
-  new DiscordApiError({
-    message: "The bot's token is unavailable. Try again later.",
-    httpStatus: UNAVAILABLE,
-    retryable: true,
-    issues: [],
-  })
+const tokenUnavailable = () => unavailable("The bot's token is unavailable. Try again later.")
+/** What a read gets that ran into its deadline. */
+const tooSlow = () => unavailable('Discord took too long to answer. Try again shortly.')
 
 /** Who a workflow's Discord calls run as, for the REST client's request context. */
 const WORKFLOW_PRINCIPAL: Principal = { id: 'workflow', kind: 'discord-bot', scopes: new Set() }
@@ -534,9 +532,9 @@ export class Bot extends DurableObject<Env> {
 
   /**
    * Make `call` as the stored token. One Discord refuses is read again from storage, so a token
-   * replaced since this object read it works at once.
+   * replaced since this object read it works at once. Rejects once `signal` aborts.
    */
-  async #asStored(botId: string, call: RemoteCall): Promise<RemoteAnswer> {
+  async #asStored(botId: string, call: RemoteCall, signal?: AbortSignal): Promise<RemoteAnswer> {
     const read = () =>
       this.#token.get().catch((cause: unknown) => {
         log(`Bot ${botId}: its token could not be read: ${String(cause)}`)
@@ -544,7 +542,7 @@ export class Bot extends DurableObject<Env> {
       })
     const token = await read()
     if (token === undefined) return remoteAnswer({ ok: false, error: tokenUnavailable() })
-    const answer = await this.#agent.call(botId, token, call)
+    const answer = await this.#agent.call(botId, token, call, signal)
     if (answer.ok) return answer
     const error = restErrorOf(answer.error)
     if (error._tag !== 'DiscordApiError' || error.httpStatus !== UNAUTHORIZED) return answer
@@ -552,7 +550,7 @@ export class Bot extends DurableObject<Env> {
     const current = await read()
     return current === undefined || current === token
       ? answer
-      : this.#agent.call(botId, current, call)
+      : this.#agent.call(botId, current, call, signal)
   }
 
   /** The bot's own user, which a run's client reports as `client.user`. Read once. */
@@ -630,13 +628,23 @@ export class Bot extends DurableObject<Env> {
    * The bot's application as its stored token reads it now: who manages it, and the flags that
    * decide whether Discord allows its privileged intents. Read each time, since the owner changes
    * both in the Portal. Callers at the same moment share one read, so a crowd of agents, even ones
-   * about to be refused, takes one place in the bot's queue. It ends with the call, never a cache.
+   * about to be refused, takes one place in the bot's queue. It ends with the call, never a cache,
+   * and at its deadline, since a rate limit that keeps repeating would hold every one of them.
    */
   readApplication(botId: string): Promise<RemoteAnswer> {
     this.#serving(botId)
-    this.#reading ??= this.#asStored(botId, APPLICATION).finally(() => {
-      this.#reading = undefined
-    })
+    const read = async () => {
+      const deadline = AbortSignal.timeout(REST.timeoutMs)
+      try {
+        return await this.#asStored(botId, APPLICATION, deadline)
+      } catch (error) {
+        if (!deadline.aborted) throw error
+        return remoteAnswer({ ok: false, error: tooSlow() })
+      } finally {
+        this.#reading = undefined
+      }
+    }
+    this.#reading ??= read()
     return this.#reading
   }
 
