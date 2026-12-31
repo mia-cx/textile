@@ -219,6 +219,8 @@ export interface LoginConfig {
    * act as, and add one. Unset, a client acts only as bots whose tokens it holds.
    */
   readonly bots?: BotChoices
+  /** The hostname workflows' Discord Activities are served on, which no client may send codes to. */
+  readonly activityHost?: string | undefined
   /** Reports failures sign-in carries on through, such as a failed join. Defaults to stderr. */
   readonly log?: (message: string) => void
 }
@@ -248,9 +250,13 @@ class GrantsUnavailable extends Error {}
 /** 503 for a `GrantsUnavailable`, as `/mcp` and the OAuth routes answer it. */
 const grantsUnavailable = () =>
   json(503, { error: 'temporarily_unavailable' }, { 'retry-after': '1' })
+const LOOPBACK = ['127.0.0.1', '[::1]', 'localhost']
+/** Whether `url` is on `host` or below it. A trailing dot names the same host. */
+const isWithin = (url: URL, host: string) =>
+  `.${url.hostname.replace(/\.$/, '')}`.endsWith(`.${host}`)
 const safeRedirect = (value: string) => {
   const url = new URL(value)
-  const loopback = ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
+  const loopback = LOOPBACK.includes(url.hostname)
   if (
     (url.protocol !== 'https:' && !(loopback && url.protocol === 'http:')) ||
     url.username ||
@@ -307,10 +313,8 @@ export const createDiscordLogin = (
   if (base.pathname !== '/' || base.search || base.hash || base.username || base.password) {
     throw new Error('PUBLIC_BASE_URL must be an origin, without a path or credentials.')
   }
-  if (
-    base.protocol !== 'https:' &&
-    !(base.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname))
-  ) {
+  const local = LOOPBACK.includes(base.hostname)
+  if (base.protocol !== 'https:' && !(base.protocol === 'http:' && local)) {
     throw new Error('PUBLIC_BASE_URL must use HTTPS outside loopback.')
   }
   const issuer = base.origin
@@ -318,6 +322,19 @@ export const createDiscordLogin = (
   const callback = `${issuer}/auth/discord/callback`
   /** The site's own sign-in callback (apps/web), on the issuer's origin. It skips consent. */
   const firstPartyRedirect = `${issuer}/auth/callback`
+  /**
+   * Whether `redirect` is on Textile's own hosts, which only the site's callback may be: workflows
+   * answer requests there too, and the confirm page would show Textile's address for them. On
+   * loopback, another port is another program, such as the client.
+   */
+  const isOurs = (redirect: string) => {
+    if (redirect === firstPartyRedirect) return false
+    const url = new URL(redirect)
+    return (
+      (local ? url.origin === issuer : isWithin(url, base.hostname)) ||
+      (config.activityHost !== undefined && isWithin(url, config.activityHost))
+    )
+  }
   const metadataUrl = `${issuer}/.well-known/oauth-protected-resource/mcp`
   const key = Buffer.from(Redacted.value(config.encryptionKey), 'base64')
   if (key.length !== 32) throw new Error('OAUTH_ENCRYPTION_KEY must encode 32 random bytes.')
@@ -354,12 +371,16 @@ export const createDiscordLogin = (
     if (nonce === undefined || nonce !== claims.nonce) throw new Error('Wrong browser state')
   }
   const discordJson = async (path: string, init: RequestInit = {}) => {
+    // No answer, or half of one, is an outage too, and no reason to sign in again.
+    const unanswered = () => {
+      throw new DiscordUnavailable(502, '1')
+    }
     const response = await discordFetch(`https://discord.com/api/v10${path}`, {
       ...init,
       // workerd refuses `redirect: 'error'`. Discord's API never redirects, so a 3xx is an outage.
       redirect: 'manual',
       signal: AbortSignal.timeout(15_000),
-    })
+    }).catch(unanswered)
     if (response.status === 401 || response.status === 400) {
       throw new OAuthError(
         OAuthErrorCode.InvalidToken,
@@ -373,7 +394,7 @@ export const createDiscordLogin = (
           ? (response.headers.get('retry-after') ?? '1')
           : '1',
       )
-    return response.json() as Promise<unknown>
+    return (response.json() as Promise<unknown>).catch(unanswered)
   }
   /** The Discord user a valid grant for this application belongs to, allowed or not. */
   const discordUser = async (token: string, subject?: string) => {
@@ -395,11 +416,9 @@ export const createDiscordLogin = (
     return auth.user
   }
   const allowed = (userId: string) => allowedUsers === undefined || allowedUsers.has(userId)
-  const identity = async (token: string, subject?: string) => {
-    const userId = (await discordUser(token, subject)).id
+  const checkAllowed = (userId: string) => {
     if (!allowed(userId))
       throw new DiscordAccessDenied('Your Discord account is not allowed to use this relay.')
-    return userId
   }
   const log = config.log ?? ((message: string) => process.stderr.write(`${message}\n`))
   /**
@@ -560,12 +579,20 @@ export const createDiscordLogin = (
       }
     if (!stands) throw new OAuthError(OAuthErrorCode.InvalidToken, 'Log in with Discord again.')
   }
-  const issue = async (
-    tokens: typeof TokenResponse.Type,
-    clientId: string,
-    subject: string,
-    claims: JWTPayload,
-  ) => {
+  /**
+   * Rotates the Discord refresh token sealed in `claims`, a code's or a relay refresh token's, and
+   * issues the client its next tokens. Rotating spends it, so everything that can refuse or fail
+   * comes first, and nothing asks Discord again before the client has the new one. Who it belongs to
+   * was checked before it was sealed, and Discord is asked again on each request.
+   */
+  const rotate = async (clientId: string, claims: JWTPayload) => {
+    const subject = text(claims.sub)
+    await checkGrant(claims)
+    checkAllowed(subject)
+    const tokens = await exchange({
+      grant_type: 'refresh_token',
+      refresh_token: text(claims.discordRefresh),
+    })
     const expiresIn = Math.min(ACCESS_SECONDS, Math.floor(tokens.expires_in))
     return json(200, {
       access_token: await seal(
@@ -602,7 +629,8 @@ export const createDiscordLogin = (
           throw new OAuthError(OAuthErrorCode.InvalidToken, 'Log in with Discord again.')
         }
         await checkGrant(claims)
-        const subject = await identity(text(claims.discordToken), text(claims.sub))
+        const { id: subject } = await discordUser(text(claims.discordToken), text(claims.sub))
+        checkAllowed(subject)
         return {
           token,
           clientId: text(claims.clientId),
@@ -635,6 +663,7 @@ export const createDiscordLogin = (
     )
       throw new Error('Invalid client metadata')
     const redirects = client.redirect_uris.map(safeRedirect)
+    if (redirects.some(isOurs)) throw new Error('Redirect on our own host')
     if (JSON.stringify(redirects).length > 2048) throw new Error('Client redirects too large')
     return json(201, {
       ...client,
@@ -659,6 +688,8 @@ export const createDiscordLogin = (
     if (
       !Array.isArray(client.redirects) ||
       !client.redirects.includes(redirect) ||
+      // Checked again, for a client that registered before this was.
+      isOurs(redirect) ||
       params.get('response_type') !== 'code' ||
       params.get('code_challenge_method') !== 'S256' ||
       !/^[A-Za-z0-9_-]{43}$/.test(params.get('code_challenge') ?? '') ||
@@ -949,14 +980,8 @@ export const createDiscordLogin = (
         code.challenge !== challenge(verifier)
       )
         throw new Error('Wrong code binding')
-      // Before Discord rotates, so a grant that can't be checked spends nothing.
-      await checkGrant(code)
       // Redeeming rotates the sealed Discord refresh token, so a replayed code fails at Discord.
-      const tokens = await exchange({
-        grant_type: 'refresh_token',
-        refresh_token: text(code.discordRefresh),
-      })
-      return issue(tokens, clientId, await identity(tokens.access_token, text(code.sub)), code)
+      return rotate(clientId, code)
     }
     if (params.get('grant_type') === 'refresh_token') {
       // The sealed client ID was a live registration at sign-in, so a chain outlives its expiry.
@@ -964,12 +989,7 @@ export const createDiscordLogin = (
       const grant = await open('refresh', text(params.get('refresh_token')))
       if (grant.clientId !== clientId || !['mcp', null].includes(params.get('scope')))
         throw new Error('Wrong refresh binding')
-      await checkGrant(grant)
-      const tokens = await exchange({
-        grant_type: 'refresh_token',
-        refresh_token: text(grant.discordRefresh),
-      })
-      return issue(tokens, clientId, await identity(tokens.access_token, text(grant.sub)), grant)
+      return rotate(clientId, grant)
     }
 
     return json(400, { error: 'unsupported_grant_type' })

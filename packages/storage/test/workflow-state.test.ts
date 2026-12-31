@@ -188,6 +188,26 @@ describe('scheduled work', () => {
     expect(await add(bans)).toEqual(expect.any(String))
   })
 
+  it("shares each read of due work between bots, whatever one bot's backlog", async () => {
+    const { storage, publish } = await setup()
+    const add = async (workflowId: string, dueAt: Date) =>
+      storage.addSchedule({ workflowId, handler: 'lift', payload: '{}', cron: null, dueAt }, KEEP)
+    const backlog = await publish('backlog')
+    const reminders = await publish('reminders', OTHER_BOT)
+    await storage.setEnabledRevision(BOT, 'backlog', 1, HUMAN, new Date(0))
+    await storage.setEnabledRevision(OTHER_BOT, 'reminders', 1, HUMAN, new Date(0))
+    for (const age of [1, 2, 3, 4]) await add(backlog, new Date(age))
+    const reminder = await add(reminders, new Date(DAY))
+
+    const due = await storage.dueSchedules(new Date(DAY), 3)
+
+    expect(due.map(({ id }) => id)).toContain(reminder)
+    // What the other bot leaves goes to the backlog, its oldest first.
+    expect(due.filter(({ botId }) => botId === BOT).map(({ dueAt }) => dueAt.getTime())).toEqual([
+      1, 2,
+    ])
+  })
+
   it("moves no cursor of a workflow published again under the read one's name", async () => {
     const { storage } = await setup()
     const enabledAt = new Date(0)

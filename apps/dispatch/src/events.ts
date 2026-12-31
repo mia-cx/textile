@@ -59,6 +59,18 @@ const interactionOf = (run: DispatchedRun): ForwardedInteraction | undefined => 
   return { id: String(id), applicationId: String(applicationId), token: String(token) }
 }
 
+type Person = { readonly id: string } | undefined
+
+/** Who sent the message or used the interaction an event carries, or undefined for other events. */
+const personOf = ({ input }: DispatchedRun): string | undefined => {
+  if (!('event' in input)) return undefined
+  const { t, d } = input.event
+  if (t === 'MESSAGE_CREATE') return (d.author as Person)?.id
+  if (t !== 'INTERACTION_CREATE') return undefined
+  // In a server Discord names the member, and elsewhere the user.
+  return ((d.member as { readonly user?: Person } | undefined)?.user ?? (d.user as Person))?.id
+}
+
 /** The revision storage lists as `posted`'s workflow's enabled one, or undefined. */
 const enabledRevision = async (storage: Storage, posted: DispatchedRevision) =>
   (await storage.enabledRevisions(posted.botId)).find(
@@ -92,6 +104,7 @@ const runRevision = async (
   posted: DispatchedRun,
 ): Promise<Response> => {
   const interaction = interactionOf(posted)
+  const personId = personOf(posted)
   const runId = crypto.randomUUID()
   const record = recorder(ctx, storage, botOf(env, posted.botId), revision, {
     runId,
@@ -107,6 +120,7 @@ const runRevision = async (
     const outcome = await run(env, storage, revision, {
       runId,
       input: { user: posted.user, ...posted.input },
+      ...(personId === undefined ? {} : { personId }),
       ...(interaction === undefined
         ? {}
         : // Discord drops an interaction not answered within three seconds of the event.

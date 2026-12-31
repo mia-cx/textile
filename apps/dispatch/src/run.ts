@@ -27,6 +27,13 @@ import { remoteBundler } from '@textile/workflow-bundle'
 import { type DatabaseEnv, type DatabasePreviews, ensureDatabase } from './database.ts'
 import { type DeployEnv, deploy, scriptName } from './deploy.ts'
 
+/** Who sent a public request: one network, or one zone's Workers (`callerOf` in throttle.ts). */
+export interface Caller {
+  readonly key: string
+  /** Whether it is a zone's Workers, as Discord's proxy for Activities is, so many people at once. */
+  readonly worker: boolean
+}
+
 /** The broker's `Bot` object, as the dispatch Worker uses it (apps/broker). */
 export interface BotBroker extends DatabasePreviews {
   admit(limit: number, ttlMs: number): string | undefined
@@ -36,6 +43,7 @@ export interface BotBroker extends DatabasePreviews {
   signIn(
     botId: string,
     code: unknown,
+    caller: Caller,
   ): {
     readonly status: number
     readonly body: Readonly<Record<string, unknown>>
@@ -44,11 +52,12 @@ export interface BotBroker extends DatabasePreviews {
   }
   /**
    * Whom an Activity's access token belongs to: a user, nobody Discord accepts, or not known
-   * until `retryAfter` seconds pass, while the bot's OAuth2 calls are throttled.
+   * until `retryAfter` seconds pass, while the bot's OAuth2 calls, or `caller`'s, are throttled.
    */
   activityUser(
     botId: string,
     token: string,
+    caller: Caller,
   ): { readonly userId: string } | { readonly invalid: true } | { readonly retryAfter: number }
   redact(
     botId: string,
@@ -72,6 +81,8 @@ export interface Run {
   readonly secrets: ReadonlyArray<string>
   /** The interaction the run handles, whose token answers it. */
   readonly interaction?: ForwardedInteraction
+  /** Whose message or interaction the run handles. */
+  readonly personId?: string
   /**
    * A one-off `script`, which has no KV, presence, or secrets, or a publish `probe`, which may
    * call nothing. A workflow's run when absent.
@@ -102,6 +113,9 @@ export interface Env extends DeployEnv, DatabaseEnv {
   /** Route requests one caller may send, and all callers together, in each Cloudflare location. */
   readonly ROUTES_PER_CALLER: RateLimit
   readonly ROUTES_IN_TOTAL: RateLimit
+  /** Activity requests one zone's Workers may send, and everyone together, as above. */
+  readonly ACTIVITIES_PER_WORKER: RateLimit
+  readonly ACTIVITIES_IN_TOTAL: RateLimit
   /** The hostname that serves Discord Activities, and nothing else. Without it, none are served. */
   readonly ACTIVITY_HOST?: string
 }
@@ -206,6 +220,8 @@ export interface RunOptions {
   readonly input: Record<string, unknown>
   /** The interaction an event's run handles, whose token answers it. */
   readonly interaction?: ForwardedInteraction
+  /** Whose message or interaction an event's run handles. */
+  readonly personId?: string
   readonly timeoutMs: number
   /** The caller's. The run's own deadline is `timeoutMs`. */
   readonly signal: AbortSignal
@@ -224,7 +240,7 @@ export const run = (
   env: Env,
   storage: Storage,
   revision: EnabledRevision,
-  { runId, input, interaction, timeoutMs, signal, startBy }: RunOptions,
+  { runId, input, interaction, personId, timeoutMs, signal, startBy }: RunOptions,
 ): Promise<ScriptOutcome> =>
   invoke(env, {
     name: scriptName(revision),
@@ -235,6 +251,7 @@ export const run = (
       grants: revision.grants,
       secrets: revision.secrets,
       ...(interaction === undefined ? {} : { interaction }),
+      ...(personId === undefined ? {} : { personId }),
     },
     input,
     timeoutMs,

@@ -3,6 +3,7 @@ import type { DiscordRequest, DiscordRestError, DiscordUpload } from '@textile/d
 import type { Storage } from '@textile/storage'
 import { Effect } from 'effect'
 import {
+  checkAgent,
   checkHost,
   checkOperation,
   type ForwardedInteraction,
@@ -39,6 +40,8 @@ export interface BrokerOptions {
   readonly egress?: (request: Request) => Promise<Response>
   /** The interaction a workflow run received. Without one, interaction replies are refused. */
   readonly interaction?: ForwardedInteraction
+  /** Whose message or interaction the run handles, the only author its events for agents may name. */
+  readonly personId?: string
   /**
    * Sets the bot's presence over its Gateway connection. Without it, setPresence is refused.
    * Rejects with a message the run sees.
@@ -129,6 +132,20 @@ export interface Presence {
 }
 
 const DISCORD_API = '/api/v10/'
+const DISCORD_HOST = 'discord.com'
+/** Discord's domains, whose hosts may each answer its API: only `DISCORD_HOST` is brokered. */
+const DISCORD_DOMAINS = [DISCORD_HOST, 'discordapp.com']
+/** The hosts on them that never do: attachments and avatars, and Discord's status page. */
+const DISCORD_FILES_AND_PAGES = ['cdn.discordapp.com', 'status.discord.com']
+
+/** Whether `hostname` is one of Discord's that may answer its API. A trailing dot changes nothing. */
+const answersDiscordApi = (hostname: string) => {
+  const host = hostname.replace(/\.$/, '')
+  return (
+    !DISCORD_FILES_AND_PAGES.includes(host) &&
+    DISCORD_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`))
+  )
+}
 
 const decodeSegment = (segment: string) => {
   try {
@@ -481,6 +498,8 @@ export const makeBroker = (options: BrokerOptions): Broker => {
         "An agent's name takes 1 to 32 lowercase letters, digits, and dashes.",
       )
     }
+    const decision = checkAgent(options.grants, name, event, options.personId)
+    if (!decision.allowed) return refuse(request, decision.reason)
     return Response.json({ delivery: await connected.deliver(name, event) })
   }
 
@@ -505,7 +524,12 @@ export const makeBroker = (options: BrokerOptions): Broker => {
         ? refuse(request, 'KV is available to workflows only.')
         : kv(request, url, options.kv)
     }
-    if (url.hostname !== 'discord.com') return outbound(request, url)
+    if (url.hostname !== DISCORD_HOST) {
+      // Even when granted: calls there would skip the checks below and the bot's rate limiter.
+      return answersDiscordApi(url.hostname)
+        ? refuse(request, `Call Discord's API on ${DISCORD_HOST}, not ${url.hostname}.`)
+        : outbound(request, url)
+    }
     if (!url.pathname.startsWith(DISCORD_API)) {
       return refuse(request, `${url.pathname} is not part of Discord's v10 REST API.`)
     }

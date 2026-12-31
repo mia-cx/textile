@@ -1767,6 +1767,54 @@ it('brings a bot online for an agent call central recorded, once Discord accepts
   await storage.close()
 })
 
+it.each([
+  ['its host stops while it asks Discord about it', { hostStops: true }],
+  ['storage fails to save it', { hostStops: false }],
+])('stores a token brought to the dashboard, though %s', async (_, { hostStops }) => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(1000 * HOUR)
+  const clock = manualClock()
+  const handoff = createHandoff('test-bot-host-secret-0123456789abcdef')
+  const fetchAs = gateway.discordFetch()
+  const discordFetch: typeof fetch = async (input, init) =>
+    String(input).endsWith('/users/@me')
+      ? Response.json({ id: BOT_ID, bot: true })
+      : fetchAs(input, init)
+  const asked = vi.fn(() => new Promise<Response>(() => {}))
+  const save = vi.fn(storage.storeSealedToken)
+  const log = vi.fn()
+  if (!hostStops) save.mockRejectedValueOnce(new Error('D1 is overloaded'))
+  const first = startHost(
+    { ...storage, storeSealedToken: save },
+    clock,
+    hostStops ? asked : discordFetch,
+    { handoff, log },
+  )
+  const sealed = handoff.seal(BOT_ID, 'private-token-a')
+  await storage.useBot(BOT_ID, tokenMark('private-token-a'), sealed, IDLE_TIMEOUT_MS, true)
+  await (hostStops
+    ? vi.waitFor(() => expect(asked).toHaveBeenCalled())
+    : vi.waitFor(() =>
+        expect(log).toHaveBeenCalledWith(expect.stringContaining("the token wasn't stored")),
+      ))
+  if (hostStops) await first.close()
+  const last = hostStops
+    ? startHost(storage, clock, discordFetch, { handoff, self: 'host-b' })
+    : first
+  expect(await storage.loadBot(BOT_ID)).toBeUndefined()
+
+  clock.advance(65_000)
+  await vi.waitFor(async () =>
+    expect(await storage.loadBot(BOT_ID)).toMatchObject({
+      tokenMark: tokenMark('private-token-a'),
+    }),
+  )
+
+  await last.close()
+  await gateway.close()
+  await storage.close()
+})
+
 it('brings a bot online once storage alone records a workflow that holds it', async () => {
   const storage = await inMemoryStorage()
   const gateway = await fakeGateway(1000 * HOUR)

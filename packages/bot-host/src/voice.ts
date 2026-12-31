@@ -612,7 +612,7 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
     return { receiving: true }
   }
 
-  /** Stop relaying once `notice` is deleted, for as long as the session relays on it. */
+  /** Stop relaying once `notice` is deleted or edited, for as long as the session relays on it. */
   const watchNotice = (session: Session, notice: Notice, messageId: string) => {
     clock.schedule(async () => {
       if (session.notice !== notice) return

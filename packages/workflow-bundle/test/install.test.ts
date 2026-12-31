@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { gzipSync } from 'node:zlib'
 import * as esbuild from 'esbuild'
 import { afterAll, expect, it } from 'vitest'
 import { makeBundler } from '../src/bundle.ts'
@@ -15,8 +16,15 @@ await writeFile(join(dir, 'package', 'package.json'), '{ not json')
 execFileSync('tar', ['-czf', 'malformed.tgz', 'package'], { cwd: dir })
 const malformed = await readFile(join(dir, 'malformed.tgz'))
 
+/** A tarball whose one file claims a negative size. */
+const header = Buffer.alloc(512)
+header.write('package/index.js')
+header.write('-1000', 124)
+header.write('0', 156)
+const negative = gzipSync(header)
+
 /**
- * One tarball is missing, one is malformed, and the last never finishes downloading. The failing
+ * One tarball is missing, two are malformed, and the last never finishes downloading. The failing
  * ones answer only once the stalled download has begun, which gives `stalled` its `closed`.
  */
 let stalled = Promise.withResolvers<{ readonly closed: Promise<void> }>()
@@ -28,6 +36,7 @@ const registry = createServer((request, response) => {
   stalled.promise.then(() => {
     if (request.url === '/missing/-/missing-1.0.0.tgz') response.writeHead(404).end()
     if (request.url === '/malformed/-/malformed-1.0.0.tgz') response.end(malformed)
+    if (request.url === '/negative/-/negative-1.0.0.tgz') response.end(negative)
   })
 })
 await new Promise<void>((listening) => registry.listen(0, '127.0.0.1', listening))
@@ -56,6 +65,12 @@ it.each([
     'malformed',
     entry('malformed', `sha512-${createHash('sha512').update(malformed).digest('base64')}`),
     /^node_modules\/malformed: its package\.json is not valid JSON\.$/,
+  ],
+  [
+    'a file of negative size',
+    'negative',
+    entry('negative', `sha512-${createHash('sha512').update(negative).digest('base64')}`),
+    /^node_modules\/negative: a file in its tarball has no valid size\.$/,
   ],
 ])(
   'names %s at once, and cancels a stalled download',

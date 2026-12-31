@@ -6,7 +6,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { dirname } from 'node:path'
-import { accessTokenHeaders, type IssuedTokens, type Login, RelayError } from './relay.ts'
+import { accessTokenHeaders, type IssuedTokens, type Login, locked, RelayError } from './relay.ts'
 
 /** Long enough to make a bot in the Developer Portal while the page waits for its token. */
 const SIGN_IN_TIMEOUT_MS = 15 * 60_000
@@ -30,7 +30,8 @@ const store = async (output: string, credentials: Login, replace: boolean) => {
   await mkdir(dirname(output), { recursive: true, mode: 0o700 })
   const target = replace ? `${output}.${random()}.tmp` : output
   await writeFile(target, `${JSON.stringify(credentials, null, 2)}\n`, { mode: 0o600, flag: 'wx' })
-  if (replace) await rename(target, output)
+  // After any refresh of the old login that's under way, which would otherwise save over this one.
+  if (replace) await locked(output, () => rename(target, output))
   process.stderr.write(`Login saved to ${output} (owner-only permissions).\n`)
 }
 

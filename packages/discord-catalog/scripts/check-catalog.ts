@@ -144,6 +144,12 @@ for (const op of unexpectedlyOauthOnly) {
 // entry before anything may use the table to authorize it.
 for (const problem of permissionTableProblems(operations)) fail('permissions', problem)
 
+// --- every request body has a schema -----------------------------------------------------------
+for (const { operationId, requestBody } of operations) {
+  if (requestBody !== undefined && requestBody.schemaName === undefined)
+    fail('body schema', `${operationId} takes a body but names no schema, so it goes unchecked`)
+}
+
 // --- schema closures resolve ------------------------------------------------------------------
 for (const [operationId, closure] of Object.entries(schemaMap.closures)) {
   for (const name of closure) {

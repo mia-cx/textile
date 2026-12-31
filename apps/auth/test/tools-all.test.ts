@@ -10,6 +10,8 @@ import { storageServer } from '@textile/storage/testing'
 import { Redacted } from 'effect'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { ACTIVITY_BYTES_LIMIT } from '../../../packages/isolate/src/activities.ts'
+import { SOURCE_LIMIT_BYTES } from '../../../packages/isolate/src/manage.ts'
 import {
   community,
   discordOAuth,
@@ -221,6 +223,7 @@ beforeAll(async () => {
             BOT_HOST_SECRET: 'a-bot-host-secret-of-at-least-32-characters',
             STORAGE_SECRET: server.connection.secret,
             TOOLS_ON_WORKER: 'all',
+            ACTIVITY_HOST: 'activities.textile.test',
             BUNDLER_SECRET,
             DISPATCH_SECRET,
           },
@@ -323,6 +326,27 @@ describe('every tool but voice on central', () => {
       { outcome: 'completed', result: 42 },
     ])
     expect(await callsOf<number>('dispatch', 'https://d/peak')).toBe(1)
+  })
+
+  it('publishes an Activity of the full size it may have, beside a source of the full size', async () => {
+    const page = '<!doctype html>'
+    const line = '// A comment, as long as a line of code is\n'
+    const published = await call('discord_workflow_publish', {
+      name: 'board',
+      source: line.repeat(Math.floor(SOURCE_LIMIT_BYTES / line.length)),
+      grants: {},
+      activity: {
+        'index.html': page,
+        'model.bin': {
+          base64: Buffer.alloc(ACTIVITY_BYTES_LIMIT - page.length, 1).toString('base64'),
+        },
+      },
+    })
+
+    expect(published.isError).toBeFalsy()
+    expect(published.structuredContent.data).toMatchObject({
+      activity: `activities.textile.test/${BOT.id}/board`,
+    })
   })
 
   it('publishes and enables a workflow through storage, the bundling Worker, and the dispatch Worker', async () => {

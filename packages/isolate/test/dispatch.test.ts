@@ -186,7 +186,7 @@ describe('a bot host with the dispatch Worker', () => {
         botId: BOT.id,
         user: BOT,
         script: published.bundle,
-        grants: { operations: [], families: [], hosts: [] },
+        grants: { operations: [], families: [], hosts: [], agents: [] },
         timeoutMs: expect.any(Number),
       },
     ])

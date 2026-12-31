@@ -933,12 +933,14 @@ export const createBotRuntimes = ({
 
   /** Take the requests waiting in storage. */
   const takeRequests = async () => {
-    const requests = await storage.takeBotRequests().catch((cause) => {
+    const now = clock.date()
+    const until = now + RETRY_MS
+    const requests = await storage.takeBotRequests({ now, until }).catch((cause) => {
       log(`Taking requests to bring bots online failed: ${reason(cause)}`)
       return []
     })
     // Beside the pass, which would otherwise wait on Discord; each starts another once it's done.
-    for (const request of requests) void accept(request)
+    for (const request of requests) void accept(request, until)
   }
 
   /**
@@ -1142,12 +1144,12 @@ export const createBotRuntimes = ({
   /**
    * A request storage holds for the bot: an agent call central recorded with a token, run as `use`
    * runs one here, or, without one, a bot held online or an agent acting as it, which bring it online
-   * on its stored token. A token isn't stored until this host has checked it with Discord, asking
-   * again each minute while Discord can't say. A bot has one request at a time, so a token that turns
-   * out bad may have joined one that needed none, which still counts: anyone can call with a forgery.
+   * on its stored token. A token isn't stored until this host has checked it with Discord. A bot has
+   * one request at a time, so a token that turns out bad may have joined one that needed none, which
+   * still counts: anyone can call with a forgery. Rejects while the token is neither stored nor
+   * refused, as when Discord can't say or storage fails.
    */
-  const accept = async (request: BotRequest): Promise<void> => {
-    const { botId, handoff: sealed, byAgent } = request
+  const answer = async ({ botId, handoff: sealed, byAgent }: BotRequest): Promise<void> => {
     const onStoredToken = async () => {
       await wake(botId, undefined, byAgent)
       if (!known.has(botId)) await tick()
@@ -1161,22 +1163,27 @@ export const createBotRuntimes = ({
       log(`Bot ${botId}: opening an agent call's token failed: ${reason(cause)}`)
       return onStoredToken()
     }
-    try {
-      if (await isBot(botId, token)) return await use(botId, token)
+    if (!(await isBot(botId, token))) {
       log(`Bot ${botId}: Discord refused the token an agent call gave for it.`)
-      return await onStoredToken()
+      return onStoredToken()
+    }
+    await use(botId, token)
+    // `use` only logs a failed write, so storage says whether it has the token.
+    if ((await vault.load(botId))?.token !== token) throw new Error("the token wasn't stored")
+  }
+
+  /**
+   * Answer a request this host has taken until `until`, then remove it from storage. One it can't
+   * answer stays there, for whichever host makes a pass after `until`, even once this one is gone.
+   */
+  const accept = async (request: BotRequest, until: number): Promise<void> => {
+    try {
+      await answer(request)
+      await storage.finishBotRequest(request, until)
     } catch (cause) {
       if (closed) return
       log(
-        `Bot ${botId} is offline: checking an agent call's token with Discord failed: ${reason(cause)}. Retrying in a minute.`,
-      )
-      onlineRetries.get(botId)?.()
-      onlineRetries.set(
-        botId,
-        clock.schedule(() => {
-          onlineRetries.delete(botId)
-          void accept(request)
-        }, RETRY_MS),
+        `Bot ${request.botId}: answering an agent call's request for it failed: ${reason(cause)}. Retrying in a minute.`,
       )
     }
   }

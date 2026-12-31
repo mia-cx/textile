@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module'
 import { createSecretVault, createTokenVault, deriveVaultKeys, tokenMark } from '@textile/bot-host'
-import { prepareScript, remoteDispatch } from '@textile/isolate'
+import { compileScript, remoteDispatch } from '@textile/isolate'
 import { INTERACTION_ADMISSION_MS, makeBroker, withSecrets } from '@textile/isolate/cloud'
 import type { ActivityFile, Storage, WorkflowGrants } from '@textile/storage'
 import { storageServer } from '@textile/storage/testing'
@@ -8,7 +8,7 @@ import { Effect } from 'effect'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { dryRun } from '../../auth/test/workerd.ts'
-import { OAUTH_CALLS_PER_MINUTE } from '../../broker/src/activity.ts'
+import { OAUTH_CALLS_PER_MINUTE, REFUSED_PER_CALLER } from '../../broker/src/activity.ts'
 import {
   BUNDLER_SECRET,
   D1_POOL,
@@ -36,6 +36,9 @@ const ORIGIN = 'https://staging.textile.test'
 /** Webhook requests one caller, and all callers, may send in 10 seconds here: more than any other test sends. */
 const CALLER_LIMIT = 60
 const TOTAL_LIMIT = 150
+/** The same for Activity requests: from one zone's Workers, and from everyone. */
+const WORKER_LIMIT = 200
+const ACTIVITY_LIMIT = 400
 /** Where the dispatch Worker serves Discord Activities. */
 const ACTIVITIES = 'https://activities.textile.test'
 
@@ -69,14 +72,19 @@ const LISTENER_MS = 2_000
 
 /**
  * A workflow whose requests overlap in one isolate. `slow` starts a listener that outlasts it and
- * logs on both sides of `fast`; each answers with how many requests the isolate was serving.
+ * logs on both sides of `fast`; each answers with how many requests the isolate was serving, which
+ * only the global object, not the module, can count. After the overlap, each logs what its module
+ * holds, and that `schedule()` still knows its export: an invalid date is refused only after that.
  */
 const OVERLAP = `
 import { Client } from 'discord.js'
+import { schedule } from 'textile'
 
 const client = new Client({ intents: [] })
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-let serving = 0
+globalThis.serving ??= 0
+let current
+export const later = () => {}
 
 client.on('slow', async () => {
   await sleep(${LISTENER_MS})
@@ -88,13 +96,15 @@ export default {
     const { name } = await request.json()
     serving += 1
     const alongside = serving
+    current = name
     try {
       console.log('start', name)
       if (name === 'slow') {
         client.emit('slow')
         await sleep(${LISTENER_MS / 4})
       }
-      console.log('end', name)
+      const refused = await schedule(new Date(Number.NaN), later).catch((error) => error)
+      console.log('end', current, refused.message)
       return new Response(name + ' ' + alongside)
     } finally {
       serving -= 1
@@ -223,13 +233,6 @@ const uploadsTake = async (ms: number) =>
 const uploadsArriveAfter = async (ms: number) =>
   (await worker('cloudflare')).fetch(`https://api.test/__delay?arrival=${ms}`, { method: 'PUT' })
 
-/** The bundle publishing stores for `source`, which a revision runs as `script.js`. */
-const scriptOf = async (source: string) => {
-  const script = (await prepareScript(source)).find((module) => module.name === 'script.js')
-  if (script === undefined) throw new Error('No script module')
-  return script.source
-}
-
 let server: Awaited<ReturnType<typeof storageServer>>
 let storage: Storage
 let mf: Miniflare
@@ -272,7 +275,7 @@ const enable = async (
     botId,
     name,
     source,
-    bundle: await scriptOf(source),
+    bundle: await compileScript(source),
     packages: [],
     grants,
     events: [],
@@ -347,6 +350,14 @@ beforeAll(async () => {
               simple: { limit: CALLER_LIMIT, period: 10 },
             },
             ROUTES_IN_TOTAL: { namespace_id: '2', simple: { limit: TOTAL_LIMIT, period: 10 } },
+            ACTIVITIES_PER_WORKER: {
+              namespace_id: '3',
+              simple: { limit: WORKER_LIMIT, period: 10 },
+            },
+            ACTIVITIES_IN_TOTAL: {
+              namespace_id: '4',
+              simple: { limit: ACTIVITY_LIMIT, period: 10 },
+            },
           },
           durableObjects: { BOT: { className: 'Bot', scriptName: 'broker' } },
           outboundService: 'cloudflare',
@@ -379,7 +390,7 @@ beforeAll(async () => {
           ...shared,
           name: 'bundler',
           modules: true,
-          script: fakeBundler(await scriptOf(LISTENER)),
+          script: fakeBundler(await compileScript(LISTENER)),
         },
       ],
     }),
@@ -504,7 +515,7 @@ describe('inbound routes on the dispatch Worker', () => {
     expect(await response.json()).toEqual({ error: 'not_found' })
   })
 
-  it('keeps overlapping requests in one isolate apart: what they log and what they wait for', async () => {
+  it('keeps overlapping requests in one isolate apart: their module, logs, and what they wait for', async () => {
     await enable('overlap', OVERLAP, { operations: [], families: [], hosts: [] })
     const path = `/workflows/${BOT.id}/overlap`
     // Uploads the user Worker and starts its isolate, so the two below share it.
@@ -526,9 +537,9 @@ describe('inbound routes on the dispatch Worker', () => {
           .sort(),
       )
       .toEqual([
-        ['start fast', 'end fast'],
-        ['start slow', 'end slow', 'slow listener done'],
-        ['start warm', 'end warm'],
+        ['start fast', "end fast schedule()'s `when` is an invalid Date."],
+        ['start slow', "end slow schedule()'s `when` is an invalid Date.", 'slow listener done'],
+        ['start warm', "end warm schedule()'s `when` is an invalid Date."],
       ])
   })
 
@@ -670,6 +681,40 @@ describe('Gateway events and schedules on the dispatch Worker', () => {
     await expect
       .poll(async () => (await recorded('listener'))[0])
       .toEqual({ outcome: 'completed', error: null, logs: ['answering [redacted]'] })
+  })
+
+  it('lets a run message a granted agent as the person it answers, and as nobody else', async () => {
+    const SENDER = `
+      import { Client, Events } from 'discord.js'
+      import { agents } from 'textile'
+
+      const client = new Client({ intents: [] })
+      client.on(Events.MessageCreate, async ({ author, content }) => {
+        console.log(await agents.deliver('helper', { author: { id: author.id } }))
+        if (content === 'forge') await agents.deliver('helper', { author: { id: '${BOT.id}' } })
+      })
+    `
+    // Stored with no list of agents, as revisions were before agents took a grant.
+    await enable('ungranted-sender', SENDER, NO_GRANTS)
+    await enable('sender', SENDER, { ...NO_GRANTS, agents: ['helper'] })
+
+    await post(await runOf('ungranted-sender', { event: message('hi') }))
+    await post(await runOf('sender', { event: message('hi') }))
+    const forged = message('forge')
+    await post(
+      await runOf('sender', { event: { ...forged, d: { ...forged.d, id: '900000000000000009' } } }),
+    )
+
+    await expect
+      .poll(() => recorded('ungranted-sender'))
+      .toMatchObject([{ outcome: 'threw', error: expect.stringContaining('grants.agents') }])
+    // No agent is connected here, so what is let through finds it offline.
+    await expect
+      .poll(() => recorded('sender'))
+      .toMatchObject([
+        { outcome: 'threw', error: expect.stringContaining('author'), logs: ['offline'] },
+        { outcome: 'completed', logs: ['offline'] },
+      ])
   })
 
   it('skips an interaction that arrives too late to be answered in time', async () => {
@@ -907,6 +952,52 @@ client.on('messageDelete', (message) => console.log('deleted', message.content, 
     await expect
       .poll(async () => (await recorded('deletes'))[0])
       .toEqual({ outcome: 'completed', error: null, logs: ['deleted gone now in general'] })
+  })
+
+  it('starts each run in a warm isolate with nothing of the last: its module, clients, and caches', async () => {
+    await enable(
+      'warm',
+      `
+import { Client } from 'discord.js'
+const client = new Client({ intents: [] })
+let inModule = 0
+const count = () => {
+  inModule += 1
+  globalThis.inIsolate = (globalThis.inIsolate ?? 0) + 1
+  return 'run ' + inModule + ' of the module, ' + inIsolate + ' of the isolate'
+}
+client.on('guildCreate', (guild) => console.log('joined', guild.name, count()))
+client.on('voiceStateUpdate', (before) => console.log('was in', before.channelId, count()))
+`,
+      NO_GRANTS,
+    )
+    const joined = {
+      event: {
+        t: 'GUILD_CREATE',
+        d: { id: GUILD, name: 'Textile', roles: [], channels: [], members: [], emojis: [] },
+      },
+    }
+    const voice = (channelId: string | null) => ({
+      event: {
+        t: 'VOICE_STATE_UPDATE',
+        d: { guild_id: GUILD, user_id: HUMAN, channel_id: channelId, session_id: 'session' },
+      },
+    })
+
+    for (const input of [joined, joined, voice('133456789012345678'), voice(null)]) {
+      expect(await (await post(await runOf('warm', input))).json()).toEqual({
+        outcome: 'completed',
+      })
+    }
+
+    await expect
+      .poll(async () => (await recorded('warm')).flatMap(({ logs }) => logs).sort())
+      .toEqual([
+        'joined Textile run 1 of the module, 1 of the isolate',
+        'joined Textile run 1 of the module, 2 of the isolate',
+        'was in null run 1 of the module, 3 of the isolate',
+        'was in null run 1 of the module, 4 of the isolate',
+      ])
   })
 
   it('hands voiceStateUpdate the channel a member left, from the cache slice', async () => {
@@ -1252,7 +1343,7 @@ export default async ({ client }) => {
     kind,
     botId: BOT.id,
     user: { id: BOT.id, username: BOT.username, discriminator: '0', avatar: null, bot: true },
-    script: await scriptOf(source),
+    script: await compileScript(source),
     grants: { operations: ['create_message'], families: [], hosts: [] },
     timeoutMs: 10_000,
   })
@@ -1731,6 +1822,31 @@ describe('Discord Activities', () => {
     expect((await discordCalls()).length).toBe(asked)
   })
 
+  it("stops asking Discord about one caller's bad tokens, and still signs everyone else in", async () => {
+    const junkBot = '789012345678901235'
+    await enable('board', BOARD, NO_GRANTS, [], { botId: junkBot, activity: BOARD_FILES })
+    const check = async (token: string, caller: string) =>
+      (await worker('dispatch')).fetch(`${ACTIVITIES}/${junkBot}/board/api/whoami`, {
+        headers: { authorization: `Bearer ${token}`, 'cf-connecting-ip': caller },
+      })
+
+    const junk = await Promise.all(
+      Array.from({ length: 2 * REFUSED_PER_CALLER }, (_, index) =>
+        check(`junk-${index}`, '192.0.2.50'),
+      ),
+    )
+    const [again, other] = [
+      await check('junk-again', '192.0.2.50'),
+      await check('junk-other', '192.0.2.51'),
+    ]
+
+    expect(junk.map(({ status }) => status)).toContain(503)
+    expect((await checks('junk-')).length).toBeLessThanOrEqual(REFUSED_PER_CALLER + 1)
+    expect(again.status).toBe(503)
+    // Another caller is still asked about, here with a token Discord refuses.
+    expect(other.status).toBe(401)
+  })
+
   it("bounds a burst of bad tokens to the bot's budget of Discord calls", async () => {
     const burstBot = '789012345678901234'
     await enable('board', BOARD, NO_GRANTS, [], { botId: burstBot, activity: BOARD_FILES })
@@ -1741,7 +1857,11 @@ describe('Discord Activities', () => {
       const answers = await Promise.all(
         Array.from({ length: 20 }, async (_, index) =>
           (await worker('dispatch')).fetch(`${ACTIVITIES}/${burstBot}/board/api/whoami`, {
-            headers: { authorization: `Bearer burst-${sent + index}` },
+            // Each from a caller of its own, so only the bot's budget holds them back.
+            headers: {
+              authorization: `Bearer burst-${sent + index}`,
+              'cf-connecting-ip': `203.0.113.${sent + index}`,
+            },
           }),
         ),
       )
@@ -1779,7 +1899,7 @@ describe('deploying and retiring user Workers', () => {
       botId: BOT.id,
       name: 'about-to-run',
       source: LISTENER,
-      bundle: await scriptOf(LISTENER),
+      bundle: await compileScript(LISTENER),
       packages: [],
       grants: LISTENER_GRANTS,
       events: [],
@@ -1963,27 +2083,83 @@ describe('the hourly sweep of user Workers', () => {
   })
 })
 
-// Last, since it spends the limits every route request here shares.
-describe('a flood of webhook requests', () => {
-  /** The statuses of one request from each of `callers`, all at once, for a workflow no bot has. */
-  const flood = async (callers: ReadonlyArray<string>) => {
-    const dispatch = await worker('dispatch')
-    const answers = await Promise.all(
-      callers.map((caller) =>
-        dispatch.fetch(`${ORIGIN}/workflows/${BOT.id}/absent`, {
-          headers: { 'cf-connecting-ip': caller },
-        }),
-      ),
+/**
+ * The statuses of one request to `url` from each of `callers`, all at once. A caller is an address,
+ * or the zone of a Worker, which Cloudflare gives the address all Workers share.
+ */
+const flood = async (url: string, callers: ReadonlyArray<string>) => {
+  const dispatch = await worker('dispatch')
+  const answers = await Promise.all(
+    callers.map((caller) =>
+      dispatch.fetch(url, {
+        headers: caller.startsWith('zone:')
+          ? { 'cf-connecting-ip': '2a06:98c0:3600::103', 'cf-worker': caller.slice('zone:'.length) }
+          : { 'cf-connecting-ip': caller },
+      }),
+    ),
+  )
+  return new Set(answers.map(({ status }) => status))
+}
+const times = (count: number, caller: (index: number) => string) =>
+  Array.from({ length: count }, (_, index) => caller(index))
+
+// Last, with the next, since they spend the limits every public request here shares.
+describe('a flood of requests to the Activity host', () => {
+  const absent = `${ACTIVITIES}/${BOT.id}/absent/`
+
+  it("is turned away from one caller, but not from Discord's proxy, and from everyone past the total", async () => {
+    // Twice a limit and one more, so a flood that straddles two periods still passes it in one.
+    const one = await flood(
+      absent,
+      times(2 * CALLER_LIMIT + 1, () => '192.0.2.10'),
     )
-    return new Set(answers.map(({ status }) => status))
-  }
+    // Many people at once, behind the one address all Workers share.
+    const players = await flood(
+      absent,
+      times(CALLER_LIMIT + 1, () => 'zone:discordsays.com'),
+    )
+    const many = await flood(
+      absent,
+      times(2 * ACTIVITY_LIMIT + 1, (index) => `10.1.${index >> 8}.${index & 255}`),
+    )
+
+    expect(one).toEqual(new Set([404, 429]))
+    expect(players).toEqual(new Set([404]))
+    expect(many).toContain(503)
+    expect(many).not.toContain(429)
+  })
+})
+
+describe('a flood of webhook requests', () => {
+  const absent = `${ORIGIN}/workflows/${BOT.id}/absent`
+
+  it('counts an IPv6 network, and a zone of Workers, as one caller each', async () => {
+    const network = await flood(
+      absent,
+      times(2 * CALLER_LIMIT + 1, (index) => `2001:db8:0:1::${index.toString(16)}`),
+    )
+    const workers = await flood(
+      absent,
+      times(2 * CALLER_LIMIT + 1, () => 'zone:example.com'),
+    )
+    const others = await flood(absent, ['2001:db8:0:2::1', 'zone:example.org'])
+
+    expect(network).toContain(429)
+    expect(workers).toContain(429)
+    expect(others).not.toContain(429)
+  })
 
   it('is turned away from one caller while others are served, and from everyone past the total', async () => {
-    // Twice a limit and one more, so a flood that straddles two periods still passes it in one.
-    const one = await flood(Array.from({ length: 2 * CALLER_LIMIT + 1 }, () => '192.0.2.1'))
-    const other = await flood(['192.0.2.2'])
+    // The flood above spent the total, which starts over with the next period.
+    await new Promise((resolve) => setTimeout(resolve, 10_000 - (Date.now() % 10_000)))
+    const one = await flood(
+      absent,
+      times(2 * CALLER_LIMIT + 1, () => '192.0.2.1'),
+    )
+    const other = await flood(absent, ['192.0.2.2'])
     const many = await flood(
-      Array.from({ length: 2 * TOTAL_LIMIT + 1 }, (_, i) => `198.51.100.${i}`),
+      absent,
+      times(2 * TOTAL_LIMIT + 1, (index) => `198.51.100.${index}`),
     )
 
     expect(one).toEqual(new Set([404, 429]))

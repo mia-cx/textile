@@ -65,14 +65,17 @@ holds a key that opens one. No page or answer shows a stored token.
 ## Agent code
 
 Scripts and workflows run in sandboxed [workerd](https://github.com/cloudflare/workerd)
-isolates, each run in a fresh process under a deadline. The isolate never sees the bot's token.
+isolates, each run under a deadline. An isolate runs one script, or one revision of one workflow:
+runs of that revision may share it, though each
+[evaluates the code afresh](workflows.md#what-is-fresh-in-each-run). It never sees the bot's token.
 
 - **Every request goes to the broker.** Whatever URL the code fetches, the request reaches
   Textile's broker. It matches each Discord call to a catalog operation, checks the code's
   grants, and replays allowed calls with the real token.
 - **Grants are explicit.** Each script and workflow declares the operations it may call and the
-  hosts it may reach. Destructive and admin operations must be named one by one. A refused call
-  fails with HTTP 403.
+  hosts it may reach. Destructive and admin operations must be named one by one. A workflow also
+  names each [connected agent](agents.md) it may send messages to. A refused call fails with HTTP
+  403.
 - **Egress reaches public hosts only.** Outbound HTTP goes to granted hosts. The broker checks
   every address a hostname resolves to and every redirect target, refuses private, loopback,
   link-local, cloud metadata, and IPv4-mapped addresses, and connects to the address it checked.
@@ -89,8 +92,8 @@ security policy. See [Scripts and workflows](workflows.md).
 Before a bot receives anyone's voice, it posts a notice in the channel's chat with two buttons:
 **Opt out here**, for this bot in this server, and **Opt out of all Textile bots**. Textile
 handles those clicks itself; they never reach workflows or agents. Opted-out speakers' audio is
-dropped before it is decrypted. If the notice can't be posted, or once it is deleted, the session
-only sends audio.
+dropped before it is decrypted. If the notice can't be posted, or once it is deleted or edited,
+the session only sends audio. An opt-out is undone only from Textile's own reply to it.
 Textile never stores audio. See [Voice](voice.md).
 
 ## Permissions

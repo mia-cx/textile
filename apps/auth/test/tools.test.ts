@@ -1,12 +1,13 @@
 import { storageServer } from '@textile/storage/testing'
 import { Redacted } from 'effect'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import {
   community,
   discordOAuth,
   login,
   loginConfig,
+  siteLogin,
 } from '../../../packages/login/test/fake-discord.ts'
 import { bundle, plain } from './workerd.ts'
 
@@ -17,6 +18,8 @@ import { bundle, plain } from './workerd.ts'
  */
 const ORIGIN = 'https://staging.textile.test'
 const HUMAN = '234567890123456789'
+const TOGETHER = '222222222222222222'
+const MANY = '333333333333333333'
 const SECRET = 'a-bot-host-secret-of-at-least-32-characters'
 const BOT = { id: '345678901234567890', username: 'Textile Test' }
 const PREFIX = Buffer.from(BOT.id).toString('base64')
@@ -63,6 +66,10 @@ const oauth = discordOAuth()
 let mf: Miniflare
 let server: Awaited<ReturnType<typeof storageServer>>
 let accessToken: string
+/** Two other people's agents, who send tokens Discord refuses, and one's login on the site. */
+let together: string
+let many: string
+let manySite: string
 
 const central = {
   fetch: async (request: Request) => {
@@ -74,13 +81,18 @@ const central = {
   },
 }
 
-/** One MCP message as an agent sends it, signed in, as `token`. */
-const send = (token: string, method: string, params: Record<string, unknown> = {}) =>
+/** One MCP message as an agent sends it, signed in by `bearer`, as `token`. */
+const send = (
+  token: string,
+  method: string,
+  params: Record<string, unknown> = {},
+  bearer = accessToken,
+) =>
   central.fetch(
     new Request(`${ORIGIN}/mcp`, {
       method: 'POST',
       headers: {
-        authorization: `Bearer ${accessToken}`,
+        authorization: `Bearer ${bearer}`,
         'x-discord-bot-token': token,
         'content-type': 'application/json',
         accept: 'application/json, text/event-stream',
@@ -103,8 +115,8 @@ const send = (token: string, method: string, params: Record<string, unknown> = {
     }),
   )
 
-const call = (token: string, name: string, args: Record<string, unknown>) =>
-  send(token, 'tools/call', { name, arguments: args })
+const call = (token: string, name: string, args: Record<string, unknown>, bearer?: string) =>
+  send(token, 'tools/call', { name, arguments: args }, bearer)
 
 const calls = async () =>
   (await (await mf.getWorker('network')).fetch('https://calls.test/')).json() as Promise<{
@@ -132,7 +144,7 @@ beforeAll(async () => {
             DISCORD_OAUTH_CLIENT_ID: loginConfig.clientId,
             DISCORD_OAUTH_CLIENT_SECRET: Redacted.value(loginConfig.clientSecret),
             OAUTH_ENCRYPTION_KEY: Redacted.value(loginConfig.encryptionKey),
-            DISCORD_OAUTH_ALLOWED_USER_IDS: HUMAN,
+            DISCORD_OAUTH_ALLOWED_USER_IDS: [HUMAN, TOGETHER, MANY].join(','),
             DISCORD_COMMUNITY_GUILD_ID: community.guildId,
             DISCORD_COMMUNITY_BOT_TOKEN: Redacted.value(community.botToken),
             DISCORD_COMMUNITY_WAITLIST_ROLE_ID: community.waitlistRoleId,
@@ -180,6 +192,12 @@ beforeAll(async () => {
   )
   await mf.ready
   oauth.state.scope = 'identify guilds.join'
+  oauth.state.userId = TOGETHER
+  together = (await login(central, ORIGIN)).tokens.access_token
+  oauth.state.userId = MANY
+  many = (await login(central, ORIGIN)).tokens.access_token
+  manySite = await siteLogin(central, ORIGIN)
+  oauth.state.userId = HUMAN
   accessToken = (await login(central, ORIGIN)).tokens.access_token
 }, 120_000)
 
@@ -232,8 +250,8 @@ describe('Discord API tools on central', () => {
   })
 
   it('refuses a forged token as a bot host does, without tripping the bot’s rate guard', async () => {
-    // More rejections than the bot's guard allows, were they counted against it.
-    for (let attempt = 0; attempt < 30; attempt += 1) {
+    // More rejections than the 25 the bot's guard allows, were they counted against it.
+    for (let attempt = 0; attempt < 27; attempt += 1) {
       const forged = await call(`${PREFIX}.G1x2y3.forged-${attempt}`, 'discord_api_read', {
         operationId: 'get_my_user',
       })
@@ -242,6 +260,74 @@ describe('Discord API tools on central', () => {
     }
     const real = await call(TOKEN, 'discord_api_read', { operationId: 'get_my_user' })
     expect((await real.json()).result.structuredContent.data).toMatchObject({ id: BOT.id })
+  })
+
+  describe('someone sending token after token that Discord refuses', () => {
+    /** As many as `NEW_TOKENS_PER_PERSON` in the broker's wrangler.jsonc allows a minute. */
+    const LIMIT = 30
+    const forged = (name: string) => `${PREFIX}.G1x2y3.${name}`
+    const checksOf = async (token: string) =>
+      (await calls()).discord.filter((call) => call.token.startsWith(token)).length
+
+    // Discord's fake says whose login it is by who is signed in now.
+    afterEach(() => {
+      oauth.state.userId = HUMAN
+    })
+
+    it('counts requests sent together with one token as one', async () => {
+      oauth.state.userId = TOGETHER
+      const token = forged('together')
+      const answers = await Promise.all(
+        Array.from({ length: LIMIT + 10 }, () => send(token, 'tools/list', {}, together)),
+      )
+      expect(new Set(answers.map(({ status }) => status))).toEqual(new Set([403]))
+      expect(await checksOf(token)).toBeGreaterThan(0)
+    })
+
+    it('is stopped before Discord hears of more, whichever way they are sent', async () => {
+      oauth.state.userId = MANY
+      for (let sent = 0; sent < LIMIT; sent += 1)
+        await send(forged(`many-${sent}`), 'tools/list', {}, many)
+      expect(await checksOf(forged('many-'))).toBe(LIMIT)
+
+      const { discord, arrived } = await calls()
+      const headers = (token: string) => ({
+        authorization: `Bearer ${many}`,
+        'x-discord-bot-token': token,
+      })
+      const upgrade = { upgrade: 'websocket' }
+      const refused = [
+        await call(forged('api'), 'discord_api_read', { operationId: 'get_my_user' }, many),
+        await call(forged('tool'), 'discord_voice_join', { guildId: '1', channelId: '1' }, many),
+        await mf.dispatchFetch(`${ORIGIN}/voice?codec=opus`, {
+          headers: { ...headers(forged('voice')), ...upgrade },
+        }),
+        await mf.dispatchFetch(`${ORIGIN}/agents/helper`, {
+          headers: { ...headers(forged('agent')), ...upgrade },
+        }),
+      ]
+      expect(refused.map(({ status }) => status)).toEqual([429, 429, 429, 429])
+      expect(refused.map((answer) => answer.headers.get('retry-after'))).toEqual(
+        Array(refused.length).fill('60'),
+      )
+      const pasted = await central.fetch(
+        new Request(`${ORIGIN}/api/dashboard/tokens`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${manySite}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ token: forged('pasted') }),
+        }),
+      )
+      expect(pasted.status).toBe(422)
+      expect(await pasted.json()).toEqual({
+        error: "Discord couldn't be asked about that token. Try again in a minute.",
+      })
+      expect(await calls()).toMatchObject({ discord, arrived })
+
+      // They aren't held up with a token Discord accepted, nor is anyone else with a new one.
+      expect((await send(TOKEN, 'tools/list', {}, many)).status).toBe(200)
+      oauth.state.userId = HUMAN
+      expect((await send(forged('other'), 'tools/list')).status).toBe(403)
+    })
   })
 
   it('answers a plain tools/call, as the runbook sends one with curl', async () => {

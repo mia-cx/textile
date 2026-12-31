@@ -143,7 +143,7 @@ const DISPATCHED_AT_ONCE = 256
 /** A run on the dispatch Worker loads nothing here: its user Worker carries its modules. */
 const NO_MODULES: Promise<ReadonlyArray<ScriptModule>> = Promise.resolve([])
 /** What a publish probe may call: nothing, wherever it loads. */
-const NO_GRANTS = { operations: [], families: [], hosts: [] }
+const NO_GRANTS = { operations: [], families: [], hosts: [], agents: [] }
 /** A wait nobody cancels: a publish waits for its probe, which has a deadline of its own. */
 const NEVER = new AbortController().signal
 /**
@@ -1079,19 +1079,18 @@ export const makeWorkflowHost = ({
   })
 
   /** Load the revision once, on the dispatch Worker when there is one, calling nothing. */
-  const loaded = (caller: WorkflowCaller, modules: ReadonlyArray<ScriptModule>) => {
+  const loaded = async (caller: WorkflowCaller, script: string) => {
     const queued = { botId: caller.botId, queue: `${caller.botId}:publish` }
     if (dispatch === undefined) {
       return isolates.run({
         ...queued,
         botUser: caller.botUser,
-        modules,
+        modules: await withRuntime(script),
         timeoutMs: PROBE_TIMEOUT_MS,
         input: { probe: true },
         broker: refuseAll,
       })
     }
-    const script = modules.find((module) => module.name === 'script.js')?.source ?? ''
     return dispatched.run(queued, async () => {
       const { outcome } = await dispatch.script(
         {
@@ -1112,7 +1111,7 @@ export const makeWorkflowHost = ({
     ...makeWorkflowManager({
       storage,
       bundler,
-      probe: async (caller, bundle) => loaded(caller, await withRuntime(bundle)),
+      probe: loaded,
       scan: scanSourceIn,
       secrets,
       dispatch,

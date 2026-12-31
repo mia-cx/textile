@@ -25,6 +25,15 @@ it('redirects www before serving static assets', async () => {
   expect(apex.headers.get('content-type')).toBe('image/png')
 })
 
+// Proves no other site, and no sibling host, can show a page of the site inside one of its own.
+it.each(['/', '/access', '/docs/connecting', '/no-such-page', '/og.png'])(
+  'lets no page frame %s',
+  async (path) => {
+    const page = await worker.fetch(`https://textile.cx${path}`)
+    expect(page.headers.get('content-security-policy')).toBe("frame-ancestors 'none'")
+  },
+)
+
 // Proves a link between docs pages opens without a full reload, and a missing page's data doesn't make the docs reload.
 it('serves the page data the docs site fetches when someone follows a link', async () => {
   const data = await worker.fetch('https://textile.cx/docs/connecting/__data.json')

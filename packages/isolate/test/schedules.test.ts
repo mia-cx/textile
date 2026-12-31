@@ -567,6 +567,11 @@ describe('work a workflow schedules', () => {
     })
   })
 
+  it('count a time already past as now', () => {
+    const now = Date.parse('2026-11-02T09:00:00Z')
+    expect(firstFiring({ at: 0 }, now)).toEqual({ cron: null, dueAt: new Date(now) })
+  })
+
   it('refuse a cron that first fires more than 366 days ahead, as a one-off would be', () => {
     // On 1 March 2028, a leap-day cron first fires on 29 February 2032.
     expect(firstFiring('0 0 29 2 *', Date.parse('2028-03-01T00:00:00Z'))).toEqual({

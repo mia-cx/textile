@@ -47,8 +47,15 @@ const bots = new Map<string, { name: string; token: string; application: object 
 const oauth = discordOAuth()
 /** Every Discord call made as a bot: which one, and what it asked for. */
 const discordCalls: Array<string> = []
+/** How many calls Discord refused for their token. */
+let refusals = 0
 /** The bots Discord won't say who manages for now, telling each call to wait two seconds. */
 const limited = new Set<string>()
+/** Whether Discord fails every call made as a bot, whatever its token. */
+let outage = false
+/** Discord says who manages a bot only once this resolves. */
+let crowd = Promise.withResolvers<void>()
+crowd.resolve()
 
 const network = async (request: Request): Promise<Response> => {
   const url = new URL(request.url)
@@ -66,8 +73,11 @@ const network = async (request: Request): Promise<Response> => {
   const named = [...bots].find(([id]) => authorization.startsWith(`Bot ${tokenOf(id, '')}`))
   if (named === undefined) return oauth.fetch(request.url, await plain(request))
   const [id, bot] = named
-  if (authorization !== `Bot ${bot.token}`)
+  if (outage) return Response.json({ message: 'Service Unavailable' }, { status: 503 })
+  if (authorization !== `Bot ${bot.token}`) {
+    refusals += 1
     return Response.json({ message: '401: Unauthorized', code: 0 }, { status: 401 })
+  }
   const route = url.pathname.replace('/api/v10', '')
   discordCalls.push(`${bot.name} ${route}`)
   if (route === '/users/@me') return Response.json({ id, username: bot.name, bot: true })
@@ -77,10 +87,27 @@ const network = async (request: Request): Promise<Response> => {
       { status: 429, headers: { 'retry-after': '2', 'x-ratelimit-scope': 'shared' } },
     )
   }
-  if (route === '/applications/@me')
+  if (route === '/applications/@me') {
+    await crowd.promise
     return Response.json({ id, flags: 0, bot: { id, username: bot.name }, ...bot.application })
+  }
   return Response.json({ message: 'Unknown', code: 10003 }, { status: 404 })
 }
+
+/**
+ * A Worker that asks who manages the bot its path names, 50 times at once, and fetches once all 50
+ * have reached the bot's object: calls on one stub arrive in order, so the last one's answer says so.
+ */
+const CROWD = `export default {
+  async fetch(request, { BOT }) {
+    const botId = new URL(request.url).pathname.slice(1)
+    const bot = BOT.get(BOT.idFromName(botId))
+    const reads = Array.from({ length: 50 }, () => bot.readApplication(botId))
+    await bot.denials(botId, 'none')
+    await fetch('https://crowd.test/')
+    return Response.json(await Promise.all(reads))
+  },
+}`
 
 let mf: Miniflare
 let server: Awaited<ReturnType<typeof storageServer>>
@@ -234,6 +261,16 @@ beforeAll(async () => {
           outboundService: network,
         },
         { ...unused, name: 'unused' },
+        {
+          ...unused,
+          name: 'crowd',
+          script: CROWD,
+          durableObjects: { BOT: { className: 'Bot', scriptName: 'broker' } },
+          outboundService: () => {
+            crowd.resolve()
+            return new Response(null, { status: 204 })
+          },
+        },
       ],
     }),
   )
@@ -342,6 +379,21 @@ describe('choosing an agent’s bots as it connects', () => {
       expect(await storage.takeBotRequests()).toEqual([])
     }
   })
+
+  it('tells them to reset a token only once Discord refused it, not while Discord is down', async () => {
+    const token = bringing(ownedBy(HUMAN))
+    const { html, answer } = await consent()
+    outage = true
+    try {
+      const unasked = await (await answer(html, 'add', { token })).text()
+      expect(unasked).toContain('be asked about that token. Try again in a minute.')
+      expect(unasked).not.toContain('Reset it')
+    } finally {
+      outage = false
+    }
+    const refused = await (await answer(html, 'add', { token: tokenOf(NEW, 'old') })).text()
+    expect(refused).toContain('Discord refused that token. Reset it')
+  })
 })
 
 describe('an agent that sends no bot token', () => {
@@ -380,17 +432,18 @@ describe('an agent that sends no bot token', () => {
   })
 
   it('shares one read of who manages the bot with everyone asking at that moment, and no later', async () => {
-    const objects = await mf.getDurableObjectNamespace('BOT', 'broker')
-    const bot = objects.get(objects.idFromName(FIRST)) as unknown as {
-      readApplication(botId: string): Promise<{ ok: boolean }>
-    }
+    const worker = await mf.getWorker('crowd')
     const reads = () => discordCalls.filter((call) => call === 'First /applications/@me').length
-    const before = reads()
-    const answers = await Promise.all(Array.from({ length: 50 }, () => bot.readApplication(FIRST)))
-    expect(answers.every(({ ok }) => ok)).toBe(true)
-    expect(reads()).toBe(before + 1)
-    await bot.readApplication(FIRST)
-    expect(reads()).toBe(before + 2)
+    const askAtOnce = async () => {
+      const before = reads()
+      crowd = Promise.withResolvers()
+      const answers = (await (await worker.fetch(`http://crowd/${FIRST}`)).json()) as Array<{
+        ok: boolean
+      }>
+      return { answered: answers.filter(({ ok }) => ok).length, reads: reads() - before }
+    }
+    expect(await askAtOnce()).toEqual({ answered: 50, reads: 1 })
+    expect(await askAtOnce()).toEqual({ answered: 50, reads: 1 })
   })
 
   it('is told the bot can’t be reached once Discord has kept it waiting for 15 seconds', async () => {
@@ -456,13 +509,47 @@ describe('an agent that sends no bot token', () => {
   })
 
   it('acts with a replaced token on its next call, and is told when the stored one is refused', async () => {
-    await connect([FIRST])
-    expect(await whoAmI()).toBe('First')
+    // A bot of its own, since Discord never takes a token again that it refused.
+    const RESET = '345678901234567894'
+    const takes = (token: string) =>
+      bots.set(RESET, { name: 'Reset', token, application: ownedBy(HUMAN) })
+    takes(tokenOf(RESET, 'before'))
+    await storeToken(RESET, tokenOf(RESET, 'before'))
+    await connect([RESET])
+    expect(await whoAmI()).toBe('Reset')
+    const token = tokenOf(RESET, 'after')
+    takes(token)
+    const before = refusals
+    for (let call = 0; call < 6; call += 1) {
+      expect(await whoAmI()).toContain("Discord refuses this bot's token.")
+    }
+    // Once for the call that finds out, once more to be sure, and then Discord isn't asked again.
+    expect(refusals - before).toBe(2)
+    await storeToken(RESET, token)
+    expect(await whoAmI()).toBe('Reset')
+  })
+
+  it('leaves its bot’s workflows calling Discord with a replaced token from their first call', async () => {
+    const objects = await mf.getDurableObjectNamespace('BOT', 'broker')
+    const bot = objects.get(objects.idFromName(FIRST)) as unknown as {
+      serve(request: Request, run: Record<string, unknown>): Promise<Response>
+    }
+    const callAsWorkflow = async () => {
+      const answer = await bot.serve(new Request('https://discord.com/api/v10/users/@me'), {
+        runId: 'run-1',
+        botId: FIRST,
+        workflowId: 'workflow-1',
+        grants: { operations: ['get_my_user'], families: [], hosts: [] },
+        secrets: [],
+      })
+      return { status: answer.status, body: await answer.json() }
+    }
+    const called = { status: 200, body: { id: FIRST, username: 'First', bot: true } }
+    expect(await callAsWorkflow()).toEqual(called)
     const token = tokenOf(FIRST, 'reset')
     bots.set(FIRST, { name: 'First', token, application: ownedBy(HUMAN) })
-    expect(await whoAmI()).toContain("Discord refuses this bot's token.")
     await storeToken(FIRST, token)
-    expect(await whoAmI()).toBe('First')
+    expect(await callAsWorkflow()).toEqual(called)
   })
 
   it('runs no call from a batch, which could name several bots', async () => {
@@ -572,7 +659,7 @@ describe('an agent that sends no bot token', () => {
         runId: 'run-1',
         botId: FIRST,
         workflowId: 'workflow-1',
-        grants: { operations: [], families: [], hosts: [] },
+        grants: { operations: [], families: [], hosts: [], agents: ['helper'] },
         secrets: [],
       },
     )

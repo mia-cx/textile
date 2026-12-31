@@ -34,7 +34,7 @@ import {
 } from '@textile/isolate/cloud'
 import { connectStorage } from '@textile/storage'
 import { Effect, Redacted } from 'effect'
-import { activitySignIn, type SignInAnswer, type TokenOwner } from './activity.ts'
+import { activitySignIn, type Caller, type SignInAnswer, type TokenOwner } from './activity.ts'
 import { agentCalls } from './agent.ts'
 import { agentSockets } from './agent-sockets.ts'
 import { importKeys, openEnvelope, sealEnvelope } from './envelope.ts'
@@ -66,6 +66,8 @@ export interface Run {
   readonly secrets: ReadonlyArray<string>
   /** The interaction the run handles, whose token answers it. */
   readonly interaction?: ForwardedInteraction
+  /** Whose message or interaction the run handles. */
+  readonly personId?: string
   /**
    * A one-off `script`, which has no KV, presence, or secrets, or a publish `probe`, which may
    * call nothing. A workflow's run when absent.
@@ -91,6 +93,8 @@ export interface Env {
   readonly WORKFLOW_SECRET_KEY: string
   /** Textile's own zone, which workflows can't reach by URL. */
   readonly PLATFORM_ZONE: string
+  /** How many tokens Discord hasn't accepted one person may have checked, across all bots. */
+  readonly NEW_TOKENS_PER_PERSON: RateLimit
   /** The outbound parameter the dispatch Worker passes with each run. */
   readonly run?: Run
 }
@@ -221,7 +225,7 @@ export class Bot extends DurableObject<Env> {
   readonly #previews = previewTokens()
   readonly #limiter = createRateLimiter(REST)
   /** Agents' calls through central, on the same buckets as the bot's workflows. */
-  readonly #agent = agentCalls(this.#limiter, REST)
+  readonly #agent = agentCalls(this.#limiter, REST, this.env.NEW_TOKENS_PER_PERSON)
   readonly #turns = botTurns()
   /** The agents people keep connected to the bot, which its workflows reach by name. */
   readonly #connected = agentSockets(this.ctx, async ({ userId, grantId, byGrant }) => {
@@ -265,8 +269,8 @@ export class Bot extends DurableObject<Env> {
 
   /**
    * Make Discord calls as the bot's stored token, or as `agent` asks: the agent's token this
-   * object accepted, or else the stored one only if its mark is the agent's. A 401 drops the
-   * stored token, so the next call reads it again.
+   * object accepted, or else the stored one only if its mark is the agent's. One Discord refuses is
+   * read again from storage, so a token replaced since this object read it works at once.
    */
   #discord(
     label: string,
@@ -282,26 +286,35 @@ export class Bot extends DurableObject<Env> {
       }
       return token
     }
+    const read = Effect.tryPromise({
+      try: tokenFor,
+      // The run sees a 503 it can retry; the operator sees why.
+      catch: (cause) => {
+        log(`${label}: its token could not be read: ${String(cause)}`)
+        return tokenUnavailable()
+      },
+    })
+    const send = (call: DiscordRequest, token: string) =>
+      Effect.flatMap(DiscordRest, (rest) => rest.request(call)).pipe(
+        Effect.provide(DiscordRest.shared(Redacted.make(token), this.#limiter)),
+      )
     return (call, signal) =>
-      Effect.tryPromise({
-        try: tokenFor,
-        // The run sees a 503 it can retry; the operator sees why.
-        catch: (cause) => {
-          log(`${label}: its token could not be read: ${String(cause)}`)
-          return tokenUnavailable()
-        },
-      }).pipe(
+      read.pipe(
         Effect.flatMap((token) =>
-          Effect.flatMap(DiscordRest, (rest) => rest.request(call)).pipe(
-            Effect.provide(DiscordRest.shared(Redacted.make(token), this.#limiter)),
-          ),
-        ),
-        Effect.tapError((error) =>
-          Effect.sync(() => {
-            if (error._tag === 'DiscordApiError' && error.httpStatus === UNAUTHORIZED) {
+          send(call, token).pipe(
+            Effect.catch((error) => {
+              if (error._tag !== 'DiscordApiError' || error.httpStatus !== UNAUTHORIZED) {
+                return Effect.fail(error)
+              }
               this.#token.forget()
-            }
-          }),
+              return read.pipe(
+                Effect.orElseSucceed(() => token),
+                Effect.flatMap((current) =>
+                  current === token ? Effect.fail(error) : send(call, current),
+                ),
+              )
+            }),
+          ),
         ),
         // DiscordRest aborts its HTTP request with the request context's signal.
         Effect.provideService(McpRequestContext, {
@@ -371,6 +384,7 @@ export class Bot extends DurableObject<Env> {
       discord: (call, signal) =>
         discord(call, deadline === undefined ? signal : AbortSignal.any([signal, deadline])),
       ...(run.interaction === undefined ? {} : { interaction: run.interaction }),
+      ...(run.personId === undefined ? {} : { personId: run.personId }),
       // A script, as on a bot host, has no KV or schedules and sets no presence, which belong to
       // workflows.
       ...(script
@@ -477,7 +491,7 @@ export class Bot extends DurableObject<Env> {
    * the client secret the bot keeps as its secret `ACTIVITY_CLIENT_SECRET`. The secret never
    * leaves this object.
    */
-  async signIn(botId: string, code: unknown): Promise<SignInAnswer> {
+  async signIn(botId: string, code: unknown, caller?: Caller): Promise<SignInAnswer> {
     this.#serving(botId)
     const secret = (await this.#secretsOf(botId, [ACTIVITY_CLIENT_SECRET])).get(
       ACTIVITY_CLIENT_SECRET,
@@ -491,13 +505,13 @@ export class Bot extends DurableObject<Env> {
         },
       }
     }
-    return this.#activity(botId).exchange(secret, code)
+    return this.#activity(botId).exchange(secret, code, caller)
   }
 
   /** Whom an Activity's access token belongs to, or that it is invalid, or when to ask again. */
-  activityUser(botId: string, token: string): Promise<TokenOwner> {
+  activityUser(botId: string, token: string, caller?: Caller): Promise<TokenOwner> {
     this.#serving(botId)
-    return this.#activity(botId).owner(token)
+    return this.#activity(botId).owner(token, caller)
   }
 
   /** The bot's Activity sign-in, made once, so its OAuth2 budget and known tokens are the bot's. */
@@ -510,15 +524,20 @@ export class Bot extends DurableObject<Env> {
    * Check an agent's bot token with Discord, as a bot host does before it runs an MCP request:
    * the bot's user, or why it's refused. Only central calls it (`agent.ts`).
    */
-  verifyAgent(botId: string, token: string): Promise<RemoteAnswer> {
+  verifyAgent(botId: string, token: string, personId: string | undefined): Promise<RemoteAnswer> {
     this.#serving(botId)
-    return this.#agent.verify(botId, token)
+    return this.#agent.verify(botId, token, { personId })
   }
 
-  /** One Discord call for an agent's MCP request, as its own token. Only central calls it. */
-  agent(botId: string, token: string, call: RemoteCall): Promise<RemoteAnswer> {
+  /** One Discord call as a token `personId` sent. Only central calls it. */
+  agent(
+    botId: string,
+    token: string,
+    call: RemoteCall,
+    personId: string | undefined,
+  ): Promise<RemoteAnswer> {
     this.#serving(botId)
-    return this.#agent.call(botId, token, call)
+    return this.#agent.call(botId, token, call, { personId })
   }
 
   /**
@@ -542,7 +561,7 @@ export class Bot extends DurableObject<Env> {
       })
     const token = await read()
     if (token === undefined) return remoteAnswer({ ok: false, error: tokenUnavailable() })
-    const answer = await this.#agent.call(botId, token, call, signal)
+    const answer = await this.#agent.call(botId, token, call, 'stored', signal)
     if (answer.ok) return answer
     const error = restErrorOf(answer.error)
     if (error._tag !== 'DiscordApiError' || error.httpStatus !== UNAUTHORIZED) return answer
@@ -550,7 +569,7 @@ export class Bot extends DurableObject<Env> {
     const current = await read()
     return current === undefined || current === token
       ? answer
-      : this.#agent.call(botId, current, call, signal)
+      : this.#agent.call(botId, current, call, 'stored', signal)
   }
 
   /** The bot's own user, which a run's client reports as `client.user`. Read once. */

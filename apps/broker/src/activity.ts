@@ -22,9 +22,23 @@ const CODE_LIMIT_CHARS = 512
 export const OAUTH_CALLS_IN_FLIGHT = 8
 /** The most OAuth2 calls one bot may start in a minute. */
 export const OAUTH_CALLS_PER_MINUTE = 120
+/**
+ * The most tokens and codes Discord may refuse one caller in a minute before it has to wait, well
+ * inside the bot's budget, so one caller's junk leaves the rest for everyone else. A zone's Workers
+ * carry many people, as Discord's proxy does, so they get more.
+ */
+export const REFUSED_PER_CALLER = 10
+export const REFUSED_PER_WORKER = OAUTH_CALLS_PER_MINUTE / 2
 const MINUTE_MS = 60_000
 /** How long to wait after a 429 that names no wait, or a refusal of Textile's own. */
 const DEFAULT_RETRY_SECONDS = 1
+
+/** Who sent a request to the Activity host, as the dispatch Worker tells callers apart. */
+export interface Caller {
+  readonly key: string
+  /** Whether it is a zone's Workers rather than one network. */
+  readonly worker: boolean
+}
 
 /** Discord is not to be asked now: try again in `retryAfter` seconds. */
 export interface Throttled {
@@ -96,9 +110,52 @@ const budget = () => {
 
 const throttled = (answer: Response | Throttled): answer is Throttled => 'retryAfter' in answer
 
+/**
+ * What each caller has left of its refusals this minute. A question takes one as it's asked, so a
+ * burst can't outrun the answers, and gives it back unless Discord refused the token or code.
+ */
+const refusals = () => {
+  const callers = new Map<string, { left: number; readonly until: number }>()
+  return {
+    /** Take one for `caller`; the function gives it back. Or how long it has to wait. */
+    take: ({ key, worker }: Caller): (() => void) | Throttled => {
+      const now = Date.now()
+      for (const [other, { until }] of callers) if (until <= now) callers.delete(other)
+      const allowance = callers.get(key) ?? {
+        left: worker ? REFUSED_PER_WORKER : REFUSED_PER_CALLER,
+        until: now + MINUTE_MS,
+      }
+      callers.set(key, allowance)
+      if (allowance.left === 0) return { retryAfter: Math.ceil((allowance.until - now) / 1000) }
+      allowance.left -= 1
+      return () => {
+        allowance.left += 1
+      }
+    },
+  }
+}
+
 /** Sign-in for application `applicationId`'s Activity, one per bot. */
 export const activitySignIn = (applicationId: string) => {
-  const ask = budget()
+  const withinBudget = budget()
+  const refused = refusals()
+  /**
+   * `call`'s response, within the bot's budget and `caller`'s refusals. A dispatch Worker from
+   * before callers had their own names none, and only the budget holds it.
+   */
+  const ask = async (call: () => Promise<Response>, caller: Caller | undefined) => {
+    const taken = caller === undefined ? () => {} : refused.take(caller)
+    if (typeof taken !== 'function') return taken
+    let answer: Response | Throttled | undefined
+    try {
+      answer = await withinBudget(call)
+      return answer
+    } finally {
+      const refusal =
+        answer !== undefined && !throttled(answer) && answer.status >= 400 && answer.status < 500
+      if (!refusal) taken()
+    }
+  }
   /** Who each token belongs to, as Discord last said, by the token's SHA-256, oldest first. */
   const known = new Map<string, { readonly userId?: string; readonly until: number }>()
   const remember = (key: string, userId: string | undefined, until: number) => {
@@ -119,24 +176,30 @@ export const activitySignIn = (applicationId: string) => {
      * on its server. The client gets the token, never the refresh token, which only the client
      * secret could use.
      */
-    exchange: async (clientSecret: string, code: unknown): Promise<SignInAnswer> => {
+    exchange: async (
+      clientSecret: string,
+      code: unknown,
+      caller?: Caller,
+    ): Promise<SignInAnswer> => {
       if (typeof code !== 'string' || code === '' || code.length > CODE_LIMIT_CHARS) {
         return {
           status: 400,
           body: { error: 'invalid_request', message: 'Send { "code": "..." }.' },
         }
       }
-      const response = await ask(() =>
-        fetch(`${DISCORD_API}/oauth2/token`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({
-            client_id: applicationId,
-            client_secret: clientSecret,
-            grant_type: 'authorization_code',
-            code,
+      const response = await ask(
+        () =>
+          fetch(`${DISCORD_API}/oauth2/token`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              client_id: applicationId,
+              client_secret: clientSecret,
+              grant_type: 'authorization_code',
+              code,
+            }),
           }),
-        }),
+        caller,
       )
       if (throttled(response)) {
         return { status: 503, body: { error: 'try_again_later' }, ...response }
@@ -156,7 +219,7 @@ export const activitySignIn = (applicationId: string) => {
      * Whom `token` belongs to. Only a token Discord issued to this application counts: one from
      * another app is refused. Discord's answer is kept briefly either way.
      */
-    owner: async (token: string): Promise<TokenOwner> => {
+    owner: async (token: string, caller?: Caller): Promise<TokenOwner> => {
       if (token === '' || token.length > TOKEN_LIMIT_CHARS) return { invalid: true }
       const key = await digest(token)
       const remembered = known.get(key)
@@ -164,8 +227,9 @@ export const activitySignIn = (applicationId: string) => {
         return remembered.userId === undefined ? { invalid: true } : { userId: remembered.userId }
       }
       // The current authorization, which names the application the token was issued to.
-      const response = await ask(() =>
-        fetch(`${DISCORD_API}/oauth2/@me`, { headers: { authorization: `Bearer ${token}` } }),
+      const response = await ask(
+        () => fetch(`${DISCORD_API}/oauth2/@me`, { headers: { authorization: `Bearer ${token}` } }),
+        caller,
       )
       if (throttled(response)) return response
       // Discord's trouble, not the token's: nothing to remember.

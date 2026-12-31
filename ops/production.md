@@ -478,19 +478,75 @@ release rolls production back to it. This is the only way to deploy a release ol
 Database migrations stay applied. Re-running a retry deploys the same pinned commit again, even if a
 newer release has gone live since, so re-run one only while you still want that commit live.
 
-The first release has no earlier one. To take it back, return central and the site to the versions
-noted in [step 8](#8-allow-the-release), then stop the bot hosts:
+Expect three things:
 
-```sh
-export CLOUDFLARE_ACCOUNT_ID=492214885e7a580ccc1d141dfdb4dc5f
-(cd apps/auth && pnpm exec wrangler rollback <version ID> --env production)
-(cd apps/web && pnpm exec wrangler rollback <version ID> --env production)
-kubectl -n textile scale statefulset/textile-bot-host --replicas=0
-```
+- Nothing changes for the first several minutes, because the run checks the release's code again.
+- Storage goes back first. Until the bot hosts follow, about two minutes later, calls that only the
+  newer release makes to storage fail.
+- What the newer release stored stays, but the older one ignores it. It all counts again after the
+  next release.
 
-Sign-in and the waitlist then work as before, and `/mcp` answers 404. The dispatch Worker keeps
-running workflows' routes and schedules until you delete its route and cron trigger in the
-dashboard. The next release puts all of it back.
+The releases up to `server-v0.2.1` (`f4d3287`) come from before storage migrations 0012 to 0017. Their
+storage, central, and broker tests pass on the newer tables, and they open the tokens and secrets that
+newer releases seal, unless a [vault key change](#changing-the-vault-key) is under way: finish it, or
+go back to its step 1, before rolling back to one of them. On them:
+
+| Stored since | On those releases |
+| --- | --- |
+| The bots an agent was given when it connected (0014) | Unused: the agent must send its bot's token with each request. One that connects meanwhile gets no bots, so it connects again after the next release. |
+| Bots kept online from the dashboard (0013) | Go offline 24 hours after their last call, unless they have an enabled workflow. |
+| Settings that workflows declare (0015) | `/servers` is gone. A workflow published meanwhile declares none until it is published again. |
+| Clicks on a voice opt-out (0012), tries at reading a bot's team (0016), which bot host is storing a new token (0017) | Unused. Opt-outs still hold. A bot host that stops while it checks a new token loses it, so the person brings it again. |
+| Changes that keep a bot online, let it go offline, or set or reset its settings | A bot's dashboard page fails while its recent changes list one. MCP keeps working. |
+
+Workflows run in the older runtime within minutes, so one that uses something newer, such as
+`agents.deliver`, fails until the next release. The rate limits on webhooks, sign-ins, and new bot
+tokens go too, because each is part of its Worker's config (`ratelimits` in `wrangler.jsonc`).
+
+#### Before the first release
+
+The first release, `4fb4164`, has no earlier one. Taking it back leaves sign-in and the waitlist, with
+no bots, workflows, or Activities.
+
+1. In a checkout of `main`, signed in as [step 2](#2-prepare-a-shell) describes, return central and the
+   site to the versions noted in [step 8](#8-allow-the-release), then stop the bot hosts. Without the
+   note, take each Worker's newest version from before 2026-12-29 20:02 UTC, under Deployments in the
+   dashboard. Cloudflare may delete versions after 30 days, and then this procedure no longer works.
+
+   ```sh
+   export CLOUDFLARE_ACCOUNT_ID=492214885e7a580ccc1d141dfdb4dc5f
+   (cd apps/auth && pnpm exec wrangler rollback <version ID> --env production)
+   (cd apps/web && pnpm exec wrangler rollback <version ID> --env production)
+   gcloud container clusters get-credentials textile --project=textile-515510 --location=us-east1 --dns-endpoint
+   kubectl -n textile scale statefulset/textile-bot-host --replicas=0
+   ```
+
+   Wrangler lists the secrets that changed since that version. Confirm: the version brings its own
+   copies back, so people invited since then lose access until the next release.
+2. The dispatch Worker still runs workflows and serves Activities by itself. In the dashboard, open
+   `textile-dispatch-production`, Settings, and remove:
+   - the route `textile.cx/workflows/*`;
+   - the custom domain `activities.textile.cx`, which also removes its DNS record;
+   - the cron trigger `* * * * *`.
+
+   Leave `dispatch.textile.cx`: Access lets in only the bot hosts, which are stopped.
+3. Check it, with `code` from [Checking production](#checking-production):
+
+   ```sh
+   code https://textile.cx/.well-known/oauth-authorization-server   # 200
+   code -X POST https://textile.cx/mcp                              # 404
+   code https://activities.textile.cx/                              # 000: no such host
+   kubectl -n textile get pods                                      # cloudflared only
+   ```
+
+[Inviting someone](#inviting-someone) fails until the next release, because Cloudflare refuses to
+change a secret while a Worker's newest version isn't the live one.
+
+To put everything back, merge the next release, or run the Release workflow with
+`retry_release_commit` as above. The deploy sets the dispatch Worker's route, both custom domains, and
+its cron trigger from `apps/dispatch/wrangler.jsonc`, and scales the bot hosts to two. Then
+[check production](#checking-production): `activities.textile.cx` answers 404 again once its new DNS
+record has spread.
 
 ## Changing the vault key
 

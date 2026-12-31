@@ -65,7 +65,7 @@ export interface AgentCode {
 /** How long a publish's probe may load a revision, as on a bot host. */
 const PROBE_TIMEOUT_MS = 10_000
 /** What a publish probe may call: nothing. */
-const NO_GRANTS = { operations: [], families: [], hosts: [] }
+const NO_GRANTS = { operations: [], families: [], hosts: [], agents: [] }
 /** A wait nobody cancels: a publish waits for its probe, which has a deadline of its own. */
 const NEVER = new AbortController().signal
 /** Why a bot can't be let go offline. */
@@ -371,14 +371,14 @@ const CONNECTED_HEADER = 'x-textile-connected'
  */
 const checked = async (
   bots: DurableObjectNamespace<AgentBroker>,
-  { botId, token, verified: accepted }: Admitted,
+  { botId, token, actorId, verified: accepted }: Admitted,
 ) => {
   if (token === undefined) {
     accepted?.()
     return undefined
   }
   const verified = await botOf(bots, botId)
-    .verifyAgent(botId, token)
+    .verifyAgent(botId, token, actorId)
     .catch(() => undefined)
   if (verified === undefined) {
     return json(503, { error: 'broker_unavailable' }, { 'retry-after': '1' })
@@ -519,6 +519,8 @@ export const localTools = (
 ): LocalTools => ({
   ...toolsByGrant(bots, code),
 
+  check: (admitted) => checked(bots, admitted),
+
   serves: (body) => {
     const called = body === undefined ? undefined : toolCalled(body)
     return called === undefined || !VOICE_TOOL_NAMES.has(called)
@@ -556,7 +558,9 @@ export const localTools = (
         shared,
         Layer.succeed(DiscordRest)(
           remoteDiscordRest((call) =>
-            token === undefined ? bot.agentAsStored(botId, call) : bot.agent(botId, token, call),
+            token === undefined
+              ? bot.agentAsStored(botId, call)
+              : bot.agent(botId, token, call, actorId),
           ),
         ),
         workflows === undefined || actorId === undefined

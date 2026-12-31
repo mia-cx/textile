@@ -32,6 +32,8 @@ export const untar = (bytes: Uint8Array): Map<string, Uint8Array> => {
     const header = bytes.subarray(offset, offset + BLOCK)
     if (header.every((byte) => byte === 0)) break
     const size = octal(header, 124, 12)
+    // Anything else would move backwards through the archive, or nowhere.
+    if (!(size >= 0)) throw new Error('a file in its tarball has no valid size.')
     const type = String.fromCharCode(header[156] ?? 0)
     const data = bytes.subarray(offset + BLOCK, offset + BLOCK + size)
     offset += BLOCK + Math.ceil(size / BLOCK) * BLOCK
