@@ -172,8 +172,68 @@ describe('finding Discord IDs written into a workflow', () => {
 const COLLECTOR = expect.stringContaining('collectors and awaitMessages')
 
 describe('finding what a fresh isolate per event cannot run', () => {
+  const CLIENT = "import { Client, Events } from 'discord.js'\nconst client = new Client({})\n"
+  /** A workflow that runs `body` on each message `m`. */
+  const onMessage = (body: string) =>
+    `${CLIENT}client.on('messageCreate', async (m) => { ${body} })`
+
   it.each([
-    ['awaitMessages', 'm.channel.awaitMessages({ max: 1 })', [COLLECTOR]],
+    ['awaitMessages', onMessage('await m.channel.awaitMessages({ max: 1 })'), [COLLECTOR]],
+    [
+      'a collector on a reply, by way of a const',
+      onMessage("const sent = await m.reply('?'); sent.createMessageComponentCollector()"),
+      [COLLECTOR],
+    ],
+    [
+      'a modal awaited in a chained listener named by Events',
+      `const { Client, Events } = require('discord.js')
+       const client = new Client({})
+       client.once('clientReady', () => {}).on(Events.InteractionCreate, async (i) => {
+         await i.awaitModalSubmit({ time: 1 }).catch(() => {})
+       })`,
+      [COLLECTOR],
+    ],
+    [
+      'a collector on a destructured channel',
+      `${CLIENT}client.on(Events.MessageCreate, ({ channel }) => channel?.awaitMessages())`,
+      [COLLECTOR],
+    ],
+    [
+      'a collector on a fetched channel, in a schedule',
+      `${CLIENT}export const poll = async () => {
+         const channel = await client.channels.fetch('1')
+         await channel.awaitMessages()
+       }`,
+      [COLLECTOR],
+    ],
+    // A name alone proves nothing: these are the workflow's own.
+    [
+      'its own awaitMessages in a fetch handler',
+      'const archive = open()\nexport default { fetch: () => archive.awaitMessages() }',
+      [],
+    ],
+    [
+      'its own object set on the client',
+      `${CLIENT}client.archive = open()\nclient.archive.awaitMessages()`,
+      [],
+    ],
+    [
+      'its own object, named like a listener parameter',
+      `${onMessage('m.reply("hi")')}\nfunction read(m) { return m.awaitMessages() }`,
+      [],
+    ],
+    [
+      'its own object in place of a parameter',
+      `${CLIENT}client.on('messageCreate', (m) => { m = open(m); m.awaitMessages() })`,
+      [],
+    ],
+    ['its own event', `${CLIENT}client.on('archived', (archive) => archive.awaitMessages())`, []],
+    [
+      'its own collector class',
+      'class MessageCollector {}\nnew MessageCollector()\nnew lib.InteractionCollector()',
+      [],
+    ],
+    ['files in a response', "Response.json({ files: ['https://example.com/cat.png'] })", []],
     [
       'a collector imported under another name',
       "import { MessageCollector as C } from 'discord.js'; new C(m.channel)",
@@ -186,7 +246,7 @@ describe('finding what a fresh isolate per event cannot run', () => {
     ],
     [
       'a collector beside a decorator, which esbuild accepts and acorn alone would not',
-      'const log = (c: unknown) => c\n@log class Bot {}\nm.channel.createMessageCollector()',
+      `const log = (c: unknown) => c\n@log class Bot {}\n${onMessage('m.channel.createMessageCollector()')}`,
       [COLLECTOR],
     ],
     [
@@ -201,10 +261,14 @@ describe('finding what a fresh isolate per event cannot run', () => {
     ],
     [
       'a collector after a top-level return, which CommonJS allows',
-      'if (!m) return\nm.channel.awaitMessages()',
+      "const { Client } = require('discord.js')\nif (!Client) return\nnew Client({}).on('messageCreate', (m) => m.awaitReactions())",
       [COLLECTOR],
     ],
-    ['a computed collector method', "m.channel['createMessageCollector']()", [COLLECTOR]],
+    [
+      'a computed collector method',
+      onMessage("m.channel['createMessageCollector']()"),
+      [COLLECTOR],
+    ],
     // Fetched at runtime under the workflow's host grants.
     ['a URL attachment', "m.reply({ files: ['https://example.com/cat.png'] })", []],
     // Text that only mentions them creates nothing.
@@ -223,9 +287,15 @@ describe('finding what a fresh isolate per event cannot run', () => {
     expect(await unsupportedUses(source)).toEqual(issues)
   })
 
-  it('reads hostile input in linear time', async () => {
-    // Unclosed `files: [` fragments made the earlier pattern rescan the rest of the source each time.
-    const source = `const s = "${'files: ['.repeat(28_000)}"`
+  it.each([
+    // Unclosed `files: [` fragments made an earlier pattern rescan the rest of the source each time.
+    ['unclosed fragments', `const s = "${'files: ['.repeat(28_000)}"`],
+    // Following each name to its origin must neither loop nor rescan the whole chain.
+    [
+      'long chains of names',
+      `const a0 = a1.channel\n${Array.from({ length: 5_000 }, (_, i) => `const a${i + 1} = a${i}.channel\na${i}.awaitMessages()`).join('\n')}`,
+    ],
+  ])('reads hostile input, %s, in linear time', async (_, source) => {
     const started = performance.now()
 
     expect(await unsupportedUses(source)).toEqual([])

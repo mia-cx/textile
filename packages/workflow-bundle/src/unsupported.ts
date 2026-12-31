@@ -4,11 +4,8 @@ import type { Esbuild } from './bundle.ts'
 const COLLECTOR_ISSUE =
   'source: collectors and awaitMessages wait for later events, but each event runs in a fresh isolate, so they never fire. Handle the later event in its own listener.'
 
-/** discord.js names that collect later events: collector classes and the methods that make one. */
-const COLLECTORS = new Set([
-  'MessageCollector',
-  'ReactionCollector',
-  'InteractionCollector',
+/** The discord.js methods that collect later events. */
+const COLLECTOR_METHODS = new Set([
   'createMessageCollector',
   'createReactionCollector',
   'createMessageComponentCollector',
@@ -43,70 +40,28 @@ const nameOf = (key: unknown, computed: unknown) =>
   computed !== true && isNode(key) && key.type === 'Identifier' ? String(key.name) : text(key)
 
 /**
- * A collector reached as a member, `channel.awaitMessages` or `discord.MessageCollector`, or taken
- * out by destructuring, `const { MessageCollector: C } = discord`. A data key of the same name isn't.
+ * `source` compiled to JavaScript and its syntax tree, or undefined when it does not compile or
+ * the parser can't read it, like deep nesting; bundling decides whether such source publishes.
  */
-const collects = (node: Node) => {
-  if (node.type === 'MemberExpression') {
-    return COLLECTORS.has(nameOf(node.property, node.computed) ?? '')
-  }
-  return (
-    node.type === 'ObjectPattern' &&
-    (node.properties as ReadonlyArray<Node>).some(
-      (property) =>
-        property.type === 'Property' &&
-        COLLECTORS.has(nameOf(property.key, property.computed) ?? ''),
-    )
-  )
-}
-
-/** The compiled source's syntax tree, or undefined for what acorn can't read, like deep nesting. */
-const syntaxOf = (code: string, sourceType?: 'module') => {
+const compile = async (source: string, { transform }: Pick<Esbuild, 'transform'>) => {
   try {
-    // CommonJS allows a top-level return.
-    const options = { ecmaVersion: 'latest', allowReturnOutsideFunction: true } as const
-    return parse(
-      code,
-      sourceType === undefined ? options : { ...options, sourceType },
-    ) as unknown as Node
+    // No module format, so imports, exports, and `require` stay as written.
+    const { code } = await transform(source, {
+      loader: 'ts',
+      // The bundle's target, which lowers syntax acorn can't read yet, such as decorators.
+      target: 'es2023',
+      logLevel: 'silent',
+    })
+    const program = parse(code, {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      // CommonJS allows a top-level return.
+      allowReturnOutsideFunction: true,
+    }) as unknown as Node
+    return { code, program }
   } catch {
     return undefined
   }
-}
-
-/**
- * The syntax tree of `source` compiled to CommonJS, or undefined when it does not compile or the
- * parser can't read it; bundling decides whether such source publishes.
- */
-const compiledSyntax = async (source: string, { transform }: Pick<Esbuild, 'transform'>) => {
-  // CommonJS output turns every imported binding into a property of its module, `a.MessageCollector`.
-  const compiled = await transform(source, {
-    loader: 'ts',
-    format: 'cjs',
-    // The bundle's target, which lowers syntax acorn can't read yet, such as decorators.
-    target: 'es2023',
-    logLevel: 'silent',
-  }).catch(() => undefined)
-  return compiled === undefined ? undefined : syntaxOf(compiled.code)
-}
-
-/**
- * What in a workflow's own source can't work when each event runs in a fresh isolate: collectors
- * and `awaitMessages`. Read from its syntax, so text that only mentions them
- * passes, and names reached through an import alias or namespace are caught. Code that builds the
- * call at runtime, or a dependency that makes it, still gets past. Source that does not compile,
- * or that the parser can't read, yields nothing here; bundling decides whether it publishes.
- */
-export const unsupportedUses = async (
-  source: string,
-  esbuild: Pick<Esbuild, 'transform'>,
-): Promise<ReadonlyArray<string>> => {
-  const syntax = await compiledSyntax(source, esbuild)
-  if (syntax === undefined) return []
-  for (const node of nodes(syntax)) {
-    if (collects(node)) return [COLLECTOR_ISSUE]
-  }
-  return []
 }
 
 const nodeList = (value: unknown) => (Array.isArray(value) ? value.filter(isNode) : [])
@@ -124,11 +79,38 @@ const identifier = (node: unknown) =>
  */
 type Binding = 'schedule' | 'namespace' | 'function' | 'other'
 
+/**
+ * What an expression certainly is of discord.js: the `module` or its `Client` class, `Events` enum,
+ * or a `collector` class, a `client`, a `manager` of channels or messages, its `cache`, or a
+ * `structure`, such as a message, channel, or interaction.
+ */
+type Discord =
+  | 'module'
+  | 'Client'
+  | 'Events'
+  | 'collector'
+  | 'client'
+  | 'guild'
+  | 'manager'
+  | 'cache'
+  | 'structure'
+
+/**
+ * Where a name that is never reassigned comes from: something of discord.js, or the expression it
+ * is set to, or a property, `key`, of either.
+ */
+interface Origin {
+  readonly of: Discord | Node
+  readonly key?: string
+}
+
 /** The names one function, block, or the module declares, inside its enclosing scope. */
 interface Scope {
   readonly parent: Scope | undefined
   /** Each name's binding, read when used, since a later declaration can shadow `require`. */
   readonly names: Map<string, () => Binding>
+  /** Where those of its names with a known origin come from. */
+  readonly origins: Map<string, Origin>
 }
 
 const FUNCTIONS = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'])
@@ -139,29 +121,45 @@ const LITERAL_HANDLERS = new Set([
   'ClassExpression',
 ])
 
-const lookup = (scope: Scope, name: string): Binding | undefined => {
-  for (let at: Scope | undefined = scope; at !== undefined; at = at.parent) {
-    const binding = at.names.get(name)
-    if (binding !== undefined) return binding()
-  }
-  return undefined
+/** The scope that declares `name` where `scope` reads it. */
+const declaring = (scope: Scope, name: string) => {
+  let at: Scope | undefined = scope
+  while (at !== undefined && !at.names.has(name)) at = at.parent
+  return at
 }
+
+const lookup = (scope: Scope, name: string): Binding | undefined =>
+  declaring(scope, name)?.names.get(name)?.()
 
 const declare = (
   scope: Scope,
   name: string | undefined,
   binding: () => Binding = () => 'other',
 ) => {
-  if (name !== undefined) scope.names.set(name, binding)
+  if (name === undefined) return
+  scope.names.set(name, binding)
+  scope.origins.delete(name)
 }
 
-/** `require('textile')`, with `require` the global one. */
-const requiresTextile = (scope: Scope, node: unknown) =>
+/** Record that the names `pattern` declares come from `of`, or from a property they take from it. */
+const declareOrigins = (scope: Scope, pattern: Node, of: Origin['of']) => {
+  const name = identifier(pattern)
+  if (name !== undefined) scope.origins.set(name, { of })
+  for (const property of pattern.type === 'ObjectPattern' ? nodeList(pattern.properties) : []) {
+    const local = identifier(property.value)
+    const key = nameOf(property.key, property.computed)
+    if (local !== undefined && key !== undefined) scope.origins.set(local, { of, key })
+  }
+}
+
+/** `require('<module>')`, with `require` the global one. */
+const requires = (scope: Scope, node: unknown, module: string) =>
   isNode(node) &&
   node.type === 'CallExpression' &&
   identifier(node.callee) === 'require' &&
   lookup(scope, 'require') === undefined &&
-  text(nodeList(node.arguments)[0]) === 'textile'
+  text(nodeList(node.arguments)[0]) === module
+const requiresTextile = (scope: Scope, node: unknown) => requires(scope, node, 'textile')
 
 /** `<object>.schedule`, or `<object>['schedule']`. */
 const scheduleOf = (node: unknown) =>
@@ -238,6 +236,9 @@ const declareStatement = (scope: Scope, statement: Node) => {
     const certain = declared.kind === 'const' && !exported
     for (const declarator of nodeList(declared.declarations)) {
       declareVariable(scope, declarator, certain)
+      if (declared.kind === 'const' && isNode(declarator.init)) {
+        declareOrigins(scope, declarator.id as Node, declarator.init)
+      }
     }
   } else if (declared?.type === 'FunctionDeclaration') {
     declare(scope, identifier(declared.id), () => (exported ? 'other' : 'function'))
@@ -246,19 +247,30 @@ const declareStatement = (scope: Scope, statement: Node) => {
   } else if (declared?.type === 'ImportDeclaration') {
     for (const specifier of nodeList(declared.specifiers)) {
       const binding = importedBinding(declared, specifier)
-      declare(scope, identifier(specifier.local), () => binding)
+      const local = identifier(specifier.local)
+      declare(scope, local, () => binding)
+      if (local === undefined || text(declared.source) !== 'discord.js') continue
+      // The default import and the namespace are the module itself.
+      const key = nameOf(specifier.imported, false)
+      scope.origins.set(local, { of: 'module', ...(key !== undefined && { key }) })
     }
   }
 }
 
-/** A scope inside `parent` with `statements`' own bindings, and a function's `var`s with `vars`. */
+/**
+ * A scope inside `parent` with `statements`' own bindings, and a function's `var`s with `vars`.
+ * With `listens`, its `params` are what discord.js hands a listener.
+ */
 const scopeOf = (
   parent: Scope | undefined,
   statements: ReadonlyArray<Node>,
-  { vars = false, params = [] as ReadonlyArray<unknown> } = {},
+  { vars = false, params = [] as ReadonlyArray<Node>, listens = false } = {},
 ): Scope => {
-  const scope: Scope = { parent, names: new Map() }
-  for (const param of params) for (const name of patternNames(param)) declare(scope, name)
+  const scope: Scope = { parent, names: new Map(), origins: new Map() }
+  for (const param of params) {
+    for (const name of patternNames(param)) declare(scope, name)
+    if (listens) declareOrigins(scope, param, 'structure')
+  }
   // Hoisted to the function, past blocks, but not into nested functions.
   for (const stack = vars ? [...statements] : []; stack.length > 0; ) {
     const node = stack.pop()
@@ -274,13 +286,21 @@ const scopeOf = (
   return scope
 }
 
-/** The scope `node`'s children run in, inside `parent`, and the children to walk. */
-const enter = (node: Node, parent: Scope): { scope: Scope; children: ReadonlyArray<Node> } => {
+/**
+ * The scope `node`'s children run in, inside `parent`, and the children to walk. `listeners` are
+ * the functions discord.js calls with an event.
+ */
+const enter = (
+  node: Node,
+  parent: Scope,
+  listeners: ReadonlySet<Node>,
+): { scope: Scope; children: ReadonlyArray<Node> } => {
   if (FUNCTIONS.has(node.type)) {
     const params = nodeList(node.params)
     const body = node.body as Node
     const statements = body.type === 'BlockStatement' ? nodeList(body.body) : []
-    const scope = scopeOf(parent, statements, { vars: true, params })
+    const listens = listeners.has(node)
+    const scope = scopeOf(parent, statements, { vars: true, params, listens })
     // A function expression's own name is its own; a declaration's is its scope's.
     if (node.type === 'FunctionExpression') declare(scope, identifier(node.id))
     return {
@@ -296,7 +316,8 @@ const enter = (node: Node, parent: Scope): { scope: Scope; children: ReadonlyArr
     return { scope: scopeOf(parent, cases), children: children(node) }
   }
   if (node.type === 'CatchClause') {
-    return { scope: scopeOf(parent, [], { params: [node.param] }), children: children(node) }
+    const params = nodeList([node.param])
+    return { scope: scopeOf(parent, [], { params }), children: children(node) }
   }
   if (/^For(In|Of)?Statement$/.test(node.type)) {
     const head = (node.type === 'ForStatement' ? node.init : node.left) as Node | null
@@ -307,26 +328,188 @@ const enter = (node: Node, parent: Scope): { scope: Scope; children: ReadonlyArr
 }
 
 /**
- * Every call certainly of Textile's `schedule` in `program`, with the scope it is made in. Each
- * callee resolves to its binding in its own scope, so a function's own `schedule`, such as a
- * parameter or a reassigned alias, is never taken for Textile's. Walked without recursion, as
- * `nodes` is.
+ * Every node of `program` with the scope it is in, each before its children, without recursion, as
+ * `nodes` is. A function in `listeners` by the time the walk goes on is entered as one.
  */
-const scheduleCalls = (program: Node) => {
-  const calls: Array<{ readonly call: Node; readonly scope: Scope }> = []
+function* scopedNodes(program: Node, listeners: ReadonlySet<Node> = new Set()) {
   const statements = nodeList(program.body)
   const top = scopeOf(undefined, statements, { vars: true })
   const stack: Array<readonly [Node, Scope]> = statements.map((node) => [node, top] as const)
   for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+    yield next
     const [node, scope] = next
-    if (node.type === 'CallExpression' && isSchedule(scope, node.callee as Node)) {
-      calls.push({ call: node, scope })
-    }
-    const inner = enter(node, scope)
+    const inner = enter(node, scope, listeners)
     for (const child of inner.children) stack.push([child, inner.scope])
   }
-  return calls
 }
+
+/** What each part of discord.js gives by a property or a method's result; `new` constructs it. */
+const DISCORD: Readonly<Record<Discord, ReadonlyMap<string, Discord>>> = {
+  module: new Map([
+    ['default', 'module'],
+    ['Client', 'Client'],
+    ['Events', 'Events'],
+    ['MessageCollector', 'collector'],
+    ['ReactionCollector', 'collector'],
+    ['InteractionCollector', 'collector'],
+  ]),
+  Client: new Map([['new', 'client']]),
+  Events: new Map(),
+  collector: new Map(),
+  client: new Map([
+    ['channels', 'manager'],
+    ['on', 'client'],
+    ['once', 'client'],
+  ]),
+  guild: new Map([['channels', 'manager']]),
+  manager: new Map([
+    ['cache', 'cache'],
+    ['fetch', 'structure'],
+  ]),
+  cache: new Map([['get', 'structure']]),
+  structure: new Map([
+    ['client', 'client'],
+    ['guild', 'guild'],
+    ['messages', 'manager'],
+    ...[
+      ...['channel', 'message', 'send', 'reply', 'fetch', 'edit'],
+      ...['followUp', 'editReply', 'fetchReply', 'deferReply', 'update', 'deferUpdate'],
+    ].map((name) => [name, 'structure'] as const),
+  ]),
+}
+
+/** The events whose listeners get messages, channels, interactions, or reactions. */
+const COLLECTABLE_EVENTS = new Set([
+  'messageCreate',
+  'messageUpdate',
+  'messageDelete',
+  'messageReactionAdd',
+  'messageReactionRemove',
+  'interactionCreate',
+  'channelCreate',
+  'threadCreate',
+])
+
+/** The most properties, calls, and names one expression is followed through to its origin. */
+const MAX_STEPS = 100
+
+/**
+ * What `node` certainly is of discord.js where `scope` reads it, followed back through the names,
+ * properties, and calls it is made of, or undefined. A property discord.js doesn't have, such as
+ * one the workflow sets on its client, leads nowhere.
+ */
+const discordOf = (scope: Scope, node: Node): Discord | undefined => {
+  /** The properties read on the way, the last one first. */
+  const path: string[] = []
+  const from = (origin: Discord) =>
+    path.reduceRight<Discord | undefined>(
+      (at, key) => (at === undefined ? undefined : DISCORD[at].get(key)),
+      origin,
+    )
+  let at = scope
+  let next = node
+  for (let step = 0; step < MAX_STEPS; step += 1) {
+    if (requires(at, next, 'discord.js')) return from('module')
+    const name = identifier(next)
+    if (name !== undefined) {
+      const declared = declaring(at, name)
+      const origin = declared?.origins.get(name)
+      if (declared === undefined || origin === undefined) return undefined
+      if (origin.key !== undefined) path.push(origin.key)
+      if (!isNode(origin.of)) return from(origin.of)
+      at = declared
+      next = origin.of
+    } else if (next.type === 'MemberExpression') {
+      const key = nameOf(next.property, next.computed)
+      if (key === undefined) return undefined
+      path.push(key)
+      next = next.object as Node
+    } else if (next.type === 'NewExpression') {
+      path.push('new')
+      next = next.callee as Node
+    } else if (next.type === 'CallExpression') next = next.callee as Node
+    else if (next.type === 'AwaitExpression') next = next.argument as Node
+    else if (next.type === 'ChainExpression') next = next.expression as Node
+    else return undefined
+  }
+  return undefined
+}
+
+/** The names `program` assigns to anywhere, besides where it declares them. */
+const assignedNames = (program: Node) => {
+  const names = new Set<string>()
+  for (const node of nodes(program)) {
+    const target = node.type === 'AssignmentExpression' || /^For(In|Of)/.test(node.type)
+    for (const name of target ? patternNames(node.left) : []) names.add(name)
+  }
+  return names
+}
+
+/** The event `node` names, as `'messageCreate'` or `Events.MessageCreate`. */
+const eventOf = (scope: Scope, node: Node) => {
+  if (node.type !== 'MemberExpression') return text(node)
+  const name = nameOf(node.property, node.computed)
+  if (name === undefined || discordOf(scope, node.object as Node) !== 'Events') return undefined
+  return `${name.charAt(0).toLowerCase()}${name.slice(1)}`
+}
+
+/** The function `call` adds to a discord.js client to hear one of `COLLECTABLE_EVENTS`, if any. */
+const listenerOf = (scope: Scope, call: Node, method: string | undefined, object: Node) => {
+  if (method !== 'on' && method !== 'once') return undefined
+  const [event, listener] = nodeList(call.arguments)
+  if (event === undefined || listener === undefined || !FUNCTIONS.has(listener.type))
+    return undefined
+  if (!COLLECTABLE_EVENTS.has(eventOf(scope, event) ?? '')) return undefined
+  return discordOf(scope, object) === 'client' ? listener : undefined
+}
+
+/**
+ * What in a workflow's own source can't work when each event runs in a fresh isolate: discord.js's
+ * collectors and `awaitMessages`. Only a call certainly of discord.js counts: a collector class
+ * from its module, or a method of what its client hands a listener or fetches, so a workflow's own
+ * `archive.awaitMessages()` publishes. Code that hides where the object comes from, such as passing
+ * it to another function, or a dependency that makes the call, gets past. Source that does not
+ * compile, or that the parser can't read, yields nothing here.
+ */
+export const unsupportedUses = async (
+  source: string,
+  esbuild: Pick<Esbuild, 'transform'>,
+): Promise<ReadonlyArray<string>> => {
+  const compiled = await compile(source, esbuild)
+  if (compiled === undefined) return []
+  const assigned = assignedNames(compiled.program)
+  const listeners = new Set<Node>()
+  for (const [node, scope] of scopedNodes(compiled.program, listeners)) {
+    if (node.type === 'NewExpression' && discordOf(scope, node.callee as Node) === 'collector') {
+      return [COLLECTOR_ISSUE]
+    }
+    const callee = node.type === 'CallExpression' ? (node.callee as Node) : undefined
+    if (callee?.type !== 'MemberExpression') continue
+    const object = callee.object as Node
+    const method = nameOf(callee.property, callee.computed)
+    if (COLLECTOR_METHODS.has(method ?? '') && discordOf(scope, object) === 'structure') {
+      return [COLLECTOR_ISSUE]
+    }
+    const listener = listenerOf(scope, node, method, object)
+    const params = nodeList(listener?.params).flatMap(patternNames)
+    if (listener !== undefined && !params.some((name) => assigned.has(name))) {
+      listeners.add(listener)
+    }
+  }
+  return []
+}
+
+/**
+ * Every call certainly of Textile's `schedule` in `program`, with the scope it is made in. Each
+ * callee resolves to its binding in its own scope, so a function's own `schedule`, such as a
+ * parameter or a reassigned alias, is never taken for Textile's.
+ */
+const scheduleCalls = (program: Node) =>
+  [...scopedNodes(program)].flatMap(([node, scope]) =>
+    node.type === 'CallExpression' && isSchedule(scope, node.callee as Node)
+      ? [{ call: node, scope }]
+      : [],
+  )
 
 /** How a handler that isn't an export reads in an error: its name, or its code, cut short. */
 const HANDLER_SHOWN_CHARS = 40
@@ -342,16 +525,11 @@ const HANDLER_SHOWN_CHARS = 40
  */
 export const unexportedHandlers = async (
   source: string,
-  { transform }: Pick<Esbuild, 'transform'>,
+  esbuild: Pick<Esbuild, 'transform'>,
 ): Promise<ReadonlyArray<string>> => {
-  // No module format, so imports, exports, and `require` stay as written.
-  const compiled = await transform(source, {
-    loader: 'ts',
-    target: 'es2023',
-    logLevel: 'silent',
-  }).catch(() => undefined)
-  const program = compiled === undefined ? undefined : syntaxOf(compiled.code, 'module')
-  if (compiled === undefined || program === undefined) return []
+  const compiled = await compile(source, esbuild)
+  if (compiled === undefined) return []
+  const { code: compiledCode, program } = compiled
   const calls = scheduleCalls(program).flatMap(({ call, scope }) => {
     const [, handler] = nodeList(call.arguments)
     return handler === undefined ? [] : [{ handler, scope }]
@@ -378,9 +556,7 @@ export const unexportedHandlers = async (
       continue
     }
     if (!LITERAL_HANDLERS.has(handler.type)) continue
-    const code = compiled.code
-      .slice(Number(handler.start), Number(handler.end))
-      .replace(/\s+/g, ' ')
+    const code = compiledCode.slice(Number(handler.start), Number(handler.end)).replace(/\s+/g, ' ')
     handlers.add(
       code.length > HANDLER_SHOWN_CHARS ? `${code.slice(0, HANDLER_SHOWN_CHARS)}…` : code,
     )
@@ -407,10 +583,10 @@ export const hardCodedIds = async (
   source: string,
   esbuild: Pick<Esbuild, 'transform'>,
 ): Promise<ReadonlyArray<string>> => {
-  const syntax = await compiledSyntax(source, esbuild)
-  if (syntax === undefined) return []
+  const compiled = await compile(source, esbuild)
+  if (compiled === undefined) return []
   const ids = new Set<string>()
-  for (const node of nodes(syntax)) {
+  for (const node of nodes(compiled.program)) {
     for (const [id] of (literalText(node) ?? '').matchAll(SNOWFLAKE)) ids.add(id)
   }
   return [...ids]

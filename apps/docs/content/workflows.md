@@ -145,8 +145,10 @@ Each revision records every package version it was built with. Publishing fails,
 revision is stored, on a package that can't be bundled or loaded in workerd, such as a native
 addon, and on code that can't work when each event runs in a fresh isolate: collectors,
 `awaitMessages`, and a direct `schedule()` call given a handler that isn't a top-level export
-(see [Later work](#later-work)). These checks read the workflow's own syntax, so a call built at
-runtime, or made inside a dependency, gets past them. Installs are capped at 256 MB
+(see [Later work](#later-work)). These checks read the workflow's own syntax and refuse only calls
+they can trace to discord.js or `textile`, so your own `archive.awaitMessages()` publishes. A call
+built at runtime, made on an object passed between functions, or made inside a dependency gets
+past them. Installs are capped at 256 MB
 and two at a time per bot host. discord.js and `textile` always come from the platform, even
 for a package that installs its own.
 
