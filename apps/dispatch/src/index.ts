@@ -32,9 +32,10 @@ import {
   rollOutRuntime,
   sweepUserWorkers,
 } from './events.ts'
-import { servePublicRoute } from './routes.ts'
+import { serveRoute } from './routes.ts'
 import { botOf, type Env, log, storageOf } from './run.ts'
 import { scripted, sweepScripts } from './scripts.ts'
+import { throttled } from './throttle.ts'
 
 export type { Env } from './run.ts'
 
@@ -61,7 +62,8 @@ export default {
     if (handle === undefined) {
       // Cloudflare sets the header on every request from the internet, over any the caller sent.
       const caller = request.headers.get('cf-connecting-ip') ?? ''
-      return handleRoute(request, new URL(request.url).origin, servePublicRoute(env, ctx, caller))
+      const serve = throttled(env, caller, serveRoute(env, ctx))
+      return handleRoute(request, new URL(request.url).origin, serve)
     }
     if (!fromBotHost(request, env)) return new Response('Unauthorized', { status: 401 })
     if (request.method !== 'POST') return new Response(null, { status: 405 })

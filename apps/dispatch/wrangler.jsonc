@@ -80,7 +80,7 @@
         { "binding": "STORAGE", "service": "textile-storage-production" },
         { "binding": "BUNDLER", "service": "textile-bundler-production" }
       ],
-      // Public webhook requests, per caller and in total, in each Cloudflare location (src/routes.ts). A namespace ID
+      // Public webhook requests, per caller and in total, in each Cloudflare location (src/throttle.ts). A namespace ID
       // is any integer no other rate limit on the account uses.
       "ratelimits": [
         {
