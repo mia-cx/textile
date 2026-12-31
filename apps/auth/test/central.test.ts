@@ -16,6 +16,7 @@ import {
   loginConfig,
   redeem,
   returnFromDiscord,
+  siteLogin,
 } from '../../../packages/login/test/fake-discord.ts'
 import { bundle, plain } from './workerd.ts'
 
@@ -407,7 +408,7 @@ describe('central on the auth Worker', () => {
   it("lists a bot in its agent's person's dashboard while the token they called with is stored", async () => {
     const dashboard = (headers: Record<string, string> = {}) =>
       central.fetch(new Request(`${ORIGIN}/api/dashboard/bots`, { headers }))
-    const signedIn = { authorization: `Bearer ${accessToken}` }
+    const signedIn = { authorization: `Bearer ${await siteLogin(central, ORIGIN)}` }
     const mark = (token: string) => createHash('sha256').update(token).digest('base64url')
     const listed = async () =>
       ((await (await dashboard(signedIn)).json()) as { bots: unknown }).bots
@@ -459,13 +460,7 @@ describe('connected agents', () => {
   /** The site signing `userId` in, by its own callback. */
   const siteSession = async (userId = HUMAN) => {
     oauth.state.userId = userId
-    const { params } = await finishLogin(
-      central,
-      await beginLogin(central, ORIGIN, `${ORIGIN}/auth/callback`),
-    )
-    const redeemed = await redeem(central, params, ORIGIN)
-    expect(redeemed.status).toBe(200)
-    return ((await redeemed.json()) as { access_token: string }).access_token
+    return siteLogin(central, ORIGIN)
   }
   /** Connects an agent named `name`, resolving its credentials and the ID it's listed by. */
   const connect = async (site: string, name: string) => {

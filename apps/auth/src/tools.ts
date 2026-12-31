@@ -1,11 +1,9 @@
 /**
- * The MCP tools central runs itself, on Cloudflare, as `TOOLS_ON_WORKER` says:
- *
- * - `api`: the Discord API tools, whose calls go to the bot's `Bot` object in the broker, which
- *   holds the bot's one rate limiter. Every other MCP message goes to the bot host that owns the bot.
- * - `all`: every message but a voice tool's call, which goes to the bot host holding the bot's
- *   voice. Scripts and workflows compile on the bundling Worker and run on the dispatch Worker, and
- *   the broker seals workflow secrets.
+ * The MCP tools central runs itself, on Cloudflare, with `TOOLS_ON_WORKER` set to `all`: every
+ * message but a voice tool's call, which goes to the bot host holding the bot's voice. The Discord
+ * API tools' calls go to the bot's `Bot` object in the broker, which holds the bot's one rate limiter
+ * and seals workflow secrets. Scripts and workflows compile on the bundling Worker and run on the
+ * dispatch Worker.
  *
  * Loaded only then, so the auth server alone never evaluates it.
  * apps/docs/research/central-on-workers.md has the design.
@@ -50,18 +48,11 @@ import { Effect, Layer, ManagedRuntime, Schema } from 'effect'
 import guide from '../../docs/content/building-bots.md'
 import { actingBots } from './acting.ts'
 import { type AgentBroker, botOf } from './broker.ts'
-import {
-  type Admitted,
-  BOT_ID,
-  IDLE_TIMEOUT_MS,
-  type LocalTools,
-  type ToolsByGrant,
-  toolCalled,
-} from './central.ts'
+import { type Admitted, BOT_ID, IDLE_TIMEOUT_MS, type LocalTools, toolCalled } from './central.ts'
 import type { DashboardChange, DashboardWorkflows } from './dashboard.ts'
 import { tokenMark } from './hosts.ts'
 
-/** What scripts and workflows reach from here, with `TOOLS_ON_WORKER` set to `all`. */
+/** What the tools reach from here, besides the broker. */
 export interface AgentCode {
   readonly storage: () => Promise<Storage>
   readonly bundler: BundlerConnection
@@ -103,8 +94,6 @@ const inTurn = async <A>(
     turn[Symbol.dispose]()
   }
 }
-
-const API_TOOL_NAMES: ReadonlySet<string> = new Set(relayTools.map((tool) => tool.name))
 
 /** Who an agent's calls run as: the request's bot, with every scope the relay grants. */
 const PRINCIPAL: Principal = {
@@ -452,22 +441,19 @@ const serveMcp = async <R>(
   }
 }
 
-/** Every tool an agent is offered: `code`'s run a script as the token marked `mark`. */
+/** Every tool an agent is offered. Its scripts run as the token marked `mark`. */
 const toolsOn = (
   bots: DurableObjectNamespace<AgentBroker>,
-  code: AgentCode | undefined,
+  code: AgentCode,
   workflows: boolean,
   mark: string | undefined,
-): ReadonlyArray<AnyToolDef> =>
-  code === undefined
-    ? relayTools
-    : [
-        ...relayTools,
-        scriptRunOn(code, bots, mark),
-        ...(workflows ? workflowTools : []),
-        // Listed here; their calls go to the bot host holding the bot's voice.
-        ...voiceTools(() => undefined),
-      ]
+): ReadonlyArray<AnyToolDef> => [
+  ...relayTools,
+  scriptRunOn(code, bots, mark),
+  ...(workflows ? workflowTools : []),
+  // Listed here; their calls go to the bot host holding the bot's voice.
+  ...voiceTools(() => undefined),
+]
 
 const isStruct = (input: McpSchema): input is Schema.Struct<Readonly<Record<string, McpSchema>>> =>
   'fields' in input
@@ -484,10 +470,9 @@ const namingBot = (tool: AnyToolDef, botIds: ReadonlyArray<string>): AnyToolDef 
 /** What an agent that sends no bot token gets: its grant's bots, one of which each call acts as. */
 const toolsByGrant = (
   bots: DurableObjectNamespace<AgentBroker>,
-  storage: () => Promise<Storage>,
-  code: AgentCode | undefined,
-): ToolsByGrant => {
-  const { choose, granted, named } = actingBots(bots, storage)
+  code: AgentCode,
+): Pick<LocalTools, 'choose' | 'runWithoutBot'> => {
+  const { choose, granted, named } = actingBots(bots, code.storage)
   const actingAs = async (botIds: ReadonlyArray<string>) => {
     if (botIds.length === 0)
       return 'No bot is chosen for this client yet, so its calls are refused.'
@@ -499,8 +484,7 @@ const toolsByGrant = (
   return {
     choose,
     runWithoutBot: async (request, agent, refused) => {
-      const workflows = code !== undefined
-      const tools = toolsOn(bots, code, workflows, undefined)
+      const tools = toolsOn(bots, code, true, undefined)
       // A refused call is checked against the tools as they are, so its refusal is what it's told.
       const botIds = refused === undefined ? await granted(agent) : []
       if (botIds === undefined) {
@@ -517,7 +501,7 @@ const toolsByGrant = (
               missingScopes: [],
             }),
           ),
-        workflows,
+        workflows: true,
         ...(refused === undefined ? { acting: await actingAs(botIds) } : {}),
       })
     },
@@ -525,22 +509,17 @@ const toolsByGrant = (
 }
 
 /**
- * The tools central runs itself, through `bots`, and with `code`, scripts and workflows too.
- * Each request runs as the bot its token names, as on a bot host: Discord checks the token first.
- * With `storage`, an agent may leave the token out and act as a bot its client grant names.
+ * The tools central runs itself, through `bots` and `code`. Each request runs as the bot its token
+ * names, as on a bot host: Discord checks the token first. An agent may leave the token out and act
+ * as a bot its client grant names.
  */
 export const localTools = (
   bots: DurableObjectNamespace<AgentBroker>,
-  storage: (() => Promise<Storage>) | undefined,
-  code?: AgentCode,
+  code: AgentCode,
 ): LocalTools => ({
-  byGrant: storage && toolsByGrant(bots, storage, code),
+  ...toolsByGrant(bots, code),
 
   serves: (body) => {
-    if (code === undefined) {
-      const called = body === undefined ? undefined : toolCalled(body)
-      return called !== undefined && API_TOOL_NAMES.has(called)
-    }
     const called = body === undefined ? undefined : toolCalled(body)
     return called === undefined || !VOICE_TOOL_NAMES.has(called)
   },
@@ -571,8 +550,7 @@ export const localTools = (
     const refused = await checked(bots, admitted)
     if (refused !== undefined) return refused
     const bot = botOf(bots, botId)
-    const workflows =
-      code === undefined || actorId === undefined ? undefined : await workflowsOn(code, bots)
+    const workflows = actorId === undefined ? undefined : await workflowsOn(code, bots)
     const runtime = ManagedRuntime.make(
       Layer.mergeAll(
         shared,

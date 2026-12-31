@@ -1,3 +1,4 @@
+import { storageServer } from '@textile/storage/testing'
 import { Redacted } from 'effect'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -10,9 +11,9 @@ import {
 import { bundle, plain } from './workerd.ts'
 
 /**
- * The Discord API tools on central's Worker, with `TOOLS_ON_WORKER` set to `api`: the auth Worker and the
- * broker as wrangler bundles them for staging, in workerd. Discord's API is a fake that records
- * each call; sign-in is the Node fake; the bot host answers whatever central forwards to it.
+ * The Discord API tools on central's Worker: the auth Worker and the broker as wrangler bundles them
+ * for staging, in workerd. Discord's API is a fake that records each call; sign-in is the Node fake;
+ * the bot host answers whatever central forwards to it.
  */
 const ORIGIN = 'https://staging.textile.test'
 const HUMAN = '234567890123456789'
@@ -60,6 +61,7 @@ export default {
 
 const oauth = discordOAuth()
 let mf: Miniflare
+let server: Awaited<ReturnType<typeof storageServer>>
 let accessToken: string
 
 const central = {
@@ -112,7 +114,12 @@ const calls = async () =>
   }>
 
 beforeAll(async () => {
-  const [auth, broker] = await Promise.all([bundle('auth'), bundle('broker')])
+  const [auth, broker, started] = await Promise.all([
+    bundle('auth'),
+    bundle('broker'),
+    storageServer(),
+  ])
+  server = started
   const unused = async () => new Response('Not used by agent calls', { status: 503 })
   mf = new Miniflare(
     convertV4MiniflareOptions({
@@ -133,7 +140,15 @@ beforeAll(async () => {
               'http://textile-bot-host-0.textile-bot-host:3000': 'https://bot-host.test',
             },
             BOT_HOST_SECRET: SECRET,
-            TOOLS_ON_WORKER: 'api',
+            STORAGE_SECRET: server.connection.secret,
+            TOOLS_ON_WORKER: 'all',
+            BUNDLER_SECRET: 'unused',
+            DISPATCH_SECRET: 'unused',
+          },
+          serviceBindings: {
+            STORAGE: { external: { address: new URL(server.connection.url).host, http: {} } },
+            BUNDLER: unused,
+            DISPATCH: unused,
           },
           durableObjects: { BOT: { className: 'Bot', scriptName: 'broker' } },
           outboundService: 'network',
@@ -168,7 +183,10 @@ beforeAll(async () => {
   accessToken = (await login(central, ORIGIN)).tokens.access_token
 }, 120_000)
 
-afterAll(() => mf?.dispose())
+afterAll(async () => {
+  await mf?.dispose()
+  await server?.close()
+})
 
 describe('Discord API tools on central', () => {
   it('runs them on the Worker, calling Discord through the broker with the agent’s token', async () => {
@@ -313,12 +331,5 @@ describe('Discord API tools on central', () => {
       }
       expect((await calls()).arrived).toBe(before)
     })
-  })
-
-  it('sends every other message to the bot host that owns the bot', async () => {
-    const before = (await calls()).forwarded.length
-    await send(TOKEN, 'tools/list')
-    await call(TOKEN, 'discord_voice_join', { guildId: CHANNEL, channelId: CHANNEL })
-    expect((await calls()).forwarded.slice(before)).toEqual(['tools/list', 'tools/call'])
   })
 })

@@ -9,6 +9,7 @@ import {
   discordOAuth,
   login,
   loginConfig,
+  siteLogin,
 } from '../../../packages/login/test/fake-discord.ts'
 import { bundle, plain } from './workerd.ts'
 
@@ -227,6 +228,43 @@ describe('an agent that sends no bot token', () => {
       .poll(() => storage.takeBotRequests())
       .toEqual([{ botId: FIRST, handoff: null, byAgent: true }])
     expect((await storage.clientGrants(HUMAN))[0]?.bots).toEqual([FIRST])
+  })
+
+  it('can’t use its login on the dashboard, which would let it change bots it may not act as', async () => {
+    await connect([])
+    const dashboard = (token: string, path: string, init: RequestInit = {}) =>
+      central.fetch(
+        new Request(`${ORIGIN}/api/dashboard/${path}`, {
+          ...init,
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        }),
+      )
+    const secret = { method: 'POST', body: JSON.stringify({ name: 'KEY', value: 'x' }) }
+    for (const refused of [
+      await dashboard(accessToken, 'bots'),
+      await dashboard(accessToken, `bots/${FIRST}/secrets/set`, secret),
+      await dashboard(accessToken, 'agents'),
+    ]) {
+      expect(refused.status).toBe(403)
+      expect(await refused.json()).toEqual({ error: 'site_only' })
+    }
+    expect(await storage.listSecrets(FIRST)).toEqual([])
+    const site = await siteLogin(central, ORIGIN)
+    expect((await dashboard(site, `bots/${FIRST}/secrets/set`, secret)).status).toBe(200)
+  })
+
+  it('shares one read of who manages the bot with everyone asking at that moment, and no later', async () => {
+    const objects = await mf.getDurableObjectNamespace('BOT', 'broker')
+    const bot = objects.get(objects.idFromName(FIRST)) as unknown as {
+      readApplication(botId: string): Promise<{ ok: boolean }>
+    }
+    const reads = () => discordCalls.filter((call) => call === 'First /applications/@me').length
+    const before = reads()
+    const answers = await Promise.all(Array.from({ length: 50 }, () => bot.readApplication(FIRST)))
+    expect(answers.every(({ ok }) => ok)).toBe(true)
+    expect(reads()).toBe(before + 1)
+    await bot.readApplication(FIRST)
+    expect(reads()).toBe(before + 2)
   })
 
   it('names one of several bots in each call, and is told which it may act as', async () => {

@@ -15,6 +15,7 @@ import {
   discordOAuth,
   login,
   loginConfig,
+  siteLogin,
 } from '../../../packages/login/test/fake-discord.ts'
 import { bundle, plain } from './workerd.ts'
 
@@ -144,6 +145,8 @@ let mf: Miniflare
 let server: Awaited<ReturnType<typeof storageServer>>
 let storage: Storage
 let accessToken: string
+/** The same person's login on the site, whose dashboard no agent's login reaches. */
+let siteToken: string
 
 const central = {
   fetch: async (request: Request) => {
@@ -265,6 +268,7 @@ beforeAll(async () => {
   await mf.ready
   oauth.state.scope = 'identify guilds.join'
   accessToken = (await login(central, ORIGIN)).tokens.access_token
+  siteToken = await siteLogin(central, ORIGIN)
 }, 120_000)
 
 afterAll(async () => {
@@ -364,11 +368,11 @@ describe('every tool but voice on central', () => {
 })
 
 describe("the dashboard's workflows", () => {
-  /** A dashboard API request, signed in as the agent's person. */
+  /** A dashboard API request, signed in on the site as the agent's person. */
   const dashboard = async (path: string) => {
     const response = await central.fetch(
       new Request(`${ORIGIN}/api/dashboard/${path}`, {
-        headers: { authorization: `Bearer ${accessToken}` },
+        headers: { authorization: `Bearer ${siteToken}` },
       }),
     )
     return { status: response.status, body: (await response.json()) as Record<string, unknown> }
@@ -437,7 +441,7 @@ describe("the dashboard's workflows", () => {
     const response = await central.fetch(
       new Request(`${ORIGIN}/api/dashboard/${path}`, {
         method: 'POST',
-        headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
+        headers: { authorization: `Bearer ${siteToken}`, 'content-type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       }),
     )

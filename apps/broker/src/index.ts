@@ -226,12 +226,11 @@ export class Bot extends DurableObject<Env> {
   readonly #connected = agentSockets(this.ctx, async ({ userId, grantId, byGrant }) => {
     if (grantId === undefined) return true
     if (!(await (await this.#storage.get()).useClientGrant(grantId, userId))) return false
-    if (byGrant !== true) return true
-    const application = await this.#asStored(this.#botId, APPLICATION)
-    // Thrown, as when the grant can't be read: this message fails, and the socket stays.
-    if (!application.ok) throw restErrorOf(application.error)
-    return roleOn(application.value, userId) === 'manage'
+    // Either read failing fails this message, and the socket stays.
+    return byGrant !== true || roleOn(await this.application(this.#botId), userId) === 'manage'
   })
+  /** The read of the bot's application under way, which every caller meanwhile shares. */
+  #reading: Promise<RemoteAnswer> | undefined
   /** The bot's Activity sign-in: its OAuth2 budget, and whom tokens belong to, kept briefly. */
   #activitySignIn: ReturnType<typeof activitySignIn> | undefined
 
@@ -560,14 +559,24 @@ export class Bot extends DurableObject<Env> {
   }
 
   /**
-   * The bot's application as its stored token reads it now, whose flags decide whether Discord
-   * allows its privileged intents. Read each time, since the owner changes them in the Portal.
+   * The bot's application as its stored token reads it now: who manages it, and the flags that
+   * decide whether Discord allows its privileged intents. Read each time, since the owner changes
+   * both in the Portal. Callers at the same moment share one read, so a crowd of agents, even ones
+   * about to be refused, takes one place in the bot's queue. It ends with the call, never a cache.
    */
-  application(botId: string): Promise<unknown> {
+  readApplication(botId: string): Promise<RemoteAnswer> {
     this.#serving(botId)
-    return Effect.runPromise(
-      this.#discord(`Bot ${botId}`)(APPLICATION, AbortSignal.timeout(REST.timeoutMs)),
-    )
+    this.#reading ??= this.#asStored(botId, APPLICATION).finally(() => {
+      this.#reading = undefined
+    })
+    return this.#reading
+  }
+
+  /** As `readApplication`, throwing when it can't be read. */
+  async application(botId: string): Promise<unknown> {
+    const answer = await this.readApplication(botId)
+    if (!answer.ok) throw restErrorOf(answer.error)
+    return answer.value
   }
 
   /**
