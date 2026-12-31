@@ -107,6 +107,12 @@ export interface BotRuntimesOptions {
     slice: GatewaySlice | undefined,
     id: string | undefined,
   ) => void
+  /**
+   * Finishes the dispatches handed to `onDispatch`. Called as this host closes, once no shard here
+   * receives more and before its leases go, since the next host resumes past every one of them.
+   * This host serves its bots meanwhile, for as long as its leases last: about 10 seconds.
+   */
+  readonly drain?: () => Promise<void>
   /** Each bot's Gateway cache, which every dispatch updates. A 4 MiB one per bot by default. */
   readonly cache?: GatewayCache
   /**
@@ -246,6 +252,7 @@ export const createBotRuntimes = ({
   owns = () => true,
   handoff,
   onWorkflowsChanged,
+  drain,
 }: BotRuntimesOptions): BotRuntimes => {
   const hostLease = `${HOST_LEASE}${self}`
   /** Shards this host runs, by lease name. */
@@ -274,6 +281,8 @@ export const createBotRuntimes = ({
   /** Bots `hold` last said enabled workflows hold, as this host's workflow host keeps them. */
   const holding = new Set<string>()
   let closed = false
+  /** The one shutdown, which every `close` waits for. */
+  let closing: Promise<void> | undefined
 
   const optOutChanged = ({ scope, userId, optedOut }: VoiceOptOutChange) => {
     if ('everywhere' in scope) {
@@ -1185,7 +1194,8 @@ export const createBotRuntimes = ({
   return {
     use,
     own,
-    serves: (botId) => !closed && leases.holds(restLease(botId)),
+    // While closing too, until the leases go: accepted events still run on the bot's limiter.
+    serves: (botId) => leases.holds(restLease(botId)),
     hold: async (botId, intents) => {
       if (closed) return
       if (intents === undefined) holding.delete(botId)
@@ -1268,34 +1278,45 @@ export const createBotRuntimes = ({
       if (intents === undefined) holding.delete(botId)
       else holding.add(botId)
     },
-    close: async () => {
-      closed = true
-      cancelLoop()
-      await ticking
-      for (const cancel of onlineRetries.values()) cancel()
-      onlineRetries.clear()
-      for (const { cancel } of gates.values()) cancel()
-      gates.clear()
-      // Voice cannot move between processes, so bots leave their voice channels first.
-      for (const { voice } of voices.values()) voice.close()
-      for (const run of running.values()) halt(run)
-      running.clear()
-      voices.clear()
-      // Sessions only: the next agent call makes a token or online-state write again.
-      await sessionWrites()
-      // One last try at failed writes, so the next host starts from the newest state.
-      for (const { botId, shardId, session, hold } of retries.values()) {
-        saveSession(botId, shardId, session, hold)
-      }
-      await sessionWrites()
-      for (const { cancel } of retries.values()) cancel()
-      retries.clear()
-      // Other hosts take this host's shards and bots as soon as its leases are gone; if releasing
-      // fails, once they expire.
-      await leases
-        .close()
-        .catch((cause) => log(`Releasing this host's leases failed: ${reason(cause)}`))
-      await (await watching)()
+    close: () => {
+      closing ??= (async () => {
+        closed = true
+        cancelLoop()
+        await ticking
+        for (const cancel of onlineRetries.values()) cancel()
+        onlineRetries.clear()
+        for (const { cancel } of gates.values()) cancel()
+        gates.clear()
+        // Voice cannot move between processes, so bots leave their voice channels first.
+        for (const { voice } of voices.values()) voice.close()
+        for (const run of running.values()) halt(run)
+        running.clear()
+        voices.clear()
+        // Sessions only: the next agent call makes a token or online-state write again.
+        await sessionWrites()
+        // One last try at failed writes, so the next host starts from the newest state.
+        for (const { botId, shardId, session, hold } of retries.values()) {
+          saveSession(botId, shardId, session, hold)
+        }
+        await sessionWrites()
+        for (const { cancel } of retries.values()) cancel()
+        retries.clear()
+        if (drain !== undefined) {
+          // The passes that renew the leases have stopped, so this buys the drain its time. Not
+          // waited for: storage may be slow, and a renewal after the release below does nothing.
+          void leases
+            .renew()
+            .catch((cause) => log(`Renewing this host's leases failed: ${reason(cause)}`))
+          await drain()
+        }
+        // Other hosts take this host's shards and bots as soon as its leases are gone; if releasing
+        // fails, once they expire.
+        await leases
+          .close()
+          .catch((cause) => log(`Releasing this host's leases failed: ${reason(cause)}`))
+        await (await watching)()
+      })()
+      return closing
     },
   }
 }

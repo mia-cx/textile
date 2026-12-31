@@ -2,6 +2,7 @@
 import { createServer, type IncomingMessage } from 'node:http'
 import { hostname } from 'node:os'
 import type { Duplex } from 'node:stream'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { NodeRuntime } from '@effect/platform-node'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import {
@@ -77,10 +78,12 @@ interface Placement {
    * Where the workflow events of this host's shards run: on the bot's REST owner, so their calls
    * share its one rate limiter.
    */
-  readonly route: (local: {
-    readonly bots: BotRuntimes
-    readonly workflows: WorkflowHost
-  }) => (event: WorkflowEvent) => void
+  readonly route: (local: { readonly bots: BotRuntimes; readonly workflows: WorkflowHost }) => ((
+    event: WorkflowEvent,
+  ) => void) & {
+    /** Resolves once every event is with whoever runs it. Without it, each is at once. */
+    readonly settled?: () => Promise<void>
+  }
   /**
    * Whether a bot's REST calls stop once this host loses the bot's REST lease. Bot hosts fence
    * them; one process serving every bot has nobody to hand a bot to.
@@ -89,6 +92,12 @@ interface Placement {
   /** Opens the tokens central records agent calls with, so this host brings their bots online. */
   readonly handoff?: Handoff
 }
+
+/**
+ * How long a stopping host finishes the events it accepted, within the 10 seconds its leases last
+ * and Docker waits before it kills a container.
+ */
+const DRAIN_MS = 8_000
 
 /** STORAGE_URL, or '' when this process runs without the storage Worker. */
 const storageUrl = Config.string('STORAGE_URL').pipe(Config.withDefault(''))
@@ -244,6 +253,7 @@ const startBotHosting = (
     // The runtimes hand events to the workflow host, which needs the runtimes in turn.
     let route: ((event: WorkflowEvent) => void) | undefined
     let reload: ((botId: string | undefined) => void) | undefined
+    let drain = async () => {}
     const { bots, workflows } = yield* Effect.acquireRelease(
       Effect.sync(() => {
         const bots: BotRuntimes = createBotRuntimes({
@@ -265,6 +275,7 @@ const startBotHosting = (
           },
           // A workflow enabled, disabled, or deleted elsewhere, such as by central on Cloudflare.
           onWorkflowsChanged: (botId) => reload?.(botId),
+          drain: () => drain(),
         })
         serving = bots
         const workflows = makeWorkflowHost({
@@ -283,7 +294,20 @@ const startBotHosting = (
           secrets: createSecretVault(vaultKey, storage, vaultOptions),
           log,
         })
-        route = placement.route({ bots, workflows })
+        const routed = placement.route({ bots, workflows })
+        route = routed
+        drain = async () => {
+          const finished = async () => {
+            // Closing the schedules waits for storage, so it counts towards the limit too.
+            await workflows.close()
+            await routed.settled?.()
+            await workflows.settled()
+            return true
+          }
+          if (!(await Promise.race([finished(), sleep(DRAIN_MS, false, { ref: false })]))) {
+            log(`Stopping with events still running after ${DRAIN_MS / 1000} seconds.`)
+          }
+        }
         reload = (botId) =>
           void workflows
             .reload(botId)
@@ -294,8 +318,8 @@ const startBotHosting = (
       }),
       ({ bots, workflows }) =>
         Effect.promise(async () => {
-          // No tick fires for a bot that is going offline.
-          await workflows.close()
+          // No tick fires for a bot that is going offline. The drain waits for this, up to its limit.
+          void workflows.close()
           await bots.close()
         }),
     )
