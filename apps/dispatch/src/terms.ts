@@ -5,6 +5,7 @@
  */
 import {
   type ActivityFile,
+  type EnabledRevision,
   type RevisionTerms,
   sealContext,
   termsOf,
@@ -51,11 +52,43 @@ const sealedTerms = async (env: Env, revision: Stored): Promise<RevisionTerms | 
   return terms
 }
 
-/** What the revision's runs may do. Throws `RevisionRefused` for one that may not run. */
-export const allowedTerms = async (env: Env, revision: Stored): Promise<Allowed> =>
-  (await sealedTerms(env, revision)) ?? revision
+const CHECKED = Symbol('checked')
 
-/** `allowedTerms`, once the revision's code and Activity `files` are the ones it was sealed with. */
+/**
+ * An enabled revision whose grants, secrets, and use of the database are the ones it may run with.
+ * Only `checkRevision` makes one, and running and recording take nothing else, so neither can go by
+ * what storage's columns say.
+ */
+export interface CheckedRevision extends EnabledRevision {
+  readonly [CHECKED]: true
+  /** Why it may not run. It then has no grants, secrets, or database. */
+  readonly refused?: string
+}
+
+const NOTHING = {
+  grants: { operations: [], families: [], hosts: [], agents: [] },
+  secrets: [],
+  database: false,
+} satisfies Allowed
+
+/** The revision `stored` with the terms it was sealed with, to run and record. */
+export const checkRevision = async (
+  env: Env,
+  stored: EnabledRevision,
+): Promise<CheckedRevision> => {
+  try {
+    const { grants, secrets, database } = (await sealedTerms(env, stored)) ?? stored
+    return { ...stored, grants, secrets, database, [CHECKED]: true }
+  } catch (error) {
+    if (!(error instanceof RevisionRefused)) throw error
+    return { ...stored, ...NOTHING, refused: error.message, [CHECKED]: true }
+  }
+}
+
+/**
+ * What the revision may do, once its code and Activity `files` are the ones it was sealed with.
+ * Throws `RevisionRefused` for one that may not be uploaded.
+ */
 export const checkedTerms = async (
   env: Env,
   revision: WorkflowRevision,

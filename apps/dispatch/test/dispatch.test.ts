@@ -1933,6 +1933,25 @@ describe('a revision and the terms it was published with', () => {
     expect(await (await route('sealed-modest')).text()).toBe('no secret, refused')
   })
 
+  it('records a run without the secrets it was published to read, whatever storage lists', async () => {
+    const source = `
+      import { secrets } from 'textile'
+      export default {
+        async fetch() {
+          console.log('read ' + (await secrets.get('SEALED_KEY')))
+          return new Response('ok')
+        },
+      }
+    `
+    await enable('sealed-logger', source, NO_GRANTS, ['SEALED_KEY'])
+    await change('sealed-logger', 'secrets', '[]')
+
+    expect((await route('sealed-logger')).status).toBe(200)
+    await expect
+      .poll(() => recorded('sealed-logger'))
+      .toMatchObject([{ outcome: 'completed', logs: ['read [redacted]'] }])
+  })
+
   it.each([
     [
       'code changed since',

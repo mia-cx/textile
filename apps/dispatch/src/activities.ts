@@ -17,7 +17,7 @@ import type { EnabledRevision, Storage } from '@textile/storage'
 import { scriptName } from './deploy.ts'
 import { serveRoute } from './routes.ts'
 import { botOf, type Caller, deployFromStorage, type Env, missingWorker, storageOf } from './run.ts'
-import { allowedTerms } from './terms.ts'
+import { checkRevision, RevisionRefused } from './terms.ts'
 
 /** A sign-in's body, `{ "code": "..." }`, is far smaller. */
 const SIGN_IN_BODY_LIMIT_BYTES = 4 * 1024
@@ -93,7 +93,8 @@ const serveFile = async (
   request: Request,
   { root, path, search }: { readonly root: string; readonly path: string; readonly search: string },
 ) => {
-  await allowedTerms(env, revision)
+  const { refused } = await checkRevision(env, revision)
+  if (refused !== undefined) throw new RevisionRefused(refused)
   const read = async () => {
     const worker = await env.DISPATCHER.get(
       scriptName(revision),

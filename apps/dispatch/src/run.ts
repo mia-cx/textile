@@ -27,7 +27,7 @@ import {
 import { remoteBundler } from '@textile/workflow-bundle'
 import { type DatabaseEnv, type DatabasePreviews, ensureDatabase } from './database.ts'
 import { type DeployEnv, deploy, scriptName } from './deploy.ts'
-import { allowedTerms, checkedTerms, RevisionRefused } from './terms.ts'
+import { type CheckedRevision, checkedTerms } from './terms.ts'
 
 /** Who sent a public request: one network, or one zone's Workers (`callerOf` in throttle.ts). */
 export interface Caller {
@@ -247,31 +247,25 @@ export interface RunOptions {
 }
 
 /**
- * Run `revision`'s user Worker once, deploying it first when the namespace lacks it. Rejects when
- * `signal` aborts, and with `TooLate`, having run nothing, past `startBy`.
+ * Run `revision`'s user Worker once, deploying it first when the namespace lacks it. One that may
+ * not run crashes with why, so its record says so. Rejects when `signal` aborts, and with
+ * `TooLate`, having run nothing, past `startBy`.
  */
 export const run = async (
   env: Env,
   storage: Storage,
-  revision: EnabledRevision,
+  revision: CheckedRevision,
   { runId, input, interaction, personId, timeoutMs, signal, startBy }: RunOptions,
 ): Promise<ScriptOutcome> => {
-  let terms: Awaited<ReturnType<typeof allowedTerms>>
-  try {
-    terms = await allowedTerms(env, revision)
-  } catch (error) {
-    // Its record says why it didn't run.
-    if (error instanceof RevisionRefused) return { outcome: 'crashed', message: error.message }
-    throw error
-  }
+  if (revision.refused !== undefined) return { outcome: 'crashed', message: revision.refused }
   return invoke(env, {
     name: scriptName(revision),
     outbound: {
       runId,
       botId: revision.botId,
       workflowId: revision.workflowId,
-      grants: terms.grants,
-      secrets: terms.secrets,
+      grants: revision.grants,
+      secrets: revision.secrets,
       ...(interaction === undefined ? {} : { interaction }),
       ...(personId === undefined ? {} : { personId }),
     },
@@ -398,7 +392,7 @@ const WITHHELD = "[withheld: the workflow's secrets could not be read to redact 
  */
 const redacted = async (
   bot: DurableObjectStub<BotBroker>,
-  revision: EnabledRevision,
+  revision: CheckedRevision,
   { runId, hidden }: { readonly runId: string; readonly hidden: ReadonlyArray<string> },
   error: string | null,
   logs: ReadonlyArray<string>,
@@ -436,7 +430,7 @@ export const recorder =
     ctx: ExecutionContext,
     storage: Storage,
     bot: DurableObjectStub<BotBroker>,
-    revision: EnabledRevision,
+    revision: CheckedRevision,
     { runId, event, receivedAt, hidden = [] }: RecordOptions,
   ) =>
   (outcome: WorkflowRunOutcome, error: string | null, logs: ReadonlyArray<string>) => {
