@@ -1,9 +1,11 @@
-import type { Storage } from '@textile/storage'
+import { createDecipheriv } from 'node:crypto'
+import { type Storage, sealContext } from '@textile/storage'
 import { inMemoryStorage } from '@textile/storage/testing'
 import { expect, it } from 'vitest'
 import {
   createSecretVault,
   createTokenVault,
+  deriveVaultKeys,
   resealStoredEnvelopes,
   tokenMark,
 } from '../src/vault.ts'
@@ -146,7 +148,7 @@ it('seals every stored token and secret under the vault key again, unread, and n
   const options = { derivedKeys: true, log: (message: string) => logged.push(message) }
   expect(await resealStoredEnvelopes(KEY, storage, options)).toMatchObject({ resealed: 2, left: 0 })
 
-  expect(await storage.envelopesSealedAs('v1.')).toEqual({ tokens: [], secrets: [] })
+  expect(await storage.envelopesSealedAs('v1.')).toEqual({ tokens: [], secrets: [], revisions: [] })
   expect(await createTokenVault(KEY, storage).load(BOT_ID)).toMatchObject({
     token: 'old-bot-token',
   })
@@ -359,6 +361,58 @@ it('brings a bot online whose token another host seals again meanwhile', async (
   expect((await vault.loadOnline())[0]?.token).toBe('private-bot-token')
   // Not for a token since replaced.
   expect(await vault.setOffline(BOT_ID, 'another-token', { rejectedCode: 4004 })).toBe(false)
+  await storage.close()
+})
+
+it('seals revisions’ terms again as the vault key changes, still as they were published', async () => {
+  const storage = await inMemoryStorage()
+  const { workflowId, revision } = await storage.publishWorkflow({
+    botId: BOT_ID,
+    name: 'greeter',
+    source: '',
+    packages: [],
+    grants: { operations: [], families: [], hosts: [], agents: [] },
+    events: [],
+    intents: 0,
+    route: true,
+    schedules: [],
+    actorId: BOT_ID,
+  })
+  const sealed = { botId: BOT_ID, workflowId, revision }
+  const terms = {
+    code: 'a',
+    activity: null,
+    grants: { operations: [], families: ['message'], hosts: [], agents: [] },
+    secrets: [],
+    database: false,
+  }
+  const before = await createSecretVault(KEY, storage, { derivedKeys: true }).sealTerms(
+    sealed,
+    terms,
+  )
+  await storage.sealRevision(workflowId, revision, null, before)
+
+  const changed = await resealStoredEnvelopes(NEW_KEY, storage, {
+    derivedKeys: true,
+    alsoOpens: [KEY],
+  })
+
+  expect(changed).toMatchObject({ resealed: 1, left: 0 })
+  const seal = (await storage.loadWorkflowRevision(BOT_ID, 'greeter', revision))?.seal ?? ''
+  expect(seal).toMatch(new RegExp(`^v2\\..*\\.${changed.secretKeyId}$`))
+  const [, iv = '', tag = '', ciphertext = ''] = seal.split('.')
+  const opening = createDecipheriv(
+    'aes-256-gcm',
+    deriveVaultKeys(NEW_KEY).secret,
+    Buffer.from(iv, 'base64url'),
+  )
+    .setAAD(Buffer.from(sealContext(sealed)))
+    .setAuthTag(Buffer.from(tag, 'base64url'))
+  const opened = Buffer.concat([
+    opening.update(Buffer.from(ciphertext, 'base64url')),
+    opening.final(),
+  ])
+  expect(JSON.parse(opened.toString())).toEqual(terms)
   await storage.close()
 })
 

@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto'
+import type { SealedFor } from './terms.ts'
 import { decode, encode, FEED_PATH, RPC_PATH } from './wire.ts'
+
+export { type RevisionTerms, type SealedFor, sealContext, termsOf } from './terms.ts'
 
 /**
  * What a workflow revision may do: catalog operation IDs, operation families, outbound hosts, and
@@ -52,6 +55,8 @@ export interface WorkflowRevision {
   readonly database: boolean
   /** Whether it carries a Discord Activity's static files, read with `loadActivityFiles`. */
   readonly activity: boolean
+  /** Its terms (`RevisionTerms`), sealed as it was published; null for one from before seals. */
+  readonly seal: string | null
   /** The Discord user ID of the human who published it. */
   readonly publishedBy: string
   readonly publishedAt: Date
@@ -103,6 +108,14 @@ export interface SealedSecret {
 export interface SealedEnvelopes {
   readonly tokens: ReadonlyArray<{ readonly botId: string; readonly sealedToken: string }>
   readonly secrets: ReadonlyArray<SealedSecret & { readonly botId: string }>
+  readonly revisions: ReadonlyArray<SealedFor & { readonly seal: string }>
+}
+
+/** A kept revision published before revisions were sealed. */
+export interface UnsealedRevision
+  extends SealedFor,
+    Pick<WorkflowRevision, 'name' | 'publishedBy' | 'publishedAt'> {
+  readonly enabled: boolean
 }
 
 /** An enabled revision as `enabledRevisions` lists it: everything but its source and bundle. */
@@ -763,7 +776,18 @@ export interface Storage {
    * is still stored. Unlike `storeSealedSecret`, it keeps when the secret was set.
    */
   readonly resealSecret: (botId: string, name: string, from: string, to: string) => Promise<void>
-  /** Every bot's stored tokens and secrets whose envelopes start with `prefix`. */
+  /**
+   * Store the seal of a revision that has the seal `from`, or none when null: as it's published, and
+   * when its key is changed. False, changing nothing, when it has another or is gone.
+   */
+  readonly sealRevision: (
+    workflowId: string,
+    revision: number,
+    from: string | null,
+    to: string,
+  ) => Promise<boolean>
+  readonly unsealedRevisions: () => Promise<ReadonlyArray<UnsealedRevision>>
+  /** Every stored token, secret, and revision's seal whose envelope starts with `prefix`. */
   readonly envelopesSealedAs: (prefix: string) => Promise<SealedEnvelopes>
   /** The envelopes of the secrets among `names` that the bot has set. */
   readonly loadSealedSecrets: (
@@ -1003,6 +1027,8 @@ const REMOTE = {
   deleteSecret: true,
   listSecrets: true,
   resealSecret: true,
+  sealRevision: true,
+  unsealedRevisions: true,
   envelopesSealedAs: true,
   loadSealedSecrets: true,
   botDatabase: true,
@@ -1018,6 +1044,7 @@ const declaring = <R extends EnabledRevision>(revision: R): R => ({
   secrets: revision.secrets ?? [],
   database: revision.database ?? false,
   activity: revision.activity ?? false,
+  seal: revision.seal ?? null,
 })
 
 const rootMessage = (error: unknown): string =>

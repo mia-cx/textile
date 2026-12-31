@@ -42,6 +42,7 @@ import {
   TooLate,
   UNCANCELLED,
 } from './run.ts'
+import { RevisionRefused } from './terms.ts'
 
 const digest = (text: string) => createHash('sha256').update(text).digest()
 
@@ -139,11 +140,14 @@ export const deployed = async (env: Env, posted: DeployedRevision): Promise<Resp
 }
 
 /**
- * A 502 a bot host reads and passes on to the agent: Cloudflare's own refusal as it gave it, with
- * no token in it, and anything else only as a failure, logged here in full.
+ * A 502 a bot host reads and passes on to the agent: why the revision may not run, or Cloudflare's
+ * own refusal as it gave it, with no token in it, and anything else only as a failure, logged here
+ * in full.
  */
 const failed = (error: unknown) => {
-  if (error instanceof CloudflareError) return new Response(error.message, { status: 502 })
+  if (error instanceof CloudflareError || error instanceof RevisionRefused) {
+    return new Response(error.message, { status: 502 })
+  }
   log(`A deploy failed: ${String(error)}`)
   return new Response('The upload failed. Try again later.', { status: 502 })
 }

@@ -78,6 +78,9 @@ isolates, each run in a fresh process under a deadline. The isolate never sees t
   every address a hostname resolves to and every redirect target, refuses private, loopback,
   link-local, cloud metadata, and IPv4-mapped addresses, and connects to the address it checked.
 - **Logs are redacted.** Bot and interaction tokens in workflow logs and errors read `[redacted]`.
+- **Published means fixed.** Publishing a workflow seals its code, grants, secret names, and use of
+  the bot's database, under a key the database that stores them doesn't hold. Where workflows run on
+  Cloudflare, a revision that no longer matches its seal doesn't run.
 - **Changes are attributed.** Every workflow publish, enable, disable, and delete is recorded
   with the acting human's Discord user ID.
 

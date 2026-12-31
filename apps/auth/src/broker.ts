@@ -1,4 +1,5 @@
 import type { RemoteAnswer, RemoteCall } from '@textile/discord-api/remote'
+import type { RevisionTerms } from '@textile/storage'
 import type { BotServer } from './servers.ts'
 
 /** What central calls on a bot's `Bot` object in the broker (`apps/broker`). */
@@ -8,6 +9,7 @@ export interface AgentBroker {
   /** As `agent`, with the bot's stored token. Call it only for an agent `acting.ts` let through. */
   agentAsStored(botId: string, call: RemoteCall): RemoteAnswer
   setSecret(botId: string, name: string, value: string): void
+  sealTerms(botId: string, workflowId: string, revision: number, terms: RevisionTerms): string
   turn(queue: string, holdMs: number): Disposable
   /** The bot's own Discord user, as its stored token reads it. */
   user(botId: string): unknown

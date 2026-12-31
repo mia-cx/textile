@@ -32,7 +32,7 @@ import {
   storedSchedules,
   withSecrets,
 } from '@textile/isolate/cloud'
-import { connectStorage } from '@textile/storage'
+import { connectStorage, type RevisionTerms, sealContext } from '@textile/storage'
 import { Effect, Redacted } from 'effect'
 import { activitySignIn, type SignInAnswer, type TokenOwner } from './activity.ts'
 import { agentCalls } from './agent.ts'
@@ -434,6 +434,39 @@ export class Bot extends DurableObject<Env> {
     const keys = await importKeys(this.env.WORKFLOW_SECRET_KEY)
     const sealed = await sealEnvelope(keys, `secret:${botId}:${name}`, value)
     await (await this.#storage.get()).storeSealedSecret(botId, name, sealed)
+  }
+
+  /**
+   * Seal a revision's terms with the secret key, as central publishes it. Only central's binding
+   * calls it, with the terms it published; no run's request reaches it.
+   */
+  async sealTerms(
+    botId: string,
+    workflowId: string,
+    revision: number,
+    terms: RevisionTerms,
+  ): Promise<string> {
+    this.#serving(botId)
+    const keys = await importKeys(this.env.WORKFLOW_SECRET_KEY)
+    return sealEnvelope(keys, sealContext({ botId, workflowId, revision }), JSON.stringify(terms))
+  }
+
+  /** The terms in a revision's seal, or undefined when it isn't that revision's. */
+  async openTerms(
+    botId: string,
+    workflowId: string,
+    revision: number,
+    seal: string,
+  ): Promise<RevisionTerms | undefined> {
+    this.#serving(botId)
+    const keys = await importKeys(this.env.WORKFLOW_SECRET_KEY)
+    const context = sealContext({ botId, workflowId, revision })
+    try {
+      return JSON.parse(await openEnvelope(keys, context, seal, `The seal of ${context}`))
+    } catch (error) {
+      log(String(error))
+      return undefined
+    }
   }
 
   /** The bot's secrets among `names` that are set, opened with the secret key. */
