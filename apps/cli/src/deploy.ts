@@ -1,29 +1,14 @@
 import { findBot } from './bot.ts'
-import { CONFIG_FILE, type Grants, grantLines, grantsBeyond, readConfig } from './config.ts'
+import { CONFIG_FILE, grantLines, grantsBeyond, readConfig } from './config.ts'
 import { readWorkflow } from './project.ts'
-import { mcpRequest, RelayError, SignInError, savedLogin } from './relay.ts'
+import { RelayError, SignInError, savedLogin } from './relay.ts'
+import { callTool, type Listing, type Revision } from './tools.ts'
 
-const PROTOCOL = '2025-06-18'
 /**
  * Publishing installs packages and waits its turn to build. Just under the five minutes after which
  * Node's fetch gives up by itself, without saying why.
  */
 const PUBLISH_TIMEOUT_MS = 290_000
-
-/** What `discord_workflow_list` says about each workflow, as far as a deploy reads it. */
-interface Listing {
-  readonly workflows: ReadonlyArray<{
-    readonly name: string
-    readonly enabled: { readonly grants: Grants } | null
-  }>
-}
-
-/** What publishing and enabling answer. */
-interface Revision {
-  readonly revision: number
-  readonly route: string | null
-  readonly schedules: ReadonlyArray<string>
-}
 
 export interface DeployOptions {
   /** The project's directory, which holds textile.toml. */
@@ -34,40 +19,6 @@ export interface DeployOptions {
   readonly yes: boolean
   /** Shows the person a line. */
   readonly print: (line: string) => void
-}
-
-/** Call one of Textile's tools as the bot of `botToken`. A refusal carries the tool's own words. */
-const callTool = async <A>(
-  botToken: string,
-  name: string,
-  args: object,
-  timeoutMs?: number,
-): Promise<A> => {
-  const [answer] = await mcpRequest(
-    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
-    PROTOCOL,
-    { botToken, timeoutMs },
-  )
-  const result = answer?.result as
-    | {
-        readonly isError?: boolean
-        readonly content: ReadonlyArray<{ readonly text: string }>
-        readonly structuredContent: {
-          readonly data: A
-          readonly error?: { readonly message: string; readonly suggestion?: string }
-        }
-      }
-    | undefined
-  if (result === undefined) {
-    throw new RelayError(answer?.error?.message ?? 'Textile gave no answer.')
-  }
-  if (!result.isError) return result.structuredContent.data
-  const { error } = result.structuredContent ?? {}
-  throw new RelayError(
-    error === undefined
-      ? (result.content[0]?.text ?? 'Textile gave no reason.')
-      : [error.message, error.suggestion].filter(Boolean).join('\n'),
-  )
 }
 
 /** Run `work`, naming what failed in front of the reason. */

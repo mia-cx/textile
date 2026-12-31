@@ -71,6 +71,7 @@ const undeclared = {
       /^(apps|packages)\/[^/]+\/(wrangler\.jsonc|\.dev\.vars\.example)$/,
     ],
   },
+  'apps/cli': { tests: [/^apps\/docs\/content\//, /^packages\/isolate\/(runtime|src)\//] },
   'apps/dispatch': { tests: ['apps/broker', /^apps\/auth\/test\/workerd\.ts$/] },
 }
 
