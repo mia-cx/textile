@@ -112,9 +112,12 @@ export const savedBotToken = async () =>
     await readFile(join(configDirectory(), 'bot.env'), 'utf8').catch(() => ''),
   )?.[1]
 
-/** Run `task` while holding a lock file shared by every bridge using this login. */
-const locked = async <A>(task: () => Promise<A>): Promise<A> => {
-  const lock = `${loginPath()}.lock`
+/**
+ * Run `task` while holding the lock file of the login saved at `file`, which every bridge that
+ * refreshes it and every sign-in that replaces it take in turn.
+ */
+export const locked = async <A>(file: string, task: () => Promise<A>): Promise<A> => {
+  const lock = `${file}.lock`
   for (;;) {
     try {
       await writeFile(lock, String(process.pid), { flag: 'wx', mode: 0o600 })
@@ -141,7 +144,7 @@ const locked = async <A>(task: () => Promise<A>): Promise<A> => {
  * take turns: whoever finds login.json already rotated uses that result instead.
  */
 const refresh = (stale: Login) =>
-  locked(async () => {
+  locked(loginPath(), async () => {
     const current = await readLogin()
     if (current.refresh_token !== stale.refresh_token) return current
     const response = await fetch(new URL('/token', current.resource), {
@@ -162,7 +165,7 @@ const refresh = (stale: Login) =>
     if (!response.ok) {
       if ((await refusalOf(response)).error !== 'invalid_grant')
         throw new RelayError(`Discord login refresh failed (HTTP ${response.status}).`)
-      // A sign-in with --replace does not take the lock and may have rotated the file meanwhile.
+      // Someone may have moved a login made on another machine here meanwhile, without the lock.
       const latest = await readLogin()
       if (latest.refresh_token !== current.refresh_token) return latest
       throw new SignInError('Discord login expired. Run the login helper again.')
