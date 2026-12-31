@@ -80,6 +80,21 @@ textile.cx" becoming "open the Servers page" if only that page asks:
 > server, we record your Discord user ID, the feature, the server's ID, and when, and the bot's
 > managers can see that.
 
+## Needed before deploys from GitHub and `textile dev` go to production (#74)
+
+### 12. Is this wording right for the privacy policy?
+
+A bot can trust a GitHub repository to deploy it, and a developer can run a bot's code on their own
+computer. Both go under "Bots we host". The second one follows the sentence about passing events to
+workflows:
+
+> If you let a GitHub repository deploy a bot, we store its name, branch and workflow file, what it
+> may use, GitHub's numeric IDs for the repository and its owner, and who added it. We record the
+> repository and commit with each version it deploys.
+
+> While someone who manages the bot runs a workflow on their own computer, we send that workflow's
+> events there instead.
+
 ## Whenever it suits
 
 ### 8. Is `@mia-cx/textile` the right name for the command on npm?

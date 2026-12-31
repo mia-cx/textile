@@ -110,7 +110,8 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   in memory passes from one run to the next.
 - **Settings.** A workflow declares its per-server settings with `defineSettings`, which publishing
   reads. People with Manage Server change them with the feature's own command or at
-  `textile.cx/servers`, and Textile asks Discord whether they have it as they do.
+  `textile.cx/servers`, and Textile asks Discord whether they have it as they do. Which servers a bot
+  is in, its bot host says from memory: Textile stores no such list.
 - **Database.** Each bot gets its own D1 database, which every workflow that declares it shares
   through D1's own API, for real data like tables and ledgers; `db.batch()` commits as one
   transaction. Textile creates it the first time a workflow declares it, and agents query and
@@ -172,11 +173,13 @@ deploy API; the MCP tools are one client of it, and no client sends a whole bot 
   author's own files into one module, and Textile installs the packages and builds the bundle, so
   every client produces the same revision.
 - **Trusted publishing.** `textile login` uses the same browser sign-in and consent as MCP. CI
-  holds no Textile secret: a bot trusts a repo and branch, and Actions present GitHub's OIDC
-  token, as npm and PyPI do. A scoped deploy token covers other CI. Trusting a repo sets the most
-  it may grant; a publish asking for more waits for a human on textile.cx, and the audit log
-  records the publisher as the repo and commit. An agent maintaining a repo of workflows works
-  through PRs to that branch.
+  holds no Textile secret: a person trusts a repo, branch, and workflow file for a bot on
+  textile.cx, and Actions present GitHub's OIDC token with each request, on `push` and
+  `workflow_dispatch` only. Trusting a repo sets the most its workflows may use. A publish asking for
+  more, or replacing a workflow the repo didn't deploy, waits for a human on textile.cx, and the audit
+  log records the publisher as the repo and commit. An agent maintaining a repo of workflows works
+  through PRs to that branch. A scoped deploy token for other CI comes when someone needs it. The
+  design is in `apps/docs/research/github-deploys.md`.
 - **`discordjs_compat`.** Workflows import plain `discord.js`. As `nodejs_compat` does for
   `node:` modules in workerd, a compatibility flag maps `discord.js` and `@discordjs/*` imports
   to Textile's build: upstream code where it works, Workers-native versions of the Gateway client,
@@ -185,10 +188,13 @@ deploy API; the MCP tools are one client of it, and no client sends a whole bot 
   never change a published revision. The compat matrix in the docs lists what works, what is
   replaced, and what is refused.
 - **Bot environments.** Dev, staging, and production per bot, each its own Discord application,
-  with dev tunnels that run local code against live events and reload on save.
-- **Types and bindings.** Published TypeScript types for every hook (Gateway events, cron, HTTP
-  routes) and a typed `env` whose bindings (KV, schedules, routes, the Discord client) each bot
-  declares, as `@cloudflare/workers-types` and `wrangler.toml` do for Workers.
+  picked with `--env`.
+- **Local development.** `textile dev` deploys to the dev bot, then runs its workflows on the
+  developer's computer against live events, under the deployed grants, and reloads on save. The
+  computer never gets the bot's token or stored secrets, and uses a local database and secrets file.
+  While it's away, the deployed code runs. The design is in `apps/docs/research/local-development.md`.
+- **Types and bindings.** The CLI writes TypeScript types for every hook (Gateway events, cron, HTTP
+  routes). KV, schedules, secrets, and the database are typed imports from `textile`.
 
 ## Environments and deployment
 
@@ -273,4 +279,4 @@ recovery decision. `PLAN.md` describes that historical design.
 - Real-Discord smoke tests: voice send and receive, and a workflow.
 - Renaming the repository, packages, and deployment to Textile.
 - Before public sign-up: quotas, with a limit per person on scripts and publishes; billing; abuse
-  handling; and a `/servers` page that asks fewer bots as it opens (#316).
+  handling; and separate keys for Cloudflare's and Google's copies of stored bot tokens (#346).
