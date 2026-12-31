@@ -18,14 +18,16 @@ export default defineConfig({
           await cloudflare.adapt(builder)
           const entry = `${builder.getBuildDirectory('cloudflare')}/_worker.js`
           renameSync(entry, `${builder.getBuildDirectory('cloudflare-tmp')}/worker.js`)
-          // The adapter can serve assets and normalize URLs before running the SvelteKit handle.
+          // The adapter serves assets and SvelteKit answers data requests before the site's hooks and routes run.
           writeFileSync(
             entry,
             `import kit from '../cloudflare-tmp/worker.js';
+import { docsPageData } from '../../src/lib/server/docs.ts';
 import { redirectFromWww } from '../../src/lib/server/redirect.ts';
 export default {
   fetch(request, env, ctx) {
-      return redirectFromWww(new URL(request.url)) ?? kit.fetch(request, env, ctx);
+    const url = new URL(request.url);
+    return redirectFromWww(url) ?? docsPageData(env.ASSETS, url) ?? kit.fetch(request, env, ctx);
   }
 };
 `,
