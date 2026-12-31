@@ -990,9 +990,24 @@ export const createBotRuntimes = ({
       })
     return ticking
   }
+  let renewing = false
+  /** Renew this host's leases, unless a renewal is already under way. */
+  const renew = async () => {
+    if (renewing) return
+    renewing = true
+    try {
+      await leases.renew()
+    } catch (cause) {
+      log(`Renewing this host's leases failed: ${reason(cause)}`)
+    } finally {
+      renewing = false
+    }
+  }
   let cancelLoop = () => {}
   const loop = () => {
     cancelLoop = clock.schedule(() => {
+      // A pass renews only as it starts, and one waiting on a slow write may outlast the leases.
+      if (ticking !== undefined) void renew()
       void tick()
       loop()
     }, RECONCILE_MS)
