@@ -803,6 +803,40 @@ it('paces Identifies in one concurrency bucket across hosts, and splits the budg
   await storage.close()
 })
 
+it('leaves a bot offline that was let go while Discord was asked how to shard it', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(1000 * HOUR)
+  const clock = manualClock()
+  const vault = createTokenVault(KEY, storage)
+  await vault.store(BOT_ID, 'private-token-a')
+  let answers: Array<(response: Response) => void> = []
+  const bots = startHost(storage, clock, () => new Promise((resolve) => answers.push(resolve)))
+  const by = { actorId: ACTOR_ID, via: 'dashboard' } as const
+
+  // Discord fails, and the bot is let go before the host tries again.
+  await storage.holdBot(BOT_ID, by)
+  await vi.waitFor(() => expect(answers).toHaveLength(1))
+  answers[0]?.(new Response(null, { status: 503 }))
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  await storage.releaseBot(BOT_ID, by)
+  clock.advance(60_000)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect(answers).toHaveLength(1)
+
+  // Kept online again, it is let go before Discord answers.
+  answers = []
+  await storage.holdBot(BOT_ID, by)
+  await vi.waitFor(() => expect(answers).toHaveLength(1))
+  await storage.releaseBot(BOT_ID, by)
+  answers[0]?.(await gateway.discordFetch()(`${DISCORD_API_URL}/gateway/bot`))
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect((await vault.load(BOT_ID))?.online).toBeUndefined()
+
+  await bots.close()
+  await gateway.close()
+  await storage.close()
+})
+
 it('keeps a bot with enabled workflows online from its stored token until they are disabled', async () => {
   const storage = await inMemoryStorage()
   // Heartbeats are proven in the shard suite; keep them out of this window.

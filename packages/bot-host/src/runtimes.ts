@@ -23,7 +23,6 @@ import {
   type OnlineVaultBot,
   type TokenVault,
   tokenMark,
-  type VaultBot,
 } from './vault.ts'
 import { type BotVoice, createVoice, JOIN_TIMEOUT_MS, type Voice } from './voice.ts'
 
@@ -1023,8 +1022,11 @@ export const createBotRuntimes = ({
   void tick()
   loop()
 
-  /** Ask Discord how to shard the bot, then bring it online on every host. */
-  const bringOnline = async (botId: string, token: string) => {
+  /**
+   * Ask Discord how to shard the bot, then bring it online on every host; with `onlyHeld`, unless it
+   * was let go meanwhile.
+   */
+  const bringOnline = async (botId: string, token: string, onlyHeld = false) => {
     let gateway: GatewayBot | undefined
     try {
       gateway = await gatewayBot(token)
@@ -1037,8 +1039,8 @@ export const createBotRuntimes = ({
         botId,
         clock.schedule(() => {
           onlineRetries.delete(botId)
-          // A newer token may be stored by then, by another host.
-          void restore(botId, (stored) => stored.token === token)
+          // By then a newer token may be stored, by another host, or the bot let go.
+          void wake(botId, onlyHeld ? undefined : token)
         }, RETRY_MS),
       )
       return
@@ -1048,11 +1050,12 @@ export const createBotRuntimes = ({
     if (closed) return
     if (gateway === undefined) return void (await reject(botId, token))
     // Another host may have brought the bot online meanwhile, maybe with a newer token.
-    const started = await vault.setOnline(botId, token, {
+    const online = {
       shardCount: gateway.shards,
       gatewayUrl: gateway.url,
       until: clock.date() + IDLE_TIMEOUT_MS,
-    })
+    }
+    const started = await vault.setOnline(botId, token, online, onlyHeld)
     if (!started) return
     // This host already knows the limits, should any of its shards identify. A pass that heard of the
     // bot first may have started them, waiting on a gate that asks Discord again: they get this one.
@@ -1109,19 +1112,20 @@ export const createBotRuntimes = ({
     return user.id === botId && user.bot === true
   }
 
-  /** Bring a bot online from its stored token, if it is offline and `wanted` still says so. */
-  const restore = (botId: string, wanted: (stored: VaultBot) => boolean) =>
+  /**
+   * Bring an offline bot online from its stored token: while it is held, or, for an agent call that
+   * brought `token`, while that is still the token stored.
+   */
+  const wake = (botId: string, token?: string) =>
     write(lifecycle(botId), async () => {
       if (closed) return
       const stored = await vault.load(botId)
       if (stored === undefined) return log(`Bot ${botId} stays offline: it has no stored token.`)
+      const wanted = token === undefined ? stored.held : stored.token === token
       // Discord refused its token, or intents its workflows still declare.
-      if (!wanted(stored) || stored.rejectedCode !== null || stored.online !== undefined) return
-      await bringOnline(botId, stored.token)
+      if (!wanted || stored.rejectedCode !== null || stored.online !== undefined) return
+      await bringOnline(botId, stored.token, token === undefined)
     }).catch((cause) => log(`Bot ${botId} stays offline: ${reason(cause)}`))
-
-  /** Bring a bot that enabled workflows hold online, if it is offline. */
-  const wake = (botId: string) => restore(botId, (stored) => stored.held)
 
   /**
    * A request storage holds for the bot: an agent call central recorded, run as `use` runs one

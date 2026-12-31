@@ -694,8 +694,9 @@ export const methods = (env: Env) => {
         .first<{ checked_at: number }>()
       return row?.checked_at
     },
-    setBotOnline: async (botId: string, sealedToken: string, bot: BotOnline) => {
-      const offline = `id = ? AND sealed_token = ? AND online_until IS NULL AND rejected_code IS NULL`
+    setBotOnline: async (botId: string, sealedToken: string, bot: BotOnline, onlyHeld = false) => {
+      const offline = `id = ? AND sealed_token = ? AND online_until IS NULL AND rejected_code IS NULL
+        ${onlyHeld ? `AND ${HELD}` : ''}`
       const waiting = await db
         .prepare(`SELECT 1 FROM bots WHERE ${offline}`)
         .bind(botId, sealedToken)

@@ -411,9 +411,15 @@ export interface Storage {
   readonly botTeamCheckedAt: (botId: string) => Promise<number | undefined>
   /**
    * Bring an offline, unrefused bot online until `online.until`, with no sessions to resume, if
-   * its token is still `sealedToken`. Resolves whether it changed.
+   * its token is still `sealedToken`, and with `onlyHeld`, if it is still held. Resolves whether it
+   * changed.
    */
-  readonly setBotOnline: (botId: string, sealedToken: string, online: BotOnline) => Promise<boolean>
+  readonly setBotOnline: (
+    botId: string,
+    sealedToken: string,
+    online: BotOnline,
+    onlyHeld?: boolean,
+  ) => Promise<boolean>
   /**
    * Give an online bot that runs `from` shards the shard count and Gateway URL of `to`, if its
    * token is still `sealedToken`. It stays online, and bot hosts resume no session of the old
