@@ -553,7 +553,10 @@ export const methods = (env: Env) => {
       const { results } = await db
         .prepare(
           `SELECT id, client_name, created_at, last_used_at, (
-             SELECT json_group_array(bot_id) FROM client_grant_bots WHERE grant_id = client_grants.id
+             SELECT json_group_array(bot_id) FROM (
+               SELECT value AS bot_id FROM json_each(client_grants.bots)
+               UNION SELECT bot_id FROM client_grant_bots WHERE grant_id = client_grants.id
+             )
            ) AS bots
            FROM client_grants WHERE user_id = ? AND revoked_at IS NULL
            AND coalesce(last_used_at, created_at) >= ?
@@ -630,6 +633,18 @@ export const methods = (env: Env) => {
         rejectedCode: row.rejected_code,
         role: row.role,
       }))
+    },
+    managedBots: async (userId: string, teamSince: number): Promise<ReadonlyArray<string>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT bot_team.bot_id FROM bot_team
+           JOIN bot_team_checks ON bot_team_checks.bot_id = bot_team.bot_id
+           WHERE bot_team.user_id = ? AND bot_team.role = 'manage'
+           AND bot_team_checks.checked_at >= ? ORDER BY bot_team.bot_id`,
+        )
+        .bind(userId, teamSince)
+        .all<{ bot_id: string }>()
+      return results.map(({ bot_id }) => bot_id)
     },
     setBotTeam: async (botId: string, members: ReadonlyArray<TeamMember>, checkedAt: number) => {
       await db.batch([

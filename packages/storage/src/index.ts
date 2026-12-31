@@ -82,7 +82,7 @@ export interface ClientGrant {
   readonly createdAt: Date
   /** To the minute; null before the client's first request. */
   readonly lastUsedAt: Date | null
-  /** The bots it called Textile as, by ID. */
+  /** The bots it may act as without their tokens, and those it called Textile as with one, by ID. */
   readonly bots: ReadonlyArray<string>
 }
 
@@ -397,6 +397,11 @@ export interface Storage {
    * and without `teamSince`, as from a central that knows no roles, no team grants anything.
    */
   readonly linkedBots: (userId: string, teamSince?: number) => Promise<ReadonlyArray<LinkedBot>>
+  /**
+   * The bots, in ID order, that Discord named `userId` as managing when their team was last read, at
+   * `teamSince` or later. A token link counts for nothing here, and nor does the Read-only role.
+   */
+  readonly managedBots: (userId: string, teamSince: number) => Promise<ReadonlyArray<string>>
   /**
    * Up to `limit` bots whose team to read from Discord: first those naming `userId` whose team was
    * read before `before`, then hosted bots whose team was never read, then any other read before
@@ -842,6 +847,7 @@ const REMOTE = {
   loadBot: true,
   linkBot: true,
   linkedBots: true,
+  managedBots: true,
   createClientGrant: true,
   grantedBots: true,
   useGrantedBot: true,

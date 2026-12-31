@@ -11,7 +11,7 @@ import { MARK_PNG } from './mark.ts'
 
 const STYLES = `
 @font-face{font-family:"Geist Variable";font-style:normal;font-weight:100 900;font-display:block;src:url(${GEIST_WOFF2}) format("woff2-variations");unicode-range:${GEIST_UNICODE_RANGE}}
-:root{color-scheme:dark;--paper:#07060c;--ink:#f4f2fa;--text:#d9d6e4;--accent:#7a45f0;--focus:#b9a2ff}
+:root{color-scheme:dark;--paper:#07060c;--ink:#f4f2fa;--text:#d9d6e4;--muted:#9f9bb0;--sunken:#0b0a12;--rule:#221f2e;--rule-strong:#3a3549;--refused:#ff8091;--accent:#7a45f0;--focus:#b9a2ff}
 *{box-sizing:border-box}
 body{margin:0;min-height:100dvh;padding:1.25rem clamp(1.25rem,5vw,3rem) 3rem;background:var(--paper);color:var(--text);font:1.0625rem/1.6 "Geist Variable",ui-sans-serif,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 header{display:flex;align-items:center;gap:.625rem;color:var(--ink);font-size:1.25rem;font-weight:600;letter-spacing:-.02em}
@@ -27,6 +27,23 @@ code{color:var(--ink);font:.9em ui-monospace,"SF Mono",Menlo,Consolas,monospace}
 .primary:hover{background-color:color-mix(in srgb,var(--accent) 90%,black);box-shadow:inset 0 1px 0 rgb(255 255 255/.18),0 10px 34px -8px color-mix(in srgb,var(--accent) 90%,transparent)}
 .secondary{color:var(--ink);background:transparent;border-color:color-mix(in srgb,var(--ink) 34%,transparent)}
 .secondary:hover{border-color:var(--ink);background:color-mix(in srgb,var(--ink) 6%,transparent)}
+fieldset{max-width:40rem;min-width:0;margin:2.5rem 0 0;padding:0;border:0}
+legend,.add>label{display:block;padding:0;color:var(--ink);font-weight:550}
+.bot{display:flex;align-items:center;gap:.875rem;min-height:3.25rem;padding:.5rem 0;border-bottom:1px solid var(--rule);color:var(--ink);cursor:pointer}
+.bot bdi{min-width:0;overflow-wrap:anywhere}
+.bot code{margin-left:auto;color:var(--muted)}
+.bot input{flex:none;width:1.25rem;height:1.25rem;margin:0;accent-color:var(--accent);cursor:inherit}
+.add{max-width:40rem;margin-top:2.5rem}
+.field{display:flex;gap:.75rem;margin-top:.625rem}
+.field input{flex:1;min-width:0;min-height:3.25rem;padding:0 1rem;border:1px solid var(--rule-strong);border-radius:.75rem;background:var(--sunken);color:var(--ink);font:inherit}
+.field .button{flex:none}
+.field input[aria-invalid]{border-color:var(--refused)}
+.bot input:focus-visible,.field input:focus-visible,.hint a:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.hint{min-height:3em;margin-top:.625rem;color:var(--muted);font-size:1rem;line-height:1.5}
+.hint a{color:var(--focus)}
+.refused{color:var(--refused)}
+@media(max-width:30rem){.hint{min-height:4.5em}}
+.add+.actions{margin-top:1.5rem}
 `
 
 /** The hash a page's CSP allows its inline styles by, as `style-src 'sha256-…'` takes it. */
@@ -57,17 +74,48 @@ const signedIn = (user: string | undefined) =>
     ? "You're signed in with Discord."
     : `You're signed in as <strong>${escapeHtml(user)}</strong>.`
 
+/** The person's bots on the consent page, and why the one they last tried to add was refused. */
+interface Choices {
+  readonly offered: ReadonlyArray<{ readonly id: string; readonly name: string | null }>
+  readonly picked: ReadonlyArray<string>
+  readonly refused?: string | undefined
+}
+
+/**
+ * The bots to tick, and a field to add one by its token. A refusal takes the place of the field's
+ * hint, in room kept for it, so nothing below moves. The token is never shown again. `Add bot` is
+ * the form's first button, so it's what Enter in the field presses, never Connect.
+ */
+const choose = ({ offered, picked, refused }: Choices) => {
+  const rows = offered.map(
+    ({ id, name }) =>
+      `<label class="bot"><input type="checkbox" name="bot" value="${escapeHtml(id)}"${picked.includes(id) ? ' checked' : ''}><bdi>${escapeHtml(name ?? 'Unnamed bot')}</bdi><code>${escapeHtml(id)}</code></label>`,
+  )
+  const list =
+    rows.length === 0
+      ? ''
+      : `<fieldset><legend>Bots it can act as</legend>${rows.join('')}</fieldset>`
+  const hint =
+    refused === undefined
+      ? `<p class="hint" id="token-hint">Copy it from the bot’s page in the <a href="https://discord.com/developers/applications" target="_blank" rel="noreferrer">Discord Developer Portal</a>.</p>`
+      : `<p class="hint refused" id="token-hint" role="alert">${escapeHtml(refused)}</p>`
+  return `${list}<div class="add"><label for="token">${rows.length === 0 ? 'Your bot’s token' : 'Another bot’s token'}</label><div class="field"><input id="token" name="token" type="password" autocomplete="off" spellcheck="false" aria-describedby="token-hint"${refused === undefined ? '' : ' aria-invalid="true" autofocus'}><button class="button secondary" name="decision" value="add">Add bot</button></div>${hint}</div>`
+}
+
 /**
  * Asks to connect a third-party client. `origin` is where the code goes, which is what really
  * identifies the client; its name is only what it registered itself as. `grant` is the sealed
- * pending grant the answer carries back.
+ * pending grant the answer carries back. With `bots`, the person picks which of theirs it may act
+ * as; without, it acts only as bots whose tokens it holds.
  */
-export const consentPage = (sign: SignIn & { origin: string; grant: string }) => {
+export const consentPage = (
+  sign: SignIn & { origin: string; grant: string; bots?: Choices | undefined },
+) => {
   const client = escapeHtml(sign.client)
   return page(
     `Connect ${client} to Textile?`,
-    `${signedIn(sign.user)} Connecting lets <strong>${client}</strong>, at <code>${escapeHtml(sign.origin)}</code>, use Textile for you with the bot token it supplies.`,
-    `<form class="actions" method="post" action="/authorize"><input type="hidden" name="grant" value="${escapeHtml(sign.grant)}"><button class="button primary" name="decision" value="allow">Connect</button><button class="button secondary" name="decision" value="deny">Cancel</button></form>`,
+    `${signedIn(sign.user)} Connecting lets <strong>${client}</strong>, at <code>${escapeHtml(sign.origin)}</code>, use Textile for you ${sign.bots === undefined ? 'with the bot token it supplies' : 'as the bots you choose'}.`,
+    `<form method="post" action="/authorize"><input type="hidden" name="grant" value="${escapeHtml(sign.grant)}">${sign.bots === undefined ? '' : choose(sign.bots)}<div class="actions"><button class="button primary" name="decision" value="allow">Connect</button><button class="button secondary" name="decision" value="deny">Cancel</button></div></form>`,
   )
 }
 

@@ -5,10 +5,14 @@ import { Redacted } from 'effect'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import {
+  answerConsent,
+  beginLogin,
   community,
   discordOAuth,
-  login,
+  grantOf,
   loginConfig,
+  redeem,
+  returnFromDiscord,
 } from '../../../packages/login/test/fake-discord.ts'
 import { bundle, plain } from './workerd.ts'
 
@@ -64,7 +68,8 @@ const network = async (request: Request): Promise<Response> => {
   const route = url.pathname.replace('/api/v10', '')
   discordCalls.push(`${bot.name} ${route}`)
   if (route === '/users/@me') return Response.json({ id, username: bot.name, bot: true })
-  if (route === '/applications/@me') return Response.json({ id, flags: 0, ...bot.application })
+  if (route === '/applications/@me')
+    return Response.json({ id, flags: 0, bot: { id, username: bot.name }, ...bot.application })
   return Response.json({ message: 'Unknown', code: 10003 }, { status: 404 })
 }
 
@@ -117,13 +122,41 @@ const whoAmI = async (args: object = {}, headers?: Record<string, string>): Prom
 const storeToken = (botId: string, token: string) =>
   createTokenVault(VAULT_KEY, storage, { derivedKeys: true }).store(botId, token)
 
+/** The confirm page as the person's agent signs in, and how they answer it. */
+const consent = async () => {
+  const started = await beginLogin(central, ORIGIN)
+  const html = await (await returnFromDiscord(central, started)).response.text()
+  const answer = (
+    page: string,
+    decision: 'allow' | 'add',
+    fields: Parameters<typeof answerConsent>[5],
+  ) => answerConsent(central, started, grantOf(page), decision, undefined, fields)
+  /** Sign in as the agent that got the code in `answered`. */
+  const finish = async (answered: Response) => {
+    const code = new URL(answered.headers.get('location') ?? '').searchParams.get('code') ?? ''
+    const params = {
+      grant_type: 'authorization_code',
+      code,
+      code_verifier: started.verifier,
+      client_id: started.clientId,
+      redirect_uri: started.redirect,
+      resource: `${ORIGIN}/mcp`,
+    }
+    const redeemed = await redeem(central, params, ORIGIN)
+    expect(redeemed.status).toBe(200)
+    accessToken = ((await redeemed.json()) as { access_token: string }).access_token
+  }
+  return { html, answer, finish }
+}
+
+/** The bots a confirm page offers. */
+const offeredIn = (html: string) =>
+  [...html.matchAll(/name="bot" value="(\d+)"/g)].map(([, id]) => id)
+
 /** Sign the person's agent in, letting it act as `botIds`. */
 const connect = async (botIds: ReadonlyArray<string>) => {
-  accessToken = (await login(central, ORIGIN)).tokens.access_token
-  await server.sql(
-    'UPDATE client_grants SET bots = ? WHERE rowid = (SELECT max(rowid) FROM client_grants)',
-    JSON.stringify(botIds),
-  )
+  const { html, answer, finish } = await consent()
+  await finish(await answer(html, 'allow', { bots: botIds }))
 }
 
 beforeAll(async () => {
@@ -202,12 +235,80 @@ beforeEach(async () => {
     await storeToken(id, token)
   }
   await storage.takeBotRequests()
+  // Whoever managed each bot in the test before is forgotten, so it's read from Discord again.
+  await server.sql('DELETE FROM bot_team_checks')
 })
 
 afterAll(async () => {
   await mf?.dispose()
   await storage?.close()
   await server?.close()
+})
+
+describe('choosing an agent’s bots as it connects', () => {
+  /** A bot Textile has never held a token of. */
+  const NEW = '345678901234567893'
+  const bringing = (application: object) => {
+    const token = tokenOf(NEW, 'new')
+    bots.set(NEW, { name: 'New', token, application })
+    return token
+  }
+
+  it('offers the bots Discord says they manage, and holds the agent to the first answer', async () => {
+    bots.set(SECOND, {
+      name: 'Second',
+      token: tokenOf(SECOND, 'stored'),
+      application: teamWith('developer'),
+    })
+    const { html, answer, finish } = await consent()
+    expect(offeredIn(html)).toEqual([FIRST, SECOND])
+    const first = await answer(html, 'allow', { bots: [FIRST] })
+    // Going back and ticking more gives the same agent nothing more.
+    expect((await answer(html, 'allow', { bots: [FIRST, SECOND] })).status).toBe(302)
+    await finish(first)
+    expect(await whoAmI()).toBe('First')
+    expect(await whoAmI({ bot_id: SECOND })).toContain('This client may not act as that bot.')
+    // The dashboard shows what it may act as before it has.
+    expect((await storage.clientGrants(HUMAN))[0]?.bots).toEqual([FIRST])
+  })
+
+  it('leaves out a bot whose team only lets them look, though they called with its token', async () => {
+    await connect([])
+    await whoAmI({}, { 'x-discord-bot-token': tokenOf(OTHERS, 'stored') })
+    bots.set(SECOND, {
+      name: 'Second',
+      token: tokenOf(SECOND, 'stored'),
+      application: teamWith('read_only'),
+    })
+    await server.sql('DELETE FROM bot_team_checks')
+    expect(offeredIn((await consent()).html)).toEqual([FIRST])
+  })
+
+  it('adds a bot its owner pastes the token of, for the agent to act as once it is stored', async () => {
+    const token = bringing(ownedBy(HUMAN))
+    const { html, answer, finish } = await consent()
+    const added = await (await answer(html, 'add', { token })).text()
+    expect(offeredIn(added)).toEqual([FIRST, SECOND, NEW])
+    expect(added).toContain('<bdi>New</bdi>')
+    await finish(await answer(added, 'allow', { bots: [NEW] }))
+    expect(await whoAmI()).toContain("it's ready in a few seconds")
+    // A bot host takes the token from storage and stores it.
+    const [request] = await storage.takeBotRequests()
+    expect(request?.botId).toBe(NEW)
+    await storeToken(NEW, token)
+    expect(await whoAmI()).toBe('New')
+  })
+
+  it('stores no token from someone Discord doesn’t name as managing its bot', async () => {
+    for (const application of [ownedBy(STRANGER), teamWith('read_only')]) {
+      const token = bringing(application)
+      const { html, answer } = await consent()
+      const refused = await (await answer(html, 'add', { token })).text()
+      expect(refused).toContain('You can’t add that bot'.replace('’', '&#39;'))
+      expect(offeredIn(refused)).toEqual([FIRST, SECOND])
+      expect(await storage.takeBotRequests()).toEqual([])
+    }
+  })
 })
 
 describe('an agent that sends no bot token', () => {

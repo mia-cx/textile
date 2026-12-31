@@ -26,6 +26,8 @@ const CLIENT_SECONDS = 30 * 24 * 3600
 // Each refresh issues a new envelope, so active logins never lapse; an idle one dies after this.
 const REFRESH_SECONDS = 30 * 24 * 3600
 const BODY_LIMIT = 16_384
+/** The confirm page's answer carries the sealed grant, which lists every bot the page offered. */
+const CONSENT_BODY_LIMIT = 65_536
 const random = () => randomBytes(32).toString('base64url')
 const challenge = (value: string) => createHash('sha256').update(value).digest('base64url')
 const now = () => Math.floor(Date.now() / 1000)
@@ -157,6 +159,23 @@ export interface ClientGrant {
   readonly userId: string
   readonly clientId: string
   readonly clientName: string
+  /** The bots the person let it act as, by application ID. */
+  readonly bots: ReadonlyArray<string>
+}
+
+/** A bot the confirm page offers: its application ID, and its name when Discord gave one. */
+const OfferedBot = Schema.Struct({ id: Schema.String, name: Schema.NullOr(Schema.String) })
+export type OfferedBot = typeof OfferedBot.Type
+
+/** A person's bots, for the confirm page to offer. */
+export interface BotChoices {
+  /** The bots Discord names `userId` as managing. */
+  readonly of: (userId: string) => Promise<ReadonlyArray<OfferedBot>>
+  /** Store a bot's token, once Discord says `userId` manages it, or say why not. */
+  readonly add: (
+    userId: string,
+    token: string,
+  ) => Promise<{ readonly bot: OfferedBot } | { readonly refused: string }>
 }
 
 /** Where client grants are kept, so a person can see the clients they connected and revoke one. */
@@ -185,6 +204,11 @@ export interface LoginConfig {
    * them, is refused, so its client signs in again. The site's own session has none and is let by.
    */
   readonly grants?: ClientGrantStore
+  /**
+   * Set, with `grants`, the confirm page lets the person choose which of their bots the client may
+   * act as, and add one. Unset, a client acts only as bots whose tokens it holds.
+   */
+  readonly bots?: BotChoices
   /** Reports failures sign-in carries on through, such as a failed join. Defaults to stderr. */
   readonly log?: (message: string) => void
 }
@@ -229,7 +253,7 @@ const safeRedirect = (value: string) => {
 }
 
 /** Read untrusted OAuth bodies with a byte limit, including chunked requests. */
-const readBody = async (request: Request) => {
+const readBody = async (request: Request, limit = BODY_LIMIT) => {
   const reader = request.body?.getReader()
   if (reader === undefined) throw new Error('Missing body')
   const chunks: Uint8Array[] = []
@@ -239,7 +263,7 @@ const readBody = async (request: Request) => {
       const chunk = await reader.read()
       if (chunk.done) return Buffer.concat(chunks).toString('utf8')
       size += chunk.value.byteLength
-      if (size > BODY_LIMIT) throw new Error('Body too large')
+      if (size > limit) throw new Error('Body too large')
       chunks.push(chunk.value)
     }
   } finally {
@@ -249,7 +273,8 @@ const readBody = async (request: Request) => {
 }
 
 /**
- * Discord-backed OAuth issuer and resource gate. Bot credentials never enter this module.
+ * Discord-backed OAuth issuer and resource gate. A bot's token enters it only when a person adds
+ * the bot on the confirm page: it goes straight to `config.bots`, and into no page, envelope, or log.
  * Login state and Discord grants travel in purpose-bound AES-GCM envelopes, not a database.
  * Authorization codes and refresh envelopes both enclose Discord's rotating refresh token, so
  * Discord rejects any replay, whichever replica receives it. No login state lives in memory.
@@ -774,6 +799,7 @@ export const createDiscordLogin = (
       challenge: flow.challenge,
       nonce: flow.nonce,
       sub: user.id,
+      user: name,
       discordRefresh: tokens.refresh_token,
       clientName: flow.clientName,
       // Named now, so answering one page twice is one consent.
@@ -788,34 +814,99 @@ export const createDiscordLogin = (
     // Textile's Discord application, never the client that registered here, so without this step
     // any client could collect a relay credential for whoever opens its link. The pending grant is
     // sealed into the page, and only this browser's cookie, on a same-origin POST, can confirm it.
-    const origin = new URL(text(flow.redirect)).origin
-    const page = consentPage({
-      client: text(flow.clientName),
-      origin,
-      user: name,
-      grant: await seal('grant', grant, FLOW_SECONDS),
-    })
-    // The answer lands here and, after its redirect, at the client.
-    return htmlPage(page, `'self' ${origin}`, cookie(text(flow.nonce)))
+    const offered = await offeredTo(user.id)
+    // Their only bot starts ticked. Of several, the person says which.
+    return confirmPage(grant, offered, offered.length === 1 ? offered.map(({ id }) => id) : [])
+  }
+
+  /** The person's bots, or none while they can't be read: they can still add one, or go on. */
+  const offeredTo = async (userId: string): Promise<ReadonlyArray<OfferedBot>> => {
+    try {
+      return (await config.bots?.of(userId)) ?? []
+    } catch (error) {
+      log(`Couldn't list the bots of Discord user ${userId}: ${reason(error)}`)
+      return []
+    }
   }
 
   /**
-   * The person's answer on the consent page. Connect records the client grant and issues the code;
-   * Cancel returns `access_denied`. A replayed answer can mint a second code, but both carry the same
-   * client grant and enclose the same Discord refresh token, so Discord honours only the first one
-   * redeemed.
+   * The confirm page for the pending `grant`, offering `offered` with those in `picked` ticked.
+   * What it offers is sealed with the grant, so an answer can't name a bot the page didn't show.
+   */
+  const confirmPage = async (
+    grant: JWTPayload,
+    offered: ReadonlyArray<OfferedBot>,
+    picked: ReadonlyArray<string>,
+    refused?: string,
+  ) => {
+    const origin = new URL(text(grant.redirect)).origin
+    const page = consentPage({
+      client: text(grant.clientName),
+      origin,
+      user: typeof grant.user === 'string' ? grant.user : undefined,
+      grant: await seal('grant', { ...grant, offered }, FLOW_SECONDS),
+      ...(config.bots === undefined ? {} : { bots: { offered, picked, refused } }),
+    })
+    // The answer lands here and, after its redirect, at the client.
+    return htmlPage(page, `'self' ${origin}`, cookie(text(grant.nonce)))
+  }
+
+  /** Add the bot whose token the person pasted, then show the page again, the bot on it and ticked. */
+  const addBot = async (
+    choices: BotChoices,
+    grant: JWTPayload,
+    offered: ReadonlyArray<OfferedBot>,
+    picked: ReadonlyArray<string>,
+    token: string,
+  ) => {
+    const userId = text(grant.sub)
+    if (!allowed(userId)) throw new DiscordAccessDenied()
+    if (token === '') return confirmPage(grant, offered, picked, "Paste the bot's token first.")
+    const added = await choices.add(userId, token).catch((error: unknown) => {
+      log(`Couldn't add a bot for Discord user ${userId}: ${reason(error)}`)
+      return { refused: "Textile couldn't add that bot. Try again in a minute." }
+    })
+    if ('refused' in added) return confirmPage(grant, offered, picked, added.refused)
+    const { bot } = added
+    return confirmPage(
+      grant,
+      [...offered.filter(({ id }) => id !== bot.id), bot],
+      [...picked, bot.id],
+    )
+  }
+
+  /**
+   * The person's answer on the confirm page. Connect records the client grant, with the bots they
+   * ticked, and issues the code; Cancel returns `access_denied`; Add bot shows the page again. A
+   * replayed answer can mint a second code, but both carry the same client grant, whose bots stay as
+   * first recorded, and enclose the same Discord refresh token, so Discord honours only the first
+   * one redeemed.
    */
   const authorizeConsent = async (request: Request) => {
     if (request.headers.get('origin') !== issuer) throw new Error('Invalid origin')
-    const params = new URLSearchParams(await readBody(request))
+    const params = new URLSearchParams(await readBody(request, CONSENT_BODY_LIMIT))
     const grant = await open('grant', text(params.get('grant')))
     checkBrowser(request, grant)
-    if (params.get('decision') !== 'allow') return toClient(grant, { error: 'access_denied' })
+    const decision = params.get('decision')
+    if (decision !== 'allow' && decision !== 'add') {
+      return toClient(grant, { error: 'access_denied' })
+    }
+    const offered = Schema.decodeUnknownSync(Schema.Array(OfferedBot))(grant.offered ?? [])
+    const picked = [...new Set(params.getAll('bot'))]
+    if (!picked.every((id) => offered.some((bot) => bot.id === id))) {
+      throw new Error('A bot the page did not offer')
+    }
+    const token = params.get('token')?.trim() ?? ''
+    // A token still in its field when they press Connect is a bot they meant to add.
+    if (config.bots !== undefined && (decision === 'add' || token !== '')) {
+      return addBot(config.bots, grant, offered, picked, token)
+    }
     const consent = {
       id: text(grant.grantId),
       userId: text(grant.sub),
       clientId: text(grant.clientId),
       clientName: text(grant.clientName),
+      bots: picked,
     }
     try {
       await config.grants?.create(consent)

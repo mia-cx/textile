@@ -9,6 +9,7 @@ import { connectStorage, type Storage } from '@textile/storage'
 import { Config, ConfigProvider, Effect } from 'effect'
 import { type AgentBroker, botOf } from './broker.ts'
 import { callRecorder, createCentral, type LocalTools, recordAgentCalls } from './central.ts'
+import { botChoices } from './consent.ts'
 import { createDashboard } from './dashboard.ts'
 import { teamRefresher } from './team.ts'
 import { tokenReplacer } from './token.ts'
@@ -128,8 +129,30 @@ const storedGrants = (storage: () => Promise<Storage>): ClientGrantStore => ({
   use: async (id, userId) => (await storage()).useClientGrant(id, userId),
 })
 
+/** Reads each bot's team through its broker with its stored token, when it's stale. */
+const teamsFrom = (bots: DurableObjectNamespace<AgentBroker>, storage: () => Promise<Storage>) =>
+  teamRefresher(storage, async (botId) => botOf(bots, botId).application(botId))
+
+/**
+ * The bots the confirm page offers, where agents may act as them without their tokens: central
+ * with storage, running the tools itself.
+ */
+const choicesFor = (
+  { BOT, BOT_HOST_SECRET, TOOLS_ON_WORKER = 'off' }: Env,
+  storage: (() => Promise<Storage>) | undefined,
+) =>
+  storage === undefined || BOT === undefined || !BOT_HOST_SECRET || TOOLS_ON_WORKER === 'off'
+    ? undefined
+    : botChoices({
+        bots: BOT,
+        storage,
+        refreshTeam: teamsFrom(BOT, storage),
+        record: callRecorder(storage, BOT_HOST_SECRET),
+      })
+
 const loginFor = (env: Env, storage: (() => Promise<Storage>) | undefined) =>
   Effect.gen(function* () {
+    const bots = choicesFor(env, storage)
     const { allowed, ...settings } = yield* Config.all({
       publicBaseUrl: Config.string('PUBLIC_BASE_URL'),
       clientId: Config.string('DISCORD_OAUTH_CLIENT_ID'),
@@ -148,6 +171,7 @@ const loginFor = (env: Env, storage: (() => Promise<Storage>) | undefined) =>
       ...(env.WAITLIST === undefined ? {} : { waitlistStore: d1Waitlist(env.WAITLIST) }),
       // Without storage, as where this only signs people in, no client has a grant to check.
       ...(storage === undefined ? {} : { grants: storedGrants(storage) }),
+      ...(bots === undefined ? {} : { bots }),
       log,
     })
   }).pipe(
@@ -271,9 +295,7 @@ const centralFor = (
   const bots = env.BOT
   // Discord's record of who manages each bot, read through its broker with its stored token.
   const refreshTeam =
-    storage !== undefined && bots !== undefined
-      ? teamRefresher(storage, async (botId) => botOf(bots, botId).application(botId))
-      : undefined
+    storage !== undefined && bots !== undefined ? teamsFrom(bots, storage) : undefined
   const recordCall = storage === undefined ? undefined : callRecorder(storage, env.BOT_HOST_SECRET)
   return createCentral({
     hosts,

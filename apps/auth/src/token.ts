@@ -5,7 +5,8 @@
  * agent call with it would be. A bot host is asked to bring the bot online with it, storing it in
  * place of any old one, and the person is linked to it. Links made with an old token lapse once it's
  * replaced. Once a bot host stores a new token, the bot's change log records who brought it, from
- * the dashboard. The token never comes back in any answer.
+ * the dashboard. The token never comes back in any answer. The confirm page adds a bot the same way,
+ * but only for someone Discord names as managing it (`consent.ts`).
  */
 import type { RemoteAnswer } from '@textile/discord-api/remote'
 import { botIdFromToken } from './hosts.ts'
@@ -16,10 +17,13 @@ export type Brought = { readonly botId: string } | { readonly refused: string }
 export const tokenReplacer =
   ({
     verify,
+    refuses,
     record,
   }: {
     /** Check `token` with Discord as bot `botId`'s, through its broker. */
     readonly verify: (botId: string, token: string) => Promise<RemoteAnswer>
+    /** Why `actorId` may not bring the bot, going by what `verify` read, if they may not. */
+    readonly refuses?: (verified: unknown, actorId: string) => string | undefined
     /** Record a call with `token`, as central does for each agent call; rejects when it can't. */
     readonly record: (
       botId: string,
@@ -46,6 +50,8 @@ export const tokenReplacer =
           'Discord refused that token. Reset it in the Developer Portal and paste the new one.',
       }
     }
+    const refused = refuses?.(verified.value, actorId)
+    if (refused !== undefined) return { refused }
     // Checked with Discord just now, so an agent still calling with an old token can't displace it.
     const recorded = await record(botId, token, actorId, true, 'dashboard').then(
       () => true,

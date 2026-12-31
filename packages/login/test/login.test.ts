@@ -468,6 +468,93 @@ describe('Client grants', () => {
       await finishLogin(server, await beginLogin(server, undefined, undefined, name))
     expect(recorded.map(({ clientName }) => clientName)).toEqual(['Claude Code', 'MCP client'])
   })
+
+  describe('with the person’s bots to choose from', () => {
+    const FIRST = { id: '345678901234567890', name: 'First' }
+    const SECOND = { id: '345678901234567891', name: '<i>Second</i>' }
+    const TOKEN = 'private-bot-token'
+    /** A server whose person manages `bots`, and whose `add` takes `TOKEN` as the second bot's. */
+    const consenting = async (bots: ReadonlyArray<typeof FIRST>) => {
+      const { recorded, store } = grantStore()
+      const added: Array<string> = []
+      const server = signIn(discordOAuth(), {
+        grants: store,
+        log: () => {},
+        bots: {
+          of: async () => bots,
+          add: async (_, token) => {
+            added.push(token)
+            return token === TOKEN ? { bot: SECOND } : { refused: 'Discord refused that token.' }
+          },
+        },
+      })
+      const started = await beginLogin(server)
+      const html = await (await returnFromDiscord(server, started)).response.text()
+      const answer = (
+        page: string,
+        decision: 'allow' | 'add',
+        fields: Parameters<typeof answerConsent>[5],
+      ) => answerConsent(server, started, grantOf(page), decision, undefined, fields)
+      return { html, answer, recorded, added }
+    }
+    /** The bots `html` offers, and whether each is ticked. */
+    const offeredIn = (html: string) =>
+      [...html.matchAll(/name="bot" value="(\d+)"( checked)?/g)].map(([, id, ticked]) => [
+        id,
+        ticked !== undefined,
+      ])
+
+    it('grants the ones they ticked, and no bot the page didn’t show', async () => {
+      const { html, answer, recorded } = await consenting([FIRST, SECOND])
+      expect(offeredIn(html)).toEqual([
+        [FIRST.id, false],
+        [SECOND.id, false],
+      ])
+      expect(html).not.toContain('<i>')
+      const unseen = await answer(html, 'allow', { bots: [FIRST.id, '345678901234567892'] })
+      expect(unseen.status).toBe(400)
+      expect(recorded).toEqual([])
+      expect((await answer(html, 'allow', { bots: [SECOND.id, SECOND.id] })).status).toBe(302)
+      expect(recorded.map(({ bots }) => bots)).toEqual([[SECOND.id]])
+    })
+
+    it('ticks an only bot from the start', async () => {
+      expect(offeredIn((await consenting([FIRST])).html)).toEqual([[FIRST.id, true]])
+    })
+
+    it('adds a bot by its token without losing the sign-in, and never shows the token', async () => {
+      const { html, answer, recorded, added } = await consenting([])
+      expect(offeredIn(html)).toEqual([])
+      const refused = await (await answer(html, 'add', { token: 'private-wrong' })).text()
+      expect(refused).toContain('Discord refused that token.')
+      expect(refused).not.toContain('private-')
+      // Connect with a token still in the field adds that bot first, rather than dropping it.
+      const page = await (await answer(refused, 'allow', { token: ` ${TOKEN} ` })).text()
+      expect(added).toEqual(['private-wrong', TOKEN])
+      expect(recorded).toEqual([])
+      expect(offeredIn(page)).toEqual([[SECOND.id, true]])
+      expect(page).not.toContain('private-')
+      expect((await answer(page, 'allow', { bots: [SECOND.id] })).status).toBe(302)
+      expect(recorded.map(({ bots }) => bots)).toEqual([[SECOND.id]])
+    })
+
+    it('keeps what they ticked while they add another', async () => {
+      const { html, answer } = await consenting([FIRST])
+      for (const [token, offered] of [
+        ['', [[FIRST.id, true]]],
+        [
+          TOKEN,
+          [
+            [FIRST.id, true],
+            [SECOND.id, true],
+          ],
+        ],
+      ] as const) {
+        const page = await (await answer(html, 'add', { bots: [FIRST.id], token })).text()
+        expect(offeredIn(page)).toEqual(offered)
+      }
+    })
+  })
 })
 
 describe('Joining the waitlist at sign-in', () => {
