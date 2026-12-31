@@ -17,6 +17,7 @@ import {
   type OnlineVaultBot,
   type TokenVault,
   tokenMark,
+  type VaultBot,
 } from './vault.ts'
 import { type BotVoice, createVoice, JOIN_TIMEOUT_MS, type Voice } from './voice.ts'
 
@@ -1029,7 +1030,8 @@ export const createBotRuntimes = ({
         botId,
         clock.schedule(() => {
           onlineRetries.delete(botId)
-          void use(botId, token)
+          // A newer token may be stored by then, by another host.
+          void restore(botId, (stored) => stored.token === token)
         }, RETRY_MS),
       )
       return
@@ -1100,16 +1102,19 @@ export const createBotRuntimes = ({
     return user.id === botId && user.bot === true
   }
 
-  /** Bring a bot that enabled workflows hold online from its stored token, if it is offline. */
-  const wake = (botId: string) =>
+  /** Bring a bot online from its stored token, if it is offline and `wanted` still says so. */
+  const restore = (botId: string, wanted: (stored: VaultBot) => boolean) =>
     write(lifecycle(botId), async () => {
       if (closed) return
       const stored = await vault.load(botId)
       if (stored === undefined) return log(`Bot ${botId} stays offline: it has no stored token.`)
       // Discord refused its token, or intents its workflows still declare.
-      if (!stored.held || stored.rejectedCode !== null || stored.online !== undefined) return
+      if (!wanted(stored) || stored.rejectedCode !== null || stored.online !== undefined) return
       await bringOnline(botId, stored.token)
     }).catch((cause) => log(`Bot ${botId} stays offline: ${reason(cause)}`))
+
+  /** Bring a bot that enabled workflows hold online, if it is offline. */
+  const wake = (botId: string) => restore(botId, (stored) => stored.held)
 
   /**
    * A request storage holds for the bot: an agent call central recorded, run as `use` runs one
