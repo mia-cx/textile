@@ -53,6 +53,7 @@ Other bot hosts apply it when the storage Worker notifies them, usually within m
 then, they can still relay the person's audio.
 While a bot host's notification connection is down, it relays nobody, and it checks everyone again
 once it reconnects. Opt-outs are stored as user IDs only, with the bot and server for a per-bot
+opt-out, and the ID of the click, so an older undo that Discord sends again never cancels a newer
 opt-out. The buttons answer while the bot is online.
 
 Discord neither documents nor supports bots receiving voice, so receiving is best-effort and may
