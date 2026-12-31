@@ -7,10 +7,10 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 import { writeTypes } from '../src/types.ts'
 
 const CLI = join(import.meta.dirname, '..')
-const ROOT = join(import.meta.dirname, '../../..')
+const ROOT_MODULES = join(import.meta.dirname, '../../../node_modules')
 const DOCS = join(import.meta.dirname, '../../docs/content')
 const RUNTIME = join(import.meta.dirname, '../../../packages/isolate/runtime/textile.js')
-const TSC = join(ROOT, 'node_modules/.bin/tsc')
+const TSC = join(ROOT_MODULES, '.bin/tsc')
 const TYPESCRIPT_BLOCK = /^( *)```ts\n([\s\S]*?)^ *```$/gm
 
 /**
@@ -131,7 +131,7 @@ it("types everything a workflow can import, the docs' examples, and the mistakes
   for (const [name, text] of Object.entries(files)) await writeFile(join(directory, name), text)
   await mkdir(join(directory, 'node_modules/@types'), { recursive: true })
   await symlink(join(CLI, 'node_modules/discord.js'), join(directory, 'node_modules/discord.js'))
-  await symlink(join(ROOT, 'node_modules/@types/node'), join(directory, 'node_modules/@types/node'))
+  await symlink(join(ROOT_MODULES, '@types/node'), join(directory, 'node_modules/@types/node'))
 
   await writeTypes(directory)
   const errors = await new Promise<string>((done) => {
