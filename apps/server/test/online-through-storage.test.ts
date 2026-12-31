@@ -263,10 +263,12 @@ it('gives up its bots within its grace period, while storage doesn’t answer it
       waiting.push(() => response.destroy())
       return
     }
-    const answer = await fetch(new URL(request.url ?? '/', server.connection.url), {
-      method: request.method ?? 'GET',
-      headers: { authorization: request.headers.authorization ?? '' },
-      ...(body !== '' && { body }),
+    // The host asks for `/` as it connects, and does without the feed of changes.
+    if (request.url !== '/rpc') return response.writeHead(request.url === '/' ? 200 : 404).end()
+    const answer = await fetch(new URL('/rpc', server.connection.url), {
+      method: 'POST',
+      headers: { authorization: `Bearer ${server.connection.secret}` },
+      body,
     })
     response.writeHead(answer.status).end(await answer.text())
   })

@@ -229,7 +229,7 @@ const EVENT_ID_HEADER = 'x-textile-event-id'
 export const routeDispatches = (
   { hosts, secret, self }: Membership & { readonly self: string },
   local: {
-    readonly bots: Pick<BotRuntimes, 'own'>
+    readonly bots: Pick<BotRuntimes, 'own' | 'serves'>
     readonly workflows: Pick<WorkflowHost, 'dispatch'>
   },
   log: (message: string) => void,
@@ -243,8 +243,11 @@ export const routeDispatches = (
   ): Promise<{ readonly failure: string; readonly retry: boolean } | undefined> => {
     const owner = ownerOf(hosts, event.botId)
     if (owner === self) {
-      // Its previous owner, on an older list, still serves the bot until it restarts.
-      if (!(await local.bots.own(event.botId))) return { failure: 'is another host', retry: true }
+      // Its previous owner, on an older list, still serves the bot until it restarts. A closing host
+      // claims no bot, but still runs what it accepted for those it holds.
+      const { bots } = local
+      if (!bots.serves(event.botId) && !(await bots.own(event.botId)))
+        return { failure: 'is another host', retry: true }
       local.workflows.dispatch(event)
       return undefined
     }
