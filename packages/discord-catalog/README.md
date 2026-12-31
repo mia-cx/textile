@@ -83,4 +83,4 @@ developer documentation; `permissionSources` records the revision last checked.
 
 ## License
 
-[MCX License v1.0](./LICENSE). Discord's API specification retains its own license.
+[Mozilla Public License 2.0](./LICENSE). Discord's API specification retains its own license.

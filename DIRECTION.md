@@ -3,7 +3,7 @@
 Textile is a Discord bot platform for agents, served over MCP. Agents drive their own bots
 through it: Discord API calls, online presence, automations, voice, and one-off scripts. Textile
 hosts no inference; it relays Discord to agents and runs agent-written code. Project code uses
-the MCX License v1.0; third-party materials retain their original licenses.
+the Mozilla Public License 2.0; third-party materials retain their original licenses.
 
 Textile is headed for a public, paid product with a free tier, billed through Discord itself.
 It is written first for people building AI agents, then for the Discord communities they serve.

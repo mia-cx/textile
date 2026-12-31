@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Deploy hand-written Discord bots to Textile from a terminal.",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MPL-2.0",
   "type": "module",
   "bin": {
     "textile": "./dist/bin.js"
