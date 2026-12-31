@@ -36,7 +36,7 @@ skip this step. To choose other bots, sign in again with `--replace`.
 
 Some relays [need your bot's token](connecting.md#with-a-bot-token) as well. Give it to the command
 in the `DISCORD_BOT_TOKEN` environment variable, or save it in `~/.config/discord-mcp/bot.env`. The
-variable wins when both are set, and either one is sent in place of the bots you ticked.
+variable wins when both are set. A saved token is used only for its own bot.
 
 ## 3. Start your bot
 

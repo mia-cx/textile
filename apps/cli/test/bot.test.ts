@@ -42,6 +42,9 @@ beforeEach(async () => {
   vi.stubEnv('DISCORD_BOT_TOKEN', undefined)
   vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const request = new Request(input, init)
+    if (request.headers.get('authorization') === 'Bot saved') {
+      return Response.json({ id: '345678901234567891', name: 'Another Bot' })
+    }
     if (new URL(request.url).host !== 'relay.test') throw new Error(`Asked ${request.url}`)
     const { params } = (await request.json()) as ToolCall
     sent.push([params.name, params.arguments.bot_id, request.headers.get('x-discord-bot-token')])
@@ -79,4 +82,15 @@ it.each([
 ])('$command needs no bot token: it names the bot in textile.toml', async ({ run, tools }) => {
   await run()
   expect(sent).toEqual(tools.map((tool) => [tool, BOT_ID, null]))
+})
+
+it('leaves out a saved token of another bot, but says so when it was set for this command', async () => {
+  await writeFile(join(directory, 'bot.env'), 'DISCORD_BOT_TOKEN=saved\n')
+  await showLogs({ directory, print, failed: false })
+  expect(sent).toEqual([['discord_workflow_logs', BOT_ID, null]])
+
+  vi.stubEnv('DISCORD_BOT_TOKEN', 'saved')
+  await expect(showLogs({ directory, print, failed: false })).rejects.toThrow(
+    'belongs to Another Bot',
+  )
 })

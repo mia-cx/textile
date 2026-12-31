@@ -14,13 +14,14 @@ export interface Bot {
  * The bot of application `applicationId`. The login names the bots it may act as, so its ID is
  * enough, and Textile checks it. A token in DISCORD_BOT_TOKEN, or else a saved one, is sent instead,
  * once Discord says it belongs to that application. Discord is asked directly, because Textile
- * brings a bot online as soon as it sees its token.
+ * brings a bot online as soon as it sees its token. A saved token of another bot is left out, since
+ * one is saved for every project on the computer; one set for this command is a mistake to report.
  */
 export const findBot = async (applicationId: string): Promise<Bot> => {
-  const botToken = process.env.DISCORD_BOT_TOKEN?.trim() || (await savedBotToken())
-  if (botToken === undefined) {
-    return { label: `application ${applicationId}`, acting: { botId: applicationId } }
-  }
+  const byId: Bot = { label: `application ${applicationId}`, acting: { botId: applicationId } }
+  const given = process.env.DISCORD_BOT_TOKEN?.trim()
+  const botToken = given || (await savedBotToken())
+  if (botToken === undefined) return byId
   const response = await fetch(APPLICATION_URL, {
     headers: { authorization: `Bot ${botToken}` },
     signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -34,10 +35,9 @@ export const findBot = async (applicationId: string): Promise<Bot> => {
     )
   }
   const { id, name } = (await response.json()) as { readonly id: string; readonly name: string }
-  if (id !== applicationId) {
-    throw new RelayError(
-      `The bot token belongs to ${name} (${id}), but textile.toml names application ${applicationId}.`,
-    )
-  }
-  return { label: `${name} (${id})`, acting: { botToken } }
+  if (id === applicationId) return { label: `${name} (${id})`, acting: { botToken } }
+  if (!given) return byId
+  throw new RelayError(
+    `The bot token belongs to ${name} (${id}), but textile.toml names application ${applicationId}.`,
+  )
 }
