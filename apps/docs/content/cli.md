@@ -84,6 +84,20 @@ Enabled welcome, revision 1
 - Deploying doesn't register slash commands. See
   [Register the command](building-bots.md#register-the-command).
 
+## Types
+
+```sh
+npm install --save-dev typescript @types/node discord.js
+textile types
+```
+
+This writes a `textile-types` folder, which tells your editor and `tsc` about the `textile` module,
+the Client's `schedules` option, and the `schedule` event. TypeScript finds it by itself unless your
+`tsconfig.json` has an `include` or `files` that leaves the folder out. Commit it with your code.
+
+`secrets.get` takes only the names in `textile.toml`, so run `textile types` again when you change
+them there, and after you update the command.
+
 ## npm packages
 
 List the packages your workflows import under `dependencies` in `package.json`, and install them with

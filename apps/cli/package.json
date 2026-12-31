@@ -11,5 +11,8 @@
   "dependencies": {
     "esbuild": "0.28.1",
     "smol-toml": "1.9.1"
+  },
+  "devDependencies": {
+    "discord.js": "14.27.0"
   }
 }
