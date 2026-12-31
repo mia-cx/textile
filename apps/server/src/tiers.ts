@@ -17,7 +17,7 @@ import type { Storage } from '@textile/storage'
 import { type Execute, json, type OwnerRoutes } from './relay.ts'
 import { botIdFromToken, ownerOf } from './router.ts'
 import { NOT_FORWARDED, routeOf, type ServeRoute } from './routes.ts'
-import { refuseUpgrade, VOICE_PATH, type VoiceUpgrade } from './voice.ts'
+import { BOT_HEADER, refuseUpgrade, TOKEN_HEADER, VOICE_PATH, type VoiceUpgrade } from './voice.ts'
 
 /** Where bot hosts are, and the secret that proves a request came through central. */
 export interface Membership {
@@ -76,6 +76,7 @@ export const forwardToBotHosts =
     const headers = new Headers(request.headers)
     for (const name of NOT_FORWARDED) headers.delete(name)
     headers.delete(ACTOR_HEADER)
+    headers.delete(BOT_HEADER)
     if (actorId !== undefined) headers.set(ACTOR_HEADER, actorId)
     headers.set('authorization', `Bearer ${secret}`)
     try {
@@ -139,7 +140,13 @@ export const forwardVoiceToBotHosts =
     const owner = ownerOf(hosts, botId)
     if (owner === undefined) return void refuseUpgrade(socket, moving('bot_host_unavailable'))
     // The upgrade's own headers go along, so the host can complete the WebSocket handshake.
-    const { host: _, cookie: __, [ACTOR_HEADER]: ___, ...headers } = request.headers
+    const {
+      host: _,
+      cookie: __,
+      [ACTOR_HEADER]: ___,
+      [BOT_HEADER]: ____,
+      ...headers
+    } = request.headers
     const send = owner.startsWith('https:') ? httpsRequest : httpRequest
     // The path and query only: a request target may also be in absolute form, naming central.
     const { pathname, search } = new URL(request.url ?? VOICE_PATH, 'http://central')
@@ -340,17 +347,30 @@ export const createBotHost = (
     upgrade,
     route: serveRoute,
   }: OwnerRoutes & {
-    readonly bots?: Pick<BotRuntimes, 'own'> | undefined
+    readonly bots?: Pick<BotRuntimes, 'own' | 'storedToken'> | undefined
     readonly workflows?: Pick<WorkflowHost, 'dispatch'> | undefined
   } = {},
 ) => {
   const expected = digest(`Bearer ${secret}`)
-  /** Central's credential and the bot's owner, or why this host won't serve the request. */
+  /**
+   * The bot token a request acts with, or why this host won't serve it: the one it brought, or,
+   * when it brought none, the stored one of the bot central says it may act as.
+   */
   const admit = async (headers: Headers) => {
     if (!timingSafeEqual(digest(headers.get('authorization') ?? ''), expected)) {
       return json(401, { error: 'unauthorized' })
     }
-    const credential = headers.get('x-discord-bot-token') ?? ''
+    const token = headers.get(TOKEN_HEADER)
+    const granted = headers.get(BOT_HEADER)
+    if (token === null && granted !== null) {
+      const refused = await serving(granted)
+      if (refused !== undefined) return refused
+      const stored = await bots?.storedToken(granted).catch(() => undefined)
+      return stored === undefined
+        ? moving('bot_host_unavailable')
+        : { credential: stored, botId: granted }
+    }
+    const credential = token ?? ''
     const botId = botIdFromToken(credential)
     if (botId === undefined) return json(403, { error: 'invalid_bot_token' })
     return (await serving(botId)) ?? { credential, botId }
@@ -407,7 +427,7 @@ export const createBotHost = (
         return void refuseUpgrade(socket, json(404, { error: 'not_found' }))
       }
       const headers = new Headers()
-      for (const name of ['authorization', 'x-discord-bot-token']) {
+      for (const name of ['authorization', TOKEN_HEADER, BOT_HEADER]) {
         const value = request.headers[name]
         if (typeof value === 'string') headers.set(name, value)
       }

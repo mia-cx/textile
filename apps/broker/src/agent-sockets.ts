@@ -13,6 +13,8 @@ export interface Connected {
   readonly userId: string
   /** The login's client grant, which its owner can revoke while the socket is open. */
   readonly grantId?: string
+  /** It connected without the bot's token, so its person must still manage the bot. */
+  readonly byGrant?: boolean
 }
 
 /** A close code for a socket this object is done with, and one for a connection that died. */
@@ -28,10 +30,10 @@ type Ended = 'replaced' | 'signedOut'
 const CONFIRM_MS = 5000
 const TAG = 'agent:'
 
-/** `state` holds one bot's sockets; `granted` says whether a socket's login still stands. */
+/** `state` holds one bot's sockets; `stands` says whether a socket's access still does. */
 export const agentSockets = (
   state: DurableObjectState,
-  granted: (grantId: string, userId: string) => Promise<boolean>,
+  stands: (connected: Connected) => Promise<boolean>,
 ) => {
   const waiting = new Map<string, (delivery: AgentDelivery) => void>()
 
@@ -61,8 +63,7 @@ export const agentSockets = (
     deliver: async (name: string, event: unknown): Promise<AgentDelivery> => {
       const [socket] = open(name)
       if (socket === undefined) return 'offline'
-      const { userId, grantId } = socket.deserializeAttachment() as Connected
-      if (grantId !== undefined && !(await granted(grantId, userId))) {
+      if (!(await stands(socket.deserializeAttachment() as Connected))) {
         finish(socket, 'signedOut')
         return 'offline'
       }

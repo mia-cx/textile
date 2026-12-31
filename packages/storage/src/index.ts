@@ -132,6 +132,8 @@ export interface NewClientGrant {
   readonly userId: string
   readonly clientId: string
   readonly clientName: string
+  /** The bots the person let it act as with their stored tokens, by application ID; none if omitted. */
+  readonly bots?: ReadonlyArray<string>
 }
 
 export interface WorkflowSummary {
@@ -253,10 +255,12 @@ export interface BotChange {
 export interface BotRequest {
   readonly botId: string
   /**
-   * An agent call's token, sealed for bot hosts; null when enabled workflows hold the bot, which
-   * runs on its stored token.
+   * An agent call's token, sealed for bot hosts; null when the bot runs on its stored token: while
+   * it is held online, or for an agent, `byAgent`.
    */
   readonly handoff: string | null
+  /** An agent acts as the bot on its stored token, so it's wanted online whether or not it is held. */
+  readonly byAgent?: boolean
 }
 
 /** Hears voice opt-out and bot changes as they commit. */
@@ -403,8 +407,24 @@ export interface Storage {
     tokenMark: string,
     grantId?: string,
   ) => Promise<void>
-  /** Record a consent. One already recorded stays as it is, revoked or not. */
+  /** Record a consent. One already recorded stays as it is, revoked or not, its bots included. */
   readonly createClientGrant: (grant: NewClientGrant) => Promise<void>
+  /**
+   * The bots `userId`'s client grant `id` may act as with their stored tokens, by application ID;
+   * none once it's revoked. It only limits: whether the person manages each bot is Discord's word.
+   */
+  readonly grantedBots: (id: string, userId: string) => Promise<ReadonlyArray<string>>
+  /**
+   * Record that the agent holding `userId`'s client grant `id` acts as a bot with its stored token.
+   * An online bot stays online until at least `until`; for an offline one, unless Discord refused
+   * its token, a bot host is asked to bring it online on that token.
+   */
+  readonly useGrantedBot: (
+    id: string,
+    userId: string,
+    botId: string,
+    until: number,
+  ) => Promise<void>
   /**
    * Whether client grant `id` is `userId`'s and not revoked, recording its use, at most once a
    * minute, when it is.
@@ -907,6 +927,8 @@ const REMOTE = {
   linkBot: true,
   linkedBots: true,
   createClientGrant: true,
+  grantedBots: true,
+  useGrantedBot: true,
   useClientGrant: true,
   clientGrants: true,
   revokeClientGrant: true,

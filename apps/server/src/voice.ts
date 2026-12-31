@@ -11,6 +11,12 @@ const KEEPALIVE_MS = 30_000
 /** Who opened a voice socket, and through which client grant, as central checked them. */
 const ACTOR_HEADER = 'x-discord-mcp-actor'
 const GRANT_HEADER = 'x-discord-mcp-grant'
+/**
+ * The bot a request acts as when it brings no token, which central checked it may. A bot host reads
+ * it only from requests carrying the secret, and only without a token.
+ */
+export const BOT_HEADER = 'x-discord-mcp-bot'
+export const TOKEN_HEADER = 'x-discord-bot-token'
 /** How often an open socket's grant is checked again. */
 const GRANT_CHECK_MS = 60_000
 /** WebSocket's "policy violation", which an agent revoked with its socket open is closed with. */
@@ -67,6 +73,11 @@ export interface VoiceUpgradeOptions {
   readonly grantStands?:
     | ((grantId: string, userId: string) => Promise<boolean | undefined>)
     | undefined
+  /**
+   * Whether Discord still names `userId` as managing the bot, or undefined while it can't say.
+   * Asked with `grantStands` of a socket opened without the bot's token.
+   */
+  readonly manages?: ((botId: string, userId: string) => Promise<boolean | undefined>) | undefined
   readonly grantCheckMs?: number
 }
 
@@ -78,17 +89,25 @@ export const createVoiceUpgrade = ({
   bots,
   checkToken,
   grantStands,
+  manages,
   grantCheckMs = GRANT_CHECK_MS,
 }: VoiceUpgradeOptions): VoiceUpgrade => {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_VOICE_MESSAGE_BYTES })
 
-  /** Close `ws` once the grant central admitted it by is revoked. */
-  const closeOnRevoke = (request: IncomingMessage, ws: WebSocket) => {
+  /**
+   * Close `ws` once the grant central admitted it by is revoked, or, for one opened without the
+   * bot's token, once its person no longer manages the bot.
+   */
+  const closeOnRevoke = (request: IncomingMessage, ws: WebSocket, botId: string) => {
     const { [ACTOR_HEADER]: userId, [GRANT_HEADER]: grantId } = request.headers
     if (grantStands === undefined || typeof userId !== 'string' || typeof grantId !== 'string')
       return
+    const byGrant = request.headers[TOKEN_HEADER] === undefined
+    const ended = async () =>
+      (await grantStands(grantId, userId)) === false ||
+      (byGrant && (await manages?.(botId, userId)) === false)
     const checks = setInterval(async () => {
-      if ((await grantStands(grantId, userId)) !== false) return
+      if (!(await ended())) return
       // An agent may leave the close unanswered, so its audio stops here, not once the socket ends.
       ws.removeAllListeners('message')
       ws.resume()
@@ -133,7 +152,7 @@ export const createVoiceUpgrade = ({
         if (admitted instanceof Response) return refuseUpgrade(socket, admitted)
         sockets.handleUpgrade(request, socket, head, (ws) => {
           const { voice, guildId, format } = admitted
-          closeOnRevoke(request, ws)
+          closeOnRevoke(request, ws, botId)
           if (!voice.attach(guildId, ws, format)) ws.close(1000, 'The bot left the voice channel.')
         })
       },

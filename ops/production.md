@@ -319,7 +319,7 @@ to staging with it. Google Cloud needs nothing new either: `textile-deployer`, n
 and access to its secrets come from `terraform/textile-gcp` in mia-cx/yggdrasil-spec.
 
 Production's bot hosts have no bundling Worker to call, because central publishes every workflow
-itself while `TOOLS_ON_WORKER` is `all`. Before setting it to `api` or `off` there, give the bundler a
+itself while `TOOLS_ON_WORKER` is `all`. Before setting it to `off` there, give the bundler a
 hostname and bot hosts `BUNDLER_URL` and `BUNDLER_SECRET`, as staging has. Otherwise bot hosts bundle
 in their own process.
 
@@ -962,8 +962,10 @@ on the Worker rather than on the bot host:
 | Setting | On the Worker | On the bot host |
 | --- | --- | --- |
 | `off` | nothing | every message |
-| `api` | the Discord API tools, their calls through the broker's `Bot` object for each bot | every other message |
-| `all` | every message, scripts and workflows through the bundling and dispatch Workers | the voice tools' calls, and voice sockets |
+| `all` | every message: Discord calls through the broker's `Bot` object for each bot, scripts and workflows through the bundling and dispatch Workers | the voice tools' calls, and voice sockets |
+
+With `off`, an agent needs its bot's token on every request: only `all` lets it act as the bots chosen
+at sign-in.
 
 Whatever the setting, the Worker binds the broker, `textile-broker-staging`, which `staging-central` in
 `ci.yml` deploys just before it, from the same commit. The broker refuses to deploy without its
@@ -979,10 +981,6 @@ done
 gcloud secrets versions access latest --secret textile-staging-storage-secret --project textile-515510 \
   | pnpm exec wrangler secret put STORAGE_SECRET --env staging
 ```
-
-To run the Discord API tools here, set `TOOLS_ON_WORKER` to `api` in a pull request. Once it
-deploys, the end to end check's `get_my_user` call runs on the Worker: the bot host's logs show no
-request for it. To turn them off, set it back.
 
 `all` runs scripts and publish probes on the dispatch Worker, so it waits for
 [workflows on Workers for Platforms](#workflow-routes-on-workers-for-platforms): the dispatch
@@ -1002,7 +1000,7 @@ Worker must exist before anything binds it. Once it does:
 
 Once it deploys, the end to end check's `initialize` answers from the Worker, and only voice
 reaches a bot host: publish and enable a workflow, set a secret, and run a script, and the bot
-host's logs show none of them. Setting it back to `api` switches back.
+host's logs show none of them. Setting it to `off` sends every message to bot hosts again.
 
 ## The old relay on olympus
 

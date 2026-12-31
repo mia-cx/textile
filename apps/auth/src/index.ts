@@ -60,10 +60,9 @@ export interface CentralEnv {
   readonly STORAGE?: Fetcher
   readonly STORAGE_SECRET?: string
   /**
-   * Which MCP messages run here rather than on the bot host that owns the bot: `api`, the Discord
-   * API tools' calls, through each bot's `Bot` object in `BOT`; `all`, every message but a voice
-   * tool's call, with scripts and workflows through `BUNDLER` and `DISPATCH` too; `off`, or
-   * unset, none.
+   * Which MCP messages run here rather than on the bot host that owns the bot: `all`, every message
+   * but a voice tool's call, through each bot's `Bot` object in `BOT`, and `BUNDLER` and `DISPATCH`
+   * for scripts and workflows; `off`, or unset, none.
    */
   readonly TOOLS_ON_WORKER?: string
   /** The broker's `Bot` objects, one per bot. Required unless `TOOLS_ON_WORKER` is `off`. */
@@ -197,59 +196,43 @@ const DISPATCH_URL = 'https://dispatch.internal/'
 const localToolsFor = (env: Env, storage: (() => Promise<Storage>) | undefined) => {
   const mode = env.TOOLS_ON_WORKER ?? 'off'
   if (mode === 'off') return undefined
-  if (mode !== 'api' && mode !== 'all')
-    throw new Error('TOOLS_ON_WORKER must be "off", "api", or "all".')
-  const bots = env.BOT
-  if (bots === undefined) throw new Error(`TOOLS_ON_WORKER is ${mode}, so BOT must be bound.`)
-  const { BUNDLER, BUNDLER_SECRET, DISPATCH, DISPATCH_SECRET } = env
+  if (mode !== 'all') throw new Error('TOOLS_ON_WORKER must be "off" or "all".')
+  const { BOT: bots, BUNDLER, BUNDLER_SECRET, DISPATCH, DISPATCH_SECRET } = env
   if (
-    mode === 'all' &&
-    (BUNDLER === undefined ||
-      !BUNDLER_SECRET ||
-      DISPATCH === undefined ||
-      !DISPATCH_SECRET ||
-      storage === undefined)
+    bots === undefined ||
+    BUNDLER === undefined ||
+    !BUNDLER_SECRET ||
+    DISPATCH === undefined ||
+    !DISPATCH_SECRET ||
+    storage === undefined
   )
     throw new Error(
-      'TOOLS_ON_WORKER is all, so BUNDLER, BUNDLER_SECRET, DISPATCH, DISPATCH_SECRET, and STORAGE must be set.',
+      'TOOLS_ON_WORKER is all, so BOT, BUNDLER, BUNDLER_SECRET, DISPATCH, DISPATCH_SECRET, and STORAGE must be set.',
     )
-  const code =
-    mode === 'all' &&
-    BUNDLER !== undefined &&
-    BUNDLER_SECRET &&
-    DISPATCH !== undefined &&
-    DISPATCH_SECRET &&
-    storage !== undefined
-      ? {
-          storage,
-          bundler: {
-            url: BUNDLER_URL,
-            secret: BUNDLER_SECRET,
-            fetch: (request: Request) => BUNDLER.fetch(request),
-          },
-          dispatch: {
-            url: DISPATCH_URL,
-            secret: DISPATCH_SECRET,
-            fetch: (request: Request) => DISPATCH.fetch(request),
-          },
-          activityHost: env.ACTIVITY_HOST || undefined,
-          log,
-        }
-      : undefined
+  const code = {
+    storage,
+    bundler: {
+      url: BUNDLER_URL,
+      secret: BUNDLER_SECRET,
+      fetch: (request: Request) => BUNDLER.fetch(request),
+    },
+    dispatch: {
+      url: DISPATCH_URL,
+      secret: DISPATCH_SECRET,
+      fetch: (request: Request) => DISPATCH.fetch(request),
+    },
+    activityHost: env.ACTIVITY_HOST || undefined,
+    log,
+  }
   let loaded: Promise<LocalTools> | undefined
   return {
     tools: () => {
       loaded ??= import('./tools.ts').then(({ localTools }) => localTools(bots, code))
       return loaded
     },
-    /** The workflow manager the tools use, for the dashboard, where workflows run here. */
-    workflows:
-      code === undefined
-        ? undefined
-        : () =>
-            import('./tools.ts').then(({ dashboardWorkflowsOn }) =>
-              dashboardWorkflowsOn(code, bots),
-            ),
+    /** The workflow manager the tools use, for the dashboard. */
+    workflows: () =>
+      import('./tools.ts').then(({ dashboardWorkflowsOn }) => dashboardWorkflowsOn(code, bots)),
   }
 }
 
@@ -283,7 +266,11 @@ const centralFor = (
     allowedOrigins: [...csv(env.ALLOWED_ORIGINS ?? ''), new URL(env.PUBLIC_BASE_URL).origin],
     publicBaseUrl: env.PUBLIC_BASE_URL,
     authorize: login.authorize,
-    ...(recordCall !== undefined && { record: recordAgentCalls(recordCall, log), refreshTeam }),
+    ...(storage !== undefined &&
+      recordCall !== undefined && {
+        record: recordAgentCalls(storage, recordCall, log),
+        refreshTeam,
+      }),
     ...(storage !== undefined && {
       dashboard: createDashboard({
         storage,

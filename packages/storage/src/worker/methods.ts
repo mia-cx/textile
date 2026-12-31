@@ -277,6 +277,17 @@ export const methods = (env: Env) => {
       )
       .bind(botId)
   /**
+   * A statement recording that an agent used the bot, only onto the person's own grant, and nothing
+   * once it's recorded.
+   */
+  const recordGrantUse = (grantId: string, userId: string, botId: string) =>
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO client_grant_bots (grant_id, bot_id)
+         SELECT id, ? FROM client_grants WHERE id = ? AND user_id = ?`,
+      )
+      .bind(botId, grantId, userId)
+  /**
    * What follows a change to a bot's workflows in its batch, after the `change` it records: its
    * intents, and whether they hold it online, may differ. Intents Discord refused may try again,
    * once the change landed; an offline bot its workflows hold waits for a bot host to bring it
@@ -431,9 +442,13 @@ export const methods = (env: Env) => {
     },
     takeBotRequests: async (): Promise<ReadonlyArray<BotRequest>> => {
       const { results } = await db
-        .prepare('DELETE FROM bot_requests RETURNING bot_id, handoff')
-        .all<{ bot_id: string; handoff: string | null }>()
-      return results.map(({ bot_id, handoff }) => ({ botId: bot_id, handoff }))
+        .prepare('DELETE FROM bot_requests RETURNING bot_id, handoff, by_agent')
+        .all<{ bot_id: string; handoff: string | null; by_agent: number }>()
+      return results.map(({ bot_id, handoff, by_agent }) => ({
+        botId: bot_id,
+        handoff,
+        ...(by_agent === 1 && { byAgent: true }),
+      }))
     },
     markToken: async (botId: string, sealedToken: string, tokenMark: string) => {
       await db
@@ -467,15 +482,7 @@ export const methods = (env: Env) => {
     },
     linkBot: async (userId: string, botId: string, tokenMark: string, grantId?: string) => {
       const now = Date.now()
-      // Only onto the person's own grant, and nothing once it's recorded.
-      if (typeof grantId === 'string')
-        await db
-          .prepare(
-            `INSERT OR IGNORE INTO client_grant_bots (grant_id, bot_id)
-             SELECT id, ? FROM client_grants WHERE id = ? AND user_id = ?`,
-          )
-          .bind(botId, grantId, userId)
-          .run()
+      if (typeof grantId === 'string') await recordGrantUse(grantId, userId, botId).run()
       // A repeat refreshes its time once an hour, so a token still being retried keeps its grace.
       const linked = await changed(
         db
@@ -499,14 +506,45 @@ export const methods = (env: Env) => {
         .bind(userId, botId, now - UNSTORED_LINK_MS, botId)
         .run()
     },
-    createClientGrant: async ({ id, userId, clientId, clientName }: NewClientGrant) => {
+    // The bots go in with the grant, in one row nothing updates later, so answering a consent
+    // again with other bots changes nothing.
+    createClientGrant: async ({ id, userId, clientId, clientName, bots = [] }: NewClientGrant) => {
       await db
         .prepare(
-          `INSERT INTO client_grants (id, user_id, client_id, client_name, created_at)
-           VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+          `INSERT INTO client_grants (id, user_id, client_id, client_name, created_at, bots)
+           VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
         )
-        .bind(id, userId, clientId, clientName, Date.now())
+        .bind(id, userId, clientId, clientName, Date.now(), JSON.stringify(bots))
         .run()
+    },
+    grantedBots: async (id: string, userId: string): Promise<ReadonlyArray<string>> => {
+      const grant = await db
+        .prepare(
+          'SELECT bots FROM client_grants WHERE id = ? AND user_id = ? AND revoked_at IS NULL',
+        )
+        .bind(id, userId)
+        .first<{ bots: string }>()
+      return grant === null ? [] : JSON.parse(grant.bots)
+    },
+    useGrantedBot: async (id: string, userId: string, botId: string, until: number) => {
+      const [, , woken] = await db.batch([
+        recordGrantUse(id, userId, botId),
+        db
+          .prepare(
+            `UPDATE bots SET online_until = max(online_until, ?)
+             WHERE id = ? AND online_until IS NOT NULL`,
+          )
+          .bind(until, botId),
+        // Added to a request already waiting, which may carry a newer token or lapse if it was only held.
+        db
+          .prepare(
+            `INSERT INTO bot_requests (bot_id, handoff, by_agent) SELECT id, NULL, 1 FROM bots
+             WHERE id = ? AND online_until IS NULL AND rejected_code IS NULL
+             ON CONFLICT (bot_id) DO UPDATE SET by_agent = 1 WHERE by_agent = 0`,
+          )
+          .bind(botId),
+      ])
+      if (woken !== undefined && woken.meta.changes > 0) await announce(botId)
     },
     useClientGrant: async (id: string, userId: string) => {
       const grant = await db

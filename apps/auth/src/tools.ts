@@ -1,11 +1,9 @@
 /**
- * The MCP tools central runs itself, on Cloudflare, as `TOOLS_ON_WORKER` says:
- *
- * - `api`: the Discord API tools, whose calls go to the bot's `Bot` object in the broker, which
- *   holds the bot's one rate limiter. Every other MCP message goes to the bot host that owns the bot.
- * - `all`: every message but a voice tool's call, which goes to the bot host holding the bot's
- *   voice. Scripts and workflows compile on the bundling Worker and run on the dispatch Worker, and
- *   the broker seals workflow secrets.
+ * The MCP tools central runs itself, on Cloudflare, with `TOOLS_ON_WORKER` set to `all`: every
+ * message but a voice tool's call, which goes to the bot host holding the bot's voice. The Discord
+ * API tools' calls go to the bot's `Bot` object in the broker, which holds the bot's one rate limiter
+ * and seals workflow secrets. Scripts and workflows compile on the bundling Worker and run on the
+ * dispatch Worker.
  *
  * Loaded only then, so the auth server alone never evaluates it.
  * apps/docs/research/central-on-workers.md has the design.
@@ -17,7 +15,10 @@ import { createMcpHandler, McpServer } from '@modelcontextprotocol/server'
 import { VOICE_TOOL_NAMES, voiceTools } from '@textile/bot-host/voice-tools'
 import {
   type AnyToolDef,
+  AuthorizationError,
+  type Authorize,
   authorizeWithPrincipal,
+  type McpSchema,
   type Principal,
   registerResources,
   registerTools,
@@ -43,14 +44,15 @@ import {
   remoteScriptTools,
   ScriptBuildError,
 } from '@textile/workflow-bundle'
-import { Effect, Layer, ManagedRuntime } from 'effect'
+import { Effect, Layer, ManagedRuntime, Schema } from 'effect'
 import guide from '../../docs/content/building-bots.md'
+import { actingBots } from './acting.ts'
 import { type AgentBroker, botOf } from './broker.ts'
-import { type Admitted, IDLE_TIMEOUT_MS, type LocalTools, toolCalled } from './central.ts'
+import { type Admitted, BOT_ID, IDLE_TIMEOUT_MS, type LocalTools, toolCalled } from './central.ts'
 import type { DashboardChange, DashboardWorkflows } from './dashboard.ts'
 import { tokenMark } from './hosts.ts'
 
-/** What scripts and workflows reach from here, with `TOOLS_ON_WORKER` set to `all`. */
+/** What the tools reach from here, besides the broker. */
 export interface AgentCode {
   readonly storage: () => Promise<Storage>
   readonly bundler: BundlerConnection
@@ -92,8 +94,6 @@ const inTurn = async <A>(
     turn[Symbol.dispose]()
   }
 }
-
-const API_TOOL_NAMES: ReadonlySet<string> = new Set(relayTools.map((tool) => tool.name))
 
 /** Who an agent's calls run as: the request's bot, with every scope the relay grants. */
 const PRINCIPAL: Principal = {
@@ -142,9 +142,13 @@ const guideResource = buildingBotsGuideResource(() => Effect.succeed(guide))
 /**
  * `discord_script_run` here: compiled on the bundling Worker, then run once on the dispatch
  * Worker, in the bot's turn, whose broker acts as the token this request's agent sent, named by
- * its mark.
+ * its mark, or as the stored one when it sent none.
  */
-const scriptRunOn = (code: AgentCode, bots: DurableObjectNamespace<AgentBroker>, mark: string) => {
+const scriptRunOn = (
+  code: AgentCode,
+  bots: DurableObjectNamespace<AgentBroker>,
+  mark: string | undefined,
+) => {
   const compiler = remoteScriptTools(code.bundler)
   const dispatch = remoteDispatch(code.dispatch)
   return defineScriptRun(({ source, grants, timeoutMs }) =>
@@ -175,7 +179,7 @@ const scriptRunOn = (code: AgentCode, bots: DurableObjectNamespace<AgentBroker>,
               script,
               grants,
               timeoutMs,
-              tokenMark: mark,
+              ...(mark === undefined ? {} : { tokenMark: mark }),
             },
             signal,
           ),
@@ -361,11 +365,18 @@ export const dashboardWorkflowsOn = async (
 /** Whose agent is connecting, as JSON, which only the bot's `Bot` object reads (apps/broker). */
 const CONNECTED_HEADER = 'x-textile-connected'
 
-/** Why Discord refuses the bot token a request brought, or undefined once it's checked. */
+/**
+ * Why Discord refuses the bot token a request brought, or undefined once it's checked. One that
+ * brought none was let in with Discord's word on the stored token (`acting.ts`).
+ */
 const checked = async (
   bots: DurableObjectNamespace<AgentBroker>,
   { botId, token, verified: accepted }: Admitted,
 ) => {
+  if (token === undefined) {
+    accepted?.()
+    return undefined
+  }
   const verified = await botOf(bots, botId)
     .verifyAgent(botId, token)
     .catch(() => undefined)
@@ -377,19 +388,138 @@ const checked = async (
   return undefined
 }
 
+/** One MCP request answered by `tools`, run in `runtime`, which ends with it. */
+const serveMcp = async <R>(
+  request: Request,
+  {
+    tools,
+    runtime,
+    authorize,
+    workflows,
+    acting,
+  }: {
+    readonly tools: ReadonlyArray<AnyToolDef>
+    readonly runtime: ManagedRuntime.ManagedRuntime<R, never>
+    readonly authorize: Authorize
+    /** Whether the workflow tools are among them, whose guide is then served too. */
+    readonly workflows: boolean
+    /** Which bot calls act as, for the instructions, when no token says. */
+    readonly acting?: string
+  },
+) => {
+  const mcp = createMcpHandler(
+    () => {
+      const server = new McpServer(
+        { name: 'textile', version: '0.1.0' },
+        { instructions: relayInstructions(workflows, acting) },
+      )
+      registerTools({
+        server,
+        tools,
+        selection: { toolsets: new Set(['operator', 'api']), enabledGates: new Set(['always']) },
+        runtime,
+        authorize,
+        authProfile: 'bot',
+      })
+      if (workflows) registerResources({ server, resources: [guideResource], runtime })
+      return server
+    },
+    { legacy: 'stateless', maxSubscriptions: 0 },
+  )
+  try {
+    const response = await mcp.fetch(request)
+    // Complete the bounded response before releasing the runtime, as a bot host does.
+    const body = await response.arrayBuffer()
+    const headers = new Headers(response.headers)
+    headers.set('cache-control', 'no-store')
+    return new Response(body.byteLength === 0 ? null : body, { status: response.status, headers })
+  } catch {
+    return json(502, { error: 'request_failed' })
+  } finally {
+    await mcp.close()
+    await runtime.dispose()
+  }
+}
+
+/** Every tool an agent is offered. Its scripts run as the token marked `mark`. */
+const toolsOn = (
+  bots: DurableObjectNamespace<AgentBroker>,
+  code: AgentCode,
+  workflows: boolean,
+  mark: string | undefined,
+): ReadonlyArray<AnyToolDef> => [
+  ...relayTools,
+  scriptRunOn(code, bots, mark),
+  ...(workflows ? workflowTools : []),
+  // Listed here; their calls go to the bot host holding the bot's voice.
+  ...voiceTools(() => undefined),
+]
+
+const isStruct = (input: McpSchema): input is Schema.Struct<Readonly<Record<string, McpSchema>>> =>
+  'fields' in input
+
+/** `tool` as an agent with several bots is shown it: each call names one of `botIds`. */
+const namingBot = (tool: AnyToolDef, botIds: ReadonlyArray<string>): AnyToolDef => {
+  if (!isStruct(tool.input)) throw new Error(`${tool.name} takes no ${BOT_ID}: not a struct.`)
+  const botId = Schema.Literals(botIds).annotate({
+    description: 'The bot to act as, by application ID.',
+  })
+  return { ...tool, input: Schema.Struct({ ...tool.input.fields, [BOT_ID]: botId }) }
+}
+
+/** What an agent that sends no bot token gets: its grant's bots, one of which each call acts as. */
+const toolsByGrant = (
+  bots: DurableObjectNamespace<AgentBroker>,
+  code: AgentCode,
+): Pick<LocalTools, 'choose' | 'runWithoutBot'> => {
+  const { choose, granted, named } = actingBots(bots, code.storage)
+  const actingAs = async (botIds: ReadonlyArray<string>) => {
+    if (botIds.length === 0)
+      return 'No bot is chosen for this client yet, so its calls are refused.'
+    const names = await named(botIds)
+    return botIds.length === 1
+      ? `Every call acts as the bot ${names}.`
+      : `Every call names the bot it acts as in ${BOT_ID}, by application ID: ${names}.`
+  }
+  return {
+    choose,
+    runWithoutBot: async (request, agent, refused) => {
+      const tools = toolsOn(bots, code, true, undefined)
+      // A refused call is checked against the tools as they are, so its refusal is what it's told.
+      const botIds = refused === undefined ? await granted(agent) : []
+      if (botIds === undefined) {
+        return json(503, { error: 'temporarily_unavailable' }, { 'retry-after': '1' })
+      }
+      return serveMcp(request, {
+        tools: botIds.length > 1 ? tools.map((tool) => namingBot(tool, botIds)) : tools,
+        // Nothing here reaches Discord or a workflow: every call stops at `authorize`.
+        runtime: ManagedRuntime.make(shared),
+        authorize: () =>
+          Effect.fail(
+            new AuthorizationError({
+              message: refused?.message ?? 'Send each tool call in a request of its own.',
+              missingScopes: [],
+            }),
+          ),
+        workflows: true,
+        ...(refused === undefined ? { acting: await actingAs(botIds) } : {}),
+      })
+    },
+  }
+}
+
 /**
- * The tools central runs itself, through `bots`, and with `code`, scripts and workflows too.
- * Each request runs as the bot its token names, as on a bot host: Discord checks the token first.
+ * The tools central runs itself, through `bots` and `code`. Each request runs as the bot its token
+ * names, as on a bot host: Discord checks the token first. An agent may leave the token out and act
+ * as a bot its client grant names.
  */
 export const localTools = (
   bots: DurableObjectNamespace<AgentBroker>,
-  code?: AgentCode,
+  code: AgentCode,
 ): LocalTools => ({
+  ...toolsByGrant(bots, code),
+
   serves: (body) => {
-    if (code === undefined) {
-      const called = body === undefined ? undefined : toolCalled(body)
-      return called !== undefined && API_TOOL_NAMES.has(called)
-    }
     const called = body === undefined ? undefined : toolCalled(body)
     return called === undefined || !VOICE_TOOL_NAMES.has(called)
   },
@@ -406,7 +536,11 @@ export const localTools = (
     return botOf(bots, botId).fetch(`https://bot.internal/agents/${name}`, {
       headers: {
         upgrade: 'websocket',
-        [CONNECTED_HEADER]: JSON.stringify({ userId: actorId, grantId }),
+        [CONNECTED_HEADER]: JSON.stringify({
+          userId: actorId,
+          grantId,
+          byGrant: admitted.token === undefined,
+        }),
       },
     })
   },
@@ -416,62 +550,26 @@ export const localTools = (
     const refused = await checked(bots, admitted)
     if (refused !== undefined) return refused
     const bot = botOf(bots, botId)
-    const workflows =
-      code === undefined || actorId === undefined ? undefined : await workflowsOn(code, bots)
+    const workflows = actorId === undefined ? undefined : await workflowsOn(code, bots)
     const runtime = ManagedRuntime.make(
       Layer.mergeAll(
         shared,
-        Layer.succeed(DiscordRest)(remoteDiscordRest((call) => bot.agent(botId, token, call))),
+        Layer.succeed(DiscordRest)(
+          remoteDiscordRest((call) =>
+            token === undefined ? bot.agentAsStored(botId, call) : bot.agent(botId, token, call),
+          ),
+        ),
         workflows === undefined || actorId === undefined
           ? Layer.empty
           : Layer.succeed(Workflows)({ host: workflows, actorId, grantId }),
       ),
     )
-    const tools: ReadonlyArray<AnyToolDef> =
-      code === undefined
-        ? relayTools
-        : [
-            ...relayTools,
-            scriptRunOn(code, bots, await tokenMark(token)),
-            ...(workflows === undefined ? [] : workflowTools),
-            // Listed here; their calls go to the bot host holding the bot's voice.
-            ...voiceTools(() => undefined),
-          ]
-    const mcp = createMcpHandler(
-      () => {
-        const server = new McpServer(
-          { name: 'textile', version: '0.1.0' },
-          { instructions: relayInstructions(workflows !== undefined) },
-        )
-        registerTools({
-          server,
-          tools,
-          selection: { toolsets: new Set(['operator', 'api']), enabledGates: new Set(['always']) },
-          runtime,
-          authorize: authorizeWithPrincipal(() => Effect.succeed(PRINCIPAL)),
-          authProfile: 'bot',
-        })
-        if (workflows !== undefined)
-          registerResources({ server, resources: [guideResource], runtime })
-        return server
-      },
-      { legacy: 'stateless', maxSubscriptions: 0 },
-    )
-    try {
-      const response = await mcp.fetch(request)
-      // Complete the bounded response before releasing the runtime, as a bot host does.
-      const body = await response.arrayBuffer()
-      const headers = new Headers(response.headers)
-      headers.set('cache-control', 'no-store')
-      return new Response(body.byteLength === 0 ? null : body, {
-        status: response.status,
-        headers,
-      })
-    } catch {
-      return json(502, { error: 'request_failed' })
-    } finally {
-      await mcp.close()
-      await runtime.dispose()
-    }
+    const mark = token === undefined ? undefined : await tokenMark(token)
+    return serveMcp(request, {
+      tools: toolsOn(bots, code, workflows !== undefined, mark),
+      runtime,
+      authorize: authorizeWithPrincipal(() => Effect.succeed(PRINCIPAL)),
+      workflows: workflows !== undefined,
+    })
   },
 })

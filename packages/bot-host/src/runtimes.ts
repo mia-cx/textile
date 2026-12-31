@@ -165,6 +165,8 @@ export interface BotRuntimes {
   readonly updatePresence: (botId: string, presence: Presence) => Promise<void>
   /** The token an online bot runs with, wherever its shards run, as of this host's last pass. */
   readonly tokenOf: (botId: string) => string | undefined
+  /** The bot's token as storage has it now, online or not. */
+  readonly storedToken: (botId: string) => Promise<string | undefined>
   /**
    * A bot's voice, run on this host; `undefined` once this host is closing. Joins wait for the
    * bot's shard for that server. While the bot is in a server's voice channel, or joining one,
@@ -1114,43 +1116,46 @@ export const createBotRuntimes = ({
 
   /**
    * Bring an offline bot online from its stored token: while it is held, or, for an agent call that
-   * brought `token`, while that is still the token stored.
+   * brought `token`, while that is still the token stored, or, `byAgent`, for an agent that acts as it
+   * on whichever token is stored.
    */
-  const wake = (botId: string, token?: string) =>
+  const wake = (botId: string, token?: string, byAgent = false) =>
     write(lifecycle(botId), async () => {
       if (closed) return
       const stored = await vault.load(botId)
       if (stored === undefined) return log(`Bot ${botId} stays offline: it has no stored token.`)
-      const wanted = token === undefined ? stored.held : stored.token === token
+      const wanted = byAgent || (token === undefined ? stored.held : stored.token === token)
       // Discord refused its token, or intents its workflows still declare.
       if (!wanted || stored.rejectedCode !== null || stored.online !== undefined) return
-      await bringOnline(botId, stored.token, token === undefined)
+      await bringOnline(botId, stored.token, !byAgent && token === undefined)
     }).catch((cause) => log(`Bot ${botId} stays offline: ${reason(cause)}`))
 
   /**
-   * A request storage holds for the bot: an agent call central recorded, run as `use` runs one
-   * here, or workflows that hold the bot. Central never checks a token with Discord, so this host
-   * does before storing it, asking again each minute while Discord can't say.
+   * A request storage holds for the bot: an agent call central recorded with a token, run as `use`
+   * runs one here, or, without one, a bot held online or an agent acting as it, which bring it online
+   * on its stored token. A token isn't stored until this host has checked it with Discord, asking
+   * again each minute while Discord can't say. A bot has one request at a time, so a token that turns
+   * out bad may have joined one that needed none, which still counts: anyone can call with a forgery.
    */
   const accept = async (request: BotRequest): Promise<void> => {
-    const { botId, handoff: sealed } = request
-    if (sealed === null) {
-      await wake(botId)
+    const { botId, handoff: sealed, byAgent } = request
+    const onStoredToken = async () => {
+      await wake(botId, undefined, byAgent)
       if (!known.has(botId)) await tick()
-      return
     }
+    if (sealed === null) return onStoredToken()
     let token: string
     try {
       if (handoff === undefined) throw new Error('this host has no key for tokens from central')
       token = handoff.open(botId, sealed)
     } catch (cause) {
-      return log(
-        `Bot ${botId} stays offline: opening an agent call's token failed: ${reason(cause)}`,
-      )
+      log(`Bot ${botId}: opening an agent call's token failed: ${reason(cause)}`)
+      return onStoredToken()
     }
     try {
       if (await isBot(botId, token)) return await use(botId, token)
-      log(`Bot ${botId} stays offline: Discord refused the token an agent call gave for it.`)
+      log(`Bot ${botId}: Discord refused the token an agent call gave for it.`)
+      return await onStoredToken()
     } catch (cause) {
       if (closed) return
       log(
@@ -1206,6 +1211,7 @@ export const createBotRuntimes = ({
       }
     },
     tokenOf: (botId) => known.get(botId)?.token,
+    storedToken: async (botId) => (await vault.load(botId))?.token,
     voice: (botId) => {
       if (closed) return undefined
       const existing = voices.get(botId)

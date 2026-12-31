@@ -115,6 +115,7 @@ beforeAll(async () => {
   const storageBinding = {
     external: { address: new URL(server.connection.url).host, http: {} },
   }
+  const unused = async () => new Response('Not used by these agents', { status: 503 })
   mf = new Miniflare(
     convertV4MiniflareOptions({
       workers: [
@@ -135,9 +136,11 @@ beforeAll(async () => {
             },
             BOT_HOST_SECRET: 'a-bot-host-secret-of-at-least-32-characters',
             STORAGE_SECRET: server.connection.secret,
-            TOOLS_ON_WORKER: 'api',
+            TOOLS_ON_WORKER: 'all',
+            BUNDLER_SECRET: 'unused',
+            DISPATCH_SECRET: 'unused',
           },
-          serviceBindings: { STORAGE: storageBinding },
+          serviceBindings: { STORAGE: storageBinding, BUNDLER: unused, DISPATCH: unused },
           durableObjects: { BOT: { className: 'Bot', scriptName: 'broker' } },
           outboundService: network,
         },

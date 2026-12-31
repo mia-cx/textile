@@ -60,7 +60,7 @@ stores the token.
    validators are compiled at build time instead (Ajv's standalone code, written by
    `packages/discord-api/scripts/body-validators.ts` and provided as `BodyValidators`), and tests
    check they judge every body as the runtime ones do. The auth Worker's build writes them, and it
-   loads the tools only when `TOOLS_ON_WORKER` is `api` or `all`, so an auth server that runs none never
+   loads the tools only when `TOOLS_ON_WORKER` is `all`, so an auth server that runs none never
    evaluates them. Its Discord calls go to the bot's `Bot` Durable Object through two RPC methods
    that only central's Durable Object binding reaches, never the outbound Worker's `fetch` path,
    which stays grant-checked: `verifyAgent(botId, token)` checks the agent's token with Discord
@@ -178,8 +178,8 @@ Each step is one PR into `main`, and staging keeps working between them.
 3. **Workers-safe request validation**, compiled at build time (stage 2 above).
 4. **Discord API tools on the broker** (stage 2 above). Central binds the broker's `Bot` objects,
    so CI deploys the broker before it, and the broker's secrets must be put before that deploy.
-   The tools run here once `TOOLS_ON_WORKER` is `api`, in a change of its own; until then, every
-   message still reaches the bot host.
+   They ran here alone while `TOOLS_ON_WORKER` was `api`, a setting that ended once both
+   environments ran every tool here (stage 3).
 5. **Scripts and workflow tools on Cloudflare** (stage 3 above), in three steps:
    1. **Workers-safe.** Workflow management, the script and workflow tools' definitions, and the
       intent and event catalogue move out of the modules that start processes, into

@@ -115,10 +115,16 @@ export const buildingBotsGuideResource = (read: () => Effect.Effect<string>) =>
     read,
   })
 
-/** What the relay tells an agent as it connects, with workflows or without. */
-export const relayInstructions = (workflows: boolean) =>
+/**
+ * What the relay tells an agent as it connects, with workflows or without. `acting` says which bot
+ * its calls act as.
+ */
+export const relayInstructions = (
+  workflows: boolean,
+  acting = 'Every call acts as the bot whose token accompanies this request.',
+) =>
   [
-    'Discord API relay. Search with discord_api_search, inspect with discord_api_describe, then use the dispatcher matching the operation risk. Every call acts as the bot whose token accompanies this request. Discord permissions determine access.',
+    `Discord API relay. Search with discord_api_search, inspect with discord_api_describe, then use the dispatcher matching the operation risk. ${acting} Discord permissions determine access.`,
     ...(workflows
       ? [
           `Before writing a workflow bot, read ${guide}: bots serve many servers, and people configure each feature inside Discord with its own slash command, using defineSettings from 'textile'. Never write server IDs into a workflow.`,

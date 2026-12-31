@@ -5,11 +5,15 @@ import type { BotServer } from './servers.ts'
 export interface AgentBroker {
   verifyAgent(botId: string, token: string): RemoteAnswer
   agent(botId: string, token: string, call: RemoteCall): RemoteAnswer
+  /** As `agent`, with the bot's stored token. Call it only for an agent `acting.ts` let through. */
+  agentAsStored(botId: string, call: RemoteCall): RemoteAnswer
   setSecret(botId: string, name: string, value: string): void
   turn(queue: string, holdMs: number): Disposable
   /** The bot's own Discord user, as its stored token reads it. */
   user(botId: string): unknown
-  /** The bot's application, as its stored token reads it now. */
+  /** The bot's application, as its stored token reads it now, or why it can't. */
+  readApplication(botId: string): RemoteAnswer
+  /** As `readApplication`, throwing when it can't. */
   application(botId: string): unknown
   serversAmong(botId: string, guildIds: ReadonlyArray<string>): ReadonlyArray<string>
   server(botId: string, guildId: string, userId: string): BotServer | undefined

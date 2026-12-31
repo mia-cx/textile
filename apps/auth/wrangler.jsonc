@@ -76,9 +76,8 @@
       "vars": {
         "PUBLIC_BASE_URL": "https://staging.textile.cx",
         "DISCORD_OAUTH_CLIENT_ID": "1162037890742759424",
-        // Which MCP messages run here: `api`, the Discord API tools, through the broker; `all`, every one but a voice
-        // tool's call, which also needs `BUNDLER` and `DISPATCH` service bindings and their secrets, so the dispatch
-        // Worker must exist; `off`, none, so each goes to the bot's owner (ops/production.md, Tools on the Worker).
+        // Which MCP messages run here: `all`, every one but a voice tool's call, which needs the broker, and `BUNDLER`
+        // and `DISPATCH` service bindings and their secrets, so the dispatch Worker must exist; `off`, none, so each goes to the bot's owner (ops/production.md, Tools on the Worker).
         "TOOLS_ON_WORKER": "all",
         // Where the dispatch Worker serves workflows' Discord Activities, which publishing here accepts.
         "ACTIVITY_HOST": "staging-activities.textile.cx",
