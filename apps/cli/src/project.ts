@@ -52,13 +52,13 @@ const joinFiles = async (directory: string, main: string) => {
       throw new RelayError(messages.map((message) => message.trimEnd()).join('\n'))
     })
   const joined = await joinAs('esm')
-  // An ES module can't hold a `require('ms')` that Textile's bundler still understands, so a
-  // project written with `require` is joined into a CommonJS module.
-  const { outputFiles, metafile } = importsOf(joined.metafile).some(
-    ({ kind }) => kind === 'require-call',
-  )
-    ? await joinAs('cjs')
-    : joined
+  // An ES module nests what a CommonJS entry exports under another `default`, and can't hold a
+  // `require('ms')` that Textile's bundler still understands, so either is joined into CommonJS.
+  const isCommonJs =
+    Object.values(joined.metafile.outputs).some(
+      ({ entryPoint }) => entryPoint && joined.metafile.inputs[entryPoint]?.format === 'cjs',
+    ) || importsOf(joined.metafile).some(({ kind }) => kind === 'require-call')
+  const { outputFiles, metafile } = isCommonJs ? await joinAs('cjs') : joined
   const packages = importsOf(metafile)
     .filter(({ path }) => !isBuiltin(path))
     .map(({ path }) => packageName(path))

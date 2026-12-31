@@ -40,6 +40,17 @@ it('pins only what a workflow imports, each package at the version Node would lo
   ])
 })
 
+it("keeps a CommonJS workflow's exports where Textile looks for its fetch handler", async () => {
+  await writeFile(
+    join(directory, 'route.js'),
+    "exports.default = { fetch: () => new Response('ok') }",
+  )
+  const { source } = await readWorkflow(directory, 'route.js')
+  const module = { exports: {} }
+  new Function('module', 'exports', source)(module, module.exports)
+  expect(module.exports).toEqual({ default: { fetch: expect.any(Function) } })
+})
+
 it.each([
   { files: { 'pnpm-lock.yaml': '' }, reason: 'this project has pnpm-lock.yaml' },
   { files: {}, reason: 'Run npm install' },
