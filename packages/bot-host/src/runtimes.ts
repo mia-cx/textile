@@ -1194,11 +1194,17 @@ export const createBotRuntimes = ({
         send: (shardId, payload) =>
           running.get(shardLease(botId, shardId))?.shard.send(payload) ?? false,
         consent: {
-          notice: (channelId) => {
+          notice: async (channelId, use) => {
             const token = known.get(botId)?.token
             return token === undefined
-              ? Promise.resolve('The bot is offline.')
-              : consent.notice(botId, token, channelId)
+              ? { refused: 'The bot is offline.' }
+              : consent.notice(botId, token, channelId, use)
+          },
+          noticeGone: async (channelId, messageId) => {
+            const token = known.get(botId)?.token
+            return token === undefined
+              ? undefined
+              : consent.noticeGone(botId, token, channelId, messageId)
           },
           // Without the feed, everyone counts as opted out.
           optedOut: async (guildId, userId) =>

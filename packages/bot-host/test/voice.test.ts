@@ -15,7 +15,12 @@ import {
   manualClock,
 } from '../src/testing.ts'
 import { createTokenVault } from '../src/vault.ts'
-import { JOIN_TIMEOUT_MS, parseAudioFormat, type VoiceEvent } from '../src/voice.ts'
+import {
+  JOIN_TIMEOUT_MS,
+  NOTICE_CHECK_MS,
+  parseAudioFormat,
+  type VoiceEvent,
+} from '../src/voice.ts'
 
 const BOT_ID = '345678901234567890'
 const GUILD_ID = '234567890123456789'
@@ -966,6 +971,115 @@ describe('receiving voice', () => {
     expect(gateway.rest).toEqual([])
     for (const state of voiceStates(gateway))
       expect(state).toMatchObject({ d: { self_deaf: true } })
+  })
+
+  it('says how the bot uses the audio in its own words, or that it does not say', async () => {
+    const { voice, gateway } = await start()
+    const join = (use?: string) => voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true, use)
+    const posted = () => gateway.rest.map(({ body }) => (body as { content: string }).content)
+    const OPT_OUT = 'You can opt out of having *your* voice shared with the bot below.'
+    const byDefault = `Audio from this channel is being shared with a bot. The bot does not describe how it's being used. Possibilities include: AI transcriptions, storing as training data, Speech-to-Speech.\n${OPT_OUT}`
+
+    expect(await join()).toEqual({ receiving: true })
+    // Blank is no text of its own, so the notice that is up still holds.
+    expect(await join(' \n ')).toEqual({ receiving: true })
+    expect(posted()).toEqual([byDefault])
+
+    // Another text is a new notice, even while receiving.
+    const use = '@everyone I record this call and keep it for 30 days.'
+    expect(await join(use)).toEqual({ receiving: true })
+    expect(posted()).toEqual([byDefault, `${use}\n${OPT_OUT}`])
+    expect(gateway.rest[1]?.body).toMatchObject({
+      allowed_mentions: { parse: [] },
+      components: [
+        {
+          components: [
+            { custom_id: 'textile:voice:opt-out:bot' },
+            { custom_id: 'textile:voice:opt-out:all' },
+          ],
+        },
+      ],
+    })
+  })
+
+  it.each([
+    [
+      'Discord refuses its text',
+      'POST',
+      {
+        code: 50035,
+        message: 'Invalid Form Body',
+        errors: {
+          content: {
+            _errors: [
+              { code: 'BASE_TYPE_MAX_LENGTH', message: 'Must be 2000 or fewer in length.' },
+            ],
+          },
+        },
+      },
+      400,
+      'Must be 2000 or fewer in length.',
+    ],
+    [
+      'the bot may not check that it stays up',
+      'GET',
+      { code: 50001, message: 'Missing Access' },
+      403,
+      'Read Message History',
+    ],
+  ])('stops receiving on a new notice when %s', async (_, refused, body, status, reason) => {
+    let refusing = false
+    const { voice, gateway } = await start({
+      through: (discordFetch) => async (input, init) =>
+        refusing &&
+        new URL(String(input)).pathname.includes('/messages') &&
+        (init?.method ?? 'GET') === refused
+          ? Response.json(body, { status })
+          : discordFetch(input, init),
+    })
+    expect(await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)).toEqual({ receiving: true })
+    refusing = true
+    expect(await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true, 'I record this.')).toEqual({
+      receiving: false,
+      reason: expect.stringContaining(reason),
+    })
+    await vi.waitFor(() =>
+      expect(voiceStates(gateway).at(-1)).toMatchObject({ d: { self_deaf: true } }),
+    )
+  })
+
+  it('stops relaying once the notice is deleted, until a join posts it anew', async () => {
+    let deleted = false
+    const { voice, voiceServer, gateway, clock } = await start({
+      through: (discordFetch) => async (input, init) =>
+        deleted && /\/messages\/\d+$/.test(new URL(String(input)).pathname)
+          ? Response.json({ code: 10008, message: 'Unknown Message' }, { status: 404 })
+          : discordFetch(input, init),
+    })
+    await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)
+    await daveReady(voiceServer)
+    const { agent, socket } = await agentSocket()
+    const heard = listen(agent)
+    voice.attach(GUILD_ID, socket, { codec: 'opus' })
+    await vi.waitFor(() => expect(heard.events).toEqual([{ type: 'join', user_id: ALICE }]))
+
+    // Still up at the first check.
+    clock.advance(NOTICE_CHECK_MS)
+    await settle()
+    expect(heard.events).toHaveLength(1)
+
+    deleted = true
+    clock.advance(NOTICE_CHECK_MS)
+    await vi.waitFor(() => expect(heard.events.at(-1)).toEqual({ type: 'leave', user_id: ALICE }))
+    expect(voiceStates(gateway).at(-1)).toMatchObject({ d: { self_deaf: true } })
+    await voiceServer.speak(ALICE, speech(3, 0xa0))
+    await settle()
+    expect(heard.audio).toEqual([])
+
+    deleted = false
+    expect(await voice.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID, true)).toEqual({ receiving: true })
+    expect(gateway.rest.filter(({ path }) => path === NOTICE)).toHaveLength(2)
+    await vi.waitFor(() => expect(heard.events.at(-1)).toEqual({ type: 'join', user_id: ALICE }))
   })
 
   it('stops relaying when the bot is moved to a channel without the notice', async () => {

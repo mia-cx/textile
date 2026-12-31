@@ -15,6 +15,7 @@ import {
 } from '@discordjs/voice'
 import type { RawData, WebSocket } from 'ws'
 import type { Clock } from './clock.ts'
+import type { PostedNotice } from './consent.ts'
 import { PCM_SAMPLE_RATES } from './voice-tools.ts'
 
 export { PCM_SAMPLE_RATES }
@@ -36,6 +37,11 @@ const QUEUE_PACKETS = 50
 export const JOIN_TIMEOUT_MS = 15_000
 /** How long a dropped voice connection may take to come back, as when the bot is moved. */
 const RECONNECT_GRACE_MS = 5_000
+/**
+ * How often a receiving bot checks that its notice is still up. Discord only announces deleted
+ * messages to bots with the `GUILD_MESSAGES` intent, which also brings every message sent.
+ */
+export const NOTICE_CHECK_MS = 15_000
 /** Audio waiting to reach a slow agent before newer audio is dropped: a few seconds' worth. */
 const MAX_BUFFERED_BYTES = 1024 * 1024
 /** The trailer of a DAVE end-to-end encrypted frame. */
@@ -180,11 +186,10 @@ export interface VoiceOptions {
 
 /** What receiving voice needs from the people it relays, for this bot. */
 export interface VoiceConsent {
-  /**
-   * Post the notice in a voice channel's chat. Resolves to why it could not be posted, or
-   * `undefined` once it is up.
-   */
-  readonly notice: (channelId: string) => Promise<string | undefined>
+  /** Post the notice in a voice channel's chat, saying the bot uses the audio for `use`. */
+  readonly notice: (channelId: string, use: string | undefined) => Promise<PostedNotice>
+  /** Why a posted notice no longer lets the bot receive, or `undefined` while it may be up. */
+  readonly noticeGone: (channelId: string, messageId: string) => Promise<string | undefined>
   /** Whether a person opted out of this bot in this server, or of every bot. */
   readonly optedOut: (guildId: string, userId: string) => Promise<boolean>
 }
@@ -207,10 +212,16 @@ export interface BotVoice {
    * message for the agent when Discord does not connect the bot in time.
    *
    * With `receive`, the bot posts its notice in the channel's chat, then relays everyone who hasn't
-   * opted out to the voice socket. When the notice can't be posted, the session only sends audio.
-   * Without it, a session that was receiving stops.
+   * opted out to the voice socket. When the notice can't be posted, or once it is deleted, the
+   * session only sends audio. Without it, a session that was receiving stops. `use` says in the
+   * notice how the bot uses the audio; joining with another one posts a new notice.
    */
-  readonly join: (guildId: string, channelId: string, receive?: boolean) => Promise<Joined>
+  readonly join: (
+    guildId: string,
+    channelId: string,
+    receive?: boolean,
+    use?: string,
+  ) => Promise<Joined>
   /** Leave the server's voice channel. False when the bot was not in one. */
   readonly leave: (guildId: string) => boolean
   readonly joined: (guildId: string) => boolean
@@ -267,6 +278,14 @@ interface Person {
   shown: boolean
 }
 
+/** A notice in a voice channel's chat. */
+interface Notice {
+  readonly channelId: string
+  /** How the bot says it uses the audio, if it does. */
+  readonly use: string | undefined
+  readonly posted: Promise<PostedNotice>
+}
+
 interface Session {
   readonly guildId: string
   readonly connection: VoiceConnection
@@ -277,10 +296,11 @@ interface Session {
   relay: Relay | undefined
   /** The channel whose chat shows the notice, while the bot relays it. */
   receiving: string | undefined
-  /** The channel the latest join asked to relay, if any. A stale notice never starts relaying. */
-  wanted: string | undefined
-  /** The notice being posted, so concurrent joins in its channel post it once. */
-  noticing: { readonly channelId: string; readonly posted: Promise<string | undefined> } | undefined
+  /**
+   * The notice of the latest join that asked to relay, up or being posted, so joins with the same
+   * one post it once. Any other notice is stale and never starts relaying.
+   */
+  notice: Notice | undefined
   /** People in the channel besides the bot, by user ID. */
   readonly people: Map<string, Person>
   /** How to close the socket once the connection is destroyed. */
@@ -519,34 +539,51 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
   }
 
   /** Post the notice, then relay everyone who hasn't opted out. */
-  const listen = async (session: Session): Promise<Joined> => {
+  const listen = async (session: Session, use: string | undefined): Promise<Joined> => {
     const channelId = session.connection.joinConfig.channelId
-    session.wanted = channelId ?? undefined
-    if (channelId === null) return { receiving: false }
-    if (session.receiving === channelId) return { receiving: true }
-    if (session.noticing?.channelId !== channelId) {
-      session.noticing = { channelId, posted: consent.notice(channelId) }
+    if (channelId === null) return deafen(session)
+    let { notice } = session
+    if (notice?.channelId !== channelId || notice.use !== use) {
+      // Nobody is relayed on what another notice says.
+      deafen(session)
+      notice = { channelId, use, posted: consent.notice(channelId, use) }
+      session.notice = notice
     }
-    const noticing = session.noticing
-    // Settled either way, so a later join posts anew rather than reusing a failure.
-    const refused = await noticing.posted.finally(() => {
-      if (session.noticing === noticing) session.noticing = undefined
-    })
-    if (refused !== undefined) return { receiving: false, reason: refused }
+    const posted = await notice.posted
+    if ('refused' in posted) {
+      // A later join posts anew rather than reusing a failure.
+      if (session.notice === notice) session.notice = undefined
+      return { receiving: false, reason: posted.refused }
+    }
     if (sessions.get(session.guildId) !== session) throw new Error(LEFT.reason)
-    // Moved, or a later join asked to only send, while the notice was posted.
-    if (session.wanted !== channelId || session.connection.joinConfig.channelId !== channelId) {
+    // Moved, or a later join asked to only send or for another notice, while this one was posted.
+    if (session.notice !== notice || session.connection.joinConfig.channelId !== channelId) {
       return { receiving: session.receiving !== undefined }
     }
     // Another join finished receiving while this one waited for the notice.
     if (session.receiving === channelId) return { receiving: true }
     // Joined deafened, so the bot is seen to listen only once the notice is up.
     if (!session.connection.rejoin({ channelId, selfDeaf: false, selfMute: false })) {
+      // Nothing watches this notice, so a retry posts anew.
+      session.notice = undefined
       return { receiving: false, reason: UNDEAFEN_FAILED }
     }
     session.receiving = channelId
     for (const userId of session.people.keys()) check(session, userId)
+    watchNotice(session, notice, posted.messageId)
     return { receiving: true }
+  }
+
+  /** Stop relaying once `notice` is deleted, for as long as the session relays on it. */
+  const watchNotice = (session: Session, notice: Notice, messageId: string) => {
+    clock.schedule(async () => {
+      if (session.notice !== notice) return
+      const gone = await consent.noticeGone(notice.channelId, messageId)
+      if (session.notice !== notice) return
+      if (gone === undefined) return watchNotice(session, notice, messageId)
+      log(`Bot ${botId} stopped receiving voice in server ${session.guildId}: ${gone}`)
+      deafen(session)
+    }, NOTICE_CHECK_MS)
   }
 
   /** Stop relaying anyone, deafened in `channelId`; the session only sends audio. */
@@ -554,7 +591,7 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
     session: Session,
     channelId = session.connection.joinConfig.channelId,
   ): Joined => {
-    session.wanted = undefined
+    session.notice = undefined
     if (session.receiving === undefined) return { receiving: false }
     session.receiving = undefined
     if (channelId !== null) {
@@ -604,8 +641,7 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
       socket: undefined,
       relay: undefined,
       receiving: undefined,
-      wanted: undefined,
-      noticing: undefined,
+      notice: undefined,
       people: new Map(),
       ending: LEFT,
       cancelGrace: () => {},
@@ -658,6 +694,7 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
       if (sessions.get(guildId) === session) sessions.delete(guildId)
       player.stop(true)
       session.receiving = undefined
+      session.notice = undefined
       switchRelay(session, undefined)
       const { socket } = session
       // Detached first, so messages still buffered on it never restart the stopped player.
@@ -758,7 +795,7 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
     dropped: (shardId) => {
       online.delete(shardId)
     },
-    join: async (guildId, channelId, receive = false) => {
+    join: async (guildId, channelId, receive = false, use = '') => {
       await untilOnline(guildId)
       let session = sessions.get(guildId)
       if (session?.connection.joinConfig.channelId !== channelId) {
@@ -766,7 +803,7 @@ export const createVoice = ({ botId, shardOf, send, consent, clock, log }: Voice
         session = open(guildId, channelId)
       }
       await session.ready
-      return receive ? listen(session) : deafen(session)
+      return receive ? listen(session, use.trim() || undefined) : deafen(session)
     },
     leave: (guildId) => {
       const waited = cancelJoins(LEFT.reason, guildId)
