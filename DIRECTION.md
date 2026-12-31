@@ -9,7 +9,8 @@ Textile is headed for a public, paid product with a free tier, billed through Di
 It is written first for people building AI agents, then for the Discord communities they serve.
 Discord is the only identity provider, enterprise included: the whole platform builds on
 Discord, so people sign in, join the waitlist, and pay there, and Textile runs no separate auth.
-Access widens in rounds: staging is internal, then a closed alpha of people the owner invites by hand.
+Access widens in rounds: staging is internal, then a closed alpha of people who join by invite link or whom
+the owner adds by hand.
 The public site at `textile.cx` lets anyone sign in with Discord; until they are invited, it tells
 them they don't have access yet and where to follow progress.
 
@@ -30,8 +31,12 @@ A client may still send a bot's token as `X-Discord-Bot-Token`. Then possession 
 not the client's grant or that human's guild permissions. Local stdio keeps the caller's environment
 token.
 
-A user-ID allowlist gates login and every authenticated request. v1 serves allowlisted friends:
-the platform features (stored tokens, workflows, scripts, voice) require a configured allowlist,
+Login and every authenticated request need access, which a person has by the operator's user-ID
+allowlist or by having joined through an invite link. An invite is spent only when someone new gets in,
+and someone removed stays out whatever link they open. People with access have a link of their own, and
+the owner makes named ones to see which post or channel brings people in (#356).
+
+The platform features (stored tokens, workflows, scripts, voice) require a configured allowlist,
 and an unset list never opens them to every Discord user. The hosted deployment's operator-managed
 list includes accepted developer-Team members and explicitly approved additional accounts.
 Preserve those additions during Team resyncs, and keep user IDs outside Git.
@@ -47,7 +52,7 @@ and serialise refreshes with a lock file, and every other machine signs in separ
 ## Architecture
 
 - **The auth server** (a Cloudflare Worker) is the OAuth server for MCP clients and the website:
-  client registration, Discord sign-in, relay tokens, and the allowlist. A sign-in in progress keeps
+  client registration, Discord sign-in, relay tokens, the allowlist, and invites. A sign-in in progress keeps
   no state. With storage, each agent a person connects has a client grant there, which its relay
   tokens name and every request is checked against, so a person can revoke one agent at once. An
   unreadable grant answers 503, never as signed out.
@@ -262,7 +267,7 @@ recovery decision. `PLAN.md` describes that historical design.
   already locks the staging hostname to the owner, since staging runs `main` before release and
   holds real bot tokens: people sign in through Access, MCP clients and the website send an
   Access service token, and only workflow routes bypass it, as their handlers authenticate their
-  own callers. Discord sign-in and the allowlist still apply behind it.
+  own callers. Discord sign-in and the access check still apply behind it.
 - The website at `textile.cx`: one SvelteKit app on Cloudflare Workers for marketing, docs, and the
   dashboard, where humans manage their bots and workflows beside the agents that do so over MCP.
   The dashboard is a hosting console in the manner of Cloudflare's or Vercel's, not a bot's settings
@@ -276,6 +281,8 @@ recovery decision. `PLAN.md` describes that historical design.
   for a bot's managers, not its agent, so they need their own credential first: a per-bot
   dashboard key plus which Discord users may manage the bot where, checked by the auth server.
   Never hand a dashboard the bot token.
+- Long term, not now: bots for other chat platforms, on the same infrastructure. Two decisions above would
+  need another look first: Discord as the only sign-in, and billing through Discord.
 - Real-Discord smoke tests: voice send and receive, and a workflow.
 - Renaming the repository, packages, and deployment to Textile.
 - Before public sign-up: quotas, with a limit per person on scripts and publishes; billing; abuse

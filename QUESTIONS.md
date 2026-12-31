@@ -95,6 +95,32 @@ workflows:
 > While someone who manages the bot runs a workflow on their own computer, we send that workflow's
 > events there instead.
 
+## Needed before invite links go to production (#356)
+
+Someone opens an invite link, signs in with Discord, and is in at once.
+
+### 13. Should people who join by invite get invites of their own?
+
+- **Not yet (recommended).** Only you and the people you add by hand have a link. Invited people get
+  theirs once there are limits per person and a way to handle abuse.
+- **Yes, 5 each**, as it is built now. Access then spreads without you: in a test, one person's link had
+  let in 155 people after three rounds.
+
+### 14. Is this wording right for the privacy policy?
+
+It keeps a removed person's Discord ID even when they ask for deletion, because without it another
+invite would let them back in. Under "Your account":
+
+> - Your invite links: each one's address, when you made it, and when you replaced it.
+> - If you joined by invite: the link you used, which tells us who invited you, and when you joined.
+> - If we took your access away: when.
+
+After that list:
+
+> Only we can see who invited whom. The person who invited you sees how many of their invites are left,
+> not who used them. We keep this until you ask us to delete it. If we took your access away, we keep
+> your user ID and that date, so that an invite doesn't let you back in.
+
 ## Whenever it suits
 
 ### 8. Is `@mia-cx/textile` the right name for the command on npm?
