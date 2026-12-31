@@ -170,6 +170,10 @@ export const described = (change: Change, viewer: string) => {
   return `${who === 'you' ? 'You' : who} ${(did ?? changed)(change)}${from}`
 }
 
+/** The revision a run was of, and that its developer's own code ran in its place when it did. */
+export const ranAs = ({ revision, local }: Pick<Run, 'revision' | 'local'>) =>
+  local ? `${revision}, local code` : `${revision}`
+
 /** How each run ended, in words; only a run that didn't complete is flagged. */
 export const OUTCOMES: { readonly [outcome in Run['outcome']]: string } = {
   completed: 'Completed',

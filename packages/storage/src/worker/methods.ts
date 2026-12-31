@@ -1671,7 +1671,7 @@ export const methods = (env: Env) => {
         db
           .prepare(
             `INSERT INTO workflow_runs (workflow_id, revision, event, outcome, error, logs,
-             received_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+             received_at, finished_at, local) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .bind(
             run.workflowId,
@@ -1682,6 +1682,7 @@ export const methods = (env: Env) => {
             JSON.stringify(run.logs),
             run.receivedAt.getTime(),
             run.finishedAt.getTime(),
+            run.local === true ? 1 : 0,
           ),
         // The run ranked `keep + 1`, newest first, and every older one go.
         db
@@ -1700,7 +1701,7 @@ export const methods = (env: Env) => {
       const { results } = await db
         .prepare(
           `SELECT r.id, w.name, r.revision, r.event, r.outcome, r.error, r.logs, r.received_at,
-           r.finished_at FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id
+           r.finished_at, r.local FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id
            WHERE w.bot_id = ?1 AND (?2 IS NULL OR w.name = ?2)
            AND (?3 = 0 OR r.outcome <> 'completed') AND r.finished_at >= ?4
            ORDER BY r.id DESC LIMIT ?5`,
@@ -1716,6 +1717,7 @@ export const methods = (env: Env) => {
           logs: string
           received_at: number
           finished_at: number
+          local: number
         }>()
       return results.map((row) => ({
         id: row.id,
@@ -1727,6 +1729,7 @@ export const methods = (env: Env) => {
         logs: JSON.parse(row.logs),
         receivedAt: new Date(row.received_at),
         finishedAt: new Date(row.finished_at),
+        ...(row.local === 1 && { local: true }),
       }))
     },
     pruneWorkflowRuns: async (before: Date) =>

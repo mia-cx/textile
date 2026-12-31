@@ -32,13 +32,16 @@ const LOCAL_SECRET = 'kept-on-this-computer'
 const oauth = discordOAuth()
 /** What the bot's token posted to Discord, in order. */
 const posted: string[] = []
+/** The bot's token and owner now, and whether Discord can say who the owner is. */
+const discord = { token: TOKEN, owner: HUMAN, down: false }
 const network = async (request: Request): Promise<Response> => {
   const { pathname } = new URL(request.url)
-  if (request.headers.get('authorization') !== `Bot ${TOKEN}`) {
+  if (request.headers.get('authorization') !== `Bot ${discord.token}`) {
     return oauth.fetch(request.url, await plain(request))
   }
   if (pathname.endsWith('/applications/@me')) {
-    return Response.json({ id: BOT.id, flags: 1 << 19, owner: { id: HUMAN } })
+    if (discord.down) return Response.json({}, { status: 500 })
+    return Response.json({ id: BOT.id, flags: 1 << 19, owner: { id: discord.owner } })
   }
   if (pathname.endsWith('/users/@me')) return Response.json({ ...BOT, bot: true })
   if (!pathname.endsWith('/messages')) return Response.json({}, { status: 404 })
@@ -328,7 +331,7 @@ it('runs the code on this computer as it was last saved, and what was deployed o
   for (const value of [TOKEN, STORED_SECRET, LOCAL_SECRET]) expect(said).not.toContain(value)
   const recorded = () =>
     storage.workflowRuns(BOT.id, { name: 'echo', since: new Date(0), limit: 10 })
-  await vi.waitFor(async () => expect(await recorded()).toHaveLength(1))
+  await vi.waitFor(async () => expect(await recorded()).toMatchObject([{ local: true }]))
   expect(JSON.stringify(await recorded())).not.toContain(LOCAL_SECRET)
 
   // Saved code runs without a deploy.
@@ -360,6 +363,8 @@ it('runs the code on this computer as it was last saved, and what was deployed o
   await event()
   // The user Worker, with the bot's stored secret and its own database.
   expect(posted.at(-1)).toBe(`three ${STORED_SECRET.length} 1`)
+  await vi.waitFor(async () => expect(await recorded()).toHaveLength(4))
+  expect((await recorded()).map(({ local }) => local)).toEqual([undefined, true, true, true])
   expect(lines.at(-1)).toBe('Stopped. The bot runs what was last deployed.')
   expect((await storage.changeLog(BOT.id, 20)).map(({ action }) => action)).toContain('develop')
 }, 60_000)
@@ -372,6 +377,47 @@ it('ends for someone Textile no longer lets in, whose code gets no more events',
   await stopped
   expect(posted).toEqual([expect.stringMatching(`^one ${STORED_SECRET.length} `)])
   await storage.setAllowedUsers([HUMAN])
+}, 60_000)
+
+it('ends for someone who connected with the bot’s token once they no longer manage the bot', async () => {
+  const { fetch } = globalThis
+  vi.stubGlobal('fetch', (input: string | URL | Request, init?: RequestInit) => {
+    const request = new Request(input, init)
+    return new URL(request.url).hostname === 'discord.com' ? network(request) : fetch(request)
+  })
+  vi.stubEnv('DISCORD_BOT_TOKEN', TOKEN)
+  const tokens = createTokenVault(VAULT_KEY, storage, { derivedKeys: true })
+  try {
+    const { ended } = await start()
+    await event()
+    expect(posted).toEqual([`one ${LOCAL_SECRET.length} 1`])
+
+    discord.token = `${TOKEN}-reset`
+    discord.owner = '999999999999999999'
+    await tokens.store(BOT.id, discord.token)
+    const stopped = expect(ended).rejects.toThrow('no longer manage the bot')
+    expect(await event()).toEqual({ outcome: 'completed' })
+    await stopped
+    expect(posted.at(-1)).toMatch(`one ${STORED_SECRET.length} `)
+  } finally {
+    vi.unstubAllGlobals()
+    Object.assign(discord, { token: TOKEN, owner: HUMAN })
+    await tokens.store(BOT.id, TOKEN)
+  }
+}, 60_000)
+
+it('leaves an event to the deployed code while Discord can’t say who manages the bot', async () => {
+  const { ended, stop } = await start()
+  discord.down = true
+  expect(await event()).toEqual({ outcome: 'completed' })
+  discord.down = false
+  expect(posted).toEqual([expect.stringMatching(`^one ${STORED_SECRET.length} `)])
+
+  // Still connected, so the next one comes here.
+  await event()
+  expect(posted.at(-1)).toBe(`one ${LOCAL_SECRET.length} 1`)
+  stop()
+  await ended
 }, 60_000)
 
 it('serves only a run’s own requests, and never the bot’s stored secrets, whatever holds the socket', async () => {

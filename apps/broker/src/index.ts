@@ -237,15 +237,24 @@ export class Bot extends DurableObject<Env> {
     // Any read failing fails this message, and the socket stays.
     const storage = await this.#storage.get()
     if (!(await storage.isAllowedUser(userId))) return false
-    if (grantId === undefined) return true
-    if (!(await storage.useClientGrant(grantId, userId))) return false
+    if (grantId !== undefined && !(await storage.useClientGrant(grantId, userId))) return false
     return byGrant !== true || roleOn(await this.application(this.#botId), userId) === 'manage'
   }
   /** The agents people keep connected to the bot, which its workflows reach by name. */
   readonly #connected = agentSockets(this.ctx, this.#stands)
-  /** The bot's workflows that people run on their own computers. */
-  readonly #developed = devSockets(this.ctx, this.#stands, (request, run) =>
-    this.serve(request, run),
+  /**
+   * The bot's workflows that people run on their own computers. Each has to manage the bot, also one
+   * who connected with its token, which says nothing about them once it's reset.
+   */
+  readonly #developed = devSockets(
+    this.ctx,
+    (developing) =>
+      this.#stands({ ...developing, byGrant: true }).catch((error: unknown) => {
+        const { workflow, botId } = developing
+        log(`Who develops ${workflow} of bot ${botId} could not be checked: ${String(error)}`)
+        return undefined
+      }),
+    (request, run) => this.serve(request, run),
   )
   /** The read of the bot's application under way, which every caller meanwhile shares. */
   #reading: Promise<RemoteAnswer> | undefined

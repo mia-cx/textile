@@ -20,10 +20,13 @@ thing differs: where a run goes.
 4. There the code runs in workerd, with the runtime modules a user Worker carries. Each request it
    makes goes back over the socket, and `Bot.serve` answers it. That is the method that answers user
    Workers, so grants, the deadline, rate limits, and redaction are the same.
-5. The computer reports how the run ended, and the dispatch Worker records it.
+5. The computer reports how the run ended, and the dispatch Worker records it, marked as local. The
+   code that ran can differ from the revision the record names, so the logs and the Runs page say
+   "local code" beside it.
 
-Saving a file builds and loads the code on the computer alone. It takes a new deploy only when Textile has to know about the change: other events, intents, schedules, or settings, a new route,
-or anything in `textile.toml`.
+Saving a file builds and loads the code on the computer alone. It takes a new deploy only when Textile
+has to know about the change: other events, intents, schedules, or settings, a new route, or anything
+in `textile.toml`.
 
 When the computer isn't connected, the deployed revision runs as its user Worker. So a closed laptop
 leaves a bot that works, with the code as it was last deployed. A sleeping one can leave its socket
@@ -41,9 +44,11 @@ over, and none of its code's requests are served.
 
 ## The socket
 
-It's the one connected agents use: `/agents/dev/<workflow>` on central, held by the `Bot` object. So
-the checks are the same. Central checks the login, the allowlist, and that the person manages the bot.
-The `Bot` object checks all three again before each run, and ends the socket when one no longer holds.
+It's the one connected agents use: `/agents/dev/<workflow>` on central, held by the `Bot` object.
+Central checks the login, the allowlist, and that the person manages the bot, also when they bring the
+bot's token. The `Bot` object checks all three again before each run, and ends the socket when one no
+longer holds. When Discord doesn't say within a second who manages the bot, that run goes to the
+deployed revision, nothing goes to the computer, and the socket stays for the next one.
 
 A workflow has one such socket. A second computer replaces the first, which is told so.
 

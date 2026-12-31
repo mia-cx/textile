@@ -29,7 +29,7 @@ const MCP_PATH = '/mcp'
 /** Where a person's own agent connects to its bot, as `/agents/<name>` (scripts/agent.mjs). */
 const AGENTS_PREFIX = '/agents/'
 /** Below it, where a workflow someone develops on their computer connects, as `dev/<workflow>`. */
-const DEV_PREFIX = 'dev/'
+export const DEV_PREFIX = 'dev/'
 const HEALTH_PATHS = ['/health/live', '/health/ready']
 const SWITCHING_PROTOCOLS = 101
 const SERVER_ERROR = 500
@@ -217,7 +217,7 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
   Response.json(body, { status, headers: { 'cache-control': 'no-store', ...headers } })
 
 /** Why an agent may not act, as its script or its MCP client reads it. */
-const refusal = ({ status, error, message, retryAfter }: Refused) =>
+export const refusal = ({ status, error, message, retryAfter }: Refused): Response =>
   json(
     status,
     { error, error_description: message },

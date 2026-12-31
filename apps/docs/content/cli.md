@@ -193,7 +193,8 @@ textile logs --failed   # only runs that failed
 ```
 
 It shows the 20 most recent runs, the newest last: what each ran for, how it ended, and what it
-logged. Runs stay readable for seven days.
+logged. Runs stay readable for seven days. One that says `local code` ran on someone's computer with
+[`textile dev`](#run-it-on-your-computer), so its code can differ from that revision's.
 
 ## Roll back
 

@@ -38,11 +38,14 @@ type Sent =
 const TAG = 'dev:'
 /** A close code for a connection that died. */
 const NO_ANSWER = 1011
+/** How long finding out whether the person may still use the bot may hold up a run. */
+const CHECK_MS = 1_000
 /**
- * How long a computer has to say it has a run. One that doesn't is gone without having closed its
- * socket, as a sleeping laptop is. It leaves the user Worker time to answer an interaction.
+ * How long a computer has to say it has a run, the check before it included. One that doesn't is gone
+ * without having closed its socket, as a sleeping laptop is. It leaves the user Worker time to answer
+ * an interaction.
  */
-const CONFIRM_MS = 1_500
+const TAKE_MS = 1_500
 /** How long past its deadline a run is remembered, so its caller times it out first. */
 const FORGET_AFTER_MS = 1_000
 
@@ -50,7 +53,8 @@ const refused = (message: string) => Response.json({ code: 0, message }, { statu
 
 export const devSockets = (
   state: DurableObjectState,
-  stands: (developing: Developing) => Promise<boolean>,
+  /** Whether the person may still use the bot, or undefined when that can't be found out now. */
+  stands: (developing: Developing) => Promise<boolean | undefined>,
   serve: (request: Request, run: Run) => Promise<Response>,
 ) => {
   /** The runs under way, by ID, each with the workflow whose computer runs it. */
@@ -127,13 +131,21 @@ export const devSockets = (
 
     /**
      * What `workflow` reported of `run` on its developer's computer, or undefined while nobody
-     * develops it, or the computer doesn't answer: one that wakes later finds the run over, so its
-     * code can do nothing with it. Rejects when the computer goes away meanwhile.
+     * develops it, nobody can say whether its developer still may, or the computer doesn't answer: one
+     * that wakes later finds the run over, so its code can do nothing with it. Rejects when the
+     * computer goes away meanwhile.
      */
     run: async (workflow: string, run: Run, input: string): Promise<string | undefined> => {
       const [socket] = open(workflow)
       if (socket === undefined) return undefined
-      if (!(await stands(socket.deserializeAttachment() as Developing))) {
+      const takenBy = Date.now() + TAKE_MS
+      const standing = await Promise.race([
+        stands(socket.deserializeAttachment() as Developing),
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), CHECK_MS)),
+      ])
+      // The socket stays: the next run asks again.
+      if (standing === undefined) return undefined
+      if (!standing) {
         finish(socket, 'signedOut')
         return undefined
       }
@@ -150,7 +162,7 @@ export const devSockets = (
         const unanswered = setTimeout(() => {
           abandon(workflow)
           socket.close(NO_ANSWER)
-        }, CONFIRM_MS)
+        }, takenBy - Date.now())
         const left = (run.deadline ?? Date.now()) - Date.now()
         const timer = setTimeout(
           () => end(new Error('It ran past its deadline.')),

@@ -1,7 +1,7 @@
 <script lang="ts">
 import Code from '#lib/components/Code.svelte'
 import FactList from '#lib/components/FactList.svelte'
-import { by, OUTCOMES, revisionFacts, shortCommit, took, when } from '#lib/dashboard.ts'
+import { by, OUTCOMES, ranAs, revisionFacts, shortCommit, took, when } from '#lib/dashboard.ts'
 import { pending } from '#lib/pending.svelte.ts'
 import { enhance } from '$app/forms'
 import type { PageProps } from './$types'
@@ -115,7 +115,7 @@ const publisher = $derived(
               <span class="outcome" data-failed={run.outcome !== 'completed' || undefined}>{OUTCOMES[run.outcome]}</span>
               <span class="event">{run.event}</span>
               <span class="detail">
-                Revision {run.revision} · <time datetime={run.receivedAt}>{when(run.receivedAt)}</time> · {took(run.receivedAt, run.finishedAt)}
+                Revision {ranAs(run)} · <time datetime={run.receivedAt}>{when(run.receivedAt)}</time> · {took(run.receivedAt, run.finishedAt)}
               </span>
             </summary>
             {#if run.error}

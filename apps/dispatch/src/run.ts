@@ -251,20 +251,24 @@ export interface RunOptions {
   readonly startBy?: number
 }
 
+/** How a run ended, and whether it was its developer's local code that ran. */
+export type RunOutcome = ScriptOutcome & { readonly local?: boolean }
+
 /**
  * Run `revision`'s user Worker once, deploying it first when the namespace lacks it. One that may
  * not run crashes with why, so its record says so. While someone develops the workflow, it runs on
- * their computer instead. Rejects when `signal` aborts, and with `TooLate`, having run nothing, past
- * `startBy`.
+ * their computer instead, and the outcome says so. Rejects when `signal` aborts, and with `TooLate`,
+ * having run nothing, past `startBy`.
  */
 export const run = async (
   env: Env,
   storage: Storage,
   revision: CheckedRevision,
   { runId, input, interaction, personId, timeoutMs, signal, startBy }: RunOptions,
-): Promise<ScriptOutcome> => {
+): Promise<RunOutcome> => {
   if (revision.refused !== undefined) return { outcome: 'crashed', message: revision.refused }
-  return invoke(env, {
+  let local = false
+  const outcome = await invoke(env, {
     name: scriptName(revision),
     outbound: {
       runId,
@@ -281,10 +285,16 @@ export const run = async (
     ...(startBy === undefined ? {} : { startBy }),
     redeploy: () => deployFromStorage(env, storage, revision),
     ...(revision.developed && {
-      elsewhere: async (outbound, body) =>
-        botOf(env, revision.botId).develop(revision.name, outbound, body),
+      elsewhere: async (outbound, body) => {
+        // Until it's known that nobody ran it there, so a run lost on its way back counts as local.
+        local = true
+        const answered = await botOf(env, revision.botId).develop(revision.name, outbound, body)
+        local = answered !== undefined
+        return answered
+      },
     }),
   })
+  return local ? { ...outcome, local } : outcome
 }
 
 export interface Invocation extends Pick<RunOptions, 'input' | 'timeoutMs' | 'signal' | 'startBy'> {
@@ -453,7 +463,12 @@ export const recorder =
     revision: CheckedRevision,
     { runId, event, receivedAt, hidden = [] }: RecordOptions,
   ) =>
-  (outcome: WorkflowRunOutcome, error: string | null, logs: ReadonlyArray<string>) => {
+  (
+    outcome: WorkflowRunOutcome,
+    error: string | null,
+    logs: ReadonlyArray<string>,
+    local = false,
+  ) => {
     const label = labelOf(revision)
     ctx.waitUntil(
       (async () => {
@@ -470,6 +485,7 @@ export const recorder =
             logs: storedLogs(clean.logs.map(storable)),
             receivedAt,
             finishedAt: new Date(),
+            local,
           },
           RUNS_KEPT,
         )
@@ -478,10 +494,8 @@ export const recorder =
   }
 
 /** Record what a finished run's outcome says. */
-export const recordOutcome = (
-  record: ReturnType<typeof recorder>,
-  outcome: ScriptOutcome,
-): void => {
-  if (outcome.outcome === 'completed') record('completed', null, outcome.logs)
-  else record(outcome.outcome, failure(outcome), 'logs' in outcome ? outcome.logs : [])
+export const recordOutcome = (record: ReturnType<typeof recorder>, outcome: RunOutcome): void => {
+  const { local } = outcome
+  if (outcome.outcome === 'completed') record('completed', null, outcome.logs, local)
+  else record(outcome.outcome, failure(outcome), 'logs' in outcome ? outcome.logs : [], local)
 }

@@ -275,6 +275,11 @@ export interface WorkflowRun {
   readonly logs: ReadonlyArray<string>
   readonly receivedAt: Date
   readonly finishedAt: Date
+  /**
+   * Whether the code on a developer's computer ran (`textile dev`), which can differ from the
+   * revision's. Read back only when true.
+   */
+  readonly local?: boolean
 }
 
 /** A recorded run, as an agent reads it back. */
