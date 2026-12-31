@@ -142,7 +142,8 @@ export interface ScriptExecution {
    * Gateway dispatch, seeded with its `slice`; `tick`, its `schedule` listeners for one firing of
    * a cron schedule; `scheduled`, the export one of its schedules calls; `request`, its fetch
    * handler, answering with a `RouteResult`; `probe`, a report of the events, intents, and
-   * schedules a workflow's clients declare and whether it has a fetch handler.
+   * schedules a workflow's clients declare, whether it has a fetch handler, and the features it
+   * declares settings for.
    */
   readonly input?: WorkflowTrigger | { readonly request: RouteRequest } | { readonly probe: true }
   /**

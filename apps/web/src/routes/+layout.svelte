@@ -32,9 +32,9 @@ const PAPER = { light: '#f8f7fb', dark: '#07060c' }
 
 <a href="#content" class="skip">Skip to content</a>
 
-<!-- The dashboard is a console with its own bar (routes/dashboard/+layout.svelte), and its own `main#content` past that
-     bar and a bot's tabs, not a page of the site. Its errors are the site's page, so they keep the site's header. -->
-{#if page.url.pathname.startsWith('/dashboard') && page.error === null}
+<!-- The dashboard and the servers' pages are a console with its own bar (Console.svelte), and its own `main#content`
+     past that bar and its tabs, not a page of the site. Its errors are the site's page, so they keep the site's header. -->
+{#if /^\/(?:dashboard|servers)(?:\/|$)/.test(page.url.pathname) && page.error === null}
   {@render children()}
 {:else}
 <header class="site-header">

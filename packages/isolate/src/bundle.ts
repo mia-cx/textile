@@ -46,34 +46,40 @@ const stubs: Plugin = {
   },
 }
 
+/** The runtime file `name` and what it imports, as one CommonJS module. */
+const bundled = async (name: string) => {
+  const { outputFiles } = await esbuild.build({
+    ...WORKERD,
+    entryPoints: [runtimeFile(name)],
+    // Keeps esbuild's source comments relative to runtime/, whatever the relay's cwd.
+    absWorkingDir: runtimeFile(''),
+    external: NODE_BUILTINS,
+    alias: { 'discord.js-real': createRequire(import.meta.url).resolve('discord.js') },
+    plugins: [stubs],
+  })
+  const [output] = outputFiles
+  if (output === undefined) throw new Error('esbuild produced no output.')
+  return output.text
+}
+
 /**
  * discord.js with the shim's Client, bundled once per process as a CommonJS module. CommonJS, so a
  * script's named imports become property reads and need no static export list. `textile` holds
- * what a workflow has beyond discord.js, such as its KV store.
+ * what a workflow has beyond discord.js, such as its KV store, with the rules of settings.ts in it.
  */
 let runtime: Promise<ReadonlyArray<ScriptModule>> | undefined
 export const loadRuntime = (): Promise<ReadonlyArray<ScriptModule>> => {
   runtime ??= Promise.all([
     readFile(runtimeFile('entry.js'), 'utf8'),
-    readFile(runtimeFile('textile.js'), 'utf8'),
-    esbuild.build({
-      ...WORKERD,
-      entryPoints: [runtimeFile('shim.js')],
-      // Keeps esbuild's source comments relative to runtime/, whatever the relay's cwd.
-      absWorkingDir: runtimeFile(''),
-      external: NODE_BUILTINS,
-      alias: { 'discord.js-real': createRequire(import.meta.url).resolve('discord.js') },
-      plugins: [stubs],
-    }),
-  ]).then(([entry, textile, shim]): ReadonlyArray<ScriptModule> => {
-    const [output] = shim.outputFiles
-    if (output === undefined) throw new Error('esbuild produced no output.')
-    return [
+    bundled('shim.js'),
+    bundled('textile.js'),
+  ]).then(
+    ([entry, shim, textile]): ReadonlyArray<ScriptModule> => [
       { name: 'entry.js', type: 'esModule', source: entry },
-      { name: 'discord.js', type: 'commonJsModule', source: output.text },
+      { name: 'discord.js', type: 'commonJsModule', source: shim },
       { name: 'textile', type: 'commonJsModule', source: textile },
-    ]
-  })
+    ],
+  )
   // A failed build is forgotten, so the next run builds again; runs waiting on it share its error.
   const building = runtime
   building.catch(() => {

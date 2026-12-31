@@ -8,6 +8,7 @@ import type {
   ChangeSource,
   CheckIn,
   ClientGrant,
+  DeclaredSettings,
   DueSchedule,
   EnabledRevision,
   Fence,
@@ -148,6 +149,10 @@ const ENABLED_COLUMNS = `w.id AS workflow_id, w.bot_id, w.name, r.revision, r.pa
   r.events, r.intents, r.route, r.schedules, r.secrets, r.database, r.activity, r.published_by,
   r.published_at`
 const REVISION_COLUMNS = `${ENABLED_COLUMNS}, r.source`
+/** Each enabled workflow `w` with the revision `r` it runs, where that declares features. */
+const DECLARING_SETTINGS = `workflows w
+  JOIN workflow_revisions r ON r.workflow_id = w.id AND r.revision = w.enabled_revision
+    AND r.settings <> '[]'`
 /** The name of the agent that published revision `r`, when its client grant was recorded. */
 const PUBLISHED_CLIENT = `(
   SELECT client_name FROM client_grants WHERE id = r.published_grant
@@ -892,6 +897,7 @@ export const methods = (env: Env) => {
       grantId,
       botId,
       name,
+      settings = [],
       secrets = [],
       database = false,
       activity = [],
@@ -921,9 +927,9 @@ export const methods = (env: Env) => {
         db
           .prepare(
             `INSERT INTO workflow_revisions (workflow_id, revision, source, packages, grants,
-             events, intents, route, schedules, secrets, database, activity, published_by,
+             events, intents, route, schedules, settings, secrets, database, activity, published_by,
              published_grant, published_at)
-             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
+             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
           )
           .bind(
             published.source,
@@ -933,6 +939,7 @@ export const methods = (env: Env) => {
             published.intents,
             published.route === true ? 1 : 0,
             JSON.stringify(published.schedules ?? []),
+            JSON.stringify(settings),
             JSON.stringify(secrets),
             database ? 1 : 0,
             activity.length > 0 ? 1 : 0,
@@ -1322,6 +1329,31 @@ export const methods = (env: Env) => {
         .bind(botId, name, after, after, limit + 1)
         .all<{ key: string; value: string }>()
       return { values: results.slice(0, limit), more: results.length > limit }
+    },
+    botsWithSettings: async () => {
+      // Refused intents leave the token working, so such a bot can still answer for its servers.
+      const { results } = await db
+        .prepare(
+          `SELECT DISTINCT w.bot_id FROM ${DECLARING_SETTINGS} JOIN bots ON bots.id = w.bot_id
+           WHERE bots.rejected_code IS NULL OR bots.rejected_code IN (${INTENT_REFUSALS})
+           ORDER BY w.bot_id`,
+        )
+        .all<{ bot_id: string }>()
+      return results.map((row) => row.bot_id)
+    },
+    declaredSettings: async (botId: string): Promise<ReadonlyArray<DeclaredSettings>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT w.id, w.name, r.settings FROM ${DECLARING_SETTINGS}
+           WHERE w.bot_id = ? ORDER BY w.name`,
+        )
+        .bind(botId)
+        .all<{ id: string; name: string; settings: string }>()
+      return results.map(({ id, name, settings }) => ({
+        workflowId: id,
+        workflowName: name,
+        features: JSON.parse(settings),
+      }))
     },
     loadWorkflowValue: async (workflowId: string, key: string) => {
       const row = await db

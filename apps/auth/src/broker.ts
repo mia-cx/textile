@@ -1,4 +1,5 @@
 import type { RemoteAnswer, RemoteCall } from '@textile/discord-api/remote'
+import type { BotServer } from './servers.ts'
 
 /** What central calls on a bot's `Bot` object in the broker (`apps/broker`). */
 export interface AgentBroker {
@@ -14,6 +15,8 @@ export interface AgentBroker {
   readApplication(botId: string): RemoteAnswer
   /** As `readApplication`, throwing when it can't. */
   application(botId: string): unknown
+  serversAmong(botId: string, guildIds: ReadonlyArray<string>): ReadonlyArray<string>
+  server(botId: string, guildId: string, userId: string): BotServer | undefined
 }
 
 /** Where `Bot` objects live: beside storage, and Discord, as the broker places them. */

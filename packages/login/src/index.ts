@@ -69,6 +69,16 @@ const Profile = Schema.Struct({
   email: Schema.optional(Schema.NullOr(Schema.String)),
   verified: Schema.optional(Schema.Boolean),
 })
+/** One of Discord's `/users/@me/guilds`, which needs the `guilds` scope, as far as anything reads it. */
+const PersonGuild = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  icon: Schema.NullOr(Schema.String),
+  owner: Schema.Boolean,
+  /** The person's permissions there, as Discord's decimal bitfield. */
+  permissions: Schema.String,
+})
+export type PersonGuild = typeof PersonGuild.Type
 const Registration = Schema.Struct({
   redirect_uris: Schema.Array(Schema.String),
   client_name: Schema.optional(Schema.String),
@@ -260,6 +270,7 @@ export const createDiscordLogin = (
   discordFetch: typeof fetch = fetch,
 ): {
   authorize: (request: Request) => Promise<AuthInfo | Response>
+  guilds: (request: Request) => Promise<ReadonlyArray<PersonGuild> | undefined>
   fetch: (request: Request) => Promise<Response | undefined>
 } => {
   if (config.allowedUserIds?.some((id) => !SNOWFLAKE.test(id))) {
@@ -534,7 +545,13 @@ export const createDiscordLogin = (
     return json(200, {
       access_token: await seal(
         'access',
-        { sub: subject, clientId, discordToken: tokens.access_token, ...issuedFor(claims) },
+        {
+          sub: subject,
+          clientId,
+          discordToken: tokens.access_token,
+          guilds: tokens.scope.split(' ').includes('guilds'),
+          ...issuedFor(claims),
+        },
         expiresIn,
       ),
       refresh_token: await seal(
@@ -649,7 +666,8 @@ export const createDiscordLogin = (
       client_id: config.clientId,
       redirect_uri: callback,
       response_type: 'code',
-      scope: discordScope,
+      // Only the site lists the person's servers, so no agent's sign-in asks to see them.
+      scope: redirect === firstPartyRedirect ? `${discordScope} guilds` : discordScope,
       state: flow,
       prompt: 'consent',
       code_challenge: challenge(discordVerifier),
@@ -911,6 +929,21 @@ export const createDiscordLogin = (
           ? bearerAuthChallengeResponse(error, bearerOptions)
           : json(502, { error: 'discord_login_unavailable' })
       }
+    },
+    /**
+     * The servers the person behind `request`, which `authorize` let in, belongs to, as Discord
+     * lists them now, or undefined when they signed in without the `guilds` scope. Rejects when
+     * Discord can't be asked.
+     */
+    guilds: async (request: Request) => {
+      const bearer = request.headers.get('authorization')?.replace(/^Bearer /i, '')
+      const claims = await open('access', text(bearer))
+      if (claims.guilds !== true) return undefined
+      return Schema.decodeUnknownSync(Schema.Array(PersonGuild))(
+        await discordJson('/users/@me/guilds', {
+          headers: { authorization: `Bearer ${text(claims.discordToken)}` },
+        }),
+      )
     },
     /** Handle OAuth routes before the MCP origin gate; token requests do not rely on cookies. */
     fetch: async (request: Request): Promise<Response | undefined> => {
