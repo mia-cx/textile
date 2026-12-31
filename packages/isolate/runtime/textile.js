@@ -1,5 +1,15 @@
 // "textile" as agent code sees it: what a workflow has beyond discord.js. CommonJS, like the
 // script itself. Every call is a fetch, which reaches only the broker.
+const {
+  changesTo,
+  FEATURES_KEY,
+  featureOf,
+  isPicked,
+  isText,
+  PICK_LIMIT,
+  settingsKey,
+  textLimit,
+} = require('../src/settings.ts')
 
 const KV_URL = 'https://kv.textile.internal/'
 
@@ -241,7 +251,6 @@ exports.agents = {
 const OPTION_TYPES = { string: 3, integer: 4, boolean: 5, user: 6, channel: 7, role: 8 }
 const SUB_COMMAND = 1
 const MANAGE_GUILD = 1n << 5n
-const MANAGE_ROLES = 1n << 28n
 const GUILD_INSTALL = 0
 const GUILD_CONTEXT = 0
 const EPHEMERAL = 1 << 6
@@ -253,94 +262,60 @@ const ACTION_ROW = 1
 const SELECT_TYPES = { user: 5, role: 6, channel: 8 }
 /** Where a select's custom ID names the feature and setting it picks for. */
 const PICKER_PREFIX = 'textile-settings:'
-/**
- * Discord's caps: a select picks at most 25 items, and a message holds 40 components, so the
- * heading and three for each list leave room for 13 lists.
- */
-const PICK_LIMIT = 25
-const PICKERS_LIMIT = 13
 /** What `set`'s heading may take, leaving room for the lists' labels in a message's 4,000 characters. */
 const HEADING_LIMIT = 1800
-/** Discord's limits on a command: a name's characters, a description's length, a subcommand's options. */
-const NAME = /^[-_a-z0-9]{1,32}$/
-const DESCRIPTION_LIMIT = 100
-const OPTIONS_LIMIT = 25
-/** Discord's cap on a text option's `max_length`, and the lengths a setting takes unless it says. */
-const TEXT_LIMIT_MAX = 6000
-const TEXT_LIMIT = { string: 100, list: 1000 }
 /** Discord's cap on a message's content; a longer answer goes in a file. */
 const MESSAGE_LIMIT = 2000
-/** How much of a typed item an error quotes back. */
-const QUOTE_LIMIT = 40
-
-/** How a list setting reads one item typed into its text option, or undefined when it can't. */
-const ITEM = {
-  role: (text) => /^(?:<@&(\d{17,20})>|(\d{17,20}))$/.exec(text)?.slice(1).find(Boolean),
-  channel: (text) => /^(?:<#(\d{17,20})>|(\d{17,20}))$/.exec(text)?.slice(1).find(Boolean),
-  user: (text) => /^(?:<@!?(\d{17,20})>|(\d{17,20}))$/.exec(text)?.slice(1).find(Boolean),
-  integer: (text) => (/^-?\d+$/.test(text) && Number.isSafeInteger(+text) ? +text : undefined),
-  boolean: (text) => (/^(?:true|false)$/i.test(text) ? text.toLowerCase() === 'true' : undefined),
-  string: (text) => text,
-}
 
 /** How people read an ID setting in Discord: as a mention, which never pings. */
 const MENTION = { role: (id) => `<@&${id}>`, channel: (id) => `<#${id}>`, user: (id) => `<@${id}>` }
 const show = (type, value) => (Object.hasOwn(MENTION, type) ? MENTION[type](value) : String(value))
 
-const quote = (text) => `\`${text.length > QUOTE_LIMIT ? `${text.slice(0, QUOTE_LIMIT)}…` : text}\``
-
-/** Whether a setting is a list of roles, channels, or users, which people pick with a select. */
-const isPicked = (setting) => setting.list === true && Object.hasOwn(SELECT_TYPES, setting.type)
-/** Whether a setting is typed into a text option, which caps its length. */
-const isText = (setting) =>
-  !isPicked(setting) && (setting.list === true || setting.type === 'string')
-const textLimit = (setting) =>
-  setting.maxLength ?? (setting.list ? TEXT_LIMIT.list : TEXT_LIMIT.string)
-
-/**
- * Why the member behind `interaction` can't hand out the roles `ids`, or undefined when they can.
- * The bot grants a configured role with its own permissions, so the member choosing it must be
- * able to grant it themselves: the owner, or a member with Manage Roles server-wide choosing a
- * role below their highest. No one can choose @everyone or a role an integration manages.
- */
-const roleRefusal = async (interaction, ids) => {
-  // A run's guild is a stand-in: fetching it fills in its owner and its roles.
-  const guild = await interaction.guild.fetch()
-  const owner = guild.ownerId === interaction.user.id
-  // Server-wide, from the member's roles and @everyone, with Administrator implying it:
-  // `memberPermissions` counts the channel's overwrites, and roles are granted server-wide.
-  if (!owner && !interaction.member.permissions.has(MANAGE_ROLES)) {
-    return 'You need Manage Roles to choose roles.'
-  }
-  for (const id of ids) {
-    const role = guild.roles.cache.get(id)
-    if (role === undefined || id === guild.id) return `${show('role', id)} can't be given out.`
-    if (role.managed)
-      return `${show('role', id)} belongs to an integration, so no one can give it out.`
-    if (!owner && role.comparePositionTo(interaction.member.roles.highest) >= 0) {
-      return `${show('role', id)} isn't below your highest role, so you can't give it out.`
+/** The member behind `interaction`, as the rules in settings.ts judge the roles they choose. */
+const chooserOf = (interaction) => ({
+  standing: async () => {
+    // A run's guild is a stand-in: fetching it fills in its owner and its roles.
+    const guild = await interaction.guild.fetch()
+    return {
+      guildId: guild.id,
+      ownerId: guild.ownerId,
+      roles: guild.roles.cache.map(({ id, rawPosition, managed, permissions }) => ({
+        id,
+        position: rawPosition,
+        managed,
+        permissions: String(permissions.bitfield),
+      })),
+      memberId: interaction.user.id,
+      memberRoleIds: [...interaction.member.roles.cache.keys()],
     }
-  }
-  return undefined
-}
+  },
+  show,
+})
 
-const checkName = (what, name) => {
-  if (!NAME.test(name)) {
-    throw new TypeError(
-      `${what} "${name}" takes 1 to 32 lowercase letters, digits, dashes, and underscores.`,
-    )
-  }
-}
-
-const checkDescription = (what, description) => {
-  if (
-    typeof description !== 'string' ||
-    description === '' ||
-    description.length > DESCRIPTION_LIMIT
-  ) {
-    throw new TypeError(`${what} needs a description of 1 to ${DESCRIPTION_LIMIT} characters.`)
-  }
-}
+/** The features this workflow declared, by name, as the panels on the site show them. */
+const declared = new Map()
+/** What this isolate last saw recorded. */
+let recorded
+Object.defineProperty(exports, 'recordSettings', {
+  /**
+   * Keep the declared features in the workflow's KV, for the panels, writing only when they
+   * changed. A failure, as when the KV is full, is logged in the run and tried again by the next.
+   */
+  value: async () => {
+    const features = JSON.stringify([...declared.values()])
+    if (declared.size === 0 || features === recorded) return
+    try {
+      const kept = await exports.kv.get(FEATURES_KEY)
+      if (JSON.stringify(kept) !== features) {
+        await exports.kv.set(FEATURES_KEY, [...declared.values()])
+      }
+      recorded = features
+    } catch (error) {
+      // biome-ignore lint/suspicious/noConsole: the run's console keeps the line in its own logs.
+      console.warn(`The settings panels on the site weren't updated: ${error.message}`)
+    }
+  },
+})
 
 /**
  * Declare a feature's per-server settings once, and get everything around them:
@@ -375,44 +350,17 @@ const checkDescription = (what, description) => {
  * - `get(guildId)`: the server's settings, defaults filled in, or undefined until someone in that
  *   server ran `set`: the feature is off there. Unset lists read `[]`.
  *
- * Each server's settings are one KV key, `settings:<name>:<guild ID>`.
+ * Each server's settings are one KV key, `settings:<name>:<guild ID>`. The features themselves are
+ * another, `textile:settings`, which the panels on the site are drawn from.
  */
-exports.defineSettings = ({ name, description, settings }) => {
-  checkName('A settings command name', name)
-  checkDescription(`/${name}`, description)
-  const entries = Object.entries(settings ?? {})
-  if (entries.length === 0 || entries.length > OPTIONS_LIMIT) {
-    throw new TypeError(`/${name} declares 1 to ${OPTIONS_LIMIT} settings.`)
-  }
+exports.defineSettings = (declaration) => {
+  const feature = featureOf(declaration)
+  const { name, description } = feature
+  declared.set(name, feature)
+  const entries = Object.entries(feature.settings)
   const picked = entries.filter(([, setting]) => isPicked(setting))
-  if (picked.length > PICKERS_LIMIT) {
-    throw new TypeError(
-      `/${name} declares more than ${PICKERS_LIMIT} lists of roles, channels, or users, which one message can't hold.`,
-    )
-  }
-  for (const [key, setting] of entries) {
-    checkName('A setting name', key)
-    if (!Object.hasOwn(OPTION_TYPES, setting.type)) {
-      throw new TypeError(
-        `Setting "${key}" has type ${setting.type}; use ${Object.keys(OPTION_TYPES).join(', ')}.`,
-      )
-    }
-    checkDescription(`Setting "${key}"`, setting.description)
-    const { maxLength } = setting
-    if (maxLength === undefined) continue
-    if (
-      !isText(setting) ||
-      !Number.isInteger(maxLength) ||
-      maxLength < 1 ||
-      maxLength > TEXT_LIMIT_MAX
-    ) {
-      throw new TypeError(
-        `Setting "${key}" takes a maxLength of 1 to ${TEXT_LIMIT_MAX} only as a string or a typed list.`,
-      )
-    }
-  }
 
-  const keyFor = (guildId) => `settings:${name}:${guildId}`
+  const keyFor = (guildId) => settingsKey(name, guildId)
 
   const command = {
     name,
@@ -458,7 +406,8 @@ exports.defineSettings = ({ name, description, settings }) => {
     Object.fromEntries(
       entries.map(([key, setting]) => [
         key,
-        stored[key] ?? setting.default ?? (setting.list ? [] : undefined),
+        // The default as it was declared, whatever it is: only a fitting one shows on the panels.
+        stored[key] ?? declaration.settings[key].default ?? (setting.list ? [] : undefined),
       ]),
     )
 
@@ -467,39 +416,13 @@ exports.defineSettings = ({ name, description, settings }) => {
     return stored === undefined ? undefined : fill(stored)
   }
 
-  /** The value typed for `key`, or a reason it can't be read. Discord caps the length; so do we. */
-  const read = (option, [key, setting]) => {
-    if (isText(setting) && String(option.value).length > textLimit(setting)) {
-      return { error: `${key} takes at most ${textLimit(setting)} characters.` }
-    }
-    if (!setting.list) return { value: option.value }
-    const separator = setting.type === 'string' ? /\s*,\s*/ : /[\s,]+/
-    const items = []
-    for (const text of String(option.value).split(separator).filter(Boolean)) {
-      const item = ITEM[setting.type](text)
-      if (item === undefined) {
-        return { error: `Couldn't read ${quote(text)} as a ${setting.type} for ${key}.` }
-      }
-      if (!items.includes(item)) items.push(item)
-    }
-    return { value: items }
-  }
-
-  /** Every change a `set` asks for, or the first reason one can't be made. */
-  const changesIn = async (interaction) => {
-    const changes = {}
-    const roles = []
-    for (const entry of entries) {
-      const option = interaction.options.get(entry[0])
-      if (option === null) continue
-      const { value, error } = read(option, entry)
-      if (error !== undefined) return { error }
-      changes[entry[0]] = value
-      if (entry[1].type === 'role') roles.push(...[value].flat())
-    }
-    const error = roles.length === 0 ? undefined : await roleRefusal(interaction, roles)
-    return error === undefined ? { changes } : { error }
-  }
+  /** Every setting a `set` gives, by name, with what was typed or picked for it. */
+  const askedIn = (interaction) =>
+    Object.fromEntries(
+      entries
+        .map(([key]) => [key, interaction.options.get(key)?.value])
+        .filter(([, value]) => value !== undefined),
+    )
 
   /** One line per setting in `shown`, as people read it. */
   const lines = (values, shown) =>
@@ -553,22 +476,18 @@ exports.defineSettings = ({ name, description, settings }) => {
   /** Save what one of `set`'s selects chose, and show the selects again with it. */
   const pick = async (interaction) => {
     const key = keyFor(interaction.guildId)
-    const entry = picked.find(([setting]) => `${pickerPrefix}${setting}` === interaction.customId)
-    const ids = [...new Set(interaction.values)]
-    const refusal =
-      entry === undefined
-        ? 'That setting no longer exists.'
-        : entry[1].type === 'role' && ids.length > 0
-          ? await roleRefusal(interaction, ids)
-          : undefined
-    const stored = (await exports.kv.get(key)) ?? {}
-    if (refusal === undefined) {
-      stored[entry[0]] = ids
-      await exports.kv.set(key, stored)
-    }
+    const setting = interaction.customId.slice(pickerPrefix.length)
+    const { apply, error } = await changesTo(
+      feature,
+      { [setting]: interaction.values },
+      chooserOf(interaction),
+    )
+    const stored = await exports.kv.get(key)
+    const kept = error === undefined ? apply(stored) : (stored ?? {})
+    if (error === undefined) await exports.kv.set(key, kept)
     // Shown again either way, so a refused choice goes back to what's saved.
     await interaction.update({
-      components: pickers(fill(stored), refusal),
+      components: pickers(fill(kept), error),
       allowedMentions: { parse: [] },
     })
   }
@@ -604,12 +523,16 @@ exports.defineSettings = ({ name, description, settings }) => {
     const subcommand = interaction.options.getSubcommand()
 
     if (subcommand === 'set') {
-      const { changes, error } = await changesIn(interaction)
+      const { apply, error } = await changesTo(
+        feature,
+        askedIn(interaction),
+        chooserOf(interaction),
+      )
       if (error !== undefined) {
         await answer(error)
         return true
       }
-      await exports.kv.set(key, { ...(await exports.kv.get(key)), ...changes })
+      await exports.kv.set(key, apply(await exports.kv.get(key)))
       if (picked.length > 0) {
         await interaction.reply({
           flags: EPHEMERAL | IS_COMPONENTS_V2,

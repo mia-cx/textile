@@ -10,7 +10,7 @@ import discord from 'discord.js'
 import textileModule from 'textile'
 
 const { ChannelType, Client, ClientApplication, ClientUser, User, textile } = discord
-const { loadedSecrets, useDatabase, useExports } = textileModule
+const { loadedSecrets, recordSettings, useDatabase, useExports } = textileModule
 
 const LOG_LIMIT_CHARS = 64 * 1024
 const LEVELS = ['debug', 'info', 'log', 'warn', 'error']
@@ -482,6 +482,8 @@ const execute = async (
     const exported = (await import('./script.js')).default
     useExports(exported)
     const script = exported.default
+    // Beside a workflow's own work, so it waits for nothing; a script and a probe have no KV.
+    const recording = (event ?? tick ?? scheduled ?? inbound) && recordSettings()
     let result
     if (event !== undefined) result = await deliver(event, slice, user)
     else if (tick !== undefined) result = await fire(tick, user)
@@ -499,6 +501,7 @@ const execute = async (
       result = await script({ client })
       await settle()
     }
+    await recording
     releaseTimers(run)
     // Stringified here so an unserializable result is the agent's error, not a crash.
     return new Response(JSON.stringify({ outcome: 'completed', result: result ?? null, logs }))

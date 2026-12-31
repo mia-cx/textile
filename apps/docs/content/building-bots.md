@@ -79,7 +79,9 @@ answer the command, `guild` checks who may choose a role, and `role` gives it.
   role, so tell people to drag its role above the ones they choose.
 - **`command`** is the command to register. It shows only to members with Manage Server, only in
   servers.
-- **Storage:** each server's settings are one KV key, `settings:<name>:<guild ID>`.
+- **Storage:** each server's settings are one KV key, `settings:<name>:<guild ID>`. A workflow
+  that declares settings also keeps what it declares under `textile:settings`, written as it runs
+  whenever that changes. Leave that key alone.
 
 ### Register the command
 

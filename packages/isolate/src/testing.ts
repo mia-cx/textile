@@ -5,6 +5,14 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
+export {
+  type CaseMember,
+  type CaseRole,
+  SETTINGS_CASES,
+  SETTINGS_FEATURE,
+  SETTINGS_SERVER,
+} from './settings-cases.ts'
+
 export interface FixturePackage {
   readonly name: string
   readonly version: string

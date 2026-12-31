@@ -4,39 +4,26 @@ import { describe, expect, it } from 'vitest'
 import { makeBroker } from '../src/broker.ts'
 import { prepareScript } from '../src/bundle.ts'
 import { type GatewayEvent, makeIsolateHost } from '../src/isolate-host.ts'
+import { SETTINGS_CASES, SETTINGS_FEATURE, SETTINGS_SERVER } from '../src/settings-cases.ts'
 
 const BOT = { id: '345678901234567890', username: 'textile', discriminator: '0', bot: true }
 const USER = { id: '456789012345678901', username: 'mia', discriminator: '0' }
 const OWNER = { id: '456789012345678903', username: 'owner', discriminator: '0' }
 const NEWCOMER = { id: '456789012345678902', username: 'new', discriminator: '0' }
 const APPLICATION = '345678901234567890'
-const GUILD = '223456789012345678'
+const GUILD = SETTINGS_SERVER.id
 const OTHER_GUILD = '223456789012345679'
-const CHANNEL = '123456789012345678'
-const OTHER_CHANNEL = '123456789012345679'
+const [CHANNEL, OTHER_CHANNEL] = SETTINGS_SERVER.channelIds
 const MANAGE_GUILD = '32'
 const MANAGE_GUILD_AND_ROLES = String((1n << 5n) | (1n << 28n))
 
 /**
- * The guild's roles, lowest first, with what each grants server-wide. The member configuring
- * autorole holds MOD; HELPER manages the server but not its roles.
+ * The guild's roles. The member configuring autorole holds MOD; HELPER manages the server but not
+ * its roles.
  */
-const ROLE = '523456789012345678'
-const INTEGRATION = '523456789012345679'
-const HELPER = '523456789012345682'
-const MOD = '523456789012345680'
-const ADMIN = '523456789012345681'
-const ADMINISTRATOR = String(1n << 3n)
-const ROLES = [
-  { id: GUILD, position: 0, managed: false, permissions: '0' },
-  { id: ROLE, position: 1, managed: false, permissions: '0' },
-  { id: INTEGRATION, position: 2, managed: true, permissions: '0' },
-  { id: HELPER, position: 4, managed: false, permissions: MANAGE_GUILD },
-  { id: MOD, position: 5, managed: false, permissions: MANAGE_GUILD_AND_ROLES },
-  { id: ADMIN, position: 10, managed: false, permissions: ADMINISTRATOR },
-].map((role) => ({
+const { newcomer: ROLE, helper: HELPER, moderator: MOD, admin: ADMIN } = SETTINGS_SERVER.roleIds
+const ROLES = SETTINGS_SERVER.roles.map((role) => ({
   ...role,
-  name: role.id,
   color: 0,
   hoist: false,
   mentionable: false,
@@ -58,11 +45,11 @@ const SETTINGS = `{
 }`
 
 /** Autorole, as an agent writes it with settings: nothing about any one server in its source. */
-const AUTOROLE = `
+const autoroleWith = (settings: string) => `
 import { Client, Events, GatewayIntentBits } from 'discord.js'
 import { defineSettings } from 'textile'
 
-const autorole = defineSettings(${SETTINGS})
+const autorole = defineSettings(${settings})
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers] })
 
 client.on(Events.InteractionCreate, (interaction) => autorole.handle(interaction))
@@ -73,9 +60,12 @@ client.on(Events.GuildMemberAdd, async (member) => {
 })
 `
 
+/** The types Discord gives the options of a command, by what they hold. A role comes as text. */
+const OPTION_TYPES = { string: 3, number: 4, boolean: 5 }
+
 /** Who runs the command: a member who manages the server and its roles, below ADMIN. */
 const MANAGER = { user: USER, permissions: MANAGE_GUILD_AND_ROLES, roles: [MOD] }
-type Caller = { user: typeof USER; permissions: string; roles: ReadonlyArray<string> }
+type Caller = { user: { id: string }; permissions: string; roles: ReadonlyArray<string> }
 
 /** An interaction from `caller` in `guildId`, of `type` with `data`. */
 const interactionOf = (
@@ -120,7 +110,7 @@ const interaction = (
 
 /** Picking `values` with the select `set` answered with for the list `setting`. */
 const pick = (
-  setting: 'quiet' | 'extra',
+  setting: string,
   values: ReadonlyArray<string>,
   caller: Caller = MANAGER,
 ): GatewayEvent =>
@@ -231,8 +221,7 @@ const headingOf = (...lines: ReadonlyArray<string>) =>
 const UNSET = ['- role: not set', '- bots: false', '- greeting: not set']
 
 /** One bot's autorole workflow, with the KV store its runs share. */
-const autorole = () => {
-  const kv = new Map<string, string>()
+const autorole = (settings = SETTINGS, kv = new Map<string, string>()) => {
   const run = async (event: GatewayEvent) => {
     const calls: Array<readonly [string, string, unknown]> = []
     const broker = makeBroker({
@@ -269,7 +258,7 @@ const autorole = () => {
       botId: BOT.id,
       queue: BOT.id,
       botUser: BOT,
-      modules: await prepareScript(AUTOROLE),
+      modules: await prepareScript(autoroleWith(settings)),
       timeoutMs: 10_000,
       input: { event },
       broker,
@@ -433,11 +422,12 @@ describe('defineSettings', () => {
     )
 
     expect(await answer(interaction(GUILD, 'reset'))).toBe(OFF)
-    expect([...kv.keys()]).toEqual([])
+    // Nothing of the server's is left, only what the feature declares.
+    expect([...kv.keys()]).toEqual(['textile:settings'])
   })
 
   it('refuses a member without Manage Server, even when an admin let them see the command', async () => {
-    const { kv, answer } = autorole()
+    const { answer, stored } = autorole()
     const unmanaged = { user: USER, permissions: '0', roles: [MOD] }
 
     expect(await answer(setRole(ROLE, unmanaged))).toBe(
@@ -446,40 +436,83 @@ describe('defineSettings', () => {
     expect(await answer(pick('quiet', [CHANNEL], unmanaged))).toBe(
       'You need Manage Server to configure /autorole.',
     )
-    expect([...kv.keys()]).toEqual([])
+    expect(stored()).toBeNull()
   })
 
-  it('lets a member choose only roles they could give out themselves', async () => {
-    const { kv, answer, respond, stored } = autorole()
-    const below = (role: string) =>
-      `<@&${role}> isn't below your highest role, so you can't give it out.`
+  // The site's panels run the same cases (apps/auth/test/servers.test.ts).
+  it.each(SETTINGS_CASES)('answers $by, asking for $why', async (one) => {
+    const { respond, stored } = autorole(JSON.stringify(SETTINGS_FEATURE))
+    const { id, roles } = SETTINGS_SERVER.members[one.by]
+    const caller = { user: { id }, permissions: MANAGE_GUILD, roles }
+    const { asked, setting } = one
 
-    // The bot would grant these with its own permissions, past what the manager may.
-    expect(await answer(setRole(ADMIN))).toBe(below(ADMIN))
-    expect(await answer(setRole(MOD))).toBe(below(MOD))
-    expect(
-      await answer(setRole(ROLE, { ...MANAGER, permissions: MANAGE_GUILD, roles: [HELPER] })),
-    ).toBe('You need Manage Roles to choose roles.')
-    expect(await answer(setRole(INTEGRATION))).toBe(
-      `<@&${INTEGRATION}> belongs to an integration, so no one can give it out.`,
+    const { data } = await respond(
+      typeof asked === 'object'
+        ? pick(setting, asked, caller)
+        : interaction(
+            GUILD,
+            'set',
+            [{ name: setting, type: OPTION_TYPES[typeof asked], value: asked }],
+            caller,
+          ),
     )
-    expect(await answer(setRole(GUILD))).toBe(`<@&${GUILD}> can't be given out.`)
-    expect([...kv.keys()]).toEqual([])
 
-    // The owner outranks every role, whatever roles they hold.
-    await respond(setRole(ADMIN, { user: OWNER, permissions: MANAGE_GUILD, roles: [] }))
-    expect(stored()).toEqual({ role: ADMIN })
-    await respond(setRole(ROLE))
-    expect(stored()).toEqual({ role: ROLE })
+    // A refusal comes alone for the command, and above the selects for a pick.
+    const said = data.content ?? String(data.components?.[0]?.content).split('\n\n')[0]
+    if (one.refused === undefined) expect(stored()).toEqual({ [setting]: one.saved })
+    else {
+      expect(said).toBe(one.refused((role) => `<@&${SETTINGS_SERVER.roleIds[role]}>`))
+      expect(stored()).toBeNull()
+    }
+  })
+
+  it('records what its workflow declares, once, and again when that changes', async () => {
+    const kv = new Map<string, string>()
+    const writes: string[] = []
+    const counted = Object.assign(kv, {
+      set: (key: string, value: string) => {
+        writes.push(key)
+        return Map.prototype.set.call(kv, key, value) as typeof kv
+      },
+    })
+    const recorded = () => JSON.parse(kv.get('textile:settings') ?? 'null')
+
+    // Any event will do, even one that never touches the settings.
+    await autorole(SETTINGS, counted).run(memberJoins(OTHER_GUILD))
+    await autorole(SETTINGS, counted).run(memberJoins(OTHER_GUILD))
+    expect(writes).toEqual(['textile:settings'])
+    expect(recorded()).toMatchObject([
+      {
+        name: 'autorole',
+        description: 'Give new members a role',
+        settings: {
+          role: { type: 'role', list: false, description: 'The role new members get' },
+          bots: { type: 'boolean', default: false },
+          greeting: { type: 'string', maxLength: 1500 },
+        },
+      },
+    ])
+
+    await autorole(
+      `{ name: 'autorole', description: 'Give new members a role', settings: { role: { type: 'role', description: 'Which' } } }`,
+      counted,
+    ).run(memberJoins(OTHER_GUILD))
+    expect(recorded()).toEqual([
+      {
+        name: 'autorole',
+        description: 'Give new members a role',
+        settings: { role: { type: 'role', list: false, description: 'Which' } },
+      },
+    ])
   })
 
   it('counts Manage Roles only from the member’s roles, never from a channel’s overwrites', async () => {
-    const { kv, answer, respond, stored } = autorole()
+    const { answer, respond, stored } = autorole()
     // The command's channel grants HELPER Manage Roles, so the interaction reports it.
     const overwritten = { user: USER, permissions: MANAGE_GUILD_AND_ROLES, roles: [HELPER] }
 
     expect(await answer(setRole(ROLE, overwritten))).toBe('You need Manage Roles to choose roles.')
-    expect([...kv.keys()]).toEqual([])
+    expect(stored()).toBeNull()
 
     // Administrator, from a role, grants it.
     await respond(setRole(MOD, { user: USER, permissions: MANAGE_GUILD, roles: [ADMIN] }))
