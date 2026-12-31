@@ -63,7 +63,7 @@ export const botChoices = ({
     let application: unknown
     const bring = tokenReplacer({
       verify: async (botId, brought) => {
-        const answer = await botOf(bots, botId).agent(botId, brought, APPLICATION)
+        const answer = await botOf(bots, botId).agent(botId, brought, APPLICATION, userId)
         if (answer.ok) application = answer.value
         return answer
       },

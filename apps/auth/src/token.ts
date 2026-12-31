@@ -8,7 +8,7 @@
  * the dashboard. The token never comes back in any answer. The confirm page adds a bot the same way,
  * but only for someone Discord names as managing it (`consent.ts`).
  */
-import type { RemoteAnswer } from '@textile/discord-api/remote'
+import { type RemoteAnswer, restErrorOf } from '@textile/discord-api/remote'
 import { botIdFromToken } from './hosts.ts'
 
 /** A brought token's outcome: its bot, now linked, or why it was refused. */
@@ -21,7 +21,7 @@ export const tokenReplacer =
     record,
   }: {
     /** Check `token` with Discord as bot `botId`'s, through its broker. */
-    readonly verify: (botId: string, token: string) => Promise<RemoteAnswer>
+    readonly verify: (botId: string, token: string, actorId: string) => Promise<RemoteAnswer>
     /** Why `actorId` may not bring the bot, going by what `verify` read, if they may not. */
     readonly refuses?: (verified: unknown, actorId: string) => string | undefined
     /** Record a call with `token`, as central does for each agent call; rejects when it can't. */
@@ -40,11 +40,14 @@ export const tokenReplacer =
         refused: "That isn't a bot token. Copy it from the bot's page in the Developer Portal.",
       }
     }
-    const verified = await verify(botId, token).catch(() => undefined)
+    const verified = await verify(botId, token, actorId).catch(() => undefined)
     if (verified === undefined) {
       return { refused: "Discord couldn't be asked about that token. Try again in a minute." }
     }
     if (!verified.ok) {
+      if (restErrorOf(verified.error)._tag === 'DiscordRateLimitError') {
+        return { refused: 'Too many tokens to check right now. Try again in a minute.' }
+      }
       return {
         refused:
           'Discord refused that token. Reset it in the Developer Portal and paste the new one.',

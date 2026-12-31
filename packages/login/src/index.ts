@@ -219,6 +219,8 @@ export interface LoginConfig {
    * act as, and add one. Unset, a client acts only as bots whose tokens it holds.
    */
   readonly bots?: BotChoices
+  /** The hostname workflows' Discord Activities are served on, which no client may send codes to. */
+  readonly activityHost?: string | undefined
   /** Reports failures sign-in carries on through, such as a failed join. Defaults to stderr. */
   readonly log?: (message: string) => void
 }
@@ -248,9 +250,13 @@ class GrantsUnavailable extends Error {}
 /** 503 for a `GrantsUnavailable`, as `/mcp` and the OAuth routes answer it. */
 const grantsUnavailable = () =>
   json(503, { error: 'temporarily_unavailable' }, { 'retry-after': '1' })
+const LOOPBACK = ['127.0.0.1', '[::1]', 'localhost']
+/** Whether `url` is on `host` or below it. A trailing dot names the same host. */
+const isWithin = (url: URL, host: string) =>
+  `.${url.hostname.replace(/\.$/, '')}`.endsWith(`.${host}`)
 const safeRedirect = (value: string) => {
   const url = new URL(value)
-  const loopback = ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
+  const loopback = LOOPBACK.includes(url.hostname)
   if (
     (url.protocol !== 'https:' && !(loopback && url.protocol === 'http:')) ||
     url.username ||
@@ -307,10 +313,8 @@ export const createDiscordLogin = (
   if (base.pathname !== '/' || base.search || base.hash || base.username || base.password) {
     throw new Error('PUBLIC_BASE_URL must be an origin, without a path or credentials.')
   }
-  if (
-    base.protocol !== 'https:' &&
-    !(base.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname))
-  ) {
+  const local = LOOPBACK.includes(base.hostname)
+  if (base.protocol !== 'https:' && !(base.protocol === 'http:' && local)) {
     throw new Error('PUBLIC_BASE_URL must use HTTPS outside loopback.')
   }
   const issuer = base.origin
@@ -318,6 +322,19 @@ export const createDiscordLogin = (
   const callback = `${issuer}/auth/discord/callback`
   /** The site's own sign-in callback (apps/web), on the issuer's origin. It skips consent. */
   const firstPartyRedirect = `${issuer}/auth/callback`
+  /**
+   * Whether `redirect` is on Textile's own hosts, which only the site's callback may be: workflows
+   * answer requests there too, and the confirm page would show Textile's address for them. On
+   * loopback, another port is another program, such as the client.
+   */
+  const isOurs = (redirect: string) => {
+    if (redirect === firstPartyRedirect) return false
+    const url = new URL(redirect)
+    return (
+      (local ? url.origin === issuer : isWithin(url, base.hostname)) ||
+      (config.activityHost !== undefined && isWithin(url, config.activityHost))
+    )
+  }
   const metadataUrl = `${issuer}/.well-known/oauth-protected-resource/mcp`
   const key = Buffer.from(Redacted.value(config.encryptionKey), 'base64')
   if (key.length !== 32) throw new Error('OAUTH_ENCRYPTION_KEY must encode 32 random bytes.')
@@ -635,6 +652,7 @@ export const createDiscordLogin = (
     )
       throw new Error('Invalid client metadata')
     const redirects = client.redirect_uris.map(safeRedirect)
+    if (redirects.some(isOurs)) throw new Error('Redirect on our own host')
     if (JSON.stringify(redirects).length > 2048) throw new Error('Client redirects too large')
     return json(201, {
       ...client,
@@ -659,6 +677,8 @@ export const createDiscordLogin = (
     if (
       !Array.isArray(client.redirects) ||
       !client.redirects.includes(redirect) ||
+      // Checked again, for a client that registered before this was.
+      isOurs(redirect) ||
       params.get('response_type') !== 'code' ||
       params.get('code_challenge_method') !== 'S256' ||
       !/^[A-Za-z0-9_-]{43}$/.test(params.get('code_challenge') ?? '') ||

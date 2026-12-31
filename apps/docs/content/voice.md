@@ -90,8 +90,9 @@ Each speaker's sequence number and timestamp start anywhere, and both wrap aroun
 
 ## Errors and closing
 
-Before upgrading, the relay answers 401 or 403 for bad credentials, 400 for a bad query, and
-409 when the bot is not in a voice channel in that server. The socket closes with:
+Before upgrading, the relay answers 401 or 403 for bad credentials, 429 after too many token
+checks, 400 for a bad query, and 409 when the bot is not in a voice channel in that server. The
+socket closes with:
 
 | Code | Meaning |
 | --- | --- |

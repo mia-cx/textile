@@ -9,7 +9,7 @@
  * is checked on a limiter of its own first, so anyone who can name the bot's public ID can't fill
  * its buckets or trip its guard.
  */
-import { DiscordApiError } from '@textile/core'
+import { DiscordApiError, DiscordRateLimitError } from '@textile/core'
 import {
   fromRemoteCall,
   type Outcome,
@@ -61,8 +61,37 @@ const ANOTHER_BOT: Outcome = {
   }),
 }
 
-/** One bot's agent calls, through `limiter`, the bot's shared buckets. */
-export const agentCalls = (limiter: RateLimiter, rest: Omit<RestConfig, 'token'>) => {
+/** How long someone past the limit on new tokens is told to wait: the limit's period. */
+const NEW_TOKENS_RETRY_MS = 60_000
+/** What someone gets who sent too many tokens Discord hasn't accepted. */
+const TOO_MANY_TOKENS: Outcome = {
+  ok: false,
+  error: new DiscordRateLimitError({
+    message: 'Too many bot tokens to check right now. Try again in a minute.',
+    retryAfterMs: NEW_TOKENS_RETRY_MS,
+    global: false,
+  }),
+}
+
+/** How a token check ended, and the guard the token's calls then count rejections in. */
+interface Admission {
+  readonly outcome: Outcome
+  readonly guard?: RateLimiter['guard']
+}
+
+/** Who sent a token: the stored one, sent by nobody, is checked however often it takes. */
+type Sender = { readonly personId: string | undefined } | 'stored'
+
+/**
+ * One bot's agent calls, through `limiter`, the bot's shared buckets. `newTokens` limits how many
+ * tokens each person may have checked that Discord hasn't accepted here: every check comes from
+ * addresses all bots share, which Discord blocks after too many refusals.
+ */
+export const agentCalls = (
+  limiter: RateLimiter,
+  rest: Omit<RestConfig, 'token'>,
+  newTokens: RateLimit,
+) => {
   /** The token Discord last accepted, by its mark, and the guard its rejections count in. */
   let accepted:
     | { readonly mark: string; readonly token: string; readonly guard: RateLimiter['guard'] }
@@ -92,12 +121,16 @@ export const agentCalls = (limiter: RateLimiter, rest: Omit<RestConfig, 'token'>
     return !verified.ok || isBotNamed(verified.value, botId) ? verified : ANOTHER_BOT
   }
 
-  /** Check `token` with Discord as `botId`'s, and the guard its calls then count rejections in. */
+  /** People's new tokens being checked, by mark: requests sent together share one check. */
+  const checking = new Map<string, Promise<Admission>>()
+
+  /** Check `token` with Discord as `botId`'s. */
   const admit = async (
     botId: string,
     token: string,
+    sender: Sender,
     signal?: AbortSignal,
-  ): Promise<{ readonly outcome: Outcome; readonly guard?: RateLimiter['guard'] }> => {
+  ): Promise<Admission> => {
     const mark = await markOf(token)
     const known = accepted?.mark === mark ? accepted : undefined
     if (known !== undefined) {
@@ -107,6 +140,26 @@ export const agentCalls = (limiter: RateLimiter, rest: Omit<RestConfig, 'token'>
       if (rejected(outcome) && accepted === known) accepted = undefined
       return { outcome }
     }
+    if (sender === 'stored') return admitNew(botId, token, mark, signal)
+    const running = checking.get(mark)
+    if (running !== undefined) return running
+    const check = newTokens
+      .limit({ key: sender.personId ?? '' })
+      .then(({ success }) =>
+        success ? admitNew(botId, token, mark) : { outcome: TOO_MANY_TOKENS },
+      )
+      .finally(() => checking.delete(mark))
+    checking.set(mark, check)
+    return check
+  }
+
+  /** Check a token Discord hasn't accepted here, on a limiter of its own. */
+  const admitNew = async (
+    botId: string,
+    token: string,
+    mark: string,
+    signal?: AbortSignal,
+  ): Promise<Admission> => {
     const own = createRateLimiter(rest)
     try {
       const outcome = await whoAmI(botId, token, own, signal)
@@ -126,8 +179,8 @@ export const agentCalls = (limiter: RateLimiter, rest: Omit<RestConfig, 'token'>
     tokenWith: (mark: string) => (accepted?.mark === mark ? accepted.token : undefined),
 
     /** Check `token` with Discord: the bot's user, or why it's refused. */
-    verify: async (botId: string, token: string): Promise<RemoteAnswer> =>
-      remoteAnswer((await admit(botId, token)).outcome),
+    verify: async (botId: string, token: string, sender: Sender): Promise<RemoteAnswer> =>
+      remoteAnswer((await admit(botId, token, sender)).outcome),
 
     /**
      * Make `call` as `token`, which must be the bot's, on the bot's buckets. Once `signal` aborts,
@@ -137,12 +190,13 @@ export const agentCalls = (limiter: RateLimiter, rest: Omit<RestConfig, 'token'>
       botId: string,
       token: string,
       call: RemoteCall,
+      sender: Sender,
       signal?: AbortSignal,
     ): Promise<RemoteAnswer> => {
       const mark = await markOf(token)
       let guard = accepted?.mark === mark ? accepted.guard : undefined
       if (guard === undefined) {
-        const admitted = await admit(botId, token, signal)
+        const admitted = await admit(botId, token, sender, signal)
         if (admitted.guard === undefined) return remoteAnswer(admitted.outcome)
         guard = admitted.guard
       }

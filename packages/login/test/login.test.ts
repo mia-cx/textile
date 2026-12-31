@@ -377,6 +377,51 @@ describe('Discord login', () => {
   })
 })
 
+describe('Redirects on Textile’s own hosts', () => {
+  const ACTIVITIES = 'activities.test'
+  const register = (server: ReturnType<typeof signIn>, redirect: string) =>
+    server.fetch(
+      new Request('https://relay.test/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ redirect_uris: [redirect] }),
+      }),
+    )
+
+  it.each([
+    ['https://relay.test/workflows/1/name', 'a path on the site'],
+    ['https://relay.test/auth/callback/more', 'a path below the site’s callback'],
+    ['https://relay.test:8443/auth/callback', 'another port'],
+    ['https://relay.test./auth/callback', 'the host with a trailing dot'],
+    ['https://www.relay.test/auth/callback', 'a host below the site’s'],
+    [`https://${ACTIVITIES}/1/name`, 'the Activities’ host'],
+  ])('refuses %s at registration, and from a client that had it before: %s', async (redirect) => {
+    const server = signIn(discordOAuth(), { activityHost: ACTIVITIES })
+    expect((await register(server, redirect)).status).toBe(400)
+
+    // A registration as this server sealed it before it refused such redirects.
+    const { clientId, authorize } = await beginLogin(server)
+    const key = Buffer.from(Redacted.value(loginConfig.encryptionKey), 'base64')
+    const { payload } = await jwtDecrypt(clientId, key)
+    const earlier = await new EncryptJWT({ ...payload, redirects: [redirect] })
+      .setProtectedHeader({ ...decodeProtectedHeader(clientId), alg: 'dir', enc: 'A256GCM' })
+      .encrypt(key)
+    authorize.searchParams.set('client_id', earlier)
+    authorize.searchParams.set('redirect_uri', redirect)
+    expect((await server.fetch(new Request(authorize))).status).toBe(400)
+  })
+
+  it('accepts the site’s own callback, and a client on another host with a similar name', async () => {
+    const server = signIn(discordOAuth(), { activityHost: ACTIVITIES })
+    for (const redirect of [
+      'https://relay.test/auth/callback',
+      'https://myrelay.test/callback',
+      'http://127.0.0.1:45678/callback',
+    ])
+      expect((await register(server, redirect)).status).toBe(201)
+  })
+})
+
 describe('Client grants', () => {
   /** A grant store in memory, which can be down, and what it recorded. */
   const grantStore = () => {

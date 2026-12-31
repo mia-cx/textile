@@ -17,13 +17,13 @@ import type { RequestHandler } from './$types'
  * With `?servers`, someone signed in goes too: Discord then lets Textile list their servers, which a sign-in from before
  * it asked never did. Their session stays as it is until the new one replaces it.
  */
-export const GET: RequestHandler = async ({ url, cookies, locals }) => {
+export const GET: RequestHandler = async ({ request, url, cookies, locals }) => {
   const servers = url.searchParams.has('servers')
   if (locals.session && !servers) redirect(303, home(locals.env))
   const { issuer, sessionKey } = signInConfig(locals.env)
   // An auth server that can't register the sign-in leaves nothing to send the person to. The log names the stage only:
   // never the URL, cookies, or the error, which may quote the request.
-  const flow = await startFlow(locals.env, issuer, url.origin).catch(() => {
+  const flow = await startFlow(locals.env, request, issuer, url.origin).catch(() => {
     // biome-ignore lint/suspicious/noConsole: Workers Logs is where an operator sees the auth server failing.
     console.error('Sign-in failed: the auth server did not register the client.')
   })

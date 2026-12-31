@@ -56,12 +56,13 @@ export const bundle = async (app: string) => {
     app,
     (file) => file !== 'README.md' && !file.endsWith('.map'),
   )
-  const { compatibility_date, compatibility_flags } = unstable_readConfig({
+  const { compatibility_date, compatibility_flags, ratelimits } = unstable_readConfig({
     config: join(cwd, 'wrangler.jsonc'),
     env: 'staging',
   })
   return {
     ...built,
+    ratelimits: Object.fromEntries(ratelimits.map(({ name, ...limit }) => [name, limit])),
     compatibilityDate: compatibility_date,
     compatibilityFlags: compatibility_flags,
   }

@@ -124,6 +124,11 @@ export interface LocalTools {
    * request of another method.
    */
   readonly serves: (body: string | undefined) => boolean
+  /**
+   * Why a request that goes on to a bot host is refused first, if its token is. A bot host checks
+   * tokens too, but doesn't count how many bad ones a person sent.
+   */
+  readonly check: (admitted: Admitted) => Promise<Response | undefined>
   readonly run: (request: Request, admitted: Admitted) => Promise<Response>
   /** Open the socket that connects the agent `name` to its bot, whose workflows then reach it. */
   readonly connect: (request: Request, name: string, admitted: Admitted) => Promise<Response>
@@ -486,25 +491,24 @@ export const createCentral = ({
       if (refreshTeam !== undefined) waitUntil(refreshTeam(admitted.botId).catch(() => {}))
       return record?.(admitted, verified)
     }
-    if (tools !== undefined) {
-      const local = await tools()
-      if (local.serves(body)) {
-        // Run here, the call is recorded once the broker has checked its token with Discord, so a
-        // token Discord accepted can't be displaced in the queue by a later call with an old one.
-        return local.run(withBody(request, body), {
-          ...admitted,
-          // In the background, kept alive past the response and never delaying it.
-          verified: () => {
-            const recorded = recordAs(true)
-            if (recorded !== undefined) waitUntil(recorded)
-          },
-        })
-      }
+    const local = await tools?.()
+    if (local?.serves(body)) {
+      // Run here, the call is recorded once the broker has checked its token with Discord, so a
+      // token Discord accepted can't be displaced in the queue by a later call with an old one.
+      return local.run(withBody(request, body), {
+        ...admitted,
+        // In the background, kept alive past the response and never delaying it.
+        verified: () => {
+          const recorded = recordAs(true)
+          if (recorded !== undefined) waitUntil(recorded)
+        },
+      })
     }
-    // A bot host checks the token itself, and may store a new one at once, so the call is recorded
-    // first, unchecked, and before the host has it: storage keeps who brought a new token only
-    // while it isn't the stored one.
-    await recordAs(false)
+    const refused = await local?.check(admitted)
+    if (refused !== undefined) return refused
+    // A bot host may store a new token at once, so the call is recorded before the host has it:
+    // storage keeps who brought a new token only while it isn't the stored one.
+    await recordAs(local !== undefined)
     const owner = await ownerUrl(admitted.botId)
     if (owner === undefined) return moving('bot_host_unavailable')
     let response: Response
@@ -559,6 +563,8 @@ export const createCentral = ({
     }
     const admitted = await admit(request)
     if (admitted instanceof Response) return admitted
+    const refused = await (await tools?.())?.check(admitted)
+    if (refused !== undefined) return refused
     const owner = await ownerUrl(admitted.botId)
     if (owner === undefined) return moving('bot_host_unavailable')
     const headers = toHost(request.headers, admitted)
