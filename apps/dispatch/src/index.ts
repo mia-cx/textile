@@ -37,7 +37,7 @@ import {
 import { routed, serveRoute } from './routes.ts'
 import { botOf, type Env, log, storageOf } from './run.ts'
 import { scripted, sweepScripts } from './scripts.ts'
-import { throttled } from './throttle.ts'
+import { callerOf, overActivityLimit, throttled } from './throttle.ts'
 
 export type { Env } from './run.ts'
 
@@ -60,12 +60,13 @@ export default {
   fetch: async (request: Request, env: Env, ctx: ExecutionContext): Promise<Response> => {
     const { hostname, pathname } = new URL(request.url)
     // Its own hostname serves Activities and nothing else.
-    if (hostname === env.ACTIVITY_HOST) return serveActivity(env, ctx)(request)
+    if (hostname === env.ACTIVITY_HOST) {
+      const caller = callerOf(request)
+      return (await overActivityLimit(env, caller)) ?? serveActivity(env, ctx, caller)(request)
+    }
     const handle = FROM_BOT_HOSTS[pathname]
     if (handle === undefined) {
-      // Cloudflare sets the header on every request from the internet, over any the caller sent.
-      const caller = request.headers.get('cf-connecting-ip') ?? ''
-      const serve = throttled(env, caller, serveRoute(env, ctx))
+      const serve = throttled(env, callerOf(request), serveRoute(env, ctx))
       return handleRoute(request, new URL(request.url).origin, serve)
     }
     if (!fromBotHost(request, env)) return new Response('Unauthorized', { status: 401 })

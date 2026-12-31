@@ -34,7 +34,7 @@ import {
 } from '@textile/isolate/cloud'
 import { connectStorage } from '@textile/storage'
 import { Effect, Redacted } from 'effect'
-import { activitySignIn, type SignInAnswer, type TokenOwner } from './activity.ts'
+import { activitySignIn, type Caller, type SignInAnswer, type TokenOwner } from './activity.ts'
 import { agentCalls } from './agent.ts'
 import { agentSockets } from './agent-sockets.ts'
 import { importKey, openEnvelope, sealEnvelope } from './envelope.ts'
@@ -477,7 +477,7 @@ export class Bot extends DurableObject<Env> {
    * the client secret the bot keeps as its secret `ACTIVITY_CLIENT_SECRET`. The secret never
    * leaves this object.
    */
-  async signIn(botId: string, code: unknown): Promise<SignInAnswer> {
+  async signIn(botId: string, code: unknown, caller?: Caller): Promise<SignInAnswer> {
     this.#serving(botId)
     const secret = (await this.#secretsOf(botId, [ACTIVITY_CLIENT_SECRET])).get(
       ACTIVITY_CLIENT_SECRET,
@@ -491,13 +491,13 @@ export class Bot extends DurableObject<Env> {
         },
       }
     }
-    return this.#activity(botId).exchange(secret, code)
+    return this.#activity(botId).exchange(secret, code, caller)
   }
 
   /** Whom an Activity's access token belongs to, or that it is invalid, or when to ask again. */
-  activityUser(botId: string, token: string): Promise<TokenOwner> {
+  activityUser(botId: string, token: string, caller?: Caller): Promise<TokenOwner> {
     this.#serving(botId)
-    return this.#activity(botId).owner(token)
+    return this.#activity(botId).owner(token, caller)
   }
 
   /** The bot's Activity sign-in, made once, so its OAuth2 budget and known tokens are the bot's. */
