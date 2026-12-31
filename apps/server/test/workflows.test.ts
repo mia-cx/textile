@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, request as httpRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -24,6 +24,7 @@ import { inMemoryStorage } from '@textile/storage/testing'
 import { Effect, Layer, Redacted } from 'effect'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { deploy } from '../../cli/src/deploy.ts'
+import { init } from '../../cli/src/init.ts'
 import { rollBack, setSecret, showLogs } from '../../cli/src/operate.ts'
 import { createBotLimiters, createRelay } from '../src/relay.ts'
 import { nodeListener } from '../src/routes.ts'
@@ -727,6 +728,27 @@ describe('a bot deployed with the CLI', () => {
         expect.stringMatching(/^ {2}(Error: )?No answer/),
       ])
     })
+  }, 30_000)
+
+  it('answers a mention as `textile init` wrote it, which keeps the files a project has', async () => {
+    const { calls, deploy, directory, identifiedWith } = await project({})
+    const own = await readFile(join(directory, 'package.json'), 'utf8')
+    await init(directory, BOT.id, () => {})
+    expect(await readFile(join(directory, 'package.json'), 'utf8')).toBe(own)
+    await expect(init(directory, BOT.id, () => {})).rejects.toThrow('already uses Textile')
+
+    expect(await deploy(true)).toBe(true)
+    const connection = await identifiedWith(1 | (1 << 9) | VOICE_INTENTS)
+    const mention = message(2, `<@${BOT.id}> hi`)
+    connection.send({ ...mention, d: { ...mention.d, mentions: [BOT] } })
+    await vi.waitFor(() =>
+      expect(calls).toContainEqual({
+        token: TOKEN,
+        method: 'POST',
+        route: `/channels/${CHANNEL}/messages`,
+        body: expect.objectContaining({ content: 'Hello!' }),
+      }),
+    )
   }, 30_000)
 
   it('sends Textile nothing when the token is for another application', async () => {

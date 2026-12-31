@@ -3,7 +3,9 @@ import { createInterface } from 'node:readline/promises'
 import { Writable } from 'node:stream'
 import { text } from 'node:stream/consumers'
 import { parseArgs } from 'node:util'
+import { APPLICATION_ID } from './config.ts'
 import { deploy } from './deploy.ts'
+import { init } from './init.ts'
 import { signIn } from './login.ts'
 import { rollBack, setSecret, showLogs } from './operate.ts'
 import { loginPath, RelayError, SignInError } from './relay.ts'
@@ -15,6 +17,9 @@ const USAGE = `Usage: textile <command>
     --replace       Replace the login saved on this machine.
     --no-open       Print the sign-in URL without opening it.
     --output PATH   Save the login there, for another machine.
+
+  init <APPLICATION_ID>
+                    Start a bot in this folder. Files you have are kept.
 
   deploy            Publish and enable the workflows in textile.toml.
     --yes           Allow new grants without asking.
@@ -112,6 +117,16 @@ const run = async () => {
         open: !values['no-open'],
         clientName: 'Textile CLI',
       })
+      return true
+    }
+    case 'init': {
+      const [applicationId] = rest
+      if (applicationId === undefined || !APPLICATION_ID.test(applicationId)) {
+        throw new UsageError(
+          "init needs the Application ID from your bot's page in the Discord Developer Portal.",
+        )
+      }
+      await init(project.directory, applicationId, project.print)
       return true
     }
     case 'deploy':
