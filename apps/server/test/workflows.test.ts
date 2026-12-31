@@ -703,8 +703,17 @@ describe('a bot deployed with the CLI', () => {
       '  families: message',
     ])
     await expect(rollBack({ ...command, name: 'ping', revision: undefined })).rejects.toThrow(
-      'textile rollback ping <revision>',
+      'ping runs revision 1, its first.',
     )
+    // Enough other changes that Textile's recent ones no longer show which revision ran before.
+    await rollBack({ ...command, name: 'ping', revision: 3 })
+    for (let change = 0; change < 20; change += 1) {
+      await setSecret({ ...command, name: 'API_KEY', read: async () => 'hunter2-hunter2' })
+    }
+    await expect(rollBack({ ...command, name: 'ping', revision: undefined })).rejects.toThrow(
+      'textile rollback ping 2',
+    )
+    await rollBack({ ...command, name: 'ping', revision: 1 })
 
     const connection = await identifiedWith(PING_INTENTS | VOICE_INTENTS)
     // Text that clears the terminal and sets its title, as a stranger can write it.

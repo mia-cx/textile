@@ -72,7 +72,13 @@ export const rollBack = async ({
   const { token } = await botOf(directory)
   const earlier = async () => {
     const { workflows, changes } = await callTool<Listing>(token, 'discord_workflow_list', {})
-    const current = workflows.find((workflow) => workflow.name === name)?.enabled?.revision ?? 0
+    const current = workflows.find((workflow) => workflow.name === name)?.enabled?.revision
+    if (current === undefined) {
+      throw new RelayError(
+        `${name} isn't running. Name the revision to run: textile rollback ${name} <revision>.`,
+      )
+    }
+    if (current === 1) throw new RelayError(`${name} runs revision 1, its first.`)
     const enabled = changes.find(
       (change) =>
         change.workflowName === name &&
@@ -80,8 +86,10 @@ export const rollBack = async ({
         (change.revision ?? current) < current,
     )
     if (enabled?.revision) return enabled.revision
+    // The bot's last few changes don't reach back that far. The revision before was likely the one,
+    // but it may never have run, so the person decides.
     throw new RelayError(
-      `Found no revision that ran before ${name}'s current one. Name one: textile rollback ${name} <revision>.`,
+      `Textile's recent changes don't show which revision ran before ${current}. To run revision ${current - 1}: textile rollback ${name} ${current - 1}.`,
     )
   }
   const enabled = await callTool<Revision>(token, 'discord_workflow_enable', {
