@@ -61,6 +61,12 @@ export const fakeGateway = async (
   /** The bot's voice channel in each server, so only a move sends a new voice server. */
   const voiceChannels = new Map<string, string | null>()
   const rest: Array<{ readonly method: string; readonly path: string; readonly body: unknown }> = []
+  /** The message at `path`: the newest one posted in its channel, never edited. */
+  const messageAt = (path: string) => {
+    const [, channel, id] = /^(.*)\/(\d+)$/.exec(path) ?? []
+    const posted = rest.findLast((sent) => sent.path === channel)?.body
+    return Object.assign({}, posted, { id, edited_timestamp: null })
+  }
   server.on('connection', (socket, request) => {
     let pings = 0
     const connection: FakeConnection = {
@@ -153,8 +159,9 @@ export const fakeGateway = async (
      * A `fetch` that answers `GET /gateway/bot` with this fake's URL, `shards` recommended
      * shards, and a fresh daily Identify budget, unless overridden. It posts channel messages,
      * unless `sendMessages` is false, when Discord refuses them as it does without Send Messages,
-     * finds every message, and accepts interaction responses and edits to them. `GET /applications/@me` names
-     * `interactionsEndpoint` as the application's Interactions Endpoint URL, unset by default.
+     * finds every message, as the newest one posted in its channel, and accepts interaction
+     * responses and edits to them. `GET /applications/@me` names `interactionsEndpoint` as the
+     * application's Interactions Endpoint URL, unset by default.
      */
     discordFetch:
       ({
@@ -192,7 +199,7 @@ export const fakeGateway = async (
         }
         const method = init?.method ?? 'GET'
         if (method === 'GET' && /^\/channels\/\d+\/messages\/\d+$/.test(path)) {
-          return Response.json({ id: path.split('/').at(-1) })
+          return Response.json(messageAt(path))
         }
         rest.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : undefined })
         if (method === 'POST' && /^\/channels\/\d+\/messages$/.test(path)) {

@@ -1594,7 +1594,7 @@ export const methods = (env: Env) => {
       scope: VoiceOptOutScope,
       userId: string,
       optedOut: boolean,
-      clickId?: string | null,
+      optOutId: string,
     ) => {
       const global = 'everywhere' in scope
       const row = global
@@ -1612,25 +1612,26 @@ export const methods = (env: Env) => {
       // person up, so they end on what storage holds whatever order overlapping changes arrive in,
       // and a retry reaches a host that missed it.
       if (optedOut) await announce(true)
-      const click = clickId ?? null
-      await (optedOut
-        ? db
-            .prepare(
-              `INSERT INTO ${row.table} (${columns}, click_id)
-               VALUES (${row.values.map(() => '?').join(', ')}, CAST(? AS INTEGER))
-               ON CONFLICT DO UPDATE SET click_id = excluded.click_id
-               WHERE excluded.click_id > coalesce(click_id, 0)`,
-            )
-            .bind(...row.values, click)
-        : db
-            .prepare(
-              `DELETE FROM ${row.table} WHERE ${row.match}
-               AND coalesce(click_id < CAST(? AS INTEGER), TRUE)`,
-            )
-            .bind(...row.values, click)
-      ).run()
+      const [, held] = await db.batch([
+        optedOut
+          ? db
+              .prepare(
+                `INSERT INTO ${row.table} (${columns}, click_id)
+                 VALUES (${row.values.map(() => '?').join(', ')}, CAST(? AS INTEGER))
+                 ON CONFLICT DO UPDATE SET click_id = excluded.click_id
+                 WHERE excluded.click_id > coalesce(click_id, 0)`,
+              )
+              .bind(...row.values, optOutId)
+          : db
+              .prepare(
+                `DELETE FROM ${row.table} WHERE ${row.match} AND click_id = CAST(? AS INTEGER)`,
+              )
+              .bind(...row.values, optOutId),
+        db.prepare(`SELECT 1 FROM ${row.table} WHERE ${row.match}`).bind(...row.values),
+      ])
       if (optedOut) await announce(true)
       await announce(false)
+      return (held?.results.length === 1) === optedOut
     },
     voiceOptedOut: async (botId: string, guildId: string, userId: string) =>
       (await db
