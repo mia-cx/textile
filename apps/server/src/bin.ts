@@ -17,6 +17,7 @@ import {
   systemClock,
 } from '@textile/bot-host'
 import { ConfigurationError } from '@textile/core'
+import { roleOn } from '@textile/discord-api/managers'
 import {
   DiscordRest,
   OperationCatalog,
@@ -300,6 +301,30 @@ const startBotHosting = (
           log(`An open voice socket's client grant was not checked: ${String(error)}`)
           return undefined
         }),
+      manages: async (botId: string, userId: string) => {
+        try {
+          const token = await bots.storedToken(botId)
+          if (token === undefined) return undefined
+          const { client, release } = limiters.lend(botId, Redacted.make(token))
+          try {
+            const application = await Effect.runPromise(
+              client.request({
+                method: 'GET',
+                route: '/applications/@me',
+                operationFamily: 'application',
+              }),
+            )
+            return roleOn(application, userId) === 'manage'
+          } finally {
+            release()
+          }
+        } catch (error) {
+          log(
+            `Who manages bot ${botId}, which has an open voice socket, was not read: ${String(error)}`,
+          )
+          return undefined
+        }
+      },
       ...(execution.dispatch === undefined
         ? { isolates: execution.isolates }
         : { scriptDispatch: dispatchedScripts(execution.dispatch) }),
@@ -462,7 +487,7 @@ const main = Effect.gen(function* () {
   /** Voice sockets for this process's bots, which bot hosting serves. */
   const voiceFor = (
     hosting:
-      | (Pick<VoiceUpgradeOptions, 'grantStands'> & {
+      | (Pick<VoiceUpgradeOptions, 'grantStands' | 'manages'> & {
           readonly bots: BotRuntimes
           readonly limiters: BotLimiters
         })
@@ -473,6 +498,7 @@ const main = Effect.gen(function* () {
       bots: hosting.bots,
       checkToken: createTokenCheck({ rest, limiters: hosting.limiters }),
       grantStands: hosting.grantStands,
+      manages: hosting.manages,
     })
   const closing = (hosting: { readonly bots: BotRuntimes } | undefined) =>
     hosting === undefined ? {} : { close: () => hosting.bots.close() }

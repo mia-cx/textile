@@ -46,6 +46,37 @@ it("writes an agent's last use at most once a minute", async () => {
   )
 })
 
+it('keeps the bots a person first let an agent act as, for them alone, until they revoke it', async () => {
+  const { storage } = await setUp()
+  const grant = { id: 'agent', userId: MIA, clientId: 'client', clientName: 'agent' }
+  await storage.createClientGrant({ ...grant, bots: [BOT_ID] })
+  // The same consent answered again, with more bots.
+  await storage.createClientGrant({ ...grant, bots: [BOT_ID, '345678901234567891'] })
+  expect(await storage.grantedBots('agent', MIA)).toEqual([BOT_ID])
+  expect(await storage.grantedBots('agent', '222222222222222222')).toEqual([])
+  await storage.revokeClientGrant(MIA, 'agent')
+  expect(await storage.grantedBots('agent', MIA)).toEqual([])
+})
+
+it('keeps a bot online for an agent on its stored token, or asks a host unless Discord refused it', async () => {
+  const { storage } = await setUp()
+  const use = (until: number) => storage.useGrantedBot('agent', MIA, BOT_ID, until)
+  // Nothing is stored for the bot, so no host could bring it online.
+  await use(1_000)
+  expect(await storage.takeBotRequests()).toEqual([])
+
+  await storage.storeSealedToken(BOT_ID, 'sealed', 'mark')
+  await use(1_000)
+  expect(await storage.takeBotRequests()).toEqual([{ botId: BOT_ID, handoff: null }])
+  await storage.setBotOnline(BOT_ID, 'sealed', { shardCount: 1, gatewayUrl: 'wss://g', until: 1 })
+  await use(5_000)
+  expect((await storage.loadBot(BOT_ID))?.online?.until).toBe(5_000)
+
+  await storage.setBotOffline(BOT_ID, { rejectedCode: 4004 })
+  await use(9_000)
+  expect(await storage.takeBotRequests()).toEqual([])
+})
+
 it('forgets an agent whose sign-in lapsed unused, but still names it on a revision it published', async () => {
   const { storage, connect, listed, sql } = await setUp()
   await connect('current', 29 * DAY_MS)

@@ -1,6 +1,7 @@
+import { managersOf } from '@textile/discord-api/managers'
 import type { TeamMember } from '@textile/storage'
 import { describe, expect, it } from 'vitest'
-import { managersOf, TEAM_FRESH_MS, teamRefresher } from '../src/team.ts'
+import { TEAM_FRESH_MS, teamRefresher } from '../src/team.ts'
 
 const OWNER = '111111111111111111'
 const ADMIN = '222222222222222222'

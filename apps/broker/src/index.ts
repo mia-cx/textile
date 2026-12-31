@@ -8,7 +8,13 @@
 import { DurableObject, RpcTarget } from 'cloudflare:workers'
 import { OperationCatalog } from '@mia-cx/discord-catalog'
 import { DiscordApiError, McpRequestContext, type Principal } from '@textile/core'
-import type { RemoteAnswer, RemoteCall } from '@textile/discord-api/remote'
+import { roleOn } from '@textile/discord-api/managers'
+import {
+  type RemoteAnswer,
+  type RemoteCall,
+  remoteAnswer,
+  restErrorOf,
+} from '@textile/discord-api/remote'
 import { createRateLimiter, DiscordRest } from '@textile/discord-api/rest'
 import {
   ACTIVITY_CLIENT_SECRET,
@@ -101,6 +107,21 @@ const SERVED_TTL_MS = 10 * 60 * 1000
 const CONNECTED_HEADER = 'x-textile-connected'
 const UNAUTHORIZED = 401
 const UNAVAILABLE = 503
+/** The bot's application, which names who manages it. */
+const APPLICATION = {
+  method: 'GET',
+  route: '/applications/@me',
+  operationFamily: 'application',
+} as const
+
+/** What a call gets while the stored token can't be read, as before a bot host stored it. */
+const tokenUnavailable = () =>
+  new DiscordApiError({
+    message: "The bot's token is unavailable. Try again later.",
+    httpStatus: UNAVAILABLE,
+    retryable: true,
+    issues: [],
+  })
 
 /** Who a workflow's Discord calls run as, for the REST client's request context. */
 const WORKFLOW_PRINCIPAL: Principal = { id: 'workflow', kind: 'discord-bot', scopes: new Set() }
@@ -202,9 +223,15 @@ export class Bot extends DurableObject<Env> {
   readonly #agent = agentCalls(this.#limiter, REST)
   readonly #turns = botTurns()
   /** The agents people keep connected to the bot, which its workflows reach by name. */
-  readonly #connected = agentSockets(this.ctx, async (grantId, userId) =>
-    (await this.#storage.get()).useClientGrant(grantId, userId),
-  )
+  readonly #connected = agentSockets(this.ctx, async ({ userId, grantId, byGrant }) => {
+    if (grantId === undefined) return true
+    if (!(await (await this.#storage.get()).useClientGrant(grantId, userId))) return false
+    if (byGrant !== true) return true
+    const application = await this.#asStored(this.#botId, APPLICATION)
+    // Thrown, as when the grant can't be read: this message fails, and the socket stays.
+    if (!application.ok) throw restErrorOf(application.error)
+    return roleOn(application.value, userId) === 'manage'
+  })
   /** The bot's Activity sign-in: its OAuth2 budget, and whom tokens belong to, kept briefly. */
   #activitySignIn: ReturnType<typeof activitySignIn> | undefined
 
@@ -216,8 +243,8 @@ export class Bot extends DurableObject<Env> {
 
   /**
    * Open an agent's WebSocket at `/agents/<name>`, for the person central names in
-   * `CONNECTED_HEADER`. Only central's binding reaches it, once it checked their login and the
-   * bot's token.
+   * `CONNECTED_HEADER`. Only central's binding reaches it, once it checked their login and that
+   * they may act as the bot, by its token or their agent's grant.
    */
   fetch(request: Request): Response {
     const connected = request.headers.get(CONNECTED_HEADER)
@@ -261,12 +288,7 @@ export class Bot extends DurableObject<Env> {
         // The run sees a 503 it can retry; the operator sees why.
         catch: (cause) => {
           log(`${label}: its token could not be read: ${String(cause)}`)
-          return new DiscordApiError({
-            message: "The bot's token is unavailable. Try again later.",
-            httpStatus: UNAVAILABLE,
-            retryable: true,
-            issues: [],
-          })
+          return tokenUnavailable()
         },
       }).pipe(
         Effect.flatMap((token) =>
@@ -499,6 +521,38 @@ export class Bot extends DurableObject<Env> {
     return this.#agent.call(botId, token, call)
   }
 
+  /**
+   * One Discord call as the bot's stored token, for an agent that brought none. Central calls it
+   * only for an agent whose grant names the bot and whose person manages it (apps/auth/src/acting.ts).
+   */
+  agentAsStored(botId: string, call: RemoteCall): Promise<RemoteAnswer> {
+    this.#serving(botId)
+    return this.#asStored(botId, call)
+  }
+
+  /**
+   * Make `call` as the stored token. One Discord refuses is read again from storage, so a token
+   * replaced since this object read it works at once.
+   */
+  async #asStored(botId: string, call: RemoteCall): Promise<RemoteAnswer> {
+    const read = () =>
+      this.#token.get().catch((cause: unknown) => {
+        log(`Bot ${botId}: its token could not be read: ${String(cause)}`)
+        return undefined
+      })
+    const token = await read()
+    if (token === undefined) return remoteAnswer({ ok: false, error: tokenUnavailable() })
+    const answer = await this.#agent.call(botId, token, call)
+    if (answer.ok) return answer
+    const error = restErrorOf(answer.error)
+    if (error._tag !== 'DiscordApiError' || error.httpStatus !== UNAUTHORIZED) return answer
+    this.#token.forget()
+    const current = await read()
+    return current === undefined || current === token
+      ? answer
+      : this.#agent.call(botId, current, call)
+  }
+
   /** The bot's own user, which a run's client reports as `client.user`. Read once. */
   user(botId: string): Promise<unknown> {
     this.#serving(botId)
@@ -512,10 +566,7 @@ export class Bot extends DurableObject<Env> {
   application(botId: string): Promise<unknown> {
     this.#serving(botId)
     return Effect.runPromise(
-      this.#discord(`Bot ${botId}`)(
-        { method: 'GET', route: '/applications/@me', operationFamily: 'application' },
-        AbortSignal.timeout(REST.timeoutMs),
-      ),
+      this.#discord(`Bot ${botId}`)(APPLICATION, AbortSignal.timeout(REST.timeoutMs)),
     )
   }
 

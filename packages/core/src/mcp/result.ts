@@ -191,7 +191,12 @@ const renderDomainError = (e: DomainError): ToolErrorPayload => {
         code: e._tag,
         message: e.message,
         retryable: false,
-        suggestion: `Do not retry; this principal is missing the scope(s): ${e.missingScopes.join(', ')}. Tell the user which scope to grant.`,
+        // Refused for something other than scopes, the message itself says what to do.
+        ...(e.missingScopes.length === 0
+          ? {}
+          : {
+              suggestion: `Do not retry; this principal is missing the scope(s): ${e.missingScopes.join(', ')}. Tell the user which scope to grant.`,
+            }),
       }
     case 'AuthenticationError':
       return {

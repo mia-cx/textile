@@ -161,6 +161,8 @@ export interface BotRuntimes {
   readonly updatePresence: (botId: string, presence: Presence) => Promise<void>
   /** The token an online bot runs with, wherever its shards run, as of this host's last pass. */
   readonly tokenOf: (botId: string) => string | undefined
+  /** The bot's token as storage has it now, online or not. */
+  readonly storedToken: (botId: string) => Promise<string | undefined>
   /**
    * A bot's voice, run on this host; `undefined` once this host is closing. Joins wait for the
    * bot's shard for that server. While the bot is in a server's voice channel, or joining one,
@@ -1118,14 +1120,15 @@ export const createBotRuntimes = ({
   const wake = (botId: string) => restore(botId, (stored) => stored.held)
 
   /**
-   * A request storage holds for the bot: an agent call central recorded, run as `use` runs one
-   * here, or workflows that hold the bot. Central never checks a token with Discord, so this host
-   * does before storing it, asking again each minute while Discord can't say.
+   * A request storage holds for the bot: an agent call central recorded with a token, run as `use`
+   * runs one here, or, without one, workflows that hold the bot or an agent acting as it, which
+   * bring it online on its stored token. A token isn't stored until this host has checked it with
+   * Discord, asking again each minute while Discord can't say.
    */
   const accept = async (request: BotRequest): Promise<void> => {
     const { botId, handoff: sealed } = request
     if (sealed === null) {
-      await wake(botId)
+      await restore(botId, () => true)
       if (!known.has(botId)) await tick()
       return
     }
@@ -1196,6 +1199,7 @@ export const createBotRuntimes = ({
       }
     },
     tokenOf: (botId) => known.get(botId)?.token,
+    storedToken: async (botId) => (await vault.load(botId))?.token,
     voice: (botId) => {
       if (closed) return undefined
       const existing = voices.get(botId)

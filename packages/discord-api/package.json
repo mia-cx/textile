@@ -23,6 +23,10 @@
     "./remote": {
       "types": "./dist/remote.d.ts",
       "default": "./dist/remote.js"
+    },
+    "./managers": {
+      "types": "./dist/managers.d.ts",
+      "default": "./dist/managers.js"
     }
   },
   "dependencies": {

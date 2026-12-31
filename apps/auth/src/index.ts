@@ -238,7 +238,7 @@ const localToolsFor = (env: Env, storage: (() => Promise<Storage>) | undefined) 
   let loaded: Promise<LocalTools> | undefined
   return {
     tools: () => {
-      loaded ??= import('./tools.ts').then(({ localTools }) => localTools(bots, code))
+      loaded ??= import('./tools.ts').then(({ localTools }) => localTools(bots, storage, code))
       return loaded
     },
     /** The workflow manager the tools use, for the dashboard, where workflows run here. */
@@ -282,7 +282,11 @@ const centralFor = (
     allowedOrigins: [...csv(env.ALLOWED_ORIGINS ?? ''), new URL(env.PUBLIC_BASE_URL).origin],
     publicBaseUrl: env.PUBLIC_BASE_URL,
     authorize: login.authorize,
-    ...(recordCall !== undefined && { record: recordAgentCalls(recordCall, log), refreshTeam }),
+    ...(storage !== undefined &&
+      recordCall !== undefined && {
+        record: recordAgentCalls(storage, recordCall, log),
+        refreshTeam,
+      }),
     ...(storage !== undefined && {
       dashboard: createDashboard({
         storage,

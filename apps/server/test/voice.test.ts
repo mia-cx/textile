@@ -93,6 +93,8 @@ const start = async () => {
   const rest = { timeoutMs: 1000, retries: 0, maxRateLimitWaitMs: 1000 }
 
   const storageState = { down: false, checks: 0 }
+  /** Whom Discord names as managing the bot. */
+  const managers = new Set<string>()
   const host = await serve()
   const members = { hosts: [host.url], secret: SECRET }
   host.use(
@@ -108,6 +110,7 @@ const start = async () => {
           // a test ends with.
           return storage.useClientGrant(grantId, userId).catch(() => undefined)
         },
+        manages: async (_, userId) => managers.has(userId),
         grantCheckMs: 20,
       }),
     }),
@@ -186,13 +189,21 @@ const start = async () => {
     await upgradeMalformed(host.port, '//[', 'localhost')
   }
 
-  /** Open the voice socket on the bot host as central on Cloudflare does, for `userId`'s agent. */
-  const openAsCentral = (query: string, userId: string, grantId: string) =>
+  /**
+   * Open the voice socket on the bot host as central on Cloudflare does, for `userId`'s agent, which
+   * sent the bot's token unless `named` says central named the bot instead.
+   */
+  const openAsCentral = (
+    query: string,
+    userId: string,
+    grantId: string,
+    named: Record<string, string> = { 'x-discord-bot-token': TOKEN },
+  ) =>
     openSocket(
       query,
       {
         authorization: `Bearer ${SECRET}`,
-        'x-discord-bot-token': TOKEN,
+        ...named,
         'x-discord-mcp-actor': userId,
         'x-discord-mcp-grant': grantId,
       },
@@ -208,6 +219,7 @@ const start = async () => {
     gateway,
     storage,
     storageState,
+    managers,
   }
 }
 
@@ -281,6 +293,27 @@ describe('the voice socket', () => {
     storageState.down = false
     const [code, reason] = (await closed) as [number, Buffer]
     expect([code, String(reason)]).toEqual([1008, 'This agent was revoked.'])
+  })
+
+  it('opens on the stored token for the bot central names, until its person no longer manages it', async () => {
+    const { callTool, openAsCentral, storage, storageState, managers } = await start()
+    const userId = '234567890123456789'
+    managers.add(userId)
+    await storage.createClientGrant({ id: 'grant', userId, clientId: 'client', clientName: 'Ear' })
+    const query = `guild_id=${GUILD_ID}&codec=opus`
+    const named = { 'x-discord-mcp-bot': BOT_ID }
+    // Nothing is stored for the bot yet, so there is no token to act with.
+    expect(await openAsCentral(query, userId, 'grant', named)).toBe(503)
+
+    await callTool('discord_voice_join', { guildId: GUILD_ID, channelId: FAKE_VOICE_CHANNEL_ID })
+    const socket = await openAsCentral(query, userId, 'grant', named)
+    if (typeof socket === 'number') throw new Error(`refused with ${socket}`)
+    const closed = once(socket, 'close')
+    const before = storageState.checks
+    await vi.waitFor(() => expect(storageState.checks).toBeGreaterThan(before + 1))
+    expect(socket.readyState).toBe(WebSocket.OPEN)
+    managers.delete(userId)
+    expect(((await closed) as [number])[0]).toBe(1008)
   })
 
   it("plays nothing more from a revoked agent that doesn't answer the close", async () => {

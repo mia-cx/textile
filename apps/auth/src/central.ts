@@ -1,10 +1,10 @@
 /**
  * Central on Cloudflare: the `/mcp`, `/voice`, and `/workflows/*` front the Node server's central
- * tier served on GKE. It checks each agent request's relay token and the bot token's shape,
- * records the agent call in storage so bot hosts bring the bot online, and forwards the request,
- * the voice socket, or the workflow route to the bot host that owns the bot, through the
- * Cloudflare Tunnel. It holds no bot tokens. apps/docs/research/central-on-workers.md has the
- * design.
+ * tier served on GKE. It checks each agent request's relay token, and either the shape of the bot
+ * token it brings or, without one, whether the agent may act as its bot (`acting.ts`). It records
+ * the agent call in storage so bot hosts bring the bot online, and forwards the request, the voice
+ * socket, or the workflow route to the bot host that owns the bot, through the Cloudflare Tunnel.
+ * It holds no bot tokens. apps/docs/research/central-on-workers.md has the design.
  */
 import {
   AGENT_NAME,
@@ -16,6 +16,7 @@ import {
 } from '@textile/isolate/cloud'
 import type { createDiscordLogin } from '@textile/login'
 import type { ChangeSource, Storage } from '@textile/storage'
+import type { Choice, GrantedAgent, Refused } from './acting.ts'
 import { DASHBOARD_PREFIX, type Dashboard } from './dashboard.ts'
 import { botIdFromToken, handoffSealer, ownerOf, tokenMark } from './hosts.ts'
 
@@ -45,6 +46,17 @@ const ACTOR_HEADER = 'x-discord-mcp-actor'
  * out of central's sight, so the host checks the grant again while it's open. Always replaced, too.
  */
 const GRANT_HEADER = 'x-discord-mcp-grant'
+/**
+ * The bot a request acts as when it brings no token: central checked that it may, and the bot host
+ * acts with the token storage holds. Always replaced, like the actor.
+ */
+const BOT_HEADER = 'x-discord-mcp-bot'
+const TOKEN_HEADER = 'x-discord-bot-token'
+/**
+ * How a request without a token names its bot, by application ID: a tool call in this argument, and
+ * a voice or agent socket in this query parameter. An agent whose grant has one bot leaves it out.
+ */
+export const BOT_ID = 'bot_id'
 
 /** Hop-by-hop and caller-only headers, which never go on to a bot host or back. */
 const NOT_FORWARDED = [
@@ -87,15 +99,7 @@ export interface CentralSettings {
    * the bot to the person whose login made it. Never rejects: a failure is logged
    * (`recordAgentCalls`), so awaiting it never fails a call.
    */
-  readonly record?:
-    | ((
-        botId: string,
-        token: string,
-        actorId: string | undefined,
-        verified: boolean,
-        grantId: string | undefined,
-      ) => Promise<void>)
-    | undefined
+  readonly record?: ((admitted: Admitted, verified: boolean) => Promise<void>) | undefined
   /**
    * Read the bot's team from Discord again if it's stale, so its members see it in the dashboard.
    * Run in the background with each recorded call, never delaying it.
@@ -120,18 +124,40 @@ export interface LocalTools {
   readonly run: (request: Request, admitted: Admitted) => Promise<Response>
   /** Open the socket that connects the agent `name` to its bot, whose workflows then reach it. */
   readonly connect: (request: Request, name: string, admitted: Admitted) => Promise<Response>
+  /** What an agent that sent no bot token gets. Without storage, which keeps grants, nothing. */
+  readonly byGrant?: ToolsByGrant | undefined
 }
 
-/** An MCP request central let in: the bot its token names, and the person whose login it is. */
-export interface Admitted {
-  readonly token: string
-  readonly botId: string
+export interface ToolsByGrant {
+  /** The bot the agent acts as, or why it may not (`acting.ts`). */
+  readonly choose: (agent: GrantedAgent, asked: unknown) => Promise<Choice>
+  /**
+   * Answer an MCP request as no bot: what tools there are, and which bots `agent` may act as. Any
+   * tool call in it is refused, as `refused` says.
+   */
+  readonly runWithoutBot: (
+    request: Request,
+    agent: GrantedAgent,
+    refused?: Refused,
+  ) => Promise<Response>
+}
+
+/** Who sent a request: the person whose login it is, and their agent's client grant, where kept. */
+interface Agent {
   readonly actorId: string | undefined
-  /** The client grant of the agent that sent it, where the login keeps them. */
   readonly grantId: string | undefined
+}
+
+/** A request central let in, and the bot it acts as. */
+export type Admitted = {
+  readonly botId: string
   /** Call once Discord has accepted the token, to record the call as checked. */
   readonly verified?: () => void
-}
+} & (
+  | (Agent & { readonly token: string })
+  // Without a token, its grant let it act as the bot, with the token storage holds.
+  | (GrantedAgent & { readonly token: undefined })
+)
 
 /** The tool a single JSON-RPC `tools/call` names, or undefined for any other body. */
 export const toolCalled = (body: string): string | undefined => {
@@ -150,8 +176,30 @@ export const toolCalled = (body: string): string | undefined => {
   }
 }
 
+/** The bot a `tools/call` in `body` names, and the body without that argument, as tools take it. */
+const botNamedIn = (body: string): { readonly asked: unknown; readonly body: string } => {
+  const message = JSON.parse(body) as { params: { arguments?: unknown } }
+  const given = message.params.arguments
+  if (typeof given !== 'object' || given === null || !(BOT_ID in given)) {
+    return { asked: undefined, body }
+  }
+  const { [BOT_ID]: asked, ...rest } = given
+  return {
+    asked,
+    body: JSON.stringify({ ...message, params: { ...message.params, arguments: rest } }),
+  }
+}
+
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   Response.json(body, { status, headers: { 'cache-control': 'no-store', ...headers } })
+
+/** Why an agent may not act, as its script or its MCP client reads it. */
+const refusal = ({ status, error, message, retryAfter }: Refused) =>
+  json(
+    status,
+    { error, error_description: message },
+    retryAfter === undefined ? {} : { 'retry-after': String(retryAfter) },
+  )
 
 /** The site's session on an agent's path: it's no agent, so nobody could see or revoke it there. */
 const siteSession = () => json(403, { error: 'site_session' })
@@ -182,6 +230,10 @@ const mcpBody = async (request: Request) => {
   const bytes = await readBody(request, NEVER, MCP_BODY_LIMIT_BYTES)
   return typeof bytes === 'number' ? tooLarge() : new TextDecoder().decode(bytes)
 }
+
+/** `request` again with `body`, which was read from it. */
+const withBody = ({ url, method, headers }: Request, body: string | undefined) =>
+  new Request(url, { method, headers, ...(body === undefined ? {} : { body }) })
 
 /** Retry soon: the bot's owner is unreachable or the hosts are changing. */
 const moving = (error: string) => json(503, { error }, { 'retry-after': '1' })
@@ -259,18 +311,27 @@ export const callRecorder = (
   }
 }
 
-/** Records each agent call as `callRecorder` does, logging a failure, never failing the call. */
+/**
+ * Records each agent call, as `callRecorder` does one that brought a token. One that didn't keeps its
+ * bot online on the stored token, and links nobody to it. A failure is logged, never failing the call.
+ */
 export const recordAgentCalls =
-  (record: ReturnType<typeof callRecorder>, log: (message: string) => void) =>
-  async (
-    botId: string,
-    token: string,
-    actorId: string | undefined,
-    verified = false,
-    grantId?: string,
-  ) => {
+  (
+    storage: () => Promise<Pick<Storage, 'useGrantedBot'>>,
+    record: ReturnType<typeof callRecorder>,
+    log: (message: string) => void,
+  ) =>
+  async (admitted: Admitted, verified: boolean) => {
+    const { botId } = admitted
     try {
-      await record(botId, token, actorId, verified, 'agent', grantId)
+      if (admitted.token === undefined) {
+        const { grantId, actorId } = admitted
+        const stored = await storage()
+        await stored.useGrantedBot(grantId, actorId, botId, Date.now() + IDLE_TIMEOUT_MS)
+      } else {
+        const { token, actorId, grantId } = admitted
+        await record(botId, token, actorId, verified, 'agent', grantId)
+      }
     } catch (cause) {
       log(
         `Recording an agent call for bot ${botId} failed: ${cause instanceof Error ? cause.message : String(cause)}`,
@@ -292,33 +353,63 @@ export const createCentral = ({
 }: CentralSettings) => {
   const names = Object.keys(hosts)
 
-  /** The relay login and the bot token, or why the request is refused. */
-  const admit = async (request: Request): Promise<Admitted | Response> => {
+  /** The agent the relay login is, or why the request is refused. */
+  const signIn = async (request: Request): Promise<Agent | Response> => {
     const authenticated = await authorize(request)
     if (authenticated instanceof Response) {
       authenticated.headers.set('cache-control', 'no-store')
       return authenticated
     }
     if (authenticated.extra?.site === true) return siteSession()
-    const token = request.headers.get('x-discord-bot-token')
-    if (token === null || !/^\S+$/.test(token)) return invalidBot()
-    const botId = botIdFromToken(token)
-    if (botId === undefined) return invalidBot()
     const { discordUserId, grantId } = authenticated.extra ?? {}
     return {
-      token,
-      botId,
       actorId: typeof discordUserId === 'string' ? discordUserId : undefined,
       grantId: typeof grantId === 'string' ? grantId : undefined,
     }
   }
 
-  /** `headers` as the owner of the bot takes them: central's secret, and the checked actor. */
-  const toHost = (headers: Headers, actorId: string | undefined) => {
+  /** Let `agent` in as the bot `token` names, which whoever acts with it checks with Discord. */
+  const byToken = (agent: Agent, token: string): Admitted | Response => {
+    const botId = /^\S+$/.test(token) ? botIdFromToken(token) : undefined
+    return botId === undefined ? invalidBot() : { ...agent, token, botId }
+  }
+
+  /**
+   * What an agent that sent no token goes by: its client grant, and the tools that check it. Where
+   * either is missing, only a bot token lets anyone in.
+   */
+  const byGrant = async ({ actorId, grantId }: Agent) => {
+    const local = await tools?.()
+    return local?.byGrant === undefined || actorId === undefined || grantId === undefined
+      ? invalidBot()
+      : { serves: local.serves, ...local.byGrant, agent: { actorId, grantId } }
+  }
+
+  /** Let a voice or agent socket in: by its bot token, or as the bot its query names. */
+  const admit = async (request: Request): Promise<Admitted | Response> => {
+    const signedIn = await signIn(request)
+    if (signedIn instanceof Response) return signedIn
+    const token = request.headers.get(TOKEN_HEADER)
+    if (token !== null) return byToken(signedIn, token)
+    const granted = await byGrant(signedIn)
+    if (granted instanceof Response) return granted
+    const { choose, agent } = granted
+    const asked = new URL(request.url).searchParams.get(BOT_ID) ?? undefined
+    const choice = await choose(agent, asked)
+    return 'refused' in choice
+      ? refusal(choice.refused)
+      : { ...agent, token: undefined, botId: choice.botId }
+  }
+
+  /**
+   * `headers` as the owner of the bot takes them: central's secret, the checked actor, and the bot
+   * itself when the request brought no token. A workflow route is `admitted` by nobody.
+   */
+  const toHost = (headers: Headers, admitted: Admitted | undefined) => {
     const sent = forwardable(headers)
-    sent.delete(ACTOR_HEADER)
-    sent.delete(GRANT_HEADER)
-    if (actorId !== undefined) sent.set(ACTOR_HEADER, actorId)
+    for (const name of [ACTOR_HEADER, GRANT_HEADER, BOT_HEADER]) sent.delete(name)
+    if (admitted?.actorId !== undefined) sent.set(ACTOR_HEADER, admitted.actorId)
+    if (admitted !== undefined && admitted.token === undefined) sent.set(BOT_HEADER, admitted.botId)
     sent.set('authorization', `Bearer ${secret}`)
     if (access !== undefined) {
       sent.set('cf-access-client-id', access.clientId)
@@ -345,39 +436,69 @@ export const createCentral = ({
         },
       })
     }
-    const admitted = await admit(request)
+    const signedIn = await signIn(request)
+    if (signedIn instanceof Response) return signedIn
+    const token = request.headers.get(TOKEN_HEADER)
+    if (token === null) return mcpByGrant(request, signedIn, waitUntil)
+    const admitted = byToken(signedIn, token)
     if (admitted instanceof Response) return admitted
-    /** Record the call; the bot's team is read again in the background, never delaying it. */
-    const recordAs = (verified: boolean) => {
-      // A team read that fails leaves the team as it was; it never fails the call.
-      if (refreshTeam !== undefined) waitUntil(refreshTeam(admitted.botId).catch(() => {}))
-      const { botId, token, actorId, grantId } = admitted
-      return record?.(botId, token, actorId, verified, grantId)
-    }
     // Read only when some tool runs here, since which message it is decides where it runs.
     const body =
       tools !== undefined && request.method === 'POST' ? await mcpBody(request) : undefined
     if (body instanceof Response) return body
+    return mcpAs(request, body, admitted, waitUntil)
+  }
+
+  /**
+   * An MCP request without a bot token. A tool call acts as the bot it names; its refusal is the
+   * tool's own answer, which reaches the model in every client. Any other message this Worker
+   * answers itself needs no bot, so listing the tools works before a bot is chosen.
+   */
+  const mcpByGrant = async (request: Request, signedIn: Agent, waitUntil: WaitUntil) => {
+    const granted = await byGrant(signedIn)
+    if (granted instanceof Response) return granted
+    const { serves, choose, runWithoutBot, agent } = granted
+    const sent = request.method === 'POST' ? await mcpBody(request) : undefined
+    if (sent instanceof Response) return sent
+    const calling = sent !== undefined && toolCalled(sent) !== undefined
+    if (!calling && serves(sent)) return runWithoutBot(withBody(request, sent), agent)
+    const { asked, body } = calling ? botNamedIn(sent) : { asked: undefined, body: sent }
+    const choice = await choose(agent, asked)
+    if ('refused' in choice) {
+      return calling
+        ? runWithoutBot(withBody(request, body), agent, choice.refused)
+        : refusal(choice.refused)
+    }
+    const admitted = { ...agent, token: undefined, botId: choice.botId }
+    return mcpAs(request, body, admitted, waitUntil)
+  }
+
+  /** Run an MCP request as its bot: here, or on the bot host that owns it. */
+  const mcpAs = async (
+    request: Request,
+    body: string | undefined,
+    admitted: Admitted,
+    waitUntil: WaitUntil,
+  ) => {
+    /** Record the call; the bot's team is read again in the background, never delaying it. */
+    const recordAs = (verified: boolean) => {
+      // A team read that fails leaves the team as it was; it never fails the call.
+      if (refreshTeam !== undefined) waitUntil(refreshTeam(admitted.botId).catch(() => {}))
+      return record?.(admitted, verified)
+    }
     if (tools !== undefined) {
       const local = await tools()
       if (local.serves(body)) {
         // Run here, the call is recorded once the broker has checked its token with Discord, so a
         // token Discord accepted can't be displaced in the queue by a later call with an old one.
-        return local.run(
-          new Request(request.url, {
-            method: request.method,
-            headers: request.headers,
-            ...(body === undefined ? {} : { body }),
-          }),
-          {
-            ...admitted,
-            // In the background, kept alive past the response and never delaying it.
-            verified: () => {
-              const recorded = recordAs(true)
-              if (recorded !== undefined) waitUntil(recorded)
-            },
+        return local.run(withBody(request, body), {
+          ...admitted,
+          // In the background, kept alive past the response and never delaying it.
+          verified: () => {
+            const recorded = recordAs(true)
+            if (recorded !== undefined) waitUntil(recorded)
           },
-        )
+        })
       }
     }
     // A bot host checks the token itself, and may store a new one at once, so the call is recorded
@@ -390,7 +511,7 @@ export const createCentral = ({
     try {
       response = await fetch(`${owner}${MCP_PATH}`, {
         method: request.method,
-        headers: toHost(request.headers, admitted.actorId),
+        headers: toHost(request.headers, admitted),
         body: body ?? request.body,
         redirect: 'manual',
       })
@@ -419,11 +540,10 @@ export const createCentral = ({
     if (tools === undefined || !AGENT_NAME.test(name)) return json(404, { error: 'not_found' })
     const admitted = await admit(request)
     if (admitted instanceof Response) return admitted
-    const { botId, token, actorId, grantId } = admitted
     return (await tools()).connect(request, name, {
       ...admitted,
       verified: () => {
-        const recorded = record?.(botId, token, actorId, true, grantId)
+        const recorded = record?.(admitted, true)
         if (recorded !== undefined) waitUntil(recorded)
       },
     })
@@ -441,7 +561,7 @@ export const createCentral = ({
     if (admitted instanceof Response) return admitted
     const owner = await ownerUrl(admitted.botId)
     if (owner === undefined) return moving('bot_host_unavailable')
-    const headers = toHost(request.headers, admitted.actorId)
+    const headers = toHost(request.headers, admitted)
     headers.set('upgrade', 'websocket')
     if (admitted.grantId !== undefined) headers.set(GRANT_HEADER, admitted.grantId)
     let response: Response
@@ -457,8 +577,7 @@ export const createCentral = ({
     // The handshake completed: the host checked the token with Discord, and the response carries its
     // WebSocket. An agent that only uses voice makes no other call, so this one is recorded.
     if (response.status === SWITCHING_PROTOCOLS) {
-      const { botId, token, actorId, grantId } = admitted
-      const recorded = record?.(botId, token, actorId, true, grantId)
+      const recorded = record?.(admitted, true)
       if (recorded !== undefined) waitUntil(recorded)
       return response
     }

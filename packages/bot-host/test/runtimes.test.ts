@@ -1663,6 +1663,25 @@ it('brings a bot online once storage alone records a workflow that holds it', as
   await storage.close()
 })
 
+it('brings an idle bot online on its stored token once an agent acts as it without one', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(1000 * HOUR)
+  await createTokenVault(KEY, storage).store(BOT_ID, 'private-token-a')
+  const bots = startHost(storage, manualClock(), gateway.discordFetch())
+
+  await storage.useGrantedBot('grant', ACTOR_ID, BOT_ID, IDLE_TIMEOUT_MS)
+  await vi.waitFor(() =>
+    expect(gateway.connections[0]?.received[0]).toMatchObject({
+      op: 2,
+      d: { token: 'private-token-a' },
+    }),
+  )
+
+  await bots.close()
+  await gateway.close()
+  await storage.close()
+})
+
 it('marks a token stored before tokens had marks, leaving its bot online as it was', async () => {
   const storage = await inMemoryStorage()
   const gateway = await fakeGateway(1000 * HOUR)

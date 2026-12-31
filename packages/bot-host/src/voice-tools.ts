@@ -27,7 +27,7 @@ export const voiceTools = (voice: () => Pick<BotVoice, 'join' | 'leave'> | undef
       'Join this bot to a voice channel so it can play audio there, and with receive: true, hear it. The bot needs View Channel, Connect, and Speak.',
       'Joining another channel in the same server moves the bot and closes its open voice socket. Joining the same channel again switches receiving on or off.',
       '',
-      `Then open a WebSocket to the returned socket path, on the same host as /mcp (wss: for https:), with the same Authorization and X-Discord-Bot-Token headers, adding codec=opus, codec=opus-rtp, or codec=pcm16&sample_rate=<${PCM_SAMPLE_RATES.join('|')}>&channels=<1|2>.`,
+      `Then open a WebSocket to the returned socket path, on the same host as /mcp (wss: for https:), with the same Authorization header, and X-Discord-Bot-Token if you send it there, adding bot_id if your calls name the bot in it, and codec=opus, codec=opus-rtp, or codec=pcm16&sample_rate=<${PCM_SAMPLE_RATES.join('|')}>&channels=<1|2>.`,
       'codec=opus-rtp is opus with timing, for recording: in each message you receive, between the user ID and the packet, come its 12-byte RTP header as Discord sent it and the milliseconds from the socket opening to its arrival, as 4 bytes, big-endian. You send plain Opus.',
       'Send audio as binary messages: one 20 ms, 48 kHz stereo Opus packet per message, or little-endian 16-bit PCM, interleaved when stereo.',
       'The bot speaks while audio arrives and stops when it pauses.',
