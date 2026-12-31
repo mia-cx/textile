@@ -37,6 +37,16 @@
       "name": "ROUTES_IN_TOTAL",
       "namespace_id": "6122",
       "simple": { "limit": 2000, "period": 10 }
+    },
+    {
+      "name": "ACTIVITIES_PER_WORKER",
+      "namespace_id": "6321",
+      "simple": { "limit": 2000, "period": 10 }
+    },
+    {
+      "name": "ACTIVITIES_IN_TOTAL",
+      "namespace_id": "6322",
+      "simple": { "limit": 4000, "period": 10 }
     }
   ],
   "vars": {
@@ -93,6 +103,18 @@
           "name": "ROUTES_IN_TOTAL",
           "namespace_id": "6102",
           "simple": { "limit": 2000, "period": 10 }
+        },
+        // Activities, which reach their users through Discord's proxy: one zone's Workers, to Cloudflare. Anyone else
+        // is held to ROUTES_PER_CALLER.
+        {
+          "name": "ACTIVITIES_PER_WORKER",
+          "namespace_id": "6301",
+          "simple": { "limit": 2000, "period": 10 }
+        },
+        {
+          "name": "ACTIVITIES_IN_TOTAL",
+          "namespace_id": "6302",
+          "simple": { "limit": 4000, "period": 10 }
         }
       ],
       "vars": {
@@ -158,6 +180,16 @@
           "name": "ROUTES_IN_TOTAL",
           "namespace_id": "6112",
           "simple": { "limit": 2000, "period": 10 }
+        },
+        {
+          "name": "ACTIVITIES_PER_WORKER",
+          "namespace_id": "6311",
+          "simple": { "limit": 2000, "period": 10 }
+        },
+        {
+          "name": "ACTIVITIES_IN_TOTAL",
+          "namespace_id": "6312",
+          "simple": { "limit": 4000, "period": 10 }
         }
       ],
       "vars": {

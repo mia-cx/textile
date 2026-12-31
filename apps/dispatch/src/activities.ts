@@ -16,7 +16,7 @@ import {
 import type { EnabledRevision, Storage } from '@textile/storage'
 import { scriptName } from './deploy.ts'
 import { serveRoute } from './routes.ts'
-import { botOf, deployFromStorage, type Env, missingWorker, storageOf } from './run.ts'
+import { botOf, type Caller, deployFromStorage, type Env, missingWorker, storageOf } from './run.ts'
 import { allowedTerms } from './terms.ts'
 
 /** A sign-in's body, `{ "code": "..." }`, is far smaller. */
@@ -31,7 +31,7 @@ const BEARER = /^Bearer\s+(\S+)$/i
 const NO_GRANTS = { operations: [], families: [], hosts: [], agents: [] }
 
 /** Trade the Activity's `authorize()` code for an access token, in the bot's `Bot` object. */
-const signIn = async (env: Env, botId: string, request: Request) => {
+const signIn = async (env: Env, botId: string, request: Request, caller: Caller) => {
   if (request.method !== 'POST')
     return new Response(null, { status: 405, headers: { allow: 'POST' } })
   const body = await readBody(
@@ -46,7 +46,7 @@ const signIn = async (env: Env, botId: string, request: Request) => {
   } catch {
     return refuseRoute(400, 'invalid_request')
   }
-  const { status, body: answer, retryAfter } = await botOf(env, botId).signIn(botId, code)
+  const { status, body: answer, retryAfter } = await botOf(env, botId).signIn(botId, code, caller)
   return Response.json(answer, {
     status,
     headers: {
@@ -146,9 +146,9 @@ const serveFile = async (
   return new Response(response.body, { status: response.status, headers })
 }
 
-/** Serve one request to the Activity host. */
+/** Serve one request `caller` sent to the Activity host. */
 export const serveActivity =
-  (env: Env, ctx: ExecutionContext) =>
+  (env: Env, ctx: ExecutionContext, caller: Caller) =>
   async (request: Request): Promise<Response> => {
     const url = new URL(request.url)
     const activity = activityOf(url.pathname)
@@ -168,14 +168,14 @@ export const serveActivity =
         headers: { location: `${relativeLocation(root, `${root}/`)}${url.search}` },
       })
     }
-    if (path === ACTIVITY_TOKEN_PATH) return signIn(env, botId, request)
+    if (path === ACTIVITY_TOKEN_PATH) return signIn(env, botId, request, caller)
     if (path.startsWith(ACTIVITY_API_PREFIX)) {
       // Checked with Discord before anything runs: no valid token, no run.
       const token = request.headers.get('authorization')?.match(BEARER)?.[1]
       const owner =
         token === undefined
           ? { invalid: true as const }
-          : await botOf(env, botId).activityUser(botId, token)
+          : await botOf(env, botId).activityUser(botId, token, caller)
       if ('retryAfter' in owner) {
         return refuseRoute(503, 'try_again_later', { 'retry-after': String(owner.retryAfter) })
       }

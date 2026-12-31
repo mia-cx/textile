@@ -705,9 +705,9 @@ export interface Storage {
   /** The bots with enabled workflows' schedules due by `now`. */
   readonly dueScheduleBots: (now: Date) => Promise<ReadonlyArray<string>>
   /**
-   * Enabled workflows' schedules due by `now`, soonest first, at most `limit`, of the bots among
-   * `botIds`, or of every bot when it is omitted. A disabled workflow's wait until it is enabled
-   * again.
+   * Enabled workflows' schedules due by `now`, at most `limit`, of the bots among `botIds`, or of
+   * every bot when it is omitted. Bots take turns, each with its soonest first, so they share the
+   * limit evenly. A disabled workflow's wait until it is enabled again.
    */
   readonly dueSchedules: (
     now: Date,

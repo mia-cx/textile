@@ -400,7 +400,11 @@ const unpack = async (
   }).pipeThrough(new DecompressionStream('gzip'))
   const tar = await collect(unzipped, budget)
   budget.refund(gzipped.length)
-  return untar(tar)
+  try {
+    return untar(tar)
+  } catch (error) {
+    throw failed(`${path}: ${error instanceof Error ? error.message : String(error)}`)
+  }
 }
 
 /** Tarballs downloading at once: as many as a Worker opens connections in parallel. */
