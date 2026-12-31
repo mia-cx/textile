@@ -99,6 +99,9 @@ export interface Env extends DeployEnv, DatabaseEnv {
   /** The bundling Worker, which builds revisions stored before bundles were. */
   readonly BUNDLER?: Fetcher
   readonly BUNDLER_SECRET?: string
+  /** Route requests one caller may send, and all callers together, in each Cloudflare location. */
+  readonly ROUTES_PER_CALLER: RateLimit
+  readonly ROUTES_IN_TOTAL: RateLimit
   /** The hostname that serves Discord Activities, and nothing else. Without it, none are served. */
   readonly ACTIVITY_HOST?: string
 }

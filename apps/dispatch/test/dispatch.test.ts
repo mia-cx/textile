@@ -33,6 +33,9 @@ const HUMAN = '234567890123456789'
 const CHANNEL = '123456789012345678'
 const COMPATIBILITY_DATE = '2026-10-01'
 const ORIGIN = 'https://staging.textile.test'
+/** Webhook requests one caller, and all callers, may send in 10 seconds here: more than any other test sends. */
+const CALLER_LIMIT = 60
+const TOTAL_LIMIT = 150
 /** Where the dispatch Worker serves Discord Activities. */
 const ACTIVITIES = 'https://activities.textile.test'
 
@@ -337,6 +340,13 @@ beforeAll(async () => {
             DISPATCHER: { name: 'cloudflare', entrypoint: 'Namespace' },
             STORAGE: storageBinding,
             BUNDLER: 'bundler',
+          },
+          ratelimits: {
+            ROUTES_PER_CALLER: {
+              namespace_id: '1',
+              simple: { limit: CALLER_LIMIT, period: 10 },
+            },
+            ROUTES_IN_TOTAL: { namespace_id: '2', simple: { limit: TOTAL_LIMIT, period: 10 } },
           },
           durableObjects: { BOT: { className: 'Bot', scriptName: 'broker' } },
           outboundService: 'cloudflare',
@@ -1923,5 +1933,35 @@ describe('the hourly sweep of user Workers', () => {
     }
 
     expect(await names()).not.toContain(deletable)
+  })
+})
+
+// Last, since it spends the limits every route request here shares.
+describe('a flood of webhook requests', () => {
+  /** The statuses of one request from each of `callers`, all at once, for a workflow no bot has. */
+  const flood = async (callers: ReadonlyArray<string>) => {
+    const dispatch = await worker('dispatch')
+    const answers = await Promise.all(
+      callers.map((caller) =>
+        dispatch.fetch(`${ORIGIN}/workflows/${BOT.id}/absent`, {
+          headers: { 'cf-connecting-ip': caller },
+        }),
+      ),
+    )
+    return new Set(answers.map(({ status }) => status))
+  }
+
+  it('is turned away from one caller while others are served, and from everyone past the total', async () => {
+    // Twice a limit and one more, so a flood that straddles two periods still passes it in one.
+    const one = await flood(Array.from({ length: 2 * CALLER_LIMIT + 1 }, () => '192.0.2.1'))
+    const other = await flood(['192.0.2.2'])
+    const many = await flood(
+      Array.from({ length: 2 * TOTAL_LIMIT + 1 }, (_, i) => `198.51.100.${i}`),
+    )
+
+    expect(one).toEqual(new Set([404, 429]))
+    expect(other).toEqual(new Set([404]))
+    expect(many).toContain(503)
+    expect(many).not.toContain(429)
   })
 })
