@@ -465,6 +465,29 @@ describe('an agent that sends no bot token', () => {
     expect(await whoAmI()).toBe('First')
   })
 
+  it('leaves its bot’s workflows calling Discord with a replaced token from their first call', async () => {
+    const objects = await mf.getDurableObjectNamespace('BOT', 'broker')
+    const bot = objects.get(objects.idFromName(FIRST)) as unknown as {
+      serve(request: Request, run: Record<string, unknown>): Promise<Response>
+    }
+    const callAsWorkflow = async () => {
+      const answer = await bot.serve(new Request('https://discord.com/api/v10/users/@me'), {
+        runId: 'run-1',
+        botId: FIRST,
+        workflowId: 'workflow-1',
+        grants: { operations: ['get_my_user'], families: [], hosts: [] },
+        secrets: [],
+      })
+      return { status: answer.status, body: await answer.json() }
+    }
+    const called = { status: 200, body: { id: FIRST, username: 'First', bot: true } }
+    expect(await callAsWorkflow()).toEqual(called)
+    const token = tokenOf(FIRST, 'reset')
+    bots.set(FIRST, { name: 'First', token, application: ownedBy(HUMAN) })
+    await storeToken(FIRST, token)
+    expect(await callAsWorkflow()).toEqual(called)
+  })
+
   it('runs no call from a batch, which could name several bots', async () => {
     await connect([FIRST])
     const listed = () => discordCalls.filter((call) => call === 'First /users/@me/guilds').length
