@@ -10,7 +10,7 @@
 // Needs the dev server running (`pnpm dev`; `LOGO_URL` overrides its address) and Chromium on PATH (`CHROMIUM`
 // overrides it). Run with `pnpm logo` after changing the mark or the cord's shaders, and commit the images.
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PNG } from 'pngjs'
@@ -47,6 +47,10 @@ const SOCIAL = `&fill=${SOCIAL_FILL}&band=${(MARK.band * SOCIAL_FILL) / MARK.fil
 const BANNER = [1500, 500] as const
 /** The same banner as the social card, static/og.png, at the 1.91:1 social sites show. */
 const CARD = [1200, 630] as const
+/** How much of the banner's width, from the left, is clear of its words and the shade behind them. */
+const BANNER_CLEAR = 0.35
+/** How far in from the light mark's edge it fades to nothing, in px: its lowest lobe reaches the edge. */
+const LIGHT_EDGE = 2
 /** The site's ink (src/lib/tokens.css): only light above it is brightened, so the ground stays the ink. */
 const INK = '#07060c'
 
@@ -68,12 +72,16 @@ const ATTEMPTS = 4
 /** The mark's study page at 1024, still, with `query`'s settings. */
 const study = (query = '') => capture(`/dev/trefoil?size=1024&still${query}`, 1024, 1024)
 
-/** A study page `width` by `height` CSS px, still, as a linear RGB image at 2× that. */
-function capture(path: string, width: number, height: number): Image {
+/**
+ * A study page `width` by `height` CSS px, still, as a linear RGB image at 2× that. `clear` is how much of its width,
+ * from the left, holds the threads alone: the banner's words are as bright as threads, and there before them.
+ */
+function capture(path: string, width: number, height: number, clear = 1): Image {
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
     const image = shoot(path, width, height)
     // Drawn, the threads light pixels far above the ink; a frame shot too early is ink all over.
-    if (image.data.some((v) => v > 0.2)) return image
+    const edge = image.width * clear
+    if (image.data.some((v, i) => v > 0.2 && Math.floor(i / 3) % image.width < edge)) return image
   }
   throw new Error(
     `${path} drew nothing in ${ATTEMPTS} tries. Is the dev server running at ${URL_BASE}?`,
@@ -81,23 +89,28 @@ function capture(path: string, width: number, height: number): Image {
 }
 
 function shoot(path: string, width: number, height: number): Image {
-  const file = join(mkdtempSync(join(tmpdir(), 'textile-logo-')), 'shot.png')
-  execFileSync(process.env.CHROMIUM ?? 'chromium', [
-    '--headless=new',
-    '--no-sandbox',
-    '--hide-scrollbars',
-    // Software WebGL, so it renders the same on a machine without a GPU.
-    '--use-angle=swiftshader',
-    '--enable-unsafe-swiftshader',
-    // The thread field's one still frame, at the moment its current looks settled.
-    '--force-prefers-reduced-motion',
-    '--force-device-scale-factor=2',
-    `--window-size=${width},${height}`,
-    '--virtual-time-budget=8000',
-    `--screenshot=${file}`,
-    `${URL_BASE}${path}`,
-  ])
-  const png = PNG.sync.read(readFileSync(file))
+  const folder = mkdtempSync(join(tmpdir(), 'textile-logo-'))
+  const file = join(folder, 'shot.png')
+  let png: PNG
+  try {
+    execFileSync(process.env.CHROMIUM ?? 'chromium', [
+      '--headless=new',
+      '--hide-scrollbars',
+      // Software WebGL, so it renders the same on a machine without a GPU.
+      '--use-angle=swiftshader',
+      '--enable-unsafe-swiftshader',
+      // The thread field's one still frame, at the moment its current looks settled.
+      '--force-prefers-reduced-motion',
+      '--force-device-scale-factor=2',
+      `--window-size=${width},${height}`,
+      '--virtual-time-budget=8000',
+      `--screenshot=${file}`,
+      `${URL_BASE}${path}`,
+    ])
+    png = PNG.sync.read(readFileSync(file))
+  } finally {
+    rmSync(folder, { recursive: true })
+  }
   const data = new Float32Array(png.width * png.height * 3)
   for (let i = 0; i < png.width * png.height; i++)
     for (let c = 0; c < 3; c++) data[i * 3 + c] = toLinear((png.data[i * 4 + c] ?? 0) / 255)
@@ -196,10 +209,12 @@ function light(image: Image, size: number) {
   const veil = Math.max(...border.map(peak))
   const png = new PNG({ width: size, height: size })
   for (let i = 0; i < size * size; i++) {
-    // Fading out over the veil's own level: gone at the square's edge, whole by twice that, so the shaded strands
-    // under the crossings keep their shape. All three channels alike, so the light keeps its hue.
+    // Fading out over the veil's own level, so the shaded strands under the crossings keep their shape, and to nothing at
+    // the square's edge. All three channels alike, so the light keeps its hue.
     const t = Math.min(1, Math.max(0, (peak(i) - veil * 0.6) / veil))
-    const keep = t * t * (3 - 2 * t)
+    const [x, y] = [i % size, Math.floor(i / size)]
+    const inside = Math.min(1, Math.min(x, y, last - x, last - y) / LIGHT_EDGE)
+    const keep = t * t * (3 - 2 * t) * inside
     const shown = [0, 1, 2].map((c) => toSrgb(Math.min(1, above(i, c) * keep)))
     const alpha = Math.max(...shown)
     for (let c = 0; c < 3; c++)
@@ -209,33 +224,35 @@ function light(image: Image, size: number) {
   return PNG.sync.write(png)
 }
 
+/** Every file this writes, kept until the last capture is in, so a failed run leaves the images as they were. */
+const files: Array<[path: string, contents: Buffer | string]> = []
+
 const mark = study()
 const thick = study(THICK)
 const tile = study(TILE)
-mkdirSync(OUT, { recursive: true })
 for (const size of SIZES) {
   const favicon = FAVICONS.includes(size)
   const source = favicon ? tile : size <= SMALL ? thick : mark
-  writeFileSync(new URL(`${size}.png`, OUT), icon(source, size, size, favicon))
+  files.push([`${size}.png`, icon(source, size, size, favicon)])
 }
 /** The header's mark, as light, at 2× its 32px. */
 const lightMark = light(thick, 64)
-writeFileSync(new URL('light-64.png', OUT), lightMark)
+files.push(['light-64.png', lightMark])
 /** The same mark for the auth server's consent page, which loads nothing from outside itself. */
-writeFileSync(
-  new URL('../../../packages/login/src/mark.ts', import.meta.url),
+files.push([
+  '../../../../packages/login/src/mark.ts',
   `// Generated by \`pnpm logo\` (apps/web/scripts/logo.ts) from apps/web/static/icons/light-64.png. Don't edit.
 /** Textile's mark as light, for dark backgrounds only: the consent page shows it inline. */
 export const MARK_PNG =
   'data:image/png;base64,${lightMark.toString('base64')}'
 `,
-)
-writeFileSync(new URL('social.png', OUT), icon(study(SOCIAL), SOCIAL_SIZE))
+])
+files.push(['social.png', icon(study(SOCIAL), SOCIAL_SIZE)])
 for (const [file, [width, height]] of [
   ['banner.png', BANNER],
   ['../og.png', CARD],
-] as const)
-  writeFileSync(
-    new URL(file, OUT),
-    icon(capture(`/dev/banner?w=${width}&h=${height}`, width, height), width, height),
-  )
+] as const) {
+  const banner = capture(`/dev/banner?w=${width}&h=${height}`, width, height, BANNER_CLEAR)
+  files.push([file, icon(banner, width, height)])
+}
+for (const [path, contents] of files) writeFileSync(new URL(path, OUT), contents)

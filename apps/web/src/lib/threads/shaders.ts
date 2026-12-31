@@ -1084,7 +1084,9 @@ void main() {
   float peak = max(vColour.r, max(vColour.g, vColour.b));
   vec3 white = ${SPARK_WHITE('vec3')};
   vec3 spark = peak * (white * glint(vGlint.x) * vGlint.y + mix(vColour / max(peak, 1e-6), white, STREAK_WHITE) * streak(vStreak));
-  colour = vec4((vColour * pulse(vPulse.x, vPulse.y) + spark) * (exp(-(d * d) / 0.3) + 0.1 * exp(-(d * d) / 1.6)), 1.0);
+  vec3 light = (vColour * pulse(vPulse.x, vPulse.y) + spark) * (exp(-(d * d) / 0.3) + 0.1 * exp(-(d * d) / 1.6));
+  // As opaque as its brightest channel, as the tone pass lays light over the page: unbloomed, this is the canvas itself.
+  colour = vec4(light, max(light.r, max(light.g, light.b)));
 }
 `
 
@@ -1099,7 +1101,7 @@ void main() {
 
 export const shrinkFragmentGlsl = /* glsl */ `#version 300 es
 precision highp float;
-uniform sampler2D source;
+uniform highp sampler2D source;
 in vec2 vUv;
 out vec4 colour;
 void main() {
@@ -1126,7 +1128,7 @@ void main() {
 /** A bloom pass reading `source` at `tap(x, y)`, in its texels from this pixel's centre: as `down` and `up` in bloomWgsl. */
 const bloomPassGlsl = (body: string) => /* glsl */ `#version 300 es
 precision highp float;
-uniform sampler2D source;
+uniform highp sampler2D source;
 in vec2 vUv;
 out vec4 colour;
 vec3 tap(float x, float y) { return textureLod(source, vUv + vec2(x, y) / vec2(textureSize(source, 0)), 0.0).rgb; }
@@ -1150,8 +1152,8 @@ export const upFragmentGlsl = bloomPassGlsl(`
 
 /** The tone pass, as `fs` in toneWgsl, or for a canvas `over` the page, as `over`. */
 const toneGlsl = (over: boolean) => /* glsl */ `${commonGlslFor(TONE_VEC4S)}
-uniform sampler2D light;
-uniform sampler2D bloom;
+uniform highp sampler2D light;
+uniform highp sampler2D bloom;
 in vec2 vUv;
 out vec4 colour;
 
