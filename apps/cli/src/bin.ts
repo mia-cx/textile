@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline/promises'
+import { Writable } from 'node:stream'
+import { text } from 'node:stream/consumers'
 import { parseArgs } from 'node:util'
 import { deploy } from './deploy.ts'
 import { signIn } from './login.ts'
+import { rollBack, setSecret, showLogs } from './operate.ts'
 import { loginPath, RelayError, SignInError } from './relay.ts'
 import { TYPES_DIRECTORY, writeTypes } from './types.ts'
 
@@ -16,24 +19,52 @@ const USAGE = `Usage: textile <command>
   deploy            Publish and enable the workflows in textile.toml.
     --yes           Allow new grants without asking.
 
+  logs [WORKFLOW]   Show recent runs and what they logged.
+    --failed        Only runs that failed.
+
+  rollback <WORKFLOW> [REVISION]
+                    Enable the revision that ran before, or the one you name.
+
+  secret set <NAME> Set a secret. It asks for the value, or reads it from a pipe.
+
   types             Write TypeScript types for your editor and tsc.
 `
 
 /** A command typed wrong: its message is shown with the usage. */
 class UsageError extends Error {}
 
-/** Ask `question`. Ctrl-C and Ctrl-D, which reject with an AbortError, answer no. */
-const confirm = async (question: string) => {
-  const prompt = createInterface({ input: process.stdin, output: process.stderr })
+/** The answer to `question`, or undefined when the person pressed Ctrl-C or Ctrl-D instead. */
+const ask = async (question: string, { hidden }: { readonly hidden: boolean }) => {
+  // readline echoes what's typed to its output, so a hidden answer goes to one that drops it.
+  const output = hidden ? new Writable({ write: (_chunk, _encoding, done) => done() }) : undefined
+  if (hidden) process.stderr.write(question)
+  const prompt = createInterface({
+    input: process.stdin,
+    output: output ?? process.stderr,
+    terminal: true,
+  })
   try {
-    return /^y(es)?$/i.test((await prompt.question(`${question} (y/N) `)).trim())
+    return await prompt.question(question)
   } catch (error) {
     if (!(error instanceof Error && error.name === 'AbortError')) throw error
-    process.stderr.write('\n')
-    return false
+    if (!hidden) process.stderr.write('\n')
+    return undefined
   } finally {
     prompt.close()
+    if (hidden) process.stderr.write('\n')
   }
+}
+
+const confirm = async (question: string) =>
+  /^y(es)?$/i.test((await ask(`${question} (y/N) `, { hidden: false }))?.trim() ?? '')
+
+/** The value to give secret `name`: typed unseen, or piped in, less the newline a file ends with. */
+const readSecret = async (name: string) => {
+  const value = process.stdin.isTTY
+    ? await ask(`Value of ${name}: `, { hidden: true })
+    : (await text(process.stdin)).replace(/\r?\n$/, '')
+  if (!value) throw new RelayError(`No value given, so ${name} stays as it was.`)
+  return value
 }
 
 const readArgs = () => {
@@ -45,6 +76,7 @@ const readArgs = () => {
         replace: { type: 'boolean', default: false },
         'no-open': { type: 'boolean', default: false },
         yes: { type: 'boolean', short: 'y', default: false },
+        failed: { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },
       },
     })
@@ -57,38 +89,74 @@ const readArgs = () => {
 const run = async () => {
   const { values, positionals } = readArgs()
   const [command, ...rest] = positionals
+  const project = {
+    directory: process.cwd(),
+    print: (line: string) => {
+      process.stdout.write(`${line}\n`)
+    },
+  }
   if (values.help) {
     process.stdout.write(USAGE)
     return true
   }
-  if (command === 'login') {
-    const [endpoint] = rest
-    if (endpoint === undefined || !URL.canParse(endpoint)) {
-      throw new UsageError('login needs the MCP URL. Ask your relay operator for it.')
+  switch (command) {
+    case 'login': {
+      const [endpoint] = rest
+      if (endpoint === undefined || !URL.canParse(endpoint)) {
+        throw new UsageError('login needs the MCP URL. Ask your relay operator for it.')
+      }
+      await signIn({
+        endpoint,
+        output: values.output ?? loginPath(),
+        replace: values.replace,
+        open: !values['no-open'],
+        clientName: 'Textile CLI',
+      })
+      return true
     }
-    await signIn({
-      endpoint,
-      output: values.output ?? loginPath(),
-      replace: values.replace,
-      open: !values['no-open'],
-      clientName: 'Textile CLI',
-    })
-    return true
+    case 'deploy':
+      return deploy({
+        ...project,
+        confirm: process.stdin.isTTY ? confirm : undefined,
+        yes: values.yes,
+      })
+    case 'logs': {
+      const [name] = rest
+      await showLogs({ ...project, ...(name !== undefined && { name }), failed: values.failed })
+      return true
+    }
+    case 'rollback': {
+      const [name, revision] = rest
+      if (name === undefined || (revision !== undefined && !/^[1-9]\d*$/.test(revision))) {
+        throw new UsageError('rollback needs a workflow, and takes a revision number.')
+      }
+      await rollBack({
+        ...project,
+        name,
+        revision: revision === undefined ? undefined : Number(revision),
+      })
+      return true
+    }
+    case 'secret': {
+      const [action, name, ...more] = rest
+      if (action !== 'set' || name === undefined) {
+        throw new UsageError('Name the secret: textile secret set <NAME>.')
+      }
+      if (more.length > 0) {
+        throw new UsageError(
+          'Leave the value out: your shell keeps what you type here. Run textile secret set <NAME>, and it asks.',
+        )
+      }
+      await setSecret({ ...project, name, read: () => readSecret(name) })
+      return true
+    }
+    case 'types':
+      await writeTypes(project.directory)
+      project.print(`Types written to ${TYPES_DIRECTORY}/.`)
+      return true
+    default:
+      throw new UsageError(command === undefined ? 'Name a command.' : `No command ${command}.`)
   }
-  if (command === 'deploy') {
-    return deploy({
-      directory: process.cwd(),
-      confirm: process.stdin.isTTY ? confirm : undefined,
-      yes: values.yes,
-      print: (line) => process.stdout.write(`${line}\n`),
-    })
-  }
-  if (command === 'types') {
-    await writeTypes(process.cwd())
-    process.stdout.write(`Types written to ${TYPES_DIRECTORY}/.\n`)
-    return true
-  }
-  throw new UsageError(command === undefined ? 'Name a command.' : `No command ${command}.`)
 }
 
 /** What to tell the person about `error`, or undefined for a fault of the CLI's own. */
