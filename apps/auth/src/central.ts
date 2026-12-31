@@ -106,15 +106,15 @@ export interface CentralSettings {
    */
   readonly refreshTeam?: ((botId: string) => Promise<void>) | undefined
   /**
-   * The tools this Worker runs itself, loaded on first use. A `tools/call` for one of them runs
-   * here; every other MCP message goes to the bot's owner. Without it, every message does.
+   * The tools, run by this Worker itself and loaded on first use. It then answers every MCP message
+   * but a voice tool's call, which goes to the bot's owner. Without it, every message does.
    */
   readonly tools?: (() => Promise<LocalTools>) | undefined
-  /** The dashboard's API, served at `/api/dashboard/*` to signed-in people. */
+  /** The dashboard's API, served at `/api/dashboard/*` to people signed in on the site. */
   readonly dashboard?: Dashboard | undefined
 }
 
-/** Tools central runs itself: their names, and how one MCP request runs as a bot. */
+/** The tools central runs itself: which messages they answer, and how one runs as a bot. */
 export interface LocalTools {
   /**
    * Whether this Worker answers the MCP message in `body`, a `POST`'s, or, with no body, a
@@ -124,12 +124,7 @@ export interface LocalTools {
   readonly run: (request: Request, admitted: Admitted) => Promise<Response>
   /** Open the socket that connects the agent `name` to its bot, whose workflows then reach it. */
   readonly connect: (request: Request, name: string, admitted: Admitted) => Promise<Response>
-  /** What an agent that sent no bot token gets. Without storage, which keeps grants, nothing. */
-  readonly byGrant?: ToolsByGrant | undefined
-}
-
-export interface ToolsByGrant {
-  /** The bot the agent acts as, or why it may not (`acting.ts`). */
+  /** The bot an agent that sent no bot token acts as, or why it may not (`acting.ts`). */
   readonly choose: (agent: GrantedAgent, asked: unknown) => Promise<Choice>
   /**
    * Answer an MCP request as no bot: what tools there are, and which bots `agent` may act as. Any
@@ -203,6 +198,8 @@ const refusal = ({ status, error, message, retryAfter }: Refused) =>
 
 /** The site's session on an agent's path: it's no agent, so nobody could see or revoke it there. */
 const siteSession = () => json(403, { error: 'site_session' })
+/** An agent's login on the site's path: it was let act as some bots, not as its person. */
+const siteOnly = () => json(403, { error: 'site_only' })
 
 const invalidBot = () =>
   json(403, {
@@ -380,9 +377,9 @@ export const createCentral = ({
    */
   const byGrant = async ({ actorId, grantId }: Agent) => {
     const local = await tools?.()
-    return local?.byGrant === undefined || actorId === undefined || grantId === undefined
+    return local === undefined || actorId === undefined || grantId === undefined
       ? invalidBot()
-      : { serves: local.serves, ...local.byGrant, agent: { actorId, grantId } }
+      : { local, agent: { actorId, grantId } }
   }
 
   /** Let a voice or agent socket in: by its bot token, or as the bot its query names. */
@@ -393,9 +390,9 @@ export const createCentral = ({
     if (token !== null) return byToken(signedIn, token)
     const granted = await byGrant(signedIn)
     if (granted instanceof Response) return granted
-    const { choose, agent } = granted
+    const { local, agent } = granted
     const asked = new URL(request.url).searchParams.get(BOT_ID) ?? undefined
-    const choice = await choose(agent, asked)
+    const choice = await local.choose(agent, asked)
     return 'refused' in choice
       ? refusal(choice.refused)
       : { ...agent, token: undefined, botId: choice.botId }
@@ -451,23 +448,22 @@ export const createCentral = ({
 
   /**
    * An MCP request without a bot token. A tool call acts as the bot it names; its refusal is the
-   * tool's own answer, which reaches the model in every client. Any other message this Worker
-   * answers itself needs no bot, so listing the tools works before a bot is chosen.
+   * tool's own answer, which reaches the model in every client. Any other message needs no bot, so
+   * listing the tools works before a bot is chosen.
    */
   const mcpByGrant = async (request: Request, signedIn: Agent, waitUntil: WaitUntil) => {
     const granted = await byGrant(signedIn)
     if (granted instanceof Response) return granted
-    const { serves, choose, runWithoutBot, agent } = granted
+    const { local, agent } = granted
     const sent = request.method === 'POST' ? await mcpBody(request) : undefined
     if (sent instanceof Response) return sent
-    const calling = sent !== undefined && toolCalled(sent) !== undefined
-    if (!calling && serves(sent)) return runWithoutBot(withBody(request, sent), agent)
-    const { asked, body } = calling ? botNamedIn(sent) : { asked: undefined, body: sent }
-    const choice = await choose(agent, asked)
+    if (sent === undefined || toolCalled(sent) === undefined) {
+      return local.runWithoutBot(withBody(request, sent), agent)
+    }
+    const { asked, body } = botNamedIn(sent)
+    const choice = await local.choose(agent, asked)
     if ('refused' in choice) {
-      return calling
-        ? runWithoutBot(withBody(request, body), agent, choice.refused)
-        : refusal(choice.refused)
+      return local.runWithoutBot(withBody(request, body), agent, choice.refused)
     }
     const admitted = { ...agent, token: undefined, botId: choice.botId }
     return mcpAs(request, body, admitted, waitUntil)
@@ -627,13 +623,17 @@ export const createCentral = ({
     return moving('bot_host_unavailable')
   }
 
-  /** A dashboard API request. Only a login with a Discord user gets an answer. */
+  /**
+   * A dashboard API request. Only the site's own login gets an answer: an agent's names the bots it
+   * may act as, and the dashboard would let it change every bot its person manages.
+   */
   const dashboardApi = async (request: Request, served: Dashboard) => {
     const authenticated = await authorize(request)
     if (authenticated instanceof Response) {
       authenticated.headers.set('cache-control', 'no-store')
       return authenticated
     }
+    if (authenticated.extra?.site !== true) return siteOnly()
     const userId = authenticated.extra?.discordUserId
     if (typeof userId !== 'string') return json(403, { error: 'no_discord_user' })
     return served.serve(request, userId)

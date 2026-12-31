@@ -10,7 +10,9 @@ export interface AgentBroker {
   turn(queue: string, holdMs: number): Disposable
   /** The bot's own Discord user, as its stored token reads it. */
   user(botId: string): unknown
-  /** The bot's application, as its stored token reads it now. */
+  /** The bot's application, as its stored token reads it now, or why it can't. */
+  readApplication(botId: string): RemoteAnswer
+  /** As `readApplication`, throwing when it can't. */
   application(botId: string): unknown
 }
 

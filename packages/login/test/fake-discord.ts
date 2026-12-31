@@ -294,6 +294,17 @@ export const redeem = (
     }),
   )
 
+/** The access token of the site itself, signed in by its own callback, as the dashboard calls. */
+export const siteLogin = async (relay: Relay, origin = loginConfig.publicBaseUrl) => {
+  const { params } = await finishLogin(
+    relay,
+    await beginLogin(relay, origin, `${origin}/auth/callback`),
+  )
+  const response = await redeem(relay, params, origin)
+  expect(response.status).toBe(200)
+  return ((await response.json()) as { access_token: string }).access_token
+}
+
 export const login = async (relay: Relay, origin = loginConfig.publicBaseUrl) => {
   const started = await beginLogin(relay, origin)
   const finished = await finishLogin(relay, started)
