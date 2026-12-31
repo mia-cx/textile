@@ -134,11 +134,13 @@ export interface Change {
     | 'set-token'
     | 'keep-online'
     | 'go-offline'
+    | 'set-settings'
+    | 'reset-settings'
   /** The revision published or enabled; null for every other change. */
   readonly revision: number | null
   /**
    * What it touched, never a value: a secret's name, a stored value's key, a schedule's handler,
-   * or a database write's statement and table.
+   * a database write's statement and table, or a feature and the server it was configured in.
    */
   readonly subject: string | null
   /** The Discord user ID of who made it. */

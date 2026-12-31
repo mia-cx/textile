@@ -1292,6 +1292,17 @@ export const methods = (env: Env) => {
         .all<{ key: string; value: string }>()
       return { values: results.slice(0, limit), more: results.length > limit }
     },
+    botsWithSettings: async () => {
+      // Refused intents leave the token working, so such a bot can still answer for its servers.
+      const { results } = await db
+        .prepare(
+          `SELECT DISTINCT w.bot_id FROM ${DECLARING_SETTINGS} JOIN bots ON bots.id = w.bot_id
+           WHERE bots.rejected_code IS NULL OR bots.rejected_code IN (${INTENT_REFUSALS})
+           ORDER BY w.bot_id`,
+        )
+        .all<{ bot_id: string }>()
+      return results.map((row) => row.bot_id)
+    },
     declaredSettings: async (botId: string): Promise<ReadonlyArray<DeclaredSettings>> => {
       const { results } = await db
         .prepare(

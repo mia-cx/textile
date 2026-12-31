@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path'
 export {
   type CaseMember,
   type CaseRole,
+  PUBLISHED_FEATURE,
   SETTINGS_CASES,
   SETTINGS_FEATURE,
   SETTINGS_SERVER,

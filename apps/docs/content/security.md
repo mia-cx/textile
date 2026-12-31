@@ -15,6 +15,9 @@ X-Discord-Bot-Token: YOUR_DISCORD_BOT_TOKEN
 
 - **The OAuth credential says which human is asking.** Login requests Discord's `identify` scope,
   plus `guilds.join` when the operator sets a community server, so sign-in can add the human to it.
+  Signing in to the site also requests `guilds`, to list the servers a person manages; an agent's
+  login never does. That list grants nothing. Before the site shows or changes a server's settings,
+  Textile asks Discord, as the bot, whether that person has Manage Server there now.
   Operators restrict access with `DISCORD_OAUTH_ALLOWED_USER_IDS`: unlisted accounts can't
   finish login or use credentials issued earlier. Stored tokens, scripts, workflows, and voice
   run only with that list set.

@@ -170,11 +170,14 @@ export interface ChangeLogEntry {
     | 'set-token'
     | 'keep-online'
     | 'go-offline'
+    | 'set-settings'
+    | 'reset-settings'
   /** The revision published or enabled; null for every other change. */
   readonly revision: number | null
   /**
    * What it touched besides a workflow, never a value: a secret's name, a stored value's key, a
-   * schedule's handler, or a database write's statement and table, such as `INSERT INTO users`.
+   * schedule's handler, a database write's statement and table, such as `INSERT INTO users`, or the
+   * feature and server whose settings changed, such as `autorole in server 223456789012345678`.
    */
   readonly subject: string | null
   readonly actorId: string
@@ -688,6 +691,8 @@ export interface Storage {
   }>
   /** Each enabled workflow of the bot whose running revision declares features, by name. */
   readonly declaredSettings: (botId: string) => Promise<ReadonlyArray<DeclaredSettings>>
+  /** The bots `declaredSettings` finds features for, but for those whose token Discord refused. */
+  readonly botsWithSettings: () => Promise<ReadonlyArray<string>>
   /** A workflow's stored value for `key`, as JSON text. */
   readonly loadWorkflowValue: (workflowId: string, key: string) => Promise<string | undefined>
   /**
@@ -948,6 +953,7 @@ const REMOTE = {
   workflowIdOf: true,
   listWorkflowValues: true,
   declaredSettings: true,
+  botsWithSettings: true,
   loadWorkflowValue: true,
   storeWorkflowValue: true,
   deleteWorkflowValue: true,

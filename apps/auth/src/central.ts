@@ -16,8 +16,9 @@ import {
 } from '@textile/isolate/cloud'
 import type { createDiscordLogin } from '@textile/login'
 import type { ChangeSource, Storage } from '@textile/storage'
-import { DASHBOARD_PREFIX, type Dashboard } from './dashboard.ts'
+import { DASHBOARD_PREFIX, type Dashboard, segmentsOf } from './dashboard.ts'
 import { botIdFromToken, handoffSealer, ownerOf, tokenMark } from './hosts.ts'
+import type { Servers } from './servers.ts'
 
 /** Where agents open the voice WebSocket, on the same origin as `/mcp`. */
 export const VOICE_PATH = '/voice'
@@ -108,6 +109,8 @@ export interface CentralSettings {
   readonly tools?: (() => Promise<LocalTools>) | undefined
   /** The dashboard's API, served at `/api/dashboard/*` to signed-in people. */
   readonly dashboard?: Dashboard | undefined
+  /** The settings panels' part of it, below `servers`, which only the site's own sessions reach. */
+  readonly servers?: Servers | undefined
 }
 
 /** Tools central runs itself: their names, and how one MCP request runs as a bot. */
@@ -289,6 +292,7 @@ export const createCentral = ({
   refreshTeam,
   tools,
   dashboard,
+  servers,
 }: CentralSettings) => {
   const names = Object.keys(hosts)
 
@@ -517,6 +521,13 @@ export const createCentral = ({
     }
     const userId = authenticated.extra?.discordUserId
     if (typeof userId !== 'string') return json(403, { error: 'no_discord_user' })
+    const [section, ...path] = segmentsOf(new URL(request.url).pathname) ?? []
+    if (section === 'servers' && servers !== undefined) {
+      // An agent was let act for the person's bots, not in the servers they manage.
+      return authenticated.extra?.site === true
+        ? servers.serve(request, path, userId)
+        : json(403, { error: 'site_only' })
+    }
     return served.serve(request, userId)
   }
 

@@ -257,6 +257,8 @@ describe('Discord login', () => {
       'https://relay.test',
       'https://relay.test/auth/callback',
     )
+    // The site lists the person's servers, which no other client's sign-in asks Discord for.
+    expect(started.discordUrl.searchParams.get('scope')).toBe('identify guilds')
     const { response } = await returnFromDiscord(server, started)
     expect(response.status).toBe(302)
     const destination = new URL(response.headers.get('location') ?? '')

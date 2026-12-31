@@ -147,6 +147,10 @@ export const featureOf = (declared: unknown): Feature => {
   return { name, description: said, settings: Object.fromEntries(checked) }
 }
 
+/** A server's stored settings for one feature, as JSON text, or none when they are no object. */
+export const storedIn = (kept: string | undefined): StoredSettings | undefined =>
+  kept === undefined ? undefined : record(JSON.parse(kept))
+
 /** A role of a server, as Discord's API gives it. */
 export interface ServerRole {
   readonly id: string
@@ -169,8 +173,8 @@ export interface Chooser {
   /** Read from Discord as it is now, and only once a role is chosen. */
   readonly standing: () => Promise<Standing>
   /**
-   * Whether the server has channel `id`. Left out inside Discord, which offers no other server's
-   * channels.
+   * Whether the member can see channel `id` in the server. Left out inside Discord, which offers no
+   * other channels.
    */
   readonly hasChannel?: (id: string) => boolean
   /** How a refusal names a role or channel. */
@@ -189,7 +193,7 @@ const isBelow = (role: ServerRole, other: ServerRole) =>
  * themselves: the owner, or a member with Manage Roles server-wide choosing a role below their
  * highest. No one can choose @everyone or a role an integration manages.
  */
-const roleRefusal = (
+export const roleRefusal = (
   ids: ReadonlyArray<string>,
   { guildId, ownerId, roles, memberId, memberRoleIds }: Standing,
   show: Chooser['show'],
@@ -291,7 +295,7 @@ export const changesTo = async (
         ? ids.find((id) => !hasChannel(id))
         : undefined
     if (elsewhere !== undefined) {
-      return { error: `${show('channel', elsewhere)} isn't a channel of this server.` }
+      return { error: `${show('channel', elsewhere)} isn't in this server, or you can't see it.` }
     }
   }
   const error = roles.length === 0 ? undefined : roleRefusal(roles, await standing(), show)
