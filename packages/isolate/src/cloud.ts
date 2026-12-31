@@ -65,6 +65,7 @@ export type {
   WorkflowTrigger,
 } from './isolate-host.ts'
 export {
+  type DeployManager,
   makeWorkflowManager,
   type WorkflowCaller,
   type WorkflowListing,

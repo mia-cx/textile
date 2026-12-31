@@ -241,7 +241,7 @@ const asRepository = async (
     authorization: `Bearer ${token}`,
     ...(await accessHeaders()),
   })
-  if (![401, 403, 503].includes(response.status)) return response
+  if (![401, 403, 429, 503].includes(response.status)) return response
   const { error_description: description } = await refusalOf(response)
   throw new RelayError(description ?? `Textile refused this deploy (HTTP ${response.status}).`)
 }

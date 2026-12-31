@@ -26,6 +26,7 @@ const env = (origin: string): Env => ({
   },
   SIGN_INS_PER_CALLER: { limit: async () => ({ success: true }) },
   SERVERS_PER_PERSON: { limit: async () => ({ success: true }) },
+  REFUSED_PER_REPOSITORY: { limit: async () => ({ success: true }) },
 })
 
 const issuer = async (bindings: Env) => {

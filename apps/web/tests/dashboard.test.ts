@@ -61,6 +61,7 @@ const WORKFLOWS = {
             revision: 2,
             events: ['messageCreate'],
             route: `/workflows/${SOLUM.id}/greeter`,
+            activity: null,
             schedules: ['0 9 * * *'],
             grants: { families: ['message'], operations: [], hosts: ['api.test'], agents: [] },
             secrets: ['WEBHOOK_KEY'],
@@ -187,7 +188,8 @@ const WORKFLOWS = {
       packages: ['ms@2.1.3'],
       events: ['messageCreate'],
       schedules: [],
-      route: false,
+      route: true,
+      activity: false,
       grants: { families: ['message'], operations: [], hosts: ['api.test'], agents: [] },
       secrets: ['WEBHOOK_KEY'],
       database: false,
@@ -349,6 +351,9 @@ it("shows a workflow's running revision's source, who published each revision, a
   expect(html).toContain('href="?revision=3"')
   expect(html).toMatch(/Published by you(?:<!--\S*-->)? through <bdi>Claude Code<\/bdi>/)
   expect(html).toContain('ms@2.1.3')
+  // What sets it off, and that anyone can reach it, for whoever is about to run it.
+  expect(html).toMatch(/Events<\/dt>\s*<dd[^>]*>messageCreate</)
+  expect(html).toMatch(/Public<\/dt>\s*<dd[^>]*>HTTP route</)
   expect(html).toContain('greet')
   expect(html).toContain('Threw')
   expect(html).toContain('MESSAGE_CREATE')
@@ -514,6 +519,8 @@ it('lets a repository deploy with at most what is typed, starting from what the 
   const html = await (await request(page, { headers: await signedIn() })).text()
   expect(html).toMatch(/name="hosts"[^>]*value="api\.test"/)
   expect(html).toMatch(/name="secrets"[^>]*value="WEBHOOK_KEY"/)
+  // Its running workflow answers an HTTP route.
+  expect(html).toMatch(/name="public" checked/)
 
   const typed = {
     repository: 'octo/bot',
@@ -550,6 +557,7 @@ it('lets a repository deploy with at most what is typed, starting from what the 
           },
           secrets: [],
           database: true,
+          public: false,
         },
       },
     },

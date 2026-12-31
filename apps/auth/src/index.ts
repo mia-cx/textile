@@ -93,6 +93,8 @@ export type Env = {
   readonly SIGN_INS_PER_CALLER: RateLimit
   /** How often one person may ask for their servers, or change settings in one (`servers.ts`). */
   readonly SERVERS_PER_PERSON: RateLimit
+  /** How many deploys of one GitHub repository may be refused before it waits (`repositories.ts`). */
+  readonly REFUSED_PER_REPOSITORY: RateLimit
 } & CentralEnv
 
 /**
@@ -329,6 +331,7 @@ const centralFor = (
           bots,
           storage,
           allowed: login.allowed,
+          refusals: env.REFUSED_PER_REPOSITORY,
           log,
         })
       : undefined
@@ -421,6 +424,7 @@ const bindingsOf = (env: Env) => [
   env.BUNDLER,
   env.DISPATCH,
   env.SERVERS_PER_PERSON,
+  env.REFUSED_PER_REPOSITORY,
 ]
 
 const servingOf = (env: Env) => {

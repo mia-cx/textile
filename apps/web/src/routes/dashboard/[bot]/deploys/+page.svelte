@@ -1,6 +1,6 @@
 <script lang="ts">
-import LimitList from '#lib/components/LimitList.svelte'
-import { by, runningLimit, when } from '#lib/dashboard.ts'
+import FactList from '#lib/components/FactList.svelte'
+import { by, limitFacts, runningLimit, when } from '#lib/dashboard.ts'
 import { pending } from '#lib/pending.svelte.ts'
 import { enhance } from '$app/forms'
 import type { PageProps } from './$types'
@@ -13,7 +13,7 @@ const canChange = $derived(data.bot.role === 'manage')
 /** What the form starts with: what was typed when it was refused, else what the bot's workflows have now. */
 const typed = $derived.by(() => {
   if (form !== null && 'typed' in form && form.typed !== undefined) return form.typed
-  const { grants, secrets, database } = runningLimit(data.workflows)
+  const { grants, secrets, database, public: isPublic } = runningLimit(data.workflows)
   return {
     repository: '',
     branch: 'main',
@@ -24,6 +24,7 @@ const typed = $derived.by(() => {
     agents: grants.agents.join(' '),
     secrets: secrets.join(' '),
     database,
+    public: isPublic,
   }
 })
 
@@ -74,7 +75,7 @@ const KINDS = [
                 Last deployed <time datetime={trusted.lastUsedAt}>{when(trusted.lastUsedAt)}</time>
               {/if}
             </p>
-            <div class="limit"><LimitList limit={trusted.limit} /></div>
+            <div class="limit"><FactList label="The most its workflows may use" facts={limitFacts(trusted.limit)} /></div>
           </div>
           {#if canChange}
             <form method="POST" action="?/remove" use:enhance={changes.submit}>
@@ -117,10 +118,16 @@ const KINDS = [
               <input class="input mono" id="limit-{name}" {name} autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="most" value={typed[name]} />
             </div>
           {/each}
-          <label class="database">
-            <input type="checkbox" name="database" checked={typed.database} />
-            The bot's database
-          </label>
+          <div>
+            <label class="choice">
+              <input type="checkbox" name="database" checked={typed.database} />
+              The bot's database
+            </label>
+            <label class="choice">
+              <input type="checkbox" name="public" checked={typed.public} />
+              An HTTP route or Activity, open to anyone
+            </label>
+          </div>
         </div>
       </fieldset>
       <button class="button button-primary button-compact submit" disabled={changes.busy}>Add repository</button>
@@ -190,11 +197,11 @@ const KINDS = [
     color: var(--muted);
     font-size: 0.875rem;
   }
-  .database {
+  .choice {
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    min-height: 2.5rem;
+    min-height: 2.25rem;
   }
   .submit {
     justify-self: start;

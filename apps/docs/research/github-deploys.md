@@ -14,11 +14,11 @@ A trusted repository names one bot and:
 - the repository, as `owner/name`;
 - one branch;
 - one workflow file in `.github/workflows/`;
-- the **most it may ask for**: operations, families, hosts, agents, secret names, and whether it may
-  use the bot's database.
+- the **most it may ask for**: operations, families, hosts, agents, secret names, whether it may use the
+  bot's database, and whether it may answer the public, through an HTTP route or a Discord Activity.
 
-Secrets and the database are in the list because grants don't cover them. Code that may read a secret
-and reach a host can send the secret there.
+Secrets, the database, and the public are in the list because grants don't cover them. Code that may
+read a secret can pass it on wherever it may write or answer.
 
 A bot trusts at most ten repositories.
 
@@ -67,7 +67,8 @@ repository. A plain `pull_request` never matches, because its `ref` is `refs/pul
 
 A name can change hands: an account is renamed or deleted, and someone else takes the name. The
 numeric IDs can't. The person types the name, and the first valid token pins the IDs. From then on both
-must match, so after a rename or transfer the repository has to be trusted again.
+must match, so after a rename or transfer the repository has to be trusted again. Changing what a
+trusted repository may ask for keeps its pinned IDs. Removing it forgets them.
 
 Asking GitHub for the IDs up front fails for private repositories, which answer 404 to anyone else.
 What is left is the time before the first deploy, so trust that hasn't been used lapses after seven
@@ -75,29 +76,46 @@ days.
 
 ### Replay
 
-Each token works once. Its `jti` is stored until it expires, in the same step that checks it's new.
-That step comes last, so only a trusted repository's tokens are ever stored. A deploy makes a handful
+Each token works once. Its `jti` is stored until it expires, in the same step that checks it's new and
+hasn't expired by then. That step comes last, so only a trusted repository's tokens are ever stored. A deploy makes a handful
 of requests, and GitHub answers a request for a token in well under a second.
 
 ### GitHub's keys
 
 Central keeps the key set in memory for an hour. A token signed with an unknown key fetches the set
 again, at most once a minute, so made-up key IDs can't turn into requests to GitHub. When GitHub can't
-be reached, the answer is 503, never a pass.
+be reached, the answer is 503, never a pass, and the next read waits five seconds.
+
+### What a refused token costs
+
+Any GitHub repository can get a token GitHub signs. A plain column holds each trusted repository's
+name, and only the entries with the token's name are opened. The seal still decides. After 20 refused
+tokens in a minute, a repository's next ones are refused for a minute before anything is read, counted
+by its numeric ID.
 
 ## What a run may do
 
 Three tools: `discord_workflow_list`, `discord_workflow_publish`, and `discord_workflow_enable`. Every
-other tool is absent, scripts and direct Discord calls included. It can enable only a revision that the
-same repository published.
+other tool is absent, scripts and direct Discord calls included. The listing leaves out the bot's
+changes and scheduled calls, which name people and aren't needed to deploy. A run can enable only a
+revision that the same repository published.
 
-A publish that asks for more than the most is still stored, because storing runs nothing. Enabling it
-is refused. It waits on the workflow's page on the dashboard, where a person sees what it may do and
-enables it, or raises what the repository may ask for. The deploy fails with a link there, so the run
-turns red until someone looks.
+A workflow keeps its stored values, schedules, and route from one revision to the next. So a repository
+enables a workflow by itself only while it is the repository's own: the revision that runs now is its,
+or none runs and nobody else has published to the workflow or disabled it. The workflow's row remembers
+that, since old revisions go. The statement that enables a revision checks it again.
+
+A publish that asks for more than the most, or to a workflow that isn't the repository's own, is still
+stored, because storing runs nothing. Enabling it is refused. It waits on the workflow's page on the
+dashboard, where a person sees what sets it off and what it may do, and enables it. After that, the
+workflow is the repository's own. The deploy fails with a link there, so the run turns red until
+someone looks.
 
 The limit is compared name by name. An operation counts only if the limit lists it, even when a family
 in the limit covers it. That refuses a little more than it must, and leaves nothing to interpret.
+
+Removing a repository, or its person losing access, stops new deploys. A revision that runs keeps
+running with the terms it was sealed with, until someone disables or replaces it.
 
 ## What is recorded
 
@@ -111,9 +129,10 @@ Revisions are sealed so that whoever writes to storage can't change what a bot r
 ([Sealed revisions](revision-seals.md)). A made-up trusted repository would get around that: it could
 publish through the front door. So trust is sealed the same way. The bot's `Bot` object seals the
 repository, branch, workflow, limit, and person, under the key for workflow secrets, with the bot and
-the entry's ID as authenticated data. Central uses only what the seal holds.
+the entry's ID as authenticated data. Central uses only what the seal holds. When the vault key changes,
+bot hosts seal trusted repositories again as they start, as they do tokens, secrets, and revisions.
 
-The pinned IDs and dates stay in plain columns. Changing them gains nothing, because the token must
+The repository's name, the pinned IDs, and the dates stay in plain columns. Changing them gains nothing, because the token must
 match the sealed name as well.
 
 Two things remain possible for someone who writes to storage. They can put back a trusted repository
@@ -142,6 +161,4 @@ A run can also push old revisions out, since a workflow keeps 30. The one that i
 - **GitHub environments** (`environment` in the token), with their required reviewers. A person's
   approval of bigger grants covers the part that concerns Textile.
 - **Tags.** A deploy on release can run from the branch with `workflow_dispatch`.
-- **Sealing again after a key change.** Bot hosts reseal stored tokens, secrets, and revisions as they
-  start, but not trusted repositories. Once the old key is gone, those have to be added again.
 - **Other CI**, which needs the scoped deploy token in `DIRECTION.md`.

@@ -114,6 +114,13 @@ export interface WorkflowListing {
   readonly changes: Awaited<ReturnType<Storage['changeLog']>>
 }
 
+/** `WorkflowManager` where a listing may name the workflows alone, as for a deploy from GitHub. */
+export interface DeployManager extends Omit<WorkflowManager, 'list'> {
+  readonly list: (
+    botId: string,
+  ) => Promise<Pick<WorkflowListing, 'workflows'> & Partial<WorkflowListing>>
+}
+
 /** What an agent does with a bot's workflows, wherever it's served. */
 export interface WorkflowManager {
   /**
@@ -170,7 +177,7 @@ export interface WorkflowManager {
     name: string,
     revision: number | undefined,
     applicationFlags: number,
-    check?: (revision: WorkflowRevision) => void,
+    check?: (revision: WorkflowRevision) => Promise<void>,
   ) => Promise<WorkflowRevision>
   readonly disable: (caller: WorkflowCaller, name: string) => Promise<void>
   readonly delete: (caller: WorkflowCaller, name: string) => Promise<void>
@@ -517,7 +524,7 @@ export const makeWorkflowManager = ({
           'name: list workflows with discord_workflow_list.',
         )
       }
-      check?.(revision)
+      await check?.(revision)
       const refused = PRIVILEGED.filter(
         ([, intent, flags]) =>
           (revision.intents & intent) !== 0 && (applicationFlags & flags) === 0,

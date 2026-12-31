@@ -3,8 +3,10 @@ import type {
   Change,
   DashboardBot,
   Limit,
+  Revision,
   Run,
   ShardState,
+  Uses,
   WorkflowSummary,
 } from '#lib/server/dashboard.ts'
 
@@ -63,21 +65,45 @@ export const triggers = ({ enabled }: WorkflowSummary) =>
         ...(enabled.route === null ? [] : ['HTTP route']),
       ]
 
-/** What a workflow may use, or a repository's may at most: each kind that lists anything, and its names. */
-export const limitLines = ({ grants, secrets, database }: Limit): ReadonlyArray<[string, string]> =>
+/** A kind of thing, and which of it: a line of a `FactList`. */
+export type Fact = readonly [kind: string, listed: string]
+
+/** Each kind that lists anything. */
+const facts = (kinds: ReadonlyArray<readonly [string, ReadonlyArray<string>]>) =>
+  kinds.flatMap(([kind, listed]): Fact[] =>
+    listed.length === 0 ? [] : [[kind, listed.join(', ')]],
+  )
+
+const usesOf = ({ grants, secrets, database }: Uses) =>
   [
-    ['Families', grants.families] as const,
-    ['Operations', grants.operations] as const,
-    ['Hosts', grants.hosts] as const,
-    ['Agents', grants.agents] as const,
-    ['Secrets', secrets] as const,
-    ['Database', database ? ['yes'] : []] as const,
-  ].flatMap(([kind, listed]) => (listed.length === 0 ? [] : [[kind, listed.join(', ')]]))
+    ['Families', grants.families],
+    ['Operations', grants.operations],
+    ['Hosts', grants.hosts],
+    ['Agents', grants.agents],
+    ['Secrets', secrets],
+    ['Database', database ? ['yes'] : []],
+  ] as const
+
+/** The most a trusted repository's workflows may use. */
+export const limitFacts = (limit: Limit) =>
+  facts([...usesOf(limit), ['Public', limit.public ? ['yes'] : []]])
+
+/** What sets a revision off, what it may use, and how the public reaches it. */
+export const revisionFacts = (revision: Revision) =>
+  facts([
+    ['Events', revision.events],
+    ['Schedules', revision.schedules],
+    ...usesOf(revision),
+    [
+      'Public',
+      [...(revision.route ? ['HTTP route'] : []), ...(revision.activity ? ['Activity'] : [])],
+    ],
+  ])
 
 /** Everything a bot's running workflows may use together. */
 export const runningLimit = (workflows: ReadonlyArray<WorkflowSummary>): Limit => {
   const running = workflows.flatMap(({ enabled }) => enabled ?? [])
-  const all = (of: (limit: Limit) => ReadonlyArray<string>) =>
+  const all = (of: (uses: Uses) => ReadonlyArray<string>) =>
     [...new Set(running.flatMap(of))].sort()
   return {
     grants: {
@@ -88,6 +114,7 @@ export const runningLimit = (workflows: ReadonlyArray<WorkflowSummary>): Limit =
     },
     secrets: all(({ secrets }) => secrets),
     database: running.some(({ database }) => database),
+    public: running.some(({ route, activity }) => route !== null || activity !== null),
   }
 }
 

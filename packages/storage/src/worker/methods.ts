@@ -39,7 +39,13 @@ import type {
   WorkflowSchedule,
   WorkflowSummary,
 } from '../index.ts'
-import { REPOSITORIES_KEPT, REVISIONS_KEPT, shardLease, shardOfGuild } from '../index.ts'
+import {
+  REPOSITORIES_KEPT,
+  REVISIONS_KEPT,
+  repositoryOf,
+  shardLease,
+  shardOfGuild,
+} from '../index.ts'
 import { decode, encode } from '../wire.ts'
 import type { D1Database, DurableObjectNamespace } from './cloudflare.ts'
 import type { State } from './state.ts'
@@ -156,6 +162,11 @@ const ENABLED_COLUMNS = `w.id AS workflow_id, w.bot_id, w.name, r.revision, r.pa
   r.events, r.intents, r.route, r.schedules, r.secrets, r.database, r.activity, r.seal,
   r.published_by, r.published_at, r.from_commit`
 const REVISION_COLUMNS = `${ENABLED_COLUMNS}, r.source`
+/** Whether the repository bound at `at`, in lower case, may enable a `workflows` row (`mayEnable`). */
+const mayEnableBy = (at: string) => `CASE WHEN enabled_revision IS NULL THEN deployed_by IS ${at}
+  ELSE EXISTS (SELECT 1 FROM workflow_revisions ran WHERE ran.workflow_id = workflows.id
+    AND ran.revision = workflows.enabled_revision
+    AND lower(substr(ran.from_commit, 1, length(${at}) + 1)) = ${at} || '@') END`
 /** Each enabled workflow `w` with the revision `r` it runs, where that declares features. */
 const DECLARING_SETTINGS = `workflows w
   JOIN workflow_revisions r ON r.workflow_id = w.id AND r.revision = w.enabled_revision
@@ -668,24 +679,37 @@ export const methods = (env: Env) => {
           .bind(Date.now(), id, userId)
           .run(),
       ),
-    trustRepository: (botId: string, id: string, seal: string) =>
+    trustRepository: (
+      botId: string,
+      {
+        id,
+        repository,
+        seal,
+      }: { readonly id: string; readonly repository: string; readonly seal: string },
+    ) =>
       changed(
         db
           .prepare(
-            `INSERT INTO trusted_repositories (id, bot_id, seal, added_at)
-             SELECT ?1, ?2, ?3, ?4
-             WHERE (SELECT count(*) FROM trusted_repositories WHERE bot_id = ?2) < ?5`,
+            `INSERT INTO trusted_repositories (id, bot_id, repository, seal, added_at)
+             SELECT ?1, ?2, lower(?3), ?4, ?5
+             WHERE (SELECT count(*) FROM trusted_repositories WHERE bot_id = ?2 AND id != ?1) < ?6
+             ON CONFLICT (id) DO UPDATE SET seal = excluded.seal, added_at = excluded.added_at
+             WHERE bot_id = excluded.bot_id AND repository = excluded.repository`,
           )
-          .bind(id, botId, seal, Date.now(), REPOSITORIES_KEPT)
+          .bind(id, botId, repository, seal, Date.now(), REPOSITORIES_KEPT)
           .run(),
       ),
-    trustedRepositories: async (botId: string): Promise<ReadonlyArray<StoredRepository>> => {
+    trustedRepositories: async (
+      botId: string,
+      repository: string | null,
+    ): Promise<ReadonlyArray<StoredRepository>> => {
       const { results } = await db
         .prepare(
           `SELECT id, seal, added_at, repository_id, owner_id, last_used_at
-           FROM trusted_repositories WHERE bot_id = ? ORDER BY added_at, id`,
+           FROM trusted_repositories WHERE bot_id = ?1 AND (?2 IS NULL OR repository = lower(?2))
+           ORDER BY added_at, id`,
         )
-        .bind(botId)
+        .bind(botId, repository ?? null)
         .all<{
           id: string
           seal: string
@@ -712,15 +736,25 @@ export const methods = (env: Env) => {
           .bind(botId, id)
           .run(),
       ),
+    resealRepository: async (id: string, from: string, to: string) => {
+      await db
+        .prepare('UPDATE trusted_repositories SET seal = ? WHERE id = ? AND seal = ?')
+        .bind(to, id, from)
+        .run()
+    },
     // One transaction, so of two requests with one token only one is new, and of two first deploys
-    // only one repository is pinned.
+    // only one repository is pinned. An expired token is refused by the time that forgets used ones,
+    // so none counts again once it's forgotten.
     useTrustedRepository: async (botId: string, id: string, token: RepositoryToken) => {
       const now = Date.now()
       const [, spent, used] = await db.batch([
         db.prepare('DELETE FROM used_repository_tokens WHERE expires_at < ?').bind(now),
         db
-          .prepare('INSERT OR IGNORE INTO used_repository_tokens (id, expires_at) VALUES (?, ?)')
-          .bind(token.id, token.expiresAt.getTime()),
+          .prepare(
+            `INSERT OR IGNORE INTO used_repository_tokens (id, expires_at)
+             SELECT ?1, ?2 WHERE ?2 >= ?3`,
+          )
+          .bind(token.id, token.expiresAt.getTime(), now),
         db
           .prepare(
             `UPDATE trusted_repositories SET repository_id = ?1, owner_id = ?2, last_used_at = ?3
@@ -1078,11 +1112,13 @@ export const methods = (env: Env) => {
       const [upserted] = await db.batch<{ id: string; latest_revision: number }>([
         db
           .prepare(
-            `INSERT INTO workflows (id, bot_id, name, latest_revision) VALUES (?, ?, ?, 1)
-             ON CONFLICT (bot_id, name) DO UPDATE SET latest_revision = latest_revision + 1
+            `INSERT INTO workflows (id, bot_id, name, latest_revision, deployed_by)
+             VALUES (?, ?, ?, 1, ?)
+             ON CONFLICT (bot_id, name) DO UPDATE SET latest_revision = latest_revision + 1,
+               deployed_by = CASE WHEN deployed_by = excluded.deployed_by THEN deployed_by END
              RETURNING id, latest_revision`,
           )
-          .bind(crypto.randomUUID(), botId, name),
+          .bind(crypto.randomUUID(), botId, name, commit === null ? null : repositoryOf(commit)),
         db
           .prepare(
             `INSERT INTO workflow_revisions (workflow_id, revision, source, packages, grants,
@@ -1199,11 +1235,20 @@ export const methods = (env: Env) => {
       const [updated] = await db.batch([
         db
           .prepare(
-            `UPDATE workflows SET enabled_revision = ?1, schedule_cursor = ?2
+            `UPDATE workflows SET enabled_revision = ?1, schedule_cursor = ?2,
+               deployed_by = CASE WHEN ?1 IS NULL THEN NULL ELSE deployed_by END
              WHERE bot_id = ?3 AND name = ?4 AND (?5 IS NULL OR id = ?5) AND (?1 IS NULL OR EXISTS (
-               SELECT 1 FROM workflow_revisions r WHERE r.workflow_id = workflows.id AND r.revision = ?1))`,
+               SELECT 1 FROM workflow_revisions r WHERE r.workflow_id = workflows.id AND r.revision = ?1))
+             AND (?6 IS NULL OR ${mayEnableBy('?6')})`,
           )
-          .bind(enabled, enabled === null ? null : at.getTime(), botId, name, workflowId ?? null),
+          .bind(
+            enabled,
+            enabled === null ? null : at.getTime(),
+            botId,
+            name,
+            workflowId ?? null,
+            commit === undefined || commit === null ? null : repositoryOf(commit),
+          ),
         change(botId, {
           workflowName: name,
           action: enabled === null ? 'disable' : 'enable',
@@ -1222,6 +1267,11 @@ export const methods = (env: Env) => {
       await announce(botId, true)
       return true
     },
+    mayEnable: async (workflowId: string, repository: string) =>
+      (await db
+        .prepare(`SELECT 1 FROM workflows WHERE id = ?1 AND ${mayEnableBy('?2')}`)
+        .bind(workflowId, repository.toLowerCase())
+        .first()) !== null,
     deleteWorkflow: async (botId: string, name: string, actorId: string, via?: ChangeSource) => {
       const [deleted] = await db.batch([
         db.prepare('DELETE FROM workflows WHERE bot_id = ? AND name = ?').bind(botId, name),
@@ -1731,7 +1781,7 @@ export const methods = (env: Env) => {
     },
     envelopesSealedAs: async (prefix: string): Promise<SealedEnvelopes> => {
       // substr, not LIKE, so no character of the prefix is a wildcard.
-      const [tokens, secrets, revisions] = await db.batch<Record<string, string>>([
+      const [tokens, secrets, revisions, repositories] = await db.batch<Record<string, string>>([
         db
           .prepare('SELECT id, sealed_token FROM bots WHERE substr(sealed_token, 1, ?) = ?')
           .bind(prefix.length, prefix),
@@ -1746,8 +1796,16 @@ export const methods = (env: Env) => {
              JOIN workflows w ON w.id = r.workflow_id WHERE substr(r.seal, 1, ?) = ?`,
           )
           .bind(prefix.length, prefix),
+        db
+          .prepare('SELECT bot_id, id, seal FROM trusted_repositories WHERE substr(seal, 1, ?) = ?')
+          .bind(prefix.length, prefix),
       ])
       return {
+        repositories: (repositories?.results ?? []).map((row) => ({
+          botId: String(row.bot_id),
+          id: String(row.id),
+          seal: String(row.seal),
+        })),
         revisions: (revisions?.results ?? []).map((row) => ({
           botId: String(row.bot_id),
           workflowId: String(row.id),

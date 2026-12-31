@@ -4,6 +4,7 @@ import {
   deriveVaultKeys,
   resealStoredEnvelopes,
 } from '@textile/bot-host'
+import { repositoryContext } from '@textile/storage'
 import { inMemoryStorage } from '@textile/storage/testing'
 import { expect, it } from 'vitest'
 import { importKeys, openEnvelope, sealEnvelope } from '../src/envelope.ts'
@@ -66,6 +67,22 @@ it('seals, with only the secret key, a workflow secret bot hosts open, as itself
   // Copied under another name, it opens for neither.
   await storage.storeSealedSecret(BOT_ID, 'OTHER', sealed)
   await expect(vault.load(BOT_ID, ['OTHER'])).rejects.toThrow()
+  await storage.close()
+})
+
+it('keeps a trusted repository open to the broker as the vault key changes', async () => {
+  const storage = await inMemoryStorage()
+  const NEW = Buffer.alloc(32, 5)
+  const context = repositoryContext(BOT_ID, 'entry')
+  const seal = await sealEnvelope(await imported(keys.secret), context, 'the repository')
+  await storage.trustRepository(BOT_ID, { id: 'entry', repository: 'octo/bot', seal })
+
+  const options = { derivedKeys: true, alsoOpens: [VAULT_KEY] }
+  expect(await resealStoredEnvelopes(NEW, storage, options)).toMatchObject({ resealed: 1, left: 0 })
+
+  const [stored] = await storage.trustedRepositories(BOT_ID)
+  const newKey = await imported(deriveVaultKeys(NEW).secret)
+  expect(await openEnvelope(newKey, context, stored?.seal ?? '', 'seal')).toBe('the repository')
   await storage.close()
 })
 

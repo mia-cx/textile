@@ -1,7 +1,7 @@
 <script lang="ts">
 import Code from '#lib/components/Code.svelte'
-import LimitList from '#lib/components/LimitList.svelte'
-import { by, OUTCOMES, shortCommit, took, when } from '#lib/dashboard.ts'
+import FactList from '#lib/components/FactList.svelte'
+import { by, OUTCOMES, revisionFacts, shortCommit, took, when } from '#lib/dashboard.ts'
 import { pending } from '#lib/pending.svelte.ts'
 import { enhance } from '$app/forms'
 import type { PageProps } from './$types'
@@ -97,7 +97,7 @@ const publisher = $derived(
       Published by {publisher}{#if data.revision.client !== null}{' '}through <bdi>{data.revision.client}</bdi>{/if} on <time datetime={data.revision.publishedAt}>{when(data.revision.publishedAt)}</time>{#if data.revision.packages.length > 0}, with
         <span class="packages">{data.revision.packages.join(', ')}</span>{/if}.
     </p>
-    <div class="limit"><LimitList limit={data.revision} /></div>
+    <div class="limit"><FactList label="What it runs on and may use" facts={revisionFacts(data.revision)} /></div>
     <Code source={data.revision.source} label="Revision {data.revision.revision}'s source" />
   </section>
 </div>

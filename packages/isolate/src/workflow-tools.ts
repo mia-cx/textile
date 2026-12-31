@@ -16,11 +16,11 @@ import { MIN_SCHEDULE_INTERVAL_MINUTES } from './cron.ts'
 import { DATABASE_ROWS_SHOWN } from './dispatch.ts'
 import { intentNames, SCHEDULE_EVENT, WORKFLOW_EVENTS } from './events.ts'
 import {
+  type DeployManager,
   MAX_SCHEDULES,
   MAX_SECRETS,
   RUN_RETENTION_MS,
   SCHEDULES_LISTED,
-  type WorkflowManager,
 } from './manage.ts'
 import { ROUTE_BODY_LIMIT_BYTES, ROUTE_TIMEOUT_MS, routePath } from './routes.ts'
 import { EVENT_TIMEOUT_MS, RUNS_KEPT } from './runs.ts'
@@ -36,7 +36,7 @@ import { SECRET_VALUE_LIMIT_BYTES } from './secrets.ts'
 export class Workflows extends Context.Service<
   Workflows,
   {
-    readonly host: WorkflowManager
+    readonly host: DeployManager
     readonly actorId: string
     readonly grantId?: string | undefined
     readonly commit?: string | undefined
@@ -80,7 +80,7 @@ const describeRevision = (
     database,
     activity,
   }: WorkflowRevision,
-  host: WorkflowManager,
+  host: DeployManager,
 ) => ({
   name,
   revision,

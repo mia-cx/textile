@@ -34,6 +34,7 @@ export const actions: Actions = {
       agents: field(form, 'agents'),
       secrets: field(form, 'secrets'),
       database: form.get('database') !== null,
+      public: form.get('public') !== null,
     }
     const refused = await dashboardChange(locals, cookies, `${repositoriesPath(params)}/trust`, {
       repository: typed.repository,
@@ -48,6 +49,7 @@ export const actions: Actions = {
         },
         secrets: names(form, 'secrets'),
         database: typed.database,
+        public: typed.public,
       },
     })
     return refused === undefined
@@ -62,7 +64,9 @@ export const actions: Actions = {
       `${repositoriesPath(params)}/${encodeURIComponent(field(form, 'id'))}/remove`,
     )
     return refused === undefined
-      ? { done: `${field(form, 'repository')} can no longer deploy.` }
+      ? {
+          done: `${field(form, 'repository')} can no longer deploy. What it deployed keeps running.`,
+        }
       : fail(422, { refused })
   },
 }
