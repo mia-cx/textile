@@ -24,7 +24,6 @@ export {
   type ScheduleStore,
   storedKv,
 } from './broker.ts'
-export type { ScriptModule } from './bundle.ts'
 export {
   DATABASE_PATH,
   DATABASE_PREVIEW_TTL_MS,
@@ -103,6 +102,7 @@ export {
   scheduledCall,
   storedSchedules,
 } from './schedules.ts'
+export { type ScriptModule, scriptModule } from './script-module.ts'
 export { defineScriptRun, type ScriptRequest } from './script-tool.ts'
 export { withSecrets } from './secrets.ts'
 export {
