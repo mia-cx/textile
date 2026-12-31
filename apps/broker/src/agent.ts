@@ -79,7 +79,10 @@ interface Admission {
   readonly guard?: RateLimiter['guard']
 }
 
-/** Who sent a token: the stored one, sent by nobody, is checked however often it takes. */
+/** How long a stored token Discord refused counts as refused, unless another replaces it. */
+const REFUSED_TOKEN_MS = 60_000
+
+/** Who sent a token, whose limit it counts toward: nobody, for the one storage holds. */
 type Sender = { readonly personId: string | undefined } | 'stored'
 
 /**
@@ -121,6 +124,11 @@ export const agentCalls = (
     return !verified.ok || isBotNamed(verified.value, botId) ? verified : ANOTHER_BOT
   }
 
+  /** The stored token Discord last refused, by its mark, and until when it isn't asked again. */
+  let refusedStored:
+    | { readonly mark: string; readonly outcome: Outcome; readonly until: number }
+    | undefined
+
   /** People's new tokens being checked, by mark: requests sent together share one check. */
   const checking = new Map<string, Promise<Admission>>()
 
@@ -140,7 +148,17 @@ export const agentCalls = (
       if (rejected(outcome) && accepted === known) accepted = undefined
       return { outcome }
     }
-    if (sender === 'stored') return admitNew(botId, token, mark, signal)
+    if (sender === 'stored') {
+      if (refusedStored?.mark === mark && Date.now() < refusedStored.until) {
+        return { outcome: refusedStored.outcome }
+      }
+      const admission = await admitNew(botId, token, mark, signal)
+      const { outcome } = admission
+      if (rejected(outcome)) {
+        refusedStored = { mark, outcome, until: Date.now() + REFUSED_TOKEN_MS }
+      }
+      return admission
+    }
     const running = checking.get(mark)
     if (running !== undefined) return running
     const check = newTokens

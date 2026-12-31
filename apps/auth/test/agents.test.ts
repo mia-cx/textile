@@ -123,10 +123,6 @@ beforeAll(async () => {
         {
           name: 'central',
           ...auth,
-          // Every sign-in here comes from this computer.
-          ratelimits: {
-            SIGN_INS_PER_CALLER: { namespace_id: '1', simple: { limit: 10_000, period: 60 } },
-          },
           bindings: {
             PUBLIC_BASE_URL: origin,
             DISCORD_OAUTH_CLIENT_ID: loginConfig.clientId,

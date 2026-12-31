@@ -18,7 +18,7 @@ import {
   returnFromDiscord,
   siteLogin,
 } from '../../../packages/login/test/fake-discord.ts'
-import { bundle, plain } from './workerd.ts'
+import { bundle, plain, signInsPerCaller } from './workerd.ts'
 
 /**
  * Central on the auth Worker, as `wrangler deploy --env staging` bundles it, in workerd: a signed-in
@@ -129,6 +129,8 @@ let server: Awaited<ReturnType<typeof storageServer>>
 let storage: Storage
 let accessToken: string
 
+/** How many sign-in requests one caller may make here a minute. */
+const SIGN_IN_LIMIT = 20
 /** Counts up, so each request comes from an address of its own unless it names one. */
 let callers = 0
 const central = {
@@ -188,6 +190,7 @@ beforeAll(async () => {
           ...shared,
           name: 'central',
           ...bundled,
+          ratelimits: signInsPerCaller(SIGN_IN_LIMIT),
           bindings: {
             PUBLIC_BASE_URL: ORIGIN,
             DISCORD_OAUTH_CLIENT_ID: loginConfig.clientId,
@@ -296,8 +299,6 @@ describe('central on the auth Worker', () => {
   })
 
   it('stops one caller’s sign-ins past the limit before they reach Discord, and nobody else’s', async () => {
-    /** As many as `SIGN_INS_PER_CALLER` in wrangler.jsonc allows a minute. */
-    const LIMIT = 60
     const from = (address: string, path: string, init: RequestInit = {}) =>
       central.fetch(
         new Request(`${ORIGIN}${path}`, {
@@ -315,7 +316,9 @@ describe('central on the auth Worker', () => {
 
     // One caller, from as many addresses of its /64 as it likes.
     const spent = await Promise.all(
-      Array.from({ length: LIMIT }, (_, host) => from(`2001:db8:1:2::${host + 1}`, '/authorize')),
+      Array.from({ length: SIGN_IN_LIMIT }, (_, host) =>
+        from(`2001:db8:1:2::${host + 1}`, '/authorize'),
+      ),
     )
     expect(new Set(spent.map(({ status }) => status))).toEqual(new Set([400]))
 
