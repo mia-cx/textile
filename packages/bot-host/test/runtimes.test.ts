@@ -100,6 +100,11 @@ const watchRenewals = (storage: Storage) => {
         renewedAt.add(args[1])
         return found
       },
+      renewLeases: async (...args) => {
+        const renewed = await storage.renewLeases(...args)
+        renewedAt.add(args[1])
+        return renewed
+      },
     } satisfies Storage,
     /** Resolve once storage answered a renewal made at `at` or later. */
     renewed: (at: number) =>
@@ -579,6 +584,7 @@ it('stops the shards of a host that cannot renew its leases before another host 
   const unreliable: Storage = {
     ...a.storage,
     checkIn: (...args) => (reachable ? a.storage.checkIn(...args) : refused()),
+    renewLeases: (...args) => (reachable ? a.storage.renewLeases(...args) : refused()),
     claimLease: (...args) => (reachable ? a.storage.claimLease(...args) : refused()),
   }
   const log = vi.fn()
@@ -1258,6 +1264,53 @@ it('starts a bot’s shards while another bot’s session write is slow', async 
   )
 
   answer()
+  await bots.close()
+  await gateway.close()
+  await storage.close()
+})
+
+it('keeps its other bots online while a departing shard waits on a slow session write', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(100 * HOUR)
+  const clock = manualClock()
+  const vault = createTokenVault(KEY, storage)
+  let answer = () => {}
+  const slow = new Promise<void>((resolve) => {
+    answer = resolve
+  })
+  let waiting = false
+  const { storage: watched, renewed } = watchRenewals(storage)
+  const bots = startHost(watched, clock, gateway.discordFetch(), {
+    leaseTtlMs: undefined,
+    vault: {
+      ...vault,
+      clearSession: async (...args) => {
+        waiting = true
+        await slow
+        return vault.clearSession(...args)
+      },
+    },
+  })
+  const shardLeases = () => storage.liveLeases('shard:', clock.date())
+  await bots.use(OTHER_BOT_ID, 'private-token-other')
+  await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/1']))
+  await bots.use(BOT_ID, 'private-token-a')
+  await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/1', '0/1']))
+
+  // Its shard ends, and the pass that ends it waits on the write.
+  await storage.setBotOffline(BOT_ID, null)
+  await vi.waitFor(() => expect(waiting).toBe(true))
+  // Twice the leases' lifetime goes by.
+  for (let beat = 0; beat < 6; beat += 1) {
+    clock.advance(RECONCILE_MS)
+    await renewed(clock.date())
+  }
+  expect(gateway.connections[0]?.closeCode).toBeUndefined()
+  // The departing shard keeps its lease until its write lands.
+  expect(await shardLeases()).toEqual([`shard:${BOT_ID}:0`, `shard:${OTHER_BOT_ID}:0`])
+  answer()
+  await vi.waitFor(async () => expect(await shardLeases()).toEqual([`shard:${OTHER_BOT_ID}:0`]))
+
   await bots.close()
   await gateway.close()
   await storage.close()

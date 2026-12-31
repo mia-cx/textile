@@ -113,6 +113,8 @@ const start = async ({
         if (lost === undefined) return found
         return { ...found, renewed: found.renewed.filter((name) => !name.startsWith(lost)) }
       },
+      renewLeases: (...args) =>
+        renewing ? storage.renewLeases(...args) : Promise.reject(new Error('Connection refused')),
       voiceOptedOut: async (...lookup) => {
         await held
         return storage.voiceOptedOut(...lookup)

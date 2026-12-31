@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { CheckIn, Storage } from '@textile/storage'
+import type { CheckIn, Fence, Storage } from '@textile/storage'
 import type { Clock } from './clock.ts'
 
 /** How long a lease lasts without renewal: a dead host's work moves after at most this long. */
@@ -36,6 +36,8 @@ export interface Leases {
    * and resolve what else a pass reads, with the live leases that start with any of `prefixes`.
    */
   readonly checkIn: (prefixes: ReadonlyArray<string>) => Promise<Omit<CheckIn, 'renewed'>>
+  /** Extend every lease this process holds, as `checkIn` does, and read nothing. */
+  readonly renew: () => Promise<void>
   readonly release: (name: string) => Promise<void>
   /**
    * Take `name` for `ms` if nobody holds it, this process included. Resolves 0 once taken, or the
@@ -109,6 +111,30 @@ export const createLeases = (
     lapse()
     return held.has(name)
   }
+  /** Extend every held lease with `ask`, and resolve its answer. */
+  const extend = async <Answer extends Pick<CheckIn, 'renewed'>>(
+    ask: (fences: ReadonlyArray<Fence>, since: number) => Promise<Answer>,
+  ) => {
+    const since = clock.date()
+    const before = [...held]
+    // Only these: a lease whose release failed must expire, not stay renewed with nobody on it.
+    const fences = before.map(([lease, { hold }]) => ({ lease, hold }))
+    const answer = await ask(fences, since)
+    const renewed = new Set(answer.renewed)
+    for (const [name, lease] of before) {
+      // Claimed again or released while renewing: that answer is newer than this one.
+      if (held.get(name) !== lease) continue
+      if (renewed.has(name)) {
+        // A renewal that started later may have answered first.
+        lease.until = Math.max(lease.until, reliableUntil(since))
+      } else {
+        held.delete(name)
+        onLost(name)
+      }
+    }
+    lapse()
+    return answer
+  }
 
   return {
     holder,
@@ -128,25 +154,12 @@ export const createLeases = (
     hold: (name) => held.get(name)?.hold,
     lastHold: (name) => last.get(name),
     names: () => [...held.keys()],
-    checkIn: async (prefixes) => {
-      const since = clock.date()
-      const before = [...held]
-      // Only these: a lease whose release failed must expire, not stay renewed with nobody on it.
-      const fences = before.map(([lease, { hold }]) => ({ lease, hold }))
-      const { renewed: names, ...read } = await storage.checkIn(fences, since, ttlMs, prefixes)
-      const renewed = new Set(names)
-      for (const [name, lease] of before) {
-        // Claimed again or released while renewing: that answer is newer than this one.
-        if (held.get(name) !== lease) continue
-        if (renewed.has(name)) {
-          lease.until = reliableUntil(since)
-        } else {
-          held.delete(name)
-          onLost(name)
-        }
-      }
-      lapse()
-      return read
+    checkIn: (prefixes) =>
+      extend((fences, since) => storage.checkIn(fences, since, ttlMs, prefixes)),
+    renew: async () => {
+      await extend(async (fences, since) => ({
+        renewed: await storage.renewLeases(fences, since, ttlMs),
+      }))
     },
     release: async (name) => {
       const hold = held.get(name)?.hold
