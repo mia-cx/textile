@@ -218,7 +218,8 @@ beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'textile-dev-'))
   await mkdir(join(directory, 'src'))
   await save('src/echo.ts', echo('one'))
-  await save('.env.dev', `API_KEY=${LOCAL_SECRET}\n`)
+  // The workflow doesn't read the last two, so nothing it says is redacted of them.
+  await save('.env.dev', `API_KEY=${LOCAL_SECRET}\nEMPTY=\nUNREAD=4\n`)
   await save(
     'textile.toml',
     `[env.dev]

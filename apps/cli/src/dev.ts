@@ -144,33 +144,38 @@ export const dev = async ({ signal, ...options }: DevOptions) => {
     const built = current.get(name)
     const started = performance.now()
     const values = secrets
-    const redact = redactor([...values.values()])
-    const crashed = (message: string) =>
-      JSON.stringify({ outcome: 'threw', error: { name: 'Error', message }, logs: [] })
-    const text = redact(
+    const declared = built?.config.secrets ?? []
+    const report =
       built === undefined
-        ? crashed('The project has no such workflow now.')
+        ? threw('The project has no such workflow now.')
         : await runtime
             .run(
               built.code,
               input,
               withSecrets(
                 serve,
-                built.config.secrets,
+                declared,
                 async () => values,
                 [],
                 () => {},
               ),
             )
-            .catch((error: unknown) => crashed(String(error))),
-    )
+            .then(reportOf, (error: unknown) => threw(String(error)))
+    // Textile records what the run says, and redacts only the bot's stored secrets from it. The
+    // result stays whole: it can be a route's answer.
+    const redact = redactor(declared.flatMap((secret) => values.get(secret) || []))
+    const logs = report.logs.map(redact)
+    const outcome =
+      report.outcome === 'completed'
+        ? { ...report, logs }
+        : { ...report, logs, error: { ...report.error, message: redact(report.error.message) } }
     const took = Math.round(performance.now() - started)
     const asked = JSON.parse(input)
     const cause = 'request' in asked ? `HTTP ${asked.request.method}` : causeOf(asked)
-    const { outcome, said } = told(text)
-    print(`${name}: ${cause} ${outcome} in ${took} ms`)
+    print(`${name}: ${cause} ${outcome.outcome} in ${took} ms`)
+    const said = outcome.outcome === 'completed' ? logs : [...logs, failure(outcome)]
     for (const line of said.flatMap(plainLines)) print(`  ${line}`)
-    return text
+    return JSON.stringify(outcome)
   }
 
   const connections = new Map<string, DevConnection>()
@@ -252,15 +257,16 @@ export const dev = async ({ signal, ...options }: DevOptions) => {
   }
 }
 
-/** A run's report in words: how it ended, and what it logged and threw. */
-const told = (text: string) => {
+/** The report of a run that failed with `message`, in the form Textile takes from a runtime. */
+const threw = (message: string) =>
+  ({ outcome: 'threw', error: { name: 'Error', message }, logs: [] }) as const
+
+/** What the runtime said of a run in `text`. */
+const reportOf = (text: string) => {
   try {
     const report = reportedOutcome(JSON.parse(text))
-    const logs = 'logs' in report ? report.logs : []
-    return report.outcome === 'completed'
-      ? { outcome: report.outcome, said: logs }
-      : { outcome: report.outcome, said: [...logs, failure(report)] }
+    return 'logs' in report ? report : threw(failure(report))
   } catch {
-    return { outcome: 'crashed', said: [text] }
+    return threw(`The run ended without a report: ${text}`)
   }
 }
