@@ -11,6 +11,16 @@ export interface WorkflowGrants {
 /** How many of a workflow's most recent revisions it keeps, besides its enabled one. */
 export const REVISIONS_KEPT = 30
 
+/** The lease a bot host runs a bot's shard under, which carries the shard's state. */
+export const shardLease = (botId: string, shardId: number) => `shard:${botId}:${shardId}`
+
+/**
+ * What a shard's bot host last saw of its Gateway connection: `connecting` until a new session
+ * starts, `resuming` until an earlier one does, `ready` once either did, and `disconnected` while
+ * it waits to connect again.
+ */
+export type ShardState = 'connecting' | 'ready' | 'resuming' | 'disconnected'
+
 /** One immutable revision of a bot's workflow. */
 export interface WorkflowRevision {
   /** Stable across revisions; a workflow deleted and published again gets a new one. */
@@ -113,7 +123,7 @@ export interface TokenBringer {
 
 /**
  * A recorded change to a bot, the Discord user who made it, and where from: to a workflow, a
- * secret, a stored value, a schedule, the bot's database, or its token.
+ * secret, a stored value, a schedule, the bot's database, its token, or whether it's kept online.
  */
 export interface ChangeLogEntry {
   /** The workflow it changed, or null for a change to the whole bot. */
@@ -130,6 +140,8 @@ export interface ChangeLogEntry {
     | 'cancel-schedule'
     | 'write-database'
     | 'set-token'
+    | 'keep-online'
+    | 'go-offline'
   /** The revision published or enabled; null for every other change. */
   readonly revision: number | null
   /**
@@ -210,10 +222,12 @@ export interface BotChange {
 export interface BotRequest {
   readonly botId: string
   /**
-   * An agent call's token, sealed for bot hosts; null when enabled workflows hold the bot, which
-   * runs on its stored token.
+   * An agent call's token, sealed for bot hosts; null when the bot runs on its stored token: while
+   * it is held online, or for an agent, `byAgent`.
    */
   readonly handoff: string | null
+  /** An agent acts as the bot on its stored token, so it's wanted online whether or not it is held. */
+  readonly byAgent?: boolean
 }
 
 /** Hears voice opt-out and bot changes as they commit. */
@@ -422,9 +436,15 @@ export interface Storage {
   readonly botTeamCheckedAt: (botId: string) => Promise<number | undefined>
   /**
    * Bring an offline, unrefused bot online until `online.until`, with no sessions to resume, if
-   * its token is still `sealedToken`. Resolves whether it changed.
+   * its token is still `sealedToken`, and with `onlyHeld`, if it is still held. Resolves whether it
+   * changed.
    */
-  readonly setBotOnline: (botId: string, sealedToken: string, online: BotOnline) => Promise<boolean>
+  readonly setBotOnline: (
+    botId: string,
+    sealedToken: string,
+    online: BotOnline,
+    onlyHeld?: boolean,
+  ) => Promise<boolean>
   /**
    * Give an online bot that runs `from` shards the shard count and Gateway URL of `to`, if its
    * token is still `sealedToken`. It stays online, and bot hosts resume no session of the old
@@ -438,13 +458,25 @@ export interface Storage {
   ) => Promise<boolean>
   /** Extend an online bot's time online. Resolves `false` when the bot is offline. */
   readonly keepBotOnline: (botId: string, until: number) => Promise<boolean>
+  /**
+   * Keep a bot online without agent calls, as someone asked, until `releaseBot`. A bot host is
+   * asked to bring it online on its stored token if it's offline, unless Discord refused that.
+   */
+  readonly holdBot: (botId: string, by: TokenBringer) => Promise<void>
+  /**
+   * Stop keeping a bot online, as someone asked, so `setBotOffline` with `idleAt` may take it
+   * offline. Resolves `false`, changing nothing, when it has enabled workflows, or is offline and
+   * wasn't kept online.
+   */
+  readonly releaseBot: (botId: string, by: TokenBringer) => Promise<boolean>
   /** Set an online bot's presence, as JSON. Resolves `false` when the bot is offline. */
   readonly setBotPresence: (botId: string, presence: string) => Promise<boolean>
   /**
-   * Take a bot offline and end its sessions. With `idleAt`, only if it has no enabled workflows
-   * and its time online ended by then; with `rejectedCode`, it stays offline until its token is stored again;
-   * with `sealedToken`, only if that is still its token; with `ranAs`, only while it is online
-   * with the shard count and workflow intents given there. Resolves whether it changed.
+   * Take a bot offline and end its sessions. With `idleAt`, only if it has no enabled workflows,
+   * nobody keeps it online, and its time online ended by then; with `rejectedCode`, it stays
+   * offline until its token is stored again; with `sealedToken`, only if that is still its token;
+   * with `ranAs`, only while it is online with the shard count and workflow intents given there.
+   * Resolves whether it changed.
    */
   readonly setBotOffline: (
     botId: string,
@@ -480,18 +512,18 @@ export interface Storage {
   ) => Promise<Lease>
   /**
    * Everything a bot host's pass reads, in one request: hosts make one every few seconds, busy or
-   * not. Extends the live holds among `fences`, and reads the live leases that start with any of
+   * not. Extends the live holds among `renewals`, and reads the live leases that start with any of
    * `prefixes`, and the online bots.
    */
   readonly checkIn: (
-    fences: ReadonlyArray<Fence>,
+    renewals: ReadonlyArray<Renewal>,
     now: number,
     ttlMs: number,
     prefixes: ReadonlyArray<string>,
   ) => Promise<CheckIn>
-  /** Extend the live holds among `fences`, resolving their lease names. */
+  /** Extend the live holds among `renewals`, resolving their lease names. */
   readonly renewLeases: (
-    fences: ReadonlyArray<Fence>,
+    renewals: ReadonlyArray<Renewal>,
     now: number,
     ttlMs: number,
   ) => Promise<ReadonlyArray<string>>
@@ -735,7 +767,7 @@ export interface BotRanAs {
 export interface BotGateway {
   /** The Gateway intents its shards identify with: every enabled workflow's, as a bitfield. */
   readonly intents: number
-  /** It has enabled workflows, so it stays online without agent calls. */
+  /** It has enabled workflows, or someone keeps it online, so it needs no agent calls to stay so. */
   readonly held: boolean
   /** Its presence as JSON, or null for plain online. */
   readonly presence: string | null
@@ -758,6 +790,13 @@ export interface LinkedBot {
    * reconnecting: this is what Textile keeps running, not what Discord sees connected.
    */
   readonly running: boolean
+  /**
+   * What each shard's bot host last saw, by shard ID, for as many shards as the bot runs. Null for
+   * a shard no host runs, or whose host hasn't said yet.
+   */
+  readonly shards: ReadonlyArray<ShardState | null>
+  /** Someone keeps it online from the dashboard. */
+  readonly kept: boolean
   /** The close code Discord refused its token with, or null. */
   readonly rejectedCode: number | null
   /** What the person may do with it: the strongest of their roles. */
@@ -814,6 +853,12 @@ export interface Fence {
   readonly madeUnder?: string
 }
 
+/** A hold of a lease to extend. */
+export interface Renewal extends Pick<Fence, 'lease' | 'hold'> {
+  /** For a shard's lease, what its host sees now. It replaces the last, and ends with the hold. */
+  readonly state?: ShardState | undefined
+}
+
 /** Where the storage Worker is, and the secret it lets bot hosts in with. */
 export interface StorageConnection {
   readonly url: string
@@ -861,6 +906,8 @@ const REMOTE = {
   setBotOnline: true,
   reshardBot: true,
   keepBotOnline: true,
+  holdBot: true,
+  releaseBot: true,
   setBotPresence: true,
   setBotOffline: true,
   loadOnlineBots: true,

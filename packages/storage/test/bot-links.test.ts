@@ -9,7 +9,14 @@ afterEach(async () => {
 const BOT_ID = '345678901234567890'
 const MIA = '111111111111111111'
 const SOMEONE = '222222222222222222'
-const stopped = { botId: BOT_ID, running: false, rejectedCode: null, role: 'manage' }
+const stopped = {
+  botId: BOT_ID,
+  running: false,
+  shards: [],
+  kept: false,
+  rejectedCode: null,
+  role: 'manage',
+}
 
 it("lists a bot for whoever called with the token it has stored, until that token's replaced", async () => {
   const storage = await inMemoryStorage()
@@ -31,7 +38,7 @@ it("lists a bot for whoever called with the token it has stored, until that toke
     gatewayUrl: 'wss://gateway.test',
     until: Date.now() + 60_000,
   })
-  expect(await storage.linkedBots(MIA, 0)).toEqual([{ ...stopped, running: true }])
+  expect(await storage.linkedBots(MIA, 0)).toEqual([{ ...stopped, running: true, shards: [null] }])
 
   // A new token lapses the old link, until its person calls with the new token.
   await storage.storeSealedToken(BOT_ID, 'sealed-b', 'mark-b')

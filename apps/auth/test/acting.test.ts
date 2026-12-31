@@ -324,7 +324,9 @@ describe('an agent that sends no bot token', () => {
     expect(JSON.stringify(tools)).not.toContain('"bot_id":')
 
     expect(await whoAmI()).toBe('First')
-    await expect.poll(() => storage.takeBotRequests()).toEqual([{ botId: FIRST, handoff: null }])
+    await expect
+      .poll(() => storage.takeBotRequests())
+      .toEqual([{ botId: FIRST, handoff: null, byAgent: true }])
     expect((await storage.clientGrants(HUMAN))[0]?.bots).toEqual([FIRST])
   })
 

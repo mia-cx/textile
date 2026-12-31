@@ -1,12 +1,20 @@
 <script lang="ts">
-/**
- * What Textile is doing with a bot, in words beside a dot. Running says Textile runs its shards, not that Discord
- * shows it connected.
- */
-let { running, refused }: { running: boolean; refused: boolean } = $props()
+import { stateOf } from '#lib/dashboard.ts'
+import type { DashboardBot } from '#lib/server/dashboard.ts'
 
-const state = $derived(refused ? 'refused' : running ? 'running' : 'stopped')
-const LABELS = { running: 'Running', stopped: 'Stopped', refused: 'Token refused' } as const
+/**
+ * A bot's state in words beside a dot: Online while Discord shows every shard connected, Running while Textile runs it
+ * and some aren't.
+ */
+let { bot }: { bot: DashboardBot } = $props()
+
+const state = $derived(stateOf(bot))
+const LABELS = {
+  online: 'Online',
+  running: 'Running',
+  stopped: 'Stopped',
+  refused: 'Token refused',
+} as const
 </script>
 
 <span class="state" data-state={state}><span class="dot" aria-hidden="true"></span>{LABELS[state]}</span>
@@ -16,6 +24,8 @@ const LABELS = { running: 'Running', stopped: 'Stopped', refused: 'Token refused
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;
+    /* As wide as its longest words, so a change of state moves nothing beside it. */
+    min-width: 7.25rem;
     color: var(--text);
     font-size: 0.9375rem;
     white-space: nowrap;
@@ -26,8 +36,13 @@ const LABELS = { running: 'Running', stopped: 'Stopped', refused: 'Token refused
     border-radius: 50%;
     background: var(--muted);
   }
-  [data-state="running"] .dot {
+  [data-state="online"] .dot {
     background: var(--running);
+  }
+  /* Not all there yet: the ring fills once it's online. */
+  [data-state="running"] .dot {
+    border: 1.5px solid var(--running);
+    background: none;
   }
   [data-state="refused"] {
     color: var(--refused);

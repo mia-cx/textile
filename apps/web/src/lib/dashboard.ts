@@ -1,5 +1,29 @@
 /** Formatting the dashboard shares between its pages. Times render on the server, so they say UTC. */
-import type { Change, Run, WorkflowSummary } from '#lib/server/dashboard.ts'
+import type {
+  Change,
+  DashboardBot,
+  Run,
+  ShardState,
+  WorkflowSummary,
+} from '#lib/server/dashboard.ts'
+
+/** A bot's state: online only while every shard is ready, else what Textile does with it. */
+export const stateOf = ({ running, refused, shards = [] }: DashboardBot) => {
+  if (refused) return 'refused'
+  if (!running) return 'stopped'
+  return shards.length > 0 && shards.every((shard) => shard === 'ready') ? 'online' : 'running'
+}
+
+const SHARD_STATES: { readonly [state in ShardState]: string } = {
+  connecting: 'Connecting',
+  ready: 'Ready',
+  resuming: 'Resuming',
+  disconnected: 'Disconnected',
+}
+
+/** A shard's state in words. */
+export const shardState = (state: ShardState | null) =>
+  state === null ? 'Unknown' : SHARD_STATES[state]
 
 const WHEN = new Intl.DateTimeFormat('en', {
   month: 'short',
@@ -52,6 +76,8 @@ const DID: { readonly [action in Change['action']]: (change: Change) => string }
     `cancelled a scheduled call to ${subject} in ${workflowName}`,
   'write-database': ({ subject }) => `ran ${subject} in the database`,
   'set-token': () => 'set the token',
+  'keep-online': () => 'kept the bot online',
+  'go-offline': () => 'let the bot go offline',
 }
 
 const FROM = { agent: ' through an agent', dashboard: ' from the dashboard' } as const
