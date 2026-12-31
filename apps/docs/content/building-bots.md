@@ -80,6 +80,8 @@ answer the command, `guild` checks who may choose a role, and `role` gives it.
 - **`command`** is the command to register. It shows only to members with Manage Server, only in
   servers.
 - **Storage:** each server's settings are one KV key, `settings:<name>:<guild ID>`.
+- **Where to call it:** at the top level. Publishing loads the workflow once and keeps what it
+  declares then with the revision.
 
 ### Register the command
 

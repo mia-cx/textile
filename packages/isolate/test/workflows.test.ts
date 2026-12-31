@@ -850,3 +850,51 @@ describe('workflow routes', () => {
     expect((await serve('hook')).status).toBe(404)
   })
 })
+
+it('declares the features of the revision that runs, before it ever ran and after a rollback', async () => {
+  const { storage, host } = await setup(makeIsolateHost())
+  const publish = (declaring: string) =>
+    host.publish(caller, {
+      name: 'welcome',
+      grants,
+      source: `
+        import { Client } from 'discord.js'
+        import { defineSettings } from 'textile'
+        const client = new Client({ intents: [] })
+        client.on('interactionCreate', () => {})
+        ${declaring}
+      `,
+    })
+  const declared = async () => (await storage.declaredSettings(BOT.id))[0]?.features
+  await publish(`defineSettings({ name: 'greet', description: 'Greet people', settings: {
+    text: { type: 'string', maxLength: 500, default: 'Hi', description: 'What to say' },
+    // Only a default the setting can hold is shown.
+    after: { type: 'integer', default: 'soon', description: 'Minutes to wait' },
+  } })`)
+  await publish('')
+  expect(await declared()).toBeUndefined()
+
+  await host.enable(caller, 'welcome', 1, ALL_FLAGS)
+  const greet = {
+    name: 'greet',
+    description: 'Greet people',
+    settings: {
+      text: {
+        type: 'string',
+        list: false,
+        maxLength: 500,
+        default: 'Hi',
+        description: 'What to say',
+      },
+      after: { type: 'integer', list: false, description: 'Minutes to wait' },
+    },
+  }
+  expect(await declared()).toEqual([greet])
+
+  await host.enable(caller, 'welcome', 2, ALL_FLAGS)
+  expect(await declared()).toBeUndefined()
+  await host.enable(caller, 'welcome', 1, ALL_FLAGS)
+  expect(await declared()).toEqual([greet])
+  await host.disable(caller, 'welcome')
+  expect(await declared()).toBeUndefined()
+})

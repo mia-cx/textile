@@ -53,6 +53,36 @@ export interface WorkflowRevision {
   readonly publishedAt: Date
 }
 
+export type SettingType = 'string' | 'integer' | 'boolean' | 'user' | 'channel' | 'role'
+type SettingItem = string | number | boolean
+/** A setting's value: one item, or a list of them. Role, channel, and user settings hold IDs. */
+export type SettingValue = SettingItem | ReadonlyArray<SettingItem>
+
+/** One setting of a feature. */
+export interface Setting {
+  readonly type: SettingType
+  readonly description: string
+  readonly list: boolean
+  /** Absent when none was declared, or one of another type. */
+  readonly default?: SettingValue
+  /** The characters a string or a typed list takes. */
+  readonly maxLength?: number
+}
+
+/** A feature a revision declares with `defineSettings`, which people configure per server. */
+export interface Feature {
+  readonly name: string
+  readonly description: string
+  readonly settings: Readonly<Record<string, Setting>>
+}
+
+/** An enabled workflow and the features its revision declares. */
+export interface DeclaredSettings {
+  readonly workflowId: string
+  readonly workflowName: string
+  readonly features: ReadonlyArray<Feature>
+}
+
 /** A bot's workflow secret as listed: its name and when it was set, never its value. */
 export interface SecretSummary {
   readonly name: string
@@ -250,6 +280,8 @@ export interface PublishWorkflow {
   readonly intents: number
   readonly route: boolean
   readonly schedules: ReadonlyArray<string>
+  /** The features it declares, read back with `declaredSettings`; none when omitted. */
+  readonly settings?: ReadonlyArray<Feature>
   /** None when omitted. */
   readonly secrets?: ReadonlyArray<string>
   /** False when omitted. */
@@ -654,6 +686,8 @@ export interface Storage {
     readonly values: ReadonlyArray<{ readonly key: string; readonly value: string }>
     readonly more: boolean
   }>
+  /** Each enabled workflow of the bot whose running revision declares features, by name. */
+  readonly declaredSettings: (botId: string) => Promise<ReadonlyArray<DeclaredSettings>>
   /** A workflow's stored value for `key`, as JSON text. */
   readonly loadWorkflowValue: (workflowId: string, key: string) => Promise<string | undefined>
   /**
@@ -913,6 +947,7 @@ const REMOTE = {
   pendingSchedules: true,
   workflowIdOf: true,
   listWorkflowValues: true,
+  declaredSettings: true,
   loadWorkflowValue: true,
   storeWorkflowValue: true,
   deleteWorkflowValue: true,

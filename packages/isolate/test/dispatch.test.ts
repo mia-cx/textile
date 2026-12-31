@@ -74,6 +74,7 @@ const recordingDispatch = (storage: Storage) => {
         intents: GUILD_MESSAGES,
         route: false,
         schedules: [],
+        settings: [],
       }
       return { outcome: { outcome: 'completed', result, logs: [] }, denied: [] }
     },

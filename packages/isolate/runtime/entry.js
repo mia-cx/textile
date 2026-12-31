@@ -1,7 +1,8 @@
 // The isolate's main module. One request runs the agent's code once and reports what happened:
 // a script's default export, a workflow's listeners for one Gateway event or schedule tick, the
 // export one of its schedules calls, its fetch handler for one HTTP request, or a probe of which
-// events, intents, and schedules a workflow's clients declare and whether it has a fetch handler.
+// events, intents, and schedules a workflow's clients declare, whether it has a fetch handler, and
+// the features it declares settings for.
 // A GET serves a Discord Activity's file instead.
 // `discord.js` and `script.js` are CommonJS modules beside this one; importing them yields
 // `module.exports`.
@@ -10,7 +11,7 @@ import discord from 'discord.js'
 import textileModule from 'textile'
 
 const { ChannelType, Client, ClientApplication, ClientUser, User, textile } = discord
-const { loadedSecrets, useDatabase, useExports } = textileModule
+const { declaredSettings, loadedSecrets, useDatabase, useExports } = textileModule
 
 const LOG_LIMIT_CHARS = 64 * 1024
 const LEVELS = ['debug', 'info', 'log', 'warn', 'error']
@@ -468,6 +469,7 @@ const probe = (script) => {
     ],
     intents: clients.reduce((all, client) => all | client.options.intents.bitfield, 0),
     route,
+    settings: [...declaredSettings.values()],
   }
 }
 
