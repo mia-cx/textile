@@ -1,165 +1,107 @@
 #!/usr/bin/env node
-import { NodeRuntime } from '@effect/platform-node'
-import { decodeMasterKey, masterKeyConfig, PrincipalStore, SecretStore } from '@textile/auth'
-import { AuditRepository, PersistenceLayer } from '@textile/persistence'
-import { Config, Effect, Layer } from 'effect'
-import type { Services } from './commands.ts'
-import {
-  auditTail,
-  blobPut,
-  migrate,
-  principalCreate,
-  principalList,
-  secretDelete,
-  secretList,
-  secretPut,
-  tokenCreate,
-  tokenList,
-  tokenRevoke,
-} from './commands.ts'
+import { createInterface } from 'node:readline/promises'
+import { parseArgs } from 'node:util'
+import { deploy } from './deploy.ts'
+import { signIn } from './login.ts'
+import { loginPath, RelayError, SignInError } from './relay.ts'
 
-/**
- * `textile` — secrets, blobs, principals, tokens, migrations, diagnostics.
- *
- * Separate from the server so credential administration never needs the server running, and so the
- * one process that reads local files is the one the operator invoked directly.
- */
+const USAGE = `Usage: textile <command>
 
-const USAGE = `textile — administration for a Textile control plane
+  login <MCP URL>   Sign in with Discord through your browser.
+    --replace       Replace the login saved on this machine.
+    --no-open       Print the sign-in URL without opening it.
+    --output PATH   Save the login there, for another machine.
 
-  principal create <id> <display-name> <scope>...   Create or update a principal
-  principal list                                    List principals and their scopes
+  deploy            Publish and enable the workflows in textile.toml.
+    --yes           Allow new grants without asking.
+`
 
-  auth token create <principal-id> <name> [days]    Issue a token; shown once
-  auth token list <principal-id>                    List a principal's tokens
-  auth token revoke <token-id>                      Revoke immediately, no restart
+/** A command typed wrong: its message is shown with the usage. */
+class UsageError extends Error {}
 
-  secret put <name> <value>                         Store an AES-256-GCM encrypted secret
-  secret list                                       List secret names (never values)
-  secret delete <name>                              Delete a secret
-
-  blob put <path>                                   Store a local file for use as an attachment
-
-  migrate                                           Apply pending migrations and report
-  audit tail [limit]                                Recent audit entries
-
-Environment: DATABASE_PATH (default ./discord-mcp.sqlite), DISCORD_MCP_MASTER_KEY (32 bytes base64).
-Back the master key up separately from the database: without it, stored credentials are
-unrecoverable.`
-
-const databasePath = Config.string('DATABASE_PATH').pipe(Config.withDefault('./discord-mcp.sqlite'))
-
-/**
- * The master key is only needed for secret commands.
- *
- * Requiring it for `migrate` or `token list` would make routine administration impossible on a
- * machine that legitimately does not hold it.
- */
-const requiresMasterKey = (argv: ReadonlyArray<string>) => argv[0] === 'secret'
-
-/** Every command's requirements, unioned, so the layer below provably satisfies all of them. */
-type CommandEffect = Effect.Effect<void, unknown, Services>
-
-const run = (argv: ReadonlyArray<string>): CommandEffect => {
-  const [group, action, ...rest] = argv
-
-  switch (`${group ?? ''} ${action ?? ''}`.trim()) {
-    case 'principal create': {
-      const [id, name, ...scopes] = rest
-      return id === undefined || name === undefined
-        ? usage('principal create needs an id and a display name.')
-        : principalCreate({ id, name, scopes })
-    }
-    case 'principal list':
-      return principalList
-
-    case 'auth token': {
-      const [subAction, ...tokenArgs] = rest
-      return tokenCommand(subAction, tokenArgs)
-    }
-
-    case 'secret put': {
-      const [name, value] = rest
-      return name === undefined || value === undefined
-        ? usage('secret put needs a name and a value.')
-        : secretPut({ name, value })
-    }
-    case 'secret list':
-      return secretList
-    case 'secret delete': {
-      const [name] = rest
-      return name === undefined ? usage('secret delete needs a name.') : secretDelete(name)
-    }
-
-    case 'blob put': {
-      const [path] = rest
-      return path === undefined
-        ? usage('blob put needs a path.')
-        : blobPut({ path, principalId: 'stdio-local' })
-    }
-
-    case 'migrate':
-      return migrate
-    case 'audit tail':
-      return auditTail(Number(rest[0] ?? 20))
-
-    default:
-      return usage()
+/** Ask `question`. Ctrl-C and Ctrl-D, which reject with an AbortError, answer no. */
+const confirm = async (question: string) => {
+  const prompt = createInterface({ input: process.stdin, output: process.stderr })
+  try {
+    return /^y(es)?$/i.test((await prompt.question(`${question} (y/N) `)).trim())
+  } catch (error) {
+    if (!(error instanceof Error && error.name === 'AbortError')) throw error
+    process.stderr.write('\n')
+    return false
+  } finally {
+    prompt.close()
   }
 }
 
-const tokenCommand = (action: string | undefined, args: ReadonlyArray<string>): CommandEffect => {
-  switch (action) {
-    case 'create': {
-      const [principalId, name, days] = args
-      return principalId === undefined || name === undefined
-        ? usage('auth token create needs a principal id and a name.')
-        : tokenCreate({
-            principalId,
-            name,
-            ...(days === undefined ? {} : { expiryDays: Number(days) }),
-          })
-    }
-    case 'list': {
-      const [principalId] = args
-      return principalId === undefined
-        ? usage('auth token list needs a principal id.')
-        : tokenList(principalId)
-    }
-    case 'revoke': {
-      const [tokenId] = args
-      return tokenId === undefined
-        ? usage('auth token revoke needs a token id.')
-        : tokenRevoke(tokenId)
-    }
-    default:
-      return usage()
+const readArgs = () => {
+  try {
+    return parseArgs({
+      allowPositionals: true,
+      options: {
+        output: { type: 'string' },
+        replace: { type: 'boolean', default: false },
+        'no-open': { type: 'boolean', default: false },
+        yes: { type: 'boolean', short: 'y', default: false },
+        help: { type: 'boolean', short: 'h', default: false },
+      },
+    })
+  } catch (error) {
+    throw new UsageError(error instanceof Error ? error.message : String(error))
   }
 }
 
-const usage = (problem?: string): CommandEffect =>
-  Effect.sync(() => {
-    if (problem !== undefined) process.stderr.write(`${problem}\n\n`)
-    process.stdout.write(`${USAGE}\n`)
-    process.exitCode = problem === undefined ? 0 : 2
-  })
+/** Run the command typed. Resolves whether it did what was asked. */
+const run = async () => {
+  const { values, positionals } = readArgs()
+  const [command, ...rest] = positionals
+  if (values.help) {
+    process.stdout.write(USAGE)
+    return true
+  }
+  if (command === 'login') {
+    const [endpoint] = rest
+    if (endpoint === undefined || !URL.canParse(endpoint)) {
+      throw new UsageError('login needs the MCP URL. Ask your relay operator for it.')
+    }
+    await signIn({
+      endpoint,
+      output: values.output ?? loginPath(),
+      replace: values.replace,
+      open: !values['no-open'],
+      clientName: 'Textile CLI',
+    })
+    return true
+  }
+  if (command === 'deploy') {
+    return deploy({
+      directory: process.cwd(),
+      confirm: process.stdin.isTTY ? confirm : undefined,
+      yes: values.yes,
+      print: (line) => process.stdout.write(`${line}\n`),
+    })
+  }
+  throw new UsageError(command === undefined ? 'Name a command.' : `No command ${command}.`)
+}
 
-const main = Effect.gen(function* () {
-  const argv = process.argv.slice(2)
-  const path = yield* Effect.orDie(databasePath)
+/** What to tell the person about `error`, or undefined for a fault of the CLI's own. */
+const explain = (error: unknown) => {
+  if (error instanceof UsageError) return `${error.message}\n\n${USAGE}`
+  if (error instanceof SignInError) {
+    return 'You need to sign in. Run textile login <MCP URL> --replace.\n'
+  }
+  if (error instanceof RelayError) return `${error.message}\n`
+  // What fetch throws when it can't connect.
+  if (error instanceof TypeError && error.message === 'fetch failed') {
+    return "Couldn't reach Textile. Check the connection and the MCP URL.\n"
+  }
+  return undefined
+}
 
-  // Only decoded when a secret command needs it, and Redacted throughout, so it cannot reach a log.
-  const key = requiresMasterKey(argv)
-    ? yield* Effect.flatMap(Effect.orDie(masterKeyConfig), decodeMasterKey)
-    : Buffer.alloc(32)
-
-  const layer = Layer.mergeAll(
-    PrincipalStore.layer,
-    SecretStore.layer(key),
-    AuditRepository.layer,
-  ).pipe(Layer.provideMerge(PersistenceLayer(path)))
-
-  yield* Effect.provide(run(argv), layer) as Effect.Effect<void, unknown>
-})
-
-NodeRuntime.runMain(main)
+try {
+  process.exitCode = (await run()) ? 0 : 1
+} catch (error) {
+  const explained = explain(error)
+  if (explained === undefined) throw error
+  process.stderr.write(explained)
+  process.exitCode = 1
+}
