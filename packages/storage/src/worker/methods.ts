@@ -17,6 +17,7 @@ import type {
   OnlineBot,
   PublishWorkflow,
   RecordedWorkflowRun,
+  Renewal,
   RevisionSummary,
   ScheduledWorkflow,
   SealedEnvelopes,
@@ -33,7 +34,7 @@ import type {
   WorkflowSchedule,
   WorkflowSummary,
 } from '../index.ts'
-import { REVISIONS_KEPT } from '../index.ts'
+import { REVISIONS_KEPT, shardLease } from '../index.ts'
 import { decode, encode } from '../wire.ts'
 import type { D1Database, DurableObjectNamespace } from './cloudflare.ts'
 import type { State } from './state.ts'
@@ -78,10 +79,12 @@ const GRANT_USE_MS = 60 * 1000
  */
 const GRANT_IDLE_MS = 31 * 24 * 60 * 60 * 1000
 
-/** A bot's enabled workflows keep it online. */
-const HELD = `EXISTS (
+/** A bot has enabled workflows. */
+const WORKING = `EXISTS (
   SELECT 1 FROM workflows w WHERE w.bot_id = bots.id AND w.enabled_revision IS NOT NULL
 )`
+/** A bot's enabled workflows keep it online, or a person does. */
+const HELD = `(bots.kept_online OR ${WORKING})`
 /** Discord's close codes for refused intents: invalid (4013), or privileged and not allowed (4014). */
 const INTENT_REFUSALS = '4013, 4014'
 /** Every enabled workflow's intents, OR-ed together a bit at a time, since SQLite has no bit_or. */
@@ -105,6 +108,7 @@ interface BotRow {
   rejected_code: number | null
   presence: string | null
   token_mark: string | null
+  kept_online: number
   held: number
   intents: number
 }
@@ -259,6 +263,14 @@ export const methods = (env: Env) => {
    * whether which revisions of its workflows run changed too.
    */
   const announce = (botId: string, workflows = false) => inState('announceBot', botId, workflows)
+  /** Has a bot host bring the bot online on its stored token, if it is held, offline and unrefused. */
+  const requestHeld = (botId: string) =>
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO bot_requests (bot_id, handoff) SELECT id, NULL FROM bots
+         WHERE id = ? AND online_until IS NULL AND rejected_code IS NULL AND ${HELD}`,
+      )
+      .bind(botId)
   /**
    * A statement recording that an agent used the bot, only onto the person's own grant, and nothing
    * once it's recorded.
@@ -283,12 +295,7 @@ export const methods = (env: Env) => {
          WHERE changes() > 0 AND id = ? AND rejected_code IN (${INTENT_REFUSALS})`,
       )
       .bind(botId),
-    db
-      .prepare(
-        `INSERT OR IGNORE INTO bot_requests (bot_id, handoff) SELECT id, NULL FROM bots
-         WHERE id = ? AND online_until IS NULL AND rejected_code IS NULL AND ${HELD}`,
-      )
-      .bind(botId),
+    requestHeld(botId),
   ]
   /** Whether `statement` changed the bot, announcing it when it did. */
   const announced = async (botId: string, statement: Promise<{ meta: { changes: number } }>) => {
@@ -430,9 +437,13 @@ export const methods = (env: Env) => {
     },
     takeBotRequests: async (): Promise<ReadonlyArray<BotRequest>> => {
       const { results } = await db
-        .prepare('DELETE FROM bot_requests RETURNING bot_id, handoff')
-        .all<{ bot_id: string; handoff: string | null }>()
-      return results.map(({ bot_id, handoff }) => ({ botId: bot_id, handoff }))
+        .prepare('DELETE FROM bot_requests RETURNING bot_id, handoff, by_agent')
+        .all<{ bot_id: string; handoff: string | null; by_agent: number }>()
+      return results.map(({ bot_id, handoff, by_agent }) => ({
+        botId: bot_id,
+        handoff,
+        ...(by_agent === 1 && { byAgent: true }),
+      }))
     },
     markToken: async (botId: string, sealedToken: string, tokenMark: string) => {
       await db
@@ -519,11 +530,12 @@ export const methods = (env: Env) => {
              WHERE id = ? AND online_until IS NOT NULL`,
           )
           .bind(until, botId),
-        // A request already waiting, maybe with a newer token, brings it online too.
+        // Added to a request already waiting, which may carry a newer token or lapse if it was only held.
         db
           .prepare(
-            `INSERT OR IGNORE INTO bot_requests (bot_id, handoff) SELECT id, NULL FROM bots
-             WHERE id = ? AND online_until IS NULL AND rejected_code IS NULL`,
+            `INSERT INTO bot_requests (bot_id, handoff, by_agent) SELECT id, NULL, 1 FROM bots
+             WHERE id = ? AND online_until IS NULL AND rejected_code IS NULL
+             ON CONFLICT (bot_id) DO UPDATE SET by_agent = 1 WHERE by_agent = 0`,
           )
           .bind(botId),
       ])
@@ -617,19 +629,32 @@ export const methods = (env: Env) => {
              JOIN bot_team_checks ON bot_team_checks.bot_id = bot_team.bot_id
              WHERE bot_team.user_id = ?1 AND bot_team_checks.checked_at >= ?2
            )
-           SELECT bots.id, shard_count, gateway_url, online_until, rejected_code,
+           SELECT bots.id, shard_count, gateway_url, online_until, rejected_code, kept_online,
              min(access.role) AS role
            FROM access JOIN bots ON bots.id = access.bot_id GROUP BY bots.id ORDER BY bots.id`,
         )
         .bind(userId, teamSince)
         .all<
-          Pick<BotRow, 'id' | 'shard_count' | 'gateway_url' | 'online_until' | 'rejected_code'> & {
-            role: BotRole
-          }
+          Pick<
+            BotRow,
+            'id' | 'shard_count' | 'gateway_url' | 'online_until' | 'rejected_code' | 'kept_online'
+          > & { role: BotRole }
         >()
-      return results.map((row) => ({
+      const bots = results.map((row) => ({
+        row,
+        leases: Array.from({ length: online(row)?.shardCount ?? 0 }, (_, shardId) =>
+          shardLease(row.id, shardId),
+        ),
+      }))
+      const states = await inState(
+        'leaseStates',
+        bots.flatMap(({ leases }) => leases),
+      )
+      return bots.map(({ row, leases }) => ({
         botId: row.id,
         running: online(row) !== undefined,
+        shards: leases.map((lease) => states[lease] ?? null),
+        kept: row.kept_online === 1,
         rejectedCode: row.rejected_code,
         role: row.role,
       }))
@@ -645,6 +670,40 @@ export const methods = (env: Env) => {
         .bind(userId, teamSince)
         .all<{ bot_id: string }>()
       return results.map(({ bot_id }) => bot_id)
+    },
+    holdBot: async (botId: string, { actorId, via }: TokenBringer) => {
+      await db.batch([
+        db.prepare('UPDATE bots SET kept_online = 1 WHERE id = ? AND kept_online = 0').bind(botId),
+        change(botId, {
+          workflowName: null,
+          action: 'keep-online',
+          revision: null,
+          subject: null,
+          actorId,
+          via,
+        }),
+        requestHeld(botId),
+      ])
+      await announce(botId)
+    },
+    releaseBot: async (botId: string, { actorId, via }: TokenBringer) => {
+      const [released] = await db.batch([
+        db
+          .prepare(
+            `UPDATE bots SET kept_online = 0
+             WHERE id = ? AND (kept_online = 1 OR online_until IS NOT NULL) AND NOT ${WORKING}`,
+          )
+          .bind(botId),
+        change(botId, {
+          workflowName: null,
+          action: 'go-offline',
+          revision: null,
+          subject: null,
+          actorId,
+          via,
+        }),
+      ])
+      return (released?.meta.changes ?? 0) > 0
     },
     setBotTeam: async (botId: string, members: ReadonlyArray<TeamMember>, checkedAt: number) => {
       await db.batch([
@@ -688,8 +747,9 @@ export const methods = (env: Env) => {
         .first<{ checked_at: number }>()
       return row?.checked_at
     },
-    setBotOnline: async (botId: string, sealedToken: string, bot: BotOnline) => {
-      const offline = `id = ? AND sealed_token = ? AND online_until IS NULL AND rejected_code IS NULL`
+    setBotOnline: async (botId: string, sealedToken: string, bot: BotOnline, onlyHeld = false) => {
+      const offline = `id = ? AND sealed_token = ? AND online_until IS NULL AND rejected_code IS NULL
+        ${onlyHeld ? `AND ${HELD}` : ''}`
       const waiting = await db
         .prepare(`SELECT 1 FROM bots WHERE ${offline}`)
         .bind(botId, sealedToken)
@@ -806,7 +866,7 @@ export const methods = (env: Env) => {
       hold: string | null,
     ): Promise<Lease> => inState('claimLease', name, holder, now, ttlMs, hold ?? null),
     checkIn: async (
-      fences: ReadonlyArray<Fence>,
+      renewals: ReadonlyArray<Renewal>,
       now: number,
       ttlMs: number,
       prefixes: ReadonlyArray<string>,
@@ -823,7 +883,7 @@ export const methods = (env: Env) => {
         db.prepare('SELECT bot_id AS id FROM bot_requests LIMIT 1'),
       ])
       const [leases, bots] = await Promise.all([
-        inState('checkIn', fences, now, ttlMs, prefixes),
+        inState('checkIn', renewals, now, ttlMs, prefixes),
         Promise.race([read, slow])
           .then(([online, requests]) => ({
             online: onlineBots(online?.results ?? []),
@@ -835,8 +895,8 @@ export const methods = (env: Env) => {
       return { ...leases, bots }
     },
     // Bot hosts from before `checkIn` call this one.
-    renewLeases: (fences: ReadonlyArray<Fence>, now: number, ttlMs: number) =>
-      inState('renewLeases', fences, now, ttlMs),
+    renewLeases: (renewals: ReadonlyArray<Renewal>, now: number, ttlMs: number) =>
+      inState('renewLeases', renewals, now, ttlMs),
     releaseLease: (fence: Fence) => inState('releaseLease', fence),
     releaseLeases: (holder: string) => inState('releaseLeases', holder),
     liveLeases: (prefix: string, now: number) => inState('liveLeases', prefix, now),

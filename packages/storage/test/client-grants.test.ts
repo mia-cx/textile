@@ -66,8 +66,10 @@ it('keeps a bot online for an agent on its stored token, or asks a host unless D
   expect(await storage.takeBotRequests()).toEqual([])
 
   await storage.storeSealedToken(BOT_ID, 'sealed', 'mark')
+  // Added to the request of a person who kept the bot online, which lapses if they let it go.
+  await storage.holdBot(BOT_ID, { actorId: MIA, via: 'dashboard' })
   await use(1_000)
-  expect(await storage.takeBotRequests()).toEqual([{ botId: BOT_ID, handoff: null }])
+  expect(await storage.takeBotRequests()).toEqual([{ botId: BOT_ID, handoff: null, byAgent: true }])
   await storage.setBotOnline(BOT_ID, 'sealed', { shardCount: 1, gatewayUrl: 'wss://g', until: 1 })
   await use(5_000)
   expect((await storage.loadBot(BOT_ID))?.online?.until).toBe(5_000)

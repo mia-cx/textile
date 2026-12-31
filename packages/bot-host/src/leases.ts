@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { CheckIn, Fence, Storage } from '@textile/storage'
+import type { CheckIn, Renewal, ShardState, Storage } from '@textile/storage'
 import type { Clock } from './clock.ts'
 
 /** How long a lease lasts without renewal: a dead host's work moves after at most this long. */
@@ -53,13 +53,14 @@ export interface Leases {
 /**
  * `onLost` hears each lease this process can no longer rely on: another process took it, or it
  * could not be renewed in time. It is called before the lease expires for anyone else. Leases
- * last `ttlMs` without renewal.
+ * last `ttlMs` without renewal. Each renewal of a shard's lease carries the shard's `stateOf`.
  */
 export const createLeases = (
   storage: Storage,
   clock: Clock,
   onLost: (name: string) => void,
   ttlMs = LEASE_TTL_MS,
+  stateOf: (name: string) => ShardState | undefined = () => undefined,
 ): Leases => {
   const holder = randomUUID()
   /** Held leases, each with the time until which it may be relied on, and its hold. */
@@ -113,13 +114,13 @@ export const createLeases = (
   }
   /** Extend every held lease with `ask`, and resolve its answer. */
   const extend = async <Answer extends Pick<CheckIn, 'renewed'>>(
-    ask: (fences: ReadonlyArray<Fence>, since: number) => Promise<Answer>,
+    ask: (renewals: ReadonlyArray<Renewal>, since: number) => Promise<Answer>,
   ) => {
     const since = clock.date()
     const before = [...held]
     // Only these: a lease whose release failed must expire, not stay renewed with nobody on it.
-    const fences = before.map(([lease, { hold }]) => ({ lease, hold }))
-    const answer = await ask(fences, since)
+    const renewals = before.map(([lease, { hold }]) => ({ lease, hold, state: stateOf(lease) }))
+    const answer = await ask(renewals, since)
     const renewed = new Set(answer.renewed)
     for (const [name, lease] of before) {
       // Claimed again or released while renewing: that answer is newer than this one.
