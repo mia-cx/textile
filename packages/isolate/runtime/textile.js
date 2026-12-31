@@ -155,7 +155,12 @@ const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/
 /** Where a button names the agent it answers: `textile-agent:<name>:<question>:<option>`. */
 const AGENT_PREFIX = 'textile-agent:'
 
-/** Hand `event` to agent `name`, and say what became of it (`AgentDelivery` in src/broker.ts). */
+/**
+ * Hand `event`, plain data as JSON keeps it, to the program connected as `name`: an agent, or any
+ * program that speaks the socket's messages. Resolves what became of it (`AgentDelivery` in
+ * src/broker.ts): `taken` or `refused` as the program answered, `offline` when none is connected,
+ * or `unconfirmed` when it didn't answer in time and may still act on it.
+ */
 const deliver = async (name, event) => {
   const response = await fetch(AGENTS_URL, {
     method: 'POST',
@@ -169,6 +174,7 @@ const deliver = async (name, event) => {
 
 /** The agents people keep running on their own machine, connected with Textile's agent script. */
 exports.agents = {
+  deliver,
   /**
    * Let people talk to agent `name` through this bot: it gets each direct message to the bot and
    * each message that mentions the bot, and answers in the same channel by itself. Its questions

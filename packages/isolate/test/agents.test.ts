@@ -36,12 +36,12 @@ beforeEach(() => {
   calls = []
 })
 
-const run = async (event: GatewayEvent) => {
+const run = async (event: GatewayEvent, modules = script) => {
   const outcome = await makeIsolateHost().run({
     botId: BOT.id,
     queue: BOT.id,
     botUser: BOT,
-    modules: script,
+    modules,
     timeoutMs: 15_000,
     input: { event },
     broker: makeBroker({
@@ -105,6 +105,24 @@ const mentioned = message({
       content_type: 'text/plain',
     },
   ],
+})
+
+describe('agents.deliver', () => {
+  it("hands over an event of the workflow's own, and says what became of it", async () => {
+    const recorder = await prepareScript(`
+import { Client, GatewayIntentBits } from 'discord.js'
+import { agents } from 'textile'
+
+const client = new Client({ intents: [GatewayIntentBits.DirectMessages] })
+client.on('messageCreate', async (message) => {
+  await message.reply(await agents.deliver('recorder', { kind: 'join', by: message.author.id }))
+})
+`)
+    delivery = 'offline'
+    await run(message({ content: 'record this' }), recorder)
+    expect(delivered).toEqual([{ name: 'recorder', event: { kind: 'join', by: USER.id } }])
+    expect(calls).toMatchObject([{ body: { content: 'offline' } }])
+  })
 })
 
 describe('agents.connect', () => {

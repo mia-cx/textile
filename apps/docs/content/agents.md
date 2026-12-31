@@ -80,6 +80,37 @@ node /path/to/textile/scripts/agent.mjs helper --session SESSION_ID -- opencode 
 It starts a session or reopens a saved one. It can't join one that's open in another terminal or
 editor.
 
+## Reach a program of your own
+
+A workflow can also hand its own events to a program you wrote, such as a recorder that a slash
+command starts. `agents.deliver(name, event)` sends plain data to the program connected as `name`:
+
+```ts
+import { agents } from 'textile'
+
+const delivery = await agents.deliver('recorder', { kind: 'join', by: interaction.user.id })
+```
+
+It resolves to what became of the event:
+
+| Delivery | Meaning |
+| --- | --- |
+| `taken` | The program took it. |
+| `refused` | The program refused it. |
+| `offline` | No program is connected by that name. The event isn't kept. |
+| `unconfirmed` | The program didn't answer within 5 seconds, and may still act on it. |
+
+The program opens a WebSocket to `/agents/<name>` on the relay's host, with the same `Authorization`
+and `X-Discord-Bot-Token` headers as `/mcp`. A name takes 1 to 32 lowercase letters, digits, and
+dashes. The socket carries JSON text:
+
+- `{"ready":{"userId":"…"}}` comes first, with the Discord user ID of the account that signed in.
+- `{"id":"…","event":…}` is an event. Answer `{"id":"…","taken":true}`, or `false` to refuse it.
+- `{"ended":"replaced"}` or `{"ended":"signedOut"}` comes before the relay closes the socket for good.
+- Send the text `ping` to check the connection. The relay answers `pong`.
+
+Check in the program who asked, as anyone who can publish a workflow for the bot can send it events.
+
 ## Who can reach it
 
 A message to the agent is an instruction to a program on your computer. So the script takes messages
