@@ -8,6 +8,7 @@ import type {
   ChangeSource,
   CheckIn,
   ClientGrant,
+  DeclaredSettings,
   DueSchedule,
   EnabledRevision,
   Fence,
@@ -17,6 +18,7 @@ import type {
   OnlineBot,
   PublishWorkflow,
   RecordedWorkflowRun,
+  Renewal,
   RevisionSummary,
   ScheduledWorkflow,
   SealedEnvelopes,
@@ -33,7 +35,7 @@ import type {
   WorkflowSchedule,
   WorkflowSummary,
 } from '../index.ts'
-import { REVISIONS_KEPT } from '../index.ts'
+import { REVISIONS_KEPT, shardLease } from '../index.ts'
 import { decode, encode } from '../wire.ts'
 import type { D1Database, DurableObjectNamespace } from './cloudflare.ts'
 import type { State } from './state.ts'
@@ -78,22 +80,14 @@ const GRANT_USE_MS = 60 * 1000
  */
 const GRANT_IDLE_MS = 31 * 24 * 60 * 60 * 1000
 
-/** A bot's enabled workflows keep it online. */
-const HELD = `EXISTS (
+/** A bot has enabled workflows. */
+const WORKING = `EXISTS (
   SELECT 1 FROM workflows w WHERE w.bot_id = bots.id AND w.enabled_revision IS NOT NULL
 )`
+/** A bot's enabled workflows keep it online, or a person does. */
+const HELD = `(bots.kept_online OR ${WORKING})`
 /** Discord's close codes for refused intents: invalid (4013), or privileged and not allowed (4014). */
 const INTENT_REFUSALS = '4013, 4014'
-/**
- * Each enabled workflow `w` and what it keeps under the key `?1`, while its source still calls
- * `defineSettings` and Discord takes its bot's token: one with refused intents still works.
- */
-const DECLARING_SETTINGS = `workflow_kv kv
-  JOIN workflows w ON w.id = kv.workflow_id AND kv.key = ?1
-  JOIN workflow_revisions r ON r.workflow_id = w.id AND r.revision = w.enabled_revision
-    AND instr(r.source, 'defineSettings') > 0
-  JOIN bots ON bots.id = w.bot_id
-    AND (bots.rejected_code IS NULL OR bots.rejected_code IN (${INTENT_REFUSALS}))`
 /** Every enabled workflow's intents, OR-ed together a bit at a time, since SQLite has no bit_or. */
 const INTENTS = `coalesce((
   WITH RECURSIVE bits(v) AS (SELECT 1 UNION ALL SELECT v * 2 FROM bits WHERE v < 1073741824)
@@ -115,6 +109,7 @@ interface BotRow {
   rejected_code: number | null
   presence: string | null
   token_mark: string | null
+  kept_online: number
   held: number
   intents: number
 }
@@ -154,6 +149,10 @@ const ENABLED_COLUMNS = `w.id AS workflow_id, w.bot_id, w.name, r.revision, r.pa
   r.events, r.intents, r.route, r.schedules, r.secrets, r.database, r.activity, r.published_by,
   r.published_at`
 const REVISION_COLUMNS = `${ENABLED_COLUMNS}, r.source`
+/** Each enabled workflow `w` with the revision `r` it runs, where that declares features. */
+const DECLARING_SETTINGS = `workflows w
+  JOIN workflow_revisions r ON r.workflow_id = w.id AND r.revision = w.enabled_revision
+    AND r.settings <> '[]'`
 /** The name of the agent that published revision `r`, when its client grant was recorded. */
 const PUBLISHED_CLIENT = `(
   SELECT client_name FROM client_grants WHERE id = r.published_grant
@@ -269,6 +268,14 @@ export const methods = (env: Env) => {
    * whether which revisions of its workflows run changed too.
    */
   const announce = (botId: string, workflows = false) => inState('announceBot', botId, workflows)
+  /** Has a bot host bring the bot online on its stored token, if it is held, offline and unrefused. */
+  const requestHeld = (botId: string) =>
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO bot_requests (bot_id, handoff) SELECT id, NULL FROM bots
+         WHERE id = ? AND online_until IS NULL AND rejected_code IS NULL AND ${HELD}`,
+      )
+      .bind(botId)
   /**
    * What follows a change to a bot's workflows in its batch, after the `change` it records: its
    * intents, and whether they hold it online, may differ. Intents Discord refused may try again,
@@ -282,12 +289,7 @@ export const methods = (env: Env) => {
          WHERE changes() > 0 AND id = ? AND rejected_code IN (${INTENT_REFUSALS})`,
       )
       .bind(botId),
-    db
-      .prepare(
-        `INSERT OR IGNORE INTO bot_requests (bot_id, handoff) SELECT id, NULL FROM bots
-         WHERE id = ? AND online_until IS NULL AND rejected_code IS NULL AND ${HELD}`,
-      )
-      .bind(botId),
+    requestHeld(botId),
   ]
   /** Whether `statement` changed the bot, announcing it when it did. */
   const announced = async (botId: string, statement: Promise<{ meta: { changes: number } }>) => {
@@ -591,22 +593,69 @@ export const methods = (env: Env) => {
              JOIN bot_team_checks ON bot_team_checks.bot_id = bot_team.bot_id
              WHERE bot_team.user_id = ?1 AND bot_team_checks.checked_at >= ?2
            )
-           SELECT bots.id, shard_count, gateway_url, online_until, rejected_code,
+           SELECT bots.id, shard_count, gateway_url, online_until, rejected_code, kept_online,
              min(access.role) AS role
            FROM access JOIN bots ON bots.id = access.bot_id GROUP BY bots.id ORDER BY bots.id`,
         )
         .bind(userId, teamSince)
         .all<
-          Pick<BotRow, 'id' | 'shard_count' | 'gateway_url' | 'online_until' | 'rejected_code'> & {
-            role: BotRole
-          }
+          Pick<
+            BotRow,
+            'id' | 'shard_count' | 'gateway_url' | 'online_until' | 'rejected_code' | 'kept_online'
+          > & { role: BotRole }
         >()
-      return results.map((row) => ({
+      const bots = results.map((row) => ({
+        row,
+        leases: Array.from({ length: online(row)?.shardCount ?? 0 }, (_, shardId) =>
+          shardLease(row.id, shardId),
+        ),
+      }))
+      const states = await inState(
+        'leaseStates',
+        bots.flatMap(({ leases }) => leases),
+      )
+      return bots.map(({ row, leases }) => ({
         botId: row.id,
         running: online(row) !== undefined,
+        shards: leases.map((lease) => states[lease] ?? null),
+        kept: row.kept_online === 1,
         rejectedCode: row.rejected_code,
         role: row.role,
       }))
+    },
+    holdBot: async (botId: string, { actorId, via }: TokenBringer) => {
+      await db.batch([
+        db.prepare('UPDATE bots SET kept_online = 1 WHERE id = ? AND kept_online = 0').bind(botId),
+        change(botId, {
+          workflowName: null,
+          action: 'keep-online',
+          revision: null,
+          subject: null,
+          actorId,
+          via,
+        }),
+        requestHeld(botId),
+      ])
+      await announce(botId)
+    },
+    releaseBot: async (botId: string, { actorId, via }: TokenBringer) => {
+      const [released] = await db.batch([
+        db
+          .prepare(
+            `UPDATE bots SET kept_online = 0
+             WHERE id = ? AND (kept_online = 1 OR online_until IS NOT NULL) AND NOT ${WORKING}`,
+          )
+          .bind(botId),
+        change(botId, {
+          workflowName: null,
+          action: 'go-offline',
+          revision: null,
+          subject: null,
+          actorId,
+          via,
+        }),
+      ])
+      return (released?.meta.changes ?? 0) > 0
     },
     setBotTeam: async (botId: string, members: ReadonlyArray<TeamMember>, checkedAt: number) => {
       await db.batch([
@@ -650,8 +699,9 @@ export const methods = (env: Env) => {
         .first<{ checked_at: number }>()
       return row?.checked_at
     },
-    setBotOnline: async (botId: string, sealedToken: string, bot: BotOnline) => {
-      const offline = `id = ? AND sealed_token = ? AND online_until IS NULL AND rejected_code IS NULL`
+    setBotOnline: async (botId: string, sealedToken: string, bot: BotOnline, onlyHeld = false) => {
+      const offline = `id = ? AND sealed_token = ? AND online_until IS NULL AND rejected_code IS NULL
+        ${onlyHeld ? `AND ${HELD}` : ''}`
       const waiting = await db
         .prepare(`SELECT 1 FROM bots WHERE ${offline}`)
         .bind(botId, sealedToken)
@@ -768,7 +818,7 @@ export const methods = (env: Env) => {
       hold: string | null,
     ): Promise<Lease> => inState('claimLease', name, holder, now, ttlMs, hold ?? null),
     checkIn: async (
-      fences: ReadonlyArray<Fence>,
+      renewals: ReadonlyArray<Renewal>,
       now: number,
       ttlMs: number,
       prefixes: ReadonlyArray<string>,
@@ -785,7 +835,7 @@ export const methods = (env: Env) => {
         db.prepare('SELECT bot_id AS id FROM bot_requests LIMIT 1'),
       ])
       const [leases, bots] = await Promise.all([
-        inState('checkIn', fences, now, ttlMs, prefixes),
+        inState('checkIn', renewals, now, ttlMs, prefixes),
         Promise.race([read, slow])
           .then(([online, requests]) => ({
             online: onlineBots(online?.results ?? []),
@@ -797,8 +847,8 @@ export const methods = (env: Env) => {
       return { ...leases, bots }
     },
     // Bot hosts from before `checkIn` call this one.
-    renewLeases: (fences: ReadonlyArray<Fence>, now: number, ttlMs: number) =>
-      inState('renewLeases', fences, now, ttlMs),
+    renewLeases: (renewals: ReadonlyArray<Renewal>, now: number, ttlMs: number) =>
+      inState('renewLeases', renewals, now, ttlMs),
     releaseLease: (fence: Fence) => inState('releaseLease', fence),
     releaseLeases: (holder: string) => inState('releaseLeases', holder),
     liveLeases: (prefix: string, now: number) => inState('liveLeases', prefix, now),
@@ -809,6 +859,7 @@ export const methods = (env: Env) => {
       grantId,
       botId,
       name,
+      settings = [],
       secrets = [],
       database = false,
       activity = [],
@@ -838,9 +889,9 @@ export const methods = (env: Env) => {
         db
           .prepare(
             `INSERT INTO workflow_revisions (workflow_id, revision, source, packages, grants,
-             events, intents, route, schedules, secrets, database, activity, published_by,
+             events, intents, route, schedules, settings, secrets, database, activity, published_by,
              published_grant, published_at)
-             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
+             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
           )
           .bind(
             published.source,
@@ -850,6 +901,7 @@ export const methods = (env: Env) => {
             published.intents,
             published.route === true ? 1 : 0,
             JSON.stringify(published.schedules ?? []),
+            JSON.stringify(settings),
             JSON.stringify(secrets),
             database ? 1 : 0,
             activity.length > 0 ? 1 : 0,
@@ -1240,22 +1292,30 @@ export const methods = (env: Env) => {
         .all<{ key: string; value: string }>()
       return { values: results.slice(0, limit), more: results.length > limit }
     },
-    botsWithSettings: async (key: string) => {
+    botsWithSettings: async () => {
+      // Refused intents leave the token working, so such a bot can still answer for its servers.
       const { results } = await db
-        .prepare(`SELECT DISTINCT w.bot_id FROM ${DECLARING_SETTINGS} ORDER BY w.bot_id`)
-        .bind(key)
+        .prepare(
+          `SELECT DISTINCT w.bot_id FROM ${DECLARING_SETTINGS} JOIN bots ON bots.id = w.bot_id
+           WHERE bots.rejected_code IS NULL OR bots.rejected_code IN (${INTENT_REFUSALS})
+           ORDER BY w.bot_id`,
+        )
         .all<{ bot_id: string }>()
       return results.map((row) => row.bot_id)
     },
-    declaredSettings: async (botId: string, key: string) => {
+    declaredSettings: async (botId: string): Promise<ReadonlyArray<DeclaredSettings>> => {
       const { results } = await db
         .prepare(
-          `SELECT w.id, w.name, kv.value FROM ${DECLARING_SETTINGS}
-           WHERE w.bot_id = ?2 ORDER BY w.name`,
+          `SELECT w.id, w.name, r.settings FROM ${DECLARING_SETTINGS}
+           WHERE w.bot_id = ? ORDER BY w.name`,
         )
-        .bind(key, botId)
-        .all<{ id: string; name: string; value: string }>()
-      return results.map(({ id, name, value }) => ({ workflowId: id, workflowName: name, value }))
+        .bind(botId)
+        .all<{ id: string; name: string; settings: string }>()
+      return results.map(({ id, name, settings }) => ({
+        workflowId: id,
+        workflowName: name,
+        features: JSON.parse(settings),
+      }))
     },
     loadWorkflowValue: async (workflowId: string, key: string) => {
       const row = await db

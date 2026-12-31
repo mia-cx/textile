@@ -52,9 +52,11 @@ an edge that hides more, with the current one brought into view. Nothing scrolls
 own name, so it's set in `<bdi>` and never stands for who made it. A bot the person doesn't manage shows by its ID. Revoke
 asks first in a small dialog that names the agent and opens on Cancel. The dialog is a popover, so it needs no JavaScript.
 
-**State.** Words first, colour second. A bot's state says what Textile does with it (Running, Stopped, Token refused),
-not whether Discord shows it connected. A failed run and a refused token are red. Times render on the server, in UTC, and
-say so.
+**State.** Words first, colour second. A bot is Online only while every one of its shards is ready, a filled green dot;
+Running, a green ring, while Textile runs it and some aren't; otherwise Stopped or Token refused. Its Overview ends with
+each shard's state, last, so shards coming and going move nothing. Keep online and Let go offline sit beside its name;
+while its enabled workflows keep it online, that sentence takes their place. A failed run and a refused token are red.
+Times render on the server, in UTC, and say so.
 
 **Changes.** Every control is a plain form beside its subject, so it works without JavaScript; with it, a pending change
 disables its buttons. What a change did, or why it was refused in the auth server's own words, shows in the panel it came
@@ -105,7 +107,7 @@ pair, so `color-scheme` picks the side, as in Svartz.
 
 White on the violet button is 5.3:1; muted on ink is 7.5:1; muted on light paper is 6.0:1. Colour never carries meaning
 alone: the selected tab is ringed, a refused request says 401, an opted-out stream says "not relayed", a bot's dot sits
-beside "Running" or "Token refused".
+beside "Online" or "Token refused".
 
 **The landing page and the access page are always dark** (`data-scheme="dark"`, which `tokens.css` turns into
 `color-scheme: dark` for the whole document). The threads are light added to darkness; on paper they would read as

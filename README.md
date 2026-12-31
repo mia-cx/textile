@@ -255,8 +255,11 @@ site that signs in through it, by
 Bot hosting keeps agents' bots online. An agent's first call for a bot stores its token,
 encrypted, in the storage Worker and connects the bot to Discord's Gateway with an online
 presence. Each later call restarts a 24-hour timer; when it runs out, the bot disconnects and
-shows offline, unless it has enabled [workflows](#scripts-and-workflows). Startup brings every
-bot with enabled workflows online.
+shows offline, unless it has enabled [workflows](#scripts-and-workflows) or someone who manages it
+chose Keep online on the dashboard. Let go offline there disconnects a bot without enabled workflows
+at once, until an agent next calls it. Startup brings every bot with enabled workflows online. The
+dashboard says a bot is Online only while every one of its shards is ready, as of each bot host's
+last check-in with storage, every five seconds.
 
 A bot runs as many shards as Discord recommends. Shards identify as fast as Discord's
 `max_concurrency` allows, and spend at most half the Identifies Discord says the bot has left

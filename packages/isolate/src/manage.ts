@@ -5,6 +5,7 @@ import { ValidationError } from '@textile/core'
 import type {
   ChangeSource,
   EnabledRevision,
+  Feature,
   PendingSchedule,
   RecordedWorkflowRun,
   SecretSummary,
@@ -46,6 +47,7 @@ import type { ScriptOutcome } from './isolate-host.ts'
 import { routePath, WORKFLOW_NAME } from './routes.ts'
 import { failure } from './runs.ts'
 import { SECRET_NAME, SECRET_VALUE_LIMIT_BYTES, type SecretVault } from './secrets.ts'
+import { featureOf } from './settings.ts'
 
 export const SOURCE_LIMIT_BYTES = 256 * 1024
 const HOUR_MS = 60 * 60 * 1000
@@ -112,8 +114,8 @@ export interface WorkflowListing {
 /** What an agent does with a bot's workflows, wherever it's served. */
 export interface WorkflowManager {
   /**
-   * Load the source in an isolate to find its events, intents, and schedules, then store a new
-   * revision.
+   * Load the source in an isolate to find its events, intents, schedules, and settings, then store
+   * a new revision.
    */
   readonly publish: (
     caller: WorkflowCaller,
@@ -243,6 +245,20 @@ const checkSchedules = (declared: ReadonlyArray<unknown>): ReadonlyArray<string>
   return parsed.map(({ cron }) => cron)
 }
 
+/**
+ * The features a revision declares, by name. `defineSettings` checked them as the probe loaded it,
+ * but the workflow's own code runs beside the probe and could report anything.
+ */
+const checkSettings = (declared: ReadonlyArray<unknown>): ReadonlyArray<Feature> => {
+  try {
+    const features = declared.map(featureOf)
+    return [...new Map(features.map((feature) => [feature.name, feature])).values()]
+  } catch (error) {
+    if (error instanceof TypeError) throw invalid(error.message)
+    throw error
+  }
+}
+
 export const makeWorkflowManager = ({
   storage,
   bundler,
@@ -304,6 +320,7 @@ export const makeWorkflowManager = ({
       readonly intents: number
       readonly route: boolean
       readonly schedules: ReadonlyArray<unknown>
+      readonly settings: ReadonlyArray<unknown>
     }
   }
 
@@ -386,6 +403,7 @@ export const makeWorkflowManager = ({
         intents: declared.intents,
         route: declared.route,
         schedules,
+        settings: checkSettings(declared.settings),
         secrets: declaredSecrets,
         database,
         ...(checked === undefined ? {} : { activity: checked.files }),

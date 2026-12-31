@@ -2,6 +2,9 @@ import { type Cookies, error, redirect } from '@sveltejs/kit'
 import { authFetch, signInConfig } from '#lib/server/auth.ts'
 import { endSession } from '#lib/server/session.ts'
 
+/** What Textile last saw of a shard's connection to Discord. */
+export type ShardState = 'connecting' | 'ready' | 'resuming' | 'disconnected'
+
 /** A bot the signed-in person manages, as the auth server's dashboard API lists it. */
 export interface DashboardBot {
   readonly id: string
@@ -10,6 +13,13 @@ export interface DashboardBot {
   readonly avatarUrl: string
   /** Textile is running its shards, which may still be connecting: not what Discord sees connected. */
   readonly running: boolean
+  /**
+   * Each shard's state by shard ID, null while unknown. Staging can deploy the site ahead of central, which until then
+   * answers without these and `kept`.
+   */
+  readonly shards?: ReadonlyArray<ShardState | null>
+  /** Someone keeps it online from here. */
+  readonly kept?: boolean
   /** Discord refused its stored token. */
   readonly refused: boolean
   /** What the signed-in person may do with it: `view` only looks, as Discord's Read-only team role. */
@@ -122,6 +132,8 @@ export interface Change {
     | 'cancel-schedule'
     | 'write-database'
     | 'set-token'
+    | 'keep-online'
+    | 'go-offline'
     | 'set-settings'
     | 'reset-settings'
   /** The revision published or enabled; null for every other change. */

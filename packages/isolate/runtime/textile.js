@@ -2,7 +2,6 @@
 // script itself. Every call is a fetch, which reaches only the broker.
 const {
   changesTo,
-  FEATURES_KEY,
   featureOf,
   isPicked,
   isText,
@@ -292,30 +291,9 @@ const chooserOf = (interaction) => ({
   show,
 })
 
-/** The features this workflow declared, by name, as the panels on the site show them. */
+/** The features this workflow declared, by name, which the entry module reports as it's published. */
 const declared = new Map()
-/** What this isolate last saw recorded. */
-let recorded
-Object.defineProperty(exports, 'recordSettings', {
-  /**
-   * Keep the declared features in the workflow's KV, for the panels, writing only when they
-   * changed. A failure, as when the KV is full, is logged in the run and tried again by the next.
-   */
-  value: async () => {
-    const features = JSON.stringify([...declared.values()])
-    if (declared.size === 0 || features === recorded) return
-    try {
-      const kept = await exports.kv.get(FEATURES_KEY)
-      if (JSON.stringify(kept) !== features) {
-        await exports.kv.set(FEATURES_KEY, [...declared.values()])
-      }
-      recorded = features
-    } catch (error) {
-      // biome-ignore lint/suspicious/noConsole: the run's console keeps the line in its own logs.
-      console.warn(`The settings panels on the site weren't updated: ${error.message}`)
-    }
-  },
-})
+Object.defineProperty(exports, 'declaredSettings', { value: declared })
 
 /**
  * Declare a feature's per-server settings once, and get everything around them:
@@ -350,8 +328,8 @@ Object.defineProperty(exports, 'recordSettings', {
  * - `get(guildId)`: the server's settings, defaults filled in, or undefined until someone in that
  *   server ran `set`: the feature is off there. Unset lists read `[]`.
  *
- * Each server's settings are one KV key, `settings:<name>:<guild ID>`. The features themselves are
- * another, `textile:settings`, which the panels on the site are drawn from.
+ * Each server's settings are one KV key, `settings:<name>:<guild ID>`. Publishing stores what is
+ * declared as the module loads with the revision, for panels outside Discord.
  */
 exports.defineSettings = (declaration) => {
   const feature = featureOf(declaration)

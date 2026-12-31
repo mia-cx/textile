@@ -89,7 +89,7 @@ export default {
     }
     if (pathname === '/scripts' && body.kind === 'probe')
       return Response.json({
-        outcome: { outcome: 'completed', result: { events: ['messageCreate'], intents: 513, route: false, schedules: [] }, logs: [] },
+        outcome: { outcome: 'completed', result: { events: ['messageCreate'], intents: 513, route: false, schedules: [], settings: [] }, logs: [] },
         denied: [],
       })
     if (pathname === '/scripts') {
@@ -563,6 +563,34 @@ describe("the dashboard's workflows", () => {
     expect(again).toMatchObject({
       status: 422,
       body: { error: expect.stringContaining('already') },
+    })
+  })
+
+  it('keeps the bot online, and lets it go offline at once unless its workflows are enabled', async () => {
+    const bot = async () => (await dashboard(`bots/${BOT.id}/workflows`)).body.bot
+    const enabled = await storage.enabledRevisions(BOT.id)
+    for (const { name } of enabled) await change(`bots/${BOT.id}/workflows/${name}/disable`)
+    await storage.takeBotRequests()
+
+    expect((await change(`bots/${BOT.id}/keep-online`)).status).toBe(200)
+    expect(await bot()).toMatchObject({ running: false, kept: true })
+    expect(await storage.takeBotRequests()).toEqual([{ botId: BOT.id, handoff: null }])
+    const sealed = (await storage.loadBot(BOT.id))?.sealedToken ?? ''
+    await storage.setBotOnline(BOT.id, sealed, {
+      shardCount: 1,
+      gatewayUrl: 'wss://gateway.test',
+      until: Date.now() + 60_000,
+    })
+    expect(await bot()).toMatchObject({ running: true, shards: [null], kept: true })
+
+    expect((await change(`bots/${BOT.id}/go-offline`)).status).toBe(200)
+    expect(await bot()).toMatchObject({ running: false, kept: false })
+
+    for (const { name, revision } of enabled)
+      await change(`bots/${BOT.id}/workflows/${name}/enable`, { revision })
+    expect(await change(`bots/${BOT.id}/go-offline`)).toMatchObject({
+      status: 422,
+      body: { error: expect.stringContaining('Enabled workflows keep it online') },
     })
   })
 

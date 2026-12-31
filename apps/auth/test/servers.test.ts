@@ -1,8 +1,8 @@
 import { createTokenVault, deriveVaultKeys } from '@textile/bot-host'
 import {
   type CaseMember,
+  PUBLISHED_FEATURE,
   SETTINGS_CASES,
-  SETTINGS_FEATURE,
   SETTINGS_SERVER,
 } from '@textile/isolate/testing'
 import type { Storage } from '@textile/storage'
@@ -129,7 +129,7 @@ const api = async (token: string, path: string, body?: unknown) => {
   return { status: response.status, body: (await response.json()) as Record<string, unknown> }
 }
 
-const FEATURE = `servers/${SERVER}/bots/${BOT}/${WORKFLOW}/${SETTINGS_FEATURE.name}`
+const FEATURE = `servers/${SERVER}/bots/${BOT}/${WORKFLOW}/${PUBLISHED_FEATURE.name}`
 const set = (token: string, changes: Record<string, unknown>) =>
   api(token, `${FEATURE}/set`, { changes })
 /** What the slash command and the feature read: the workflow's own KV. */
@@ -193,7 +193,7 @@ beforeAll(async () => {
   const published = await storage.publishWorkflow({
     botId: BOT,
     name: WORKFLOW,
-    source: 'const autorole = defineSettings({ … })',
+    source: '',
     bundle: '',
     packages: [],
     grants: { operations: [], families: [], hosts: [] },
@@ -201,16 +201,11 @@ beforeAll(async () => {
     intents: 1,
     route: false,
     schedules: [],
+    settings: [PUBLISHED_FEATURE],
     actorId: owner.id,
   })
   workflowId = published.workflowId
   await storage.setEnabledRevision(BOT, WORKFLOW, 1, owner.id, new Date())
-  await storage.storeWorkflowValue(
-    workflowId,
-    'textile:settings',
-    JSON.stringify([SETTINGS_FEATURE]),
-    1_000_000,
-  )
 }, 120_000)
 
 afterAll(async () => {
@@ -379,12 +374,12 @@ describe('a server’s panels', () => {
     expect(JSON.stringify([on, reset, ...rest])).not.toContain('Hello')
   })
 
-  it('shows nothing of a feature its workflow no longer declares', async () => {
+  it('shows only what the running revision declares, before and after a rollback', async () => {
     const token = await signIn(moderator.id)
     await storage.publishWorkflow({
       botId: BOT,
       name: WORKFLOW,
-      source: 'no settings here',
+      source: '',
       bundle: '',
       packages: [],
       grants: { operations: [], families: [], hosts: [] },

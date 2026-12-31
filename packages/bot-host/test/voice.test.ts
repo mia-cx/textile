@@ -725,6 +725,10 @@ describe('voice', () => {
     const used = owner?.use(BOT_ID, TOKEN)
     const joining = owner?.voice(BOT_ID)?.join(GUILD_ID, FAKE_VOICE_CHANNEL_ID)
     await used
+    // Host b hands the shard over on its next pass only if host a has asked for it by then.
+    await vi.waitFor(async () =>
+      expect(await storage.liveLeases('pin:', clock.date())).toHaveLength(1),
+    )
     clock.advance(5_000)
     await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(4000))
     clock.advance(5_000)

@@ -289,6 +289,36 @@ it('runs every shard Discord recommends, one Identify per concurrency bucket at 
   await storage.close()
 })
 
+it("tells the dashboard each shard's Gateway state as its connection changes", async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(100 * HOUR)
+  // Storage reads leases by the real time, so the test's clock starts there.
+  const clock = manualClock(0.5, Date.now())
+  const bots = startHost(storage, clock, gateway.discordFetch({ shards: 2, maxConcurrency: 2 }))
+  await bots.use(BOT_ID, 'private-token-a')
+  await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/2', '1/2']))
+  await storage.linkBot(ACTOR_ID, BOT_ID, tokenMark('private-token-a'))
+  /** The states storage has once the next pass has told it. */
+  const told = async (states: ReadonlyArray<string>) => {
+    await Promise.all(gateway.connections.map((connection) => connection.delivered()))
+    clock.advance(RECONCILE_MS)
+    await vi.waitFor(async () =>
+      expect((await storage.linkedBots(ACTOR_ID, 0))[0]?.shards).toEqual(states),
+    )
+  }
+  await told(['ready', 'ready'])
+
+  // Shard 1 drops, and Discord never lets the next connection resume.
+  shardConnection(gateway, 1)?.close(4000)
+  await vi.waitFor(() => expect(shardConnection(gateway, 1)?.closeCode).toBe(4000))
+  await told(['ready', 'resuming'])
+
+  await bots.close()
+  await gateway.close()
+  expect((await storage.linkedBots(ACTOR_ID, 0))[0]?.shards).toEqual([null, null])
+  await storage.close()
+})
+
 it('identifies no more shards than half the Identifies Discord says remain', async () => {
   const storage = await inMemoryStorage()
   const gateway = await fakeGateway(100 * HOUR)
@@ -773,6 +803,40 @@ it('paces Identifies in one concurrency bucket across hosts, and splits the budg
   await storage.close()
 })
 
+it('leaves a bot offline that was let go while Discord was asked how to shard it', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(1000 * HOUR)
+  const clock = manualClock()
+  const vault = createTokenVault(KEY, storage)
+  await vault.store(BOT_ID, 'private-token-a')
+  let answers: Array<(response: Response) => void> = []
+  const bots = startHost(storage, clock, () => new Promise((resolve) => answers.push(resolve)))
+  const by = { actorId: ACTOR_ID, via: 'dashboard' } as const
+
+  // Discord fails, and the bot is let go before the host tries again.
+  await storage.holdBot(BOT_ID, by)
+  await vi.waitFor(() => expect(answers).toHaveLength(1))
+  answers[0]?.(new Response(null, { status: 503 }))
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  await storage.releaseBot(BOT_ID, by)
+  clock.advance(60_000)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect(answers).toHaveLength(1)
+
+  // Kept online again, it is let go before Discord answers.
+  answers = []
+  await storage.holdBot(BOT_ID, by)
+  await vi.waitFor(() => expect(answers).toHaveLength(1))
+  await storage.releaseBot(BOT_ID, by)
+  answers[0]?.(await gateway.discordFetch()(`${DISCORD_API_URL}/gateway/bot`))
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect((await vault.load(BOT_ID))?.online).toBeUndefined()
+
+  await bots.close()
+  await gateway.close()
+  await storage.close()
+})
+
 it('keeps a bot with enabled workflows online from its stored token until they are disabled', async () => {
   const storage = await inMemoryStorage()
   // Heartbeats are proven in the shard suite; keep them out of this window.
@@ -984,13 +1048,30 @@ it('lets a bot go idle once its last workflow is disabled, even if no host relea
   const storage = await inMemoryStorage()
   const gateway = await fakeGateway(1000 * HOUR)
   const clock = manualClock()
-  const bots = startHost(storage, clock, gateway.discordFetch(), { leaseTtlMs: 1000 * HOUR })
+  let onRead = () => {}
+  const watched: Storage = {
+    ...storage,
+    checkIn: async (...args) => {
+      const heard = onRead
+      const found = await storage.checkIn(...args)
+      heard()
+      return found
+    },
+  }
+  const bots = startHost(watched, clock, gateway.discordFetch(), { leaseTtlMs: 1000 * HOUR })
   await bots.use(BOT_ID, 'private-token-a')
   await enableWorkflow(storage, 'replies', 0)
   await vi.waitFor(() => expect(identified(gateway)).toEqual(['0/1']))
 
   // The owner died between disabling the workflow and releasing the bot.
   await storage.setEnabledRevision(BOT_ID, 'replies', null, ACTOR_ID, new Date())
+  // A pass that read the workflow as enabled, and finished after the clock moved on, would keep the
+  // bot online from then. Passes take turns, so none is left once a later one has read the bots.
+  const read = new Promise<void>((resolve) => {
+    onRead = resolve
+  })
+  clock.advance(RECONCILE_MS)
+  await read
   clock.advance(IDLE_TIMEOUT_MS)
   await vi.waitFor(() => expect(gateway.connections[0]?.closeCode).toBe(1000))
 
