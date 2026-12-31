@@ -35,6 +35,15 @@
       "migrations_dir": "migrations"
     }
   ],
+  // Sign-in requests, per caller, in each Cloudflare location (src/callers.ts). A namespace ID is any integer no other
+  // rate limit on the account uses.
+  "ratelimits": [
+    {
+      "name": "SIGN_INS_PER_CALLER",
+      "namespace_id": "6221",
+      "simple": { "limit": 60, "period": 60 }
+    }
+  ],
   "vars": {
     "PUBLIC_BASE_URL": "http://localhost:8788",
     "DISCORD_OAUTH_CLIENT_ID": "",
@@ -73,6 +82,13 @@
           { "name": "BOT", "class_name": "Bot", "script_name": "textile-broker-staging" }
         ]
       },
+      "ratelimits": [
+        {
+          "name": "SIGN_INS_PER_CALLER",
+          "namespace_id": "6211",
+          "simple": { "limit": 60, "period": 60 }
+        }
+      ],
       "vars": {
         "PUBLIC_BASE_URL": "https://staging.textile.cx",
         "DISCORD_OAUTH_CLIENT_ID": "1162037890742759424",
@@ -143,6 +159,13 @@
           { "name": "BOT", "class_name": "Bot", "script_name": "textile-broker-production" }
         ]
       },
+      "ratelimits": [
+        {
+          "name": "SIGN_INS_PER_CALLER",
+          "namespace_id": "6201",
+          "simple": { "limit": 60, "period": 60 }
+        }
+      ],
       "vars": {
         // The issuer, and the origin of the Discord redirect, `https://textile.cx/auth/discord/callback`.
         "PUBLIC_BASE_URL": "https://textile.cx",

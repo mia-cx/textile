@@ -47,6 +47,8 @@ const bots = new Map<string, { name: string; token: string; application: object 
 const oauth = discordOAuth()
 /** Every Discord call made as a bot: which one, and what it asked for. */
 const discordCalls: Array<string> = []
+/** How many calls Discord refused for their token. */
+let refusals = 0
 /** The bots Discord won't say who manages for now, telling each call to wait two seconds. */
 const limited = new Set<string>()
 /** Whether Discord fails every call made as a bot, whatever its token. */
@@ -69,8 +71,10 @@ const network = async (request: Request): Promise<Response> => {
   if (named === undefined) return oauth.fetch(request.url, await plain(request))
   const [id, bot] = named
   if (outage) return Response.json({ message: 'Service Unavailable' }, { status: 503 })
-  if (authorization !== `Bot ${bot.token}`)
+  if (authorization !== `Bot ${bot.token}`) {
+    refusals += 1
     return Response.json({ message: '401: Unauthorized', code: 0 }, { status: 401 })
+  }
   const route = url.pathname.replace('/api/v10', '')
   discordCalls.push(`${bot.name} ${route}`)
   if (route === '/users/@me') return Response.json({ id, username: bot.name, bot: true })
@@ -474,13 +478,24 @@ describe('an agent that sends no bot token', () => {
   })
 
   it('acts with a replaced token on its next call, and is told when the stored one is refused', async () => {
-    await connect([FIRST])
-    expect(await whoAmI()).toBe('First')
-    const token = tokenOf(FIRST, 'reset')
-    bots.set(FIRST, { name: 'First', token, application: ownedBy(HUMAN) })
-    expect(await whoAmI()).toContain("Discord refuses this bot's token.")
-    await storeToken(FIRST, token)
-    expect(await whoAmI()).toBe('First')
+    // A bot of its own, since Discord never takes a token again that it refused.
+    const RESET = '345678901234567894'
+    const takes = (token: string) =>
+      bots.set(RESET, { name: 'Reset', token, application: ownedBy(HUMAN) })
+    takes(tokenOf(RESET, 'before'))
+    await storeToken(RESET, tokenOf(RESET, 'before'))
+    await connect([RESET])
+    expect(await whoAmI()).toBe('Reset')
+    const token = tokenOf(RESET, 'after')
+    takes(token)
+    const before = refusals
+    for (let call = 0; call < 6; call += 1) {
+      expect(await whoAmI()).toContain("Discord refuses this bot's token.")
+    }
+    // Once for the call that finds out, once more to be sure, and then Discord isn't asked again.
+    expect(refusals - before).toBe(2)
+    await storeToken(RESET, token)
+    expect(await whoAmI()).toBe('Reset')
   })
 
   it('leaves its bot’s workflows calling Discord with a replaced token from their first call', async () => {
