@@ -104,8 +104,8 @@ keep() {
 secret() { gcloud secrets versions access latest --secret "textile-$1" --project textile-515510; }
 ```
 
-Check that none of the secrets has a value yet. Step 3 replaces any that does, and a replaced vault
-key makes every stored bot token unreadable:
+Check that none of the secrets has a value yet. Step 3 replaces any that does, and a vault key replaced
+that way makes every stored bot token unreadable ([changing it](#changing-the-vault-key) doesn't):
 
 ```sh
 for name in token-vault-key bot-host-secret storage-secret bundler-secret dispatch-secret; do
@@ -276,7 +276,7 @@ secret allowed-user-ids | put apps/auth DISCORD_OAUTH_ALLOWED_USER_IDS
 
 `broker-key.ts` derives each of the broker's keys from the vault key with HKDF, as bot hosts do with
 `TOKEN_VAULT_DERIVED_KEYS` on, so the broker opens bot tokens and workflow secrets but never Gateway
-sessions. Put both again whenever the vault key changes.
+sessions. [Changing the vault key](#changing-the-vault-key) says when to put both again.
 
 Bot hosts and cloudflared read theirs from Secret Manager, as `deploy/production/secrets.yaml` lists:
 those from step 3 except the bundler's, `textile-allowed-user-ids`, `textile-storage-access-client-id` and `-secret`,
@@ -491,6 +491,164 @@ kubectl -n textile scale statefulset/textile-bot-host --replicas=0
 Sign-in and the waitlist then work as before, and `/mcp` answers 404. The dispatch Worker keeps
 running workflows' routes and schedules until you delete its route and cron trigger in the
 dashboard. The next release puts all of it back.
+
+## Changing the vault key
+
+Change `TOKEN_VAULT_KEY` when it may have leaked. Bots stay online throughout. Each restart moves its
+host's bots to the other for a few seconds, as a release does. Do all of it on staging first.
+
+`TOKEN_VAULT_KEY` can hold several keys with commas between. The first seals, and all of them open.
+The broker's two keys are derived from it in the same order. The change takes three steps, and at any
+moment some processes may still be one step behind the others:
+
+| Step | `TOKEN_VAULT_KEY` | Safe beside the step before, because |
+| --- | --- | --- |
+| Now | `old` | |
+| 1 | `old,new` | everything still seals under `old`, which all of them open |
+| 2 | `new,old` | all of them already open `new` |
+| 3 | `new` | nothing seals under `old` or is stored under it |
+
+**Never skip step 1, or start a step before the last one's checks pass.** A pod that restarts for any
+reason reads the secret's newest version, so each step begins when its version is saved. A bot host
+that can't open an online bot's token stops as it starts. That halts the rollout and leaves every bot
+to the other host, but a host already running keeps its share, and can bring no other bot online.
+
+### Before you start
+
+Both bot hosts and the broker must run a release with this section in it. From the root of a checkout
+of that commit, after `pnpm install --frozen-lockfile && pnpm build`, signed in to Google Cloud and
+Cloudflare as in [step 2](#2-prepare-a-shell), define these in one shell and keep it open. None prints
+a key:
+
+```sh
+ENVIRONMENT=staging;    SECRET=textile-staging-token-vault-key; NAMESPACE=textile-staging; DATABASE=textile-storage-staging
+# For production: ENVIRONMENT=production; SECRET=textile-token-vault-key; NAMESPACE=textile; DATABASE=textile-storage
+export CLOUDFLARE_ACCOUNT_ID=492214885e7a580ccc1d141dfdb4dc5f
+gcloud container clusters get-credentials textile --project=textile-515510 --location=us-east1 --dns-endpoint
+
+vault_key() { gcloud secrets versions access "${1:-latest}" --secret "$SECRET" --project textile-515510; }
+# Saves the keys on stdin as the secret's newest version, unless one is missing or malformed.
+save_vault_key() {
+  value="$(cat)"
+  if ! printf %s "$value" | node packages/bot-host/scripts/broker-key.ts BOT_TOKEN_KEY >/dev/null 2>&1; then
+    echo 'Not a list of vault keys; nothing saved.' >&2; return 1
+  fi
+  printf %s "$value" | gcloud secrets versions add "$SECRET" --project textile-515510 --data-file=-
+}
+put_broker_keys() {
+  for key in BOT_TOKEN_KEY WORKFLOW_SECRET_KEY; do
+    value="$(vault_key | node packages/bot-host/scripts/broker-key.ts "$key")" || return 1
+    printf %s "$value" | (cd apps/broker && pnpm exec wrangler secret put "$key" --env "$ENVIRONMENT") || return 1
+  done
+  unset value
+}
+restart_hosts() {
+  kubectl -n "$NAMESPACE" rollout restart statefulset/textile-bot-host \
+    && kubectl -n "$NAMESPACE" rollout status statefulset/textile-bot-host --timeout=15m
+}
+host_logs() { for n in 0 1; do kubectl -n "$NAMESPACE" logs "textile-bot-host-$n" | grep -E 'vault key|stored tokens and secrets'; done; }
+# How many tokens and secrets are stored under each key, by the ID their envelopes end with.
+keys_in_use() {
+  (cd packages/storage && pnpm exec wrangler d1 execute "$DATABASE" --remote --env "$ENVIRONMENT" --command "
+    SELECT kind, CASE WHEN length(sealed) - length(replace(sealed, '.', '')) = 4
+      THEN substr(sealed, -8) ELSE 'names no key' END AS key, count(*) AS stored
+    FROM (SELECT 'token' AS kind, sealed_token AS sealed FROM bots
+          UNION ALL SELECT 'secret', sealed_value FROM workflow_secrets)
+    GROUP BY 1, 2")
+}
+```
+
+Then check the starting point:
+
+```sh
+vault_key | awk -F, '{ print NF }'   # 1: one key
+keys_in_use                          # one key for tokens and one for secrets, neither "names no key"
+```
+
+If any names no key, run `restart_hosts`, which seals those again, and look again.
+
+### Step 1: everything opens the new key
+
+```sh
+{ vault_key | awk -F, 'NF == 1 { printf "%s,", $1; ok = 1 } END { exit !ok }' \
+    && openssl rand -base64 32 | tr -d '\n'; } | save_vault_key
+put_broker_keys
+restart_hosts
+```
+
+Check, then save the new key in the password manager beside the old one:
+
+```sh
+host_logs   # both hosts: "TOKEN_VAULT_KEY holds 2 vault key(s)"
+```
+
+Wait two minutes for the broker's running objects to take the new secrets. Then open the dashboard: a
+bot listed by its name shows that the broker still opens its token.
+
+**Way back:** `vault_key | awk -F, 'NF == 2 { printf "%s", $1 }' | save_vault_key`, `put_broker_keys`,
+`restart_hosts`. Nothing is stored under the new key yet. After coming back here from step 2, run
+`keys_in_use` first: it must show one key for tokens and one for secrets.
+
+### Step 2: everything seals under the new key
+
+The broker goes first, so by the time the last bot host starts, nothing seals under the old key. Each
+host seals every stored token and secret again as it starts:
+
+```sh
+vault_key | awk -F, 'NF == 2 { printf "%s,%s", $2, $1 }' | save_vault_key
+put_broker_keys
+restart_hosts
+```
+
+It is safe to drop the old key only when both of these hold:
+
+```sh
+host_logs     # both hosts: "Every token is under key <ID>, and every secret under key <ID>", with the same IDs
+keys_in_use   # one key for tokens and one for secrets, with those IDs
+```
+
+If another key still shows, or a host says some are "still not under keys", run `restart_hosts` and look
+again. If one stays, the host's log names the bot, and its token has to be brought again on the
+dashboard, or its secret set again. Leave step 3 until none does.
+
+**Way back:** the same three commands swap the keys again, and the hosts seal everything under the old
+one. Don't [roll back](#rolling-back) to a release without this section while on this step: it reads
+only the first key. Come back to step 1 first.
+
+### Step 3: the old key goes
+
+```sh
+vault_key | awk -F, 'NF == 2 { printf "%s", $1 }' | save_vault_key
+put_broker_keys
+restart_hosts
+host_logs   # both hosts: "TOKEN_VAULT_KEY holds 1 vault key(s)"
+```
+
+Check that the bots are online on the dashboard. A bot whose Gateway session was last saved under the
+old key starts a new one, and misses the events of those few seconds.
+
+**Way back:** save the version before this one again, then `put_broker_keys` and `restart_hosts`:
+
+```sh
+gcloud secrets versions list "$SECRET" --project textile-515510 --limit 3   # newest first
+vault_key <the second one's number> | save_vault_key
+```
+
+### Afterwards
+
+Destroy every version of the secret but the newest, which ends the way back:
+
+```sh
+gcloud secrets versions destroy <number> --secret "$SECRET" --project textile-515510
+```
+
+Keep the old key in the password manager for 30 days: D1's Time Travel can restore the database as it
+was up to then, with everything under the old key. Before restoring one, save `new,old` as the secret
+again, then run `put_broker_keys` and `restart_hosts`; after it, `restart_hosts` once more.
+
+A new key protects what is stored from now on. If someone may have both the old key and a copy of the
+database, they can open the tokens in that copy, so reset those bots' tokens in the Discord Developer
+Portal too.
 
 ## Staging
 

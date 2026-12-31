@@ -36,6 +36,20 @@ export const deriveVaultKeys = (vaultKey: Buffer) => {
 /** The vault keys the broker holds, by the names its Worker secrets take. */
 export const BROKER_KEYS = { BOT_TOKEN_KEY: 'token', WORKFLOW_SECRET_KEY: 'secret' } as const
 
+/**
+ * The vault keys in `TOKEN_VAULT_KEY`, each in base64, with commas between: the first seals, and the
+ * rest only open, while the key is changed (ops/production.md). Throws for one that isn't 32 bytes.
+ */
+export const parseVaultKeys = (text: string): { key: Buffer; alsoOpens: ReadonlyArray<Buffer> } => {
+  const [key, ...alsoOpens] = text.split(',').map((encoded) => Buffer.from(encoded, 'base64'))
+  if (key === undefined || [key, ...alsoOpens].some(({ length }) => length !== KEY_BYTES)) {
+    throw new Error(
+      `Expected ${KEY_BYTES} bytes, base64-encoded, or several such keys with commas between. Generate one with: openssl rand -base64 32`,
+    )
+  }
+  return { key, alsoOpens }
+}
+
 /** Marks a token's sessions, so none outlives it: a replaced token's late saves never resume. */
 export const tokenMark = (token: string) => createHash('sha256').update(token).digest('base64url')
 
@@ -97,40 +111,70 @@ export interface TokenVault {
     fence: Fence,
   ) => Promise<void>
   readonly clearSession: (botId: string, shardId: number, fence: Fence) => Promise<void>
-  /** Every online bot. Throws when the vault key differs from the one that sealed it. */
+  /** Every online bot. Throws when no vault key here opens one's token. */
   readonly loadOnline: () => Promise<ReadonlyArray<OnlineVaultBot>>
   /** The online bots a check-in read, opened. Throws as `loadOnline` does. */
   readonly openOnline: (bots: ReadonlyArray<Omit<OnlineBot, 'sessions'>>) => ReadonlyArray<KnownBot>
 }
 
+/** A key that opens envelopes of its `version`. */
+interface EnvelopeKey {
+  readonly version: string
+  readonly key: Buffer
+  /** Names the key at the end of each envelope it sealed. */
+  readonly id: string
+}
+
+/** The bytes of a key's hash that name it: 8 characters in base64url. */
+const KEY_ID_BYTES = 6
+const envelopeKey = (version: string, key: Buffer): EnvelopeKey => {
+  const hash = createHash('sha256').update('textile key id').update(key).digest()
+  return { version, key, id: hash.subarray(0, KEY_ID_BYTES).toString('base64url') }
+}
+
+/** The ID of the key that sealed `sealed`; `undefined` for one sealed before envelopes named it. */
+const keyIdOf = (sealed: string) => sealed.split('.')[4]
+
 /**
- * AES-256-GCM under 32-byte keys. An envelope starts with its key's version: `seal` uses
- * `current`, and `open` any key in `keys`. `context` is authenticated data: an envelope opens only
- * under the context it was sealed with.
+ * AES-256-GCM envelopes, `<version>.<iv>.<tag>.<ciphertext>.<key ID>`. `seal` uses `sealing`, and
+ * `open` whichever key the envelope names. One that names none may be any key's of its version. The
+ * ID comes last because versions from before it read the first four parts and ignore it. `context`
+ * is authenticated data: an envelope opens only under the context it was sealed with.
  */
-const envelopes = (current: string, keys: Readonly<Record<string, Buffer>>) => {
-  const sealing = keys[current]
-  if (sealing === undefined) throw new Error(`No vault key has version ${current}.`)
+const envelopes = (sealing: EnvelopeKey, others: ReadonlyArray<EnvelopeKey> = []) => {
   const seal = (context: string, plaintext: string) => {
     const iv = randomBytes(IV_BYTES)
-    const cipher = createCipheriv(ALGORITHM, sealing, iv).setAAD(Buffer.from(context))
+    const cipher = createCipheriv(ALGORITHM, sealing.key, iv).setAAD(Buffer.from(context))
     const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()])
     const parts = [iv, cipher.getAuthTag(), ciphertext].map((part) => part.toString('base64url'))
-    return [current, ...parts].join('.')
+    return [sealing.version, ...parts, sealing.id].join('.')
   }
   const open = (context: string, sealed: string) => {
-    const [version = '', iv, tag, ciphertext] = sealed.split('.')
-    const key = keys[version]
-    if (key === undefined || iv === undefined || tag === undefined || ciphertext === undefined) {
+    const [version, iv, tag, ciphertext, id] = sealed.split('.')
+    if (iv === undefined || tag === undefined || ciphertext === undefined) {
       throw new Error(`Unrecognised vault envelope for ${context}.`)
     }
-    const decipher = createDecipheriv(ALGORITHM, key, Buffer.from(iv, 'base64url'), {
-      authTagLength: TAG_BYTES,
-    })
-      .setAAD(Buffer.from(context))
-      .setAuthTag(Buffer.from(tag, 'base64url'))
-    const plaintext = [decipher.update(Buffer.from(ciphertext, 'base64url')), decipher.final()]
-    return Buffer.concat(plaintext).toString('utf8')
+    const openWith = ({ key }: EnvelopeKey) => {
+      const decipher = createDecipheriv(ALGORITHM, key, Buffer.from(iv, 'base64url'), {
+        authTagLength: TAG_BYTES,
+      })
+        .setAAD(Buffer.from(context))
+        .setAuthTag(Buffer.from(tag, 'base64url'))
+      const plaintext = [decipher.update(Buffer.from(ciphertext, 'base64url')), decipher.final()]
+      return Buffer.concat(plaintext).toString('utf8')
+    }
+    let failure = new Error(
+      `No key here opens the vault envelope for ${context}, sealed under ${id ?? version}.`,
+    )
+    for (const key of [sealing, ...others]) {
+      if (key.version !== version || (id !== undefined && key.id !== id)) continue
+      try {
+        return openWith(key)
+      } catch (cause) {
+        failure = new Error(`The vault envelope for ${context} does not open.`, { cause })
+      }
+    }
+    throw failure
   }
   return { seal, open }
 }
@@ -143,8 +187,34 @@ export interface VaultOptions {
    * bot host runs this version.
    */
   readonly derivedKeys?: boolean
+  /** Other vault keys whose envelopes open too, while the key is changed. They never seal. */
+  readonly alsoOpens?: ReadonlyArray<Buffer>
   /** Operator-facing failures to seal an envelope again. Never receives what it holds. */
   readonly log?: (message: string) => void
+}
+
+/** Envelopes for one kind of secret, under `key` or the key derived from it for that kind. */
+const kindEnvelopes = (
+  kind: keyof ReturnType<typeof deriveVaultKeys>,
+  key: Buffer,
+  { derivedKeys = false, alsoOpens = [] }: VaultOptions,
+) => {
+  const root = envelopeKey(ROOT, key)
+  const derived = envelopeKey(DERIVED, deriveVaultKeys(key)[kind])
+  const [sealing, other] = derivedKeys ? [derived, root] : [root, derived]
+  const others = alsoOpens.flatMap((opening) => [
+    envelopeKey(DERIVED, deriveVaultKeys(opening)[kind]),
+    envelopeKey(ROOT, opening),
+  ])
+  return {
+    ...envelopes(sealing, [other, ...others]),
+    keyId: sealing.id,
+    /** Whether `sealed` is as this vault seals. Without derived keys, `key`'s derived one counts. */
+    current: (sealed: string) => {
+      const id = keyIdOf(sealed)
+      return id === sealing.id || (!derivedKeys && id === derived.id)
+    },
+  }
 }
 
 /**
@@ -167,17 +237,11 @@ const backgroundResealer = (log: (message: string) => void) => {
  * Stores bots' workflow secrets sealed like their tokens, so storage only ever holds ciphertext.
  * The bot ID and secret name are authenticated data, so an envelope opens only as the secret it
  * was sealed for. Envelopes under `key` itself and under the secret key from `deriveVaultKeys`
- * both open.
+ * both open, as do those under `alsoOpens`' keys.
  */
-export const createSecretVault = (
-  key: Buffer,
-  storage: Storage,
-  { derivedKeys = false, log = () => {} }: VaultOptions = {},
-) => {
-  const { seal, open } = envelopes(derivedKeys ? DERIVED : ROOT, {
-    [ROOT]: key,
-    [DERIVED]: deriveVaultKeys(key).secret,
-  })
+export const createSecretVault = (key: Buffer, storage: Storage, options: VaultOptions = {}) => {
+  const { derivedKeys = false, log = () => {} } = options
+  const { seal, open } = kindEnvelopes('secret', key, options)
   const reseal = backgroundResealer(log)
   return {
     set: (botId: string, name: string, value: string) =>
@@ -207,24 +271,42 @@ export const createSecretVault = (
  */
 export const secretContext = (botId: string, name: string) => `secret:${botId}:${name}`
 
+/** What `resealStoredEnvelopes` did. */
+export interface Resealed {
+  readonly resealed: number
+  /** Tokens and secrets still sealed another way once it was done, such as by another host since. */
+  readonly left: number
+  /** The IDs of the keys tokens and secrets are sealed under now, as their envelopes end. */
+  readonly tokenKeyId: string
+  readonly secretKeyId: string
+}
+
 /**
- * Seals every stored token and workflow secret still under the vault key itself again under its
- * derived key, so the broker opens each without waiting for a bot host to read it first. Bot hosts
- * run it in the background when they start with derived keys on; every host may, since each
- * envelope is replaced only while it is unchanged. A failure is logged, and the envelope stays as
- * it was until the next start or read. Resolves how many it sealed again.
+ * Seals every stored token and workflow secret that isn't sealed as this vault seals again: those
+ * under the vault key itself, so the broker opens each without waiting for a bot host to read it
+ * first, those under `alsoOpens`' keys, and those that don't name their key. Bot hosts run it in the
+ * background as they start; every host may, since each envelope is replaced only while it is
+ * unchanged. A failure is logged, and the envelope stays as it was until the next start or read.
  */
 export const resealStoredEnvelopes = async (
   key: Buffer,
   storage: Storage,
-  log: (message: string) => void,
-) => {
-  const derived = deriveVaultKeys(key)
-  const tokens = envelopes(DERIVED, { [ROOT]: key, [DERIVED]: derived.token })
-  const secrets = envelopes(DERIVED, { [ROOT]: key, [DERIVED]: derived.secret })
-  const legacy = await storage.envelopesSealedAs(`${ROOT}.`)
+  options: VaultOptions = {},
+): Promise<Resealed> => {
+  const { log = () => {} } = options
+  const tokens = kindEnvelopes('token', key, options)
+  const secrets = kindEnvelopes('secret', key, options)
+  const outdated = async () => {
+    // Every envelope: which key sealed one is at its end, and storage finds them by their start.
+    const stored = await storage.envelopesSealedAs('')
+    return {
+      tokens: stored.tokens.filter(({ sealedToken }) => !tokens.current(sealedToken)),
+      secrets: stored.secrets.filter(({ sealedValue }) => !secrets.current(sealedValue)),
+    }
+  }
+  const found = await outdated()
   const resealing = [
-    ...legacy.tokens.map(({ botId, sealedToken }) => ({
+    ...found.tokens.map(({ botId, sealedToken }) => ({
       what: `Bot ${botId}'s token`,
       reseal: () =>
         storage.resealToken(
@@ -233,7 +315,7 @@ export const resealStoredEnvelopes = async (
           tokens.seal(botId, tokens.open(botId, sealedToken)),
         ),
     })),
-    ...legacy.secrets.map(({ botId, name, sealedValue }) => {
+    ...found.secrets.map(({ botId, name, sealedValue }) => {
       const context = secretContext(botId, name)
       return {
         what: `Bot ${botId}'s secret ${name}`,
@@ -253,10 +335,16 @@ export const resealStoredEnvelopes = async (
       await reseal()
       resealed += 1
     } catch (error) {
-      log(`${what} was not sealed again under its derived key: ${String(error)}`)
+      log(`${what} was not sealed again: ${String(error)}`)
     }
   }
-  return resealed
+  const left = await outdated()
+  return {
+    resealed,
+    left: left.tokens.length + left.secrets.length,
+    tokenKeyId: tokens.keyId,
+    secretKeyId: secrets.keyId,
+  }
 }
 
 /** Seals an agent call's token for bot hosts, as central passes it to them through storage. */
@@ -271,24 +359,27 @@ export interface Handoff {
  * as authenticated data.
  */
 export const createHandoff = (secret: string): Handoff =>
-  envelopes(ROOT, {
-    [ROOT]: Buffer.from(hkdfSync('sha256', secret, '', 'textile bot handoff', KEY_BYTES)),
-  })
+  envelopes(
+    envelopeKey(
+      ROOT,
+      Buffer.from(hkdfSync('sha256', secret, '', 'textile bot handoff', KEY_BYTES)),
+    ),
+  )
 
 /**
  * Seals tokens and sessions with `envelopes`. The bot ID, and for sessions the shard ID, are
  * authenticated data, so an envelope copied to another bot's row, or between columns, fails to
- * open. Envelopes under `key` itself and under the keys from `deriveVaultKeys` both open.
+ * open. Envelopes under `key` itself and under the keys from `deriveVaultKeys` both open, as do
+ * those under `alsoOpens`' keys.
  */
 export const createTokenVault = (
   key: Buffer,
   storage: Storage,
-  { derivedKeys = false, log = () => {} }: VaultOptions = {},
+  options: VaultOptions = {},
 ): TokenVault => {
-  const derived = deriveVaultKeys(key)
-  const sealing = derivedKeys ? DERIVED : ROOT
-  const tokens = envelopes(sealing, { [ROOT]: key, [DERIVED]: derived.token })
-  const sessions = envelopes(sealing, { [ROOT]: key, [DERIVED]: derived.session })
+  const { derivedKeys = false, log = () => {} } = options
+  const tokens = kindEnvelopes('token', key, options)
+  const sessions = kindEnvelopes('session', key, options)
   // Bot IDs are digits only, so no session context can equal a token's.
   const sessionContext = (botId: string, shardId: number) => `session:${botId}:${shardId}`
   const reseal = backgroundResealer(log)
@@ -308,6 +399,32 @@ export const createTokenVault = (
     if (stored === undefined || tokens.open(botId, stored.sealedToken) !== token) return undefined
     return stored.sealedToken
   }
+  /**
+   * Make `change`, which storage makes only while `token`'s envelope is still the one given it.
+   * Again when a host sealed the token anew in between: it is the same token still.
+   */
+  const whileStored = async (
+    botId: string,
+    token: string,
+    change: (sealedToken: string) => Promise<boolean>,
+  ) => {
+    let tried: string | undefined
+    for (;;) {
+      const sealedToken = await sealedAs(botId, token)
+      if (sealedToken === undefined || sealedToken === tried) return false
+      if (await change(sealedToken)) return true
+      tried = sealedToken
+    }
+  }
+  /** A session under a key that is gone resumes nothing: its shard starts a new one. */
+  const openedSession = (botId: string, shardId: number, sealed: string) => {
+    try {
+      return sessions.open(sessionContext(botId, shardId), sealed)
+    } catch (error) {
+      log(`Bot ${botId}'s shard ${shardId} starts a new Gateway session: ${String(error)}`)
+      return undefined
+    }
+  }
   return {
     store: (botId, token) =>
       storage.storeSealedToken(botId, tokens.seal(botId, token), tokenMark(token)),
@@ -321,18 +438,16 @@ export const createTokenVault = (
       const sealedToken = await sealedAs(botId, token)
       if (sealedToken !== undefined) await storage.markToken(botId, sealedToken, tokenMark(token))
     },
-    setOnline: async (botId, token, online, onlyHeld) => {
-      const sealedToken = await sealedAs(botId, token)
-      return sealedToken !== undefined && storage.setBotOnline(botId, sealedToken, online, onlyHeld)
-    },
-    reshard: async (botId, token, from, to) => {
-      const sealedToken = await sealedAs(botId, token)
-      return sealedToken !== undefined && storage.reshardBot(botId, sealedToken, from, to)
-    },
-    setOffline: async (botId, token, options) => {
-      const sealedToken = await sealedAs(botId, token)
-      return sealedToken !== undefined && storage.setBotOffline(botId, { ...options, sealedToken })
-    },
+    setOnline: (botId, token, online, onlyHeld) =>
+      whileStored(botId, token, (sealedToken) =>
+        storage.setBotOnline(botId, sealedToken, online, onlyHeld),
+      ),
+    reshard: (botId, token, from, to) =>
+      whileStored(botId, token, (sealedToken) => storage.reshardBot(botId, sealedToken, from, to)),
+    setOffline: (botId, token, options) =>
+      whileStored(botId, token, (sealedToken) =>
+        storage.setBotOffline(botId, { ...options, sealedToken }),
+      ),
     storeSession: (botId, shardId, session, fence) =>
       storage.storeSealedSession(
         botId,
@@ -352,6 +467,8 @@ export const createTokenVault = (
           token,
           sessions: new Map(
             shards.flatMap(({ shardId, sealedSession }) => {
+              const json = openedSession(bot.botId, shardId, sealedSession)
+              if (json === undefined) return []
               // Sessions sealed before they carried intents read without them, and so resume nothing.
               const {
                 sessionId,
@@ -360,9 +477,7 @@ export const createTokenVault = (
                 intents,
                 stale,
                 ...made
-              }: ShardSession = JSON.parse(
-                sessions.open(sessionContext(bot.botId, shardId), sealedSession),
-              )
+              }: ShardSession = JSON.parse(json)
               if (made.madeWith !== madeWith) return []
               // Every bot ran one shard until sessions carried the count.
               if ((made.shardCount ?? 1) !== bot.shardCount) return []

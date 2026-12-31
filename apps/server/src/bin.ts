@@ -13,6 +13,7 @@ import {
   createTokenVault,
   DEFAULT_CACHE_BYTES,
   type Handoff,
+  parseVaultKeys,
   resealStoredEnvelopes,
   systemClock,
 } from '@textile/bot-host'
@@ -64,8 +65,6 @@ const csv = (value: string) =>
     .split(',')
     .map((part) => part.trim())
     .filter(Boolean)
-
-const VAULT_KEY_BYTES = 32
 
 /** Where this process sits among the bot hosts sharing the database. */
 interface Placement {
@@ -183,18 +182,16 @@ const startBotHosting = (
       )
       return undefined
     }
-    const vaultKey = Buffer.from(
-      Redacted.value(yield* Config.redacted('TOKEN_VAULT_KEY')),
-      'base64',
-    )
-    if (vaultKey.length !== VAULT_KEY_BYTES) {
-      return yield* Effect.fail(
-        new ConfigurationError({
-          variable: 'TOKEN_VAULT_KEY',
-          message: `Expected ${VAULT_KEY_BYTES} bytes, base64-encoded. Generate one with: openssl rand -base64 32`,
-        }),
-      )
-    }
+    const vaultKeyError = (cause: unknown) =>
+      new ConfigurationError({
+        variable: 'TOKEN_VAULT_KEY',
+        message: cause instanceof Error ? cause.message : String(cause),
+      })
+    const vaultKeys = Redacted.value(yield* Config.redacted('TOKEN_VAULT_KEY'))
+    const { key: vaultKey, alsoOpens } = yield* Effect.try({
+      try: () => parseVaultKeys(vaultKeys),
+      catch: vaultKeyError,
+    })
     // On once every bot host runs a version that opens envelopes under the derived keys.
     const vaultDerivedKeys = yield* Config.boolean('TOKEN_VAULT_DERIVED_KEYS').pipe(
       Config.withDefault(false),
@@ -210,11 +207,24 @@ const startBotHosting = (
     const activityHost = yield* Config.string('ACTIVITY_HOST').pipe(Config.withDefault(''))
     const context = yield* Effect.context<never>()
     const log = (message: string) => Effect.runForkWith(context)(Effect.log(message))
-    if (vaultDerivedKeys) {
+    const vaultOptions = { derivedKeys: vaultDerivedKeys, alsoOpens, log }
+    const vault = createTokenVault(vaultKey, storage, vaultOptions)
+    // A host that can't open an online bot's token could run none of its share of the bots, and yet
+    // keep the other host from them. Stopping here stops the rollout too, and leaves them to it.
+    yield* Effect.tryPromise({ try: () => vault.loadOnline(), catch: vaultKeyError })
+    yield* Effect.log(
+      `TOKEN_VAULT_KEY holds ${1 + alsoOpens.length} vault key(s); the first seals.`,
+    )
+    if (vaultDerivedKeys || alsoOpens.length > 0) {
       // In the background, so the broker can open every stored token and secret without waiting
-      // for this host to read it first.
-      resealStoredEnvelopes(vaultKey, storage, log).then(
-        (count) => log(`Sealed ${count} stored tokens and secrets again under their derived keys.`),
+      // for this host to read it first, and a key being replaced ends up sealing nothing.
+      resealStoredEnvelopes(vaultKey, storage, vaultOptions).then(
+        ({ resealed, left, tokenKeyId, secretKeyId }) =>
+          log(
+            left === 0
+              ? `Sealed ${resealed} stored tokens and secrets again. Every token is under key ${tokenKeyId}, and every secret under key ${secretKeyId}.`
+              : `Sealed ${resealed} stored tokens and secrets again. ${left} are still not under keys ${tokenKeyId} and ${secretKeyId}: restart a bot host to try them again.`,
+          ),
         (error: unknown) =>
           log(`Stored tokens and secrets were not sealed again: ${String(error)}`),
       )
@@ -237,7 +247,7 @@ const startBotHosting = (
     const { bots, workflows } = yield* Effect.acquireRelease(
       Effect.sync(() => {
         const bots: BotRuntimes = createBotRuntimes({
-          vault: createTokenVault(vaultKey, storage, { derivedKeys: vaultDerivedKeys, log }),
+          vault,
           storage,
           clock: systemClock,
           log,
@@ -270,7 +280,7 @@ const startBotHosting = (
           ...(bundler && { bundler }),
           ...(activityHost !== '' && { activityHost }),
           rest: limiters.lend,
-          secrets: createSecretVault(vaultKey, storage, { derivedKeys: vaultDerivedKeys, log }),
+          secrets: createSecretVault(vaultKey, storage, vaultOptions),
           log,
         })
         route = placement.route({ bots, workflows })
