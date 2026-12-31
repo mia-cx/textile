@@ -779,15 +779,15 @@ export interface Storage {
   readonly recordBotDatabase: (botId: string, databaseId: string) => Promise<string>
   /**
    * Opt a person out of voice relay, or back in, in `scope`. Repeating either changes nothing.
-   * `clickId` is the interaction that asked for it: opting back in leaves an opt-out from a newer
-   * one, since Discord can replay an old click.
+   * `optOutId` is the interaction that opted them out, and opting back in undoes only that one.
+   * Resolves whether the person is now as asked: false when another opt-out in `scope` holds.
    */
   readonly setVoiceOptOut: (
     scope: VoiceOptOutScope,
     userId: string,
     optedOut: boolean,
-    clickId?: string,
-  ) => Promise<void>
+    optOutId: string,
+  ) => Promise<boolean>
   /** Whether a person opted out of relay by this bot in this server, or by every bot. */
   readonly voiceOptedOut: (botId: string, guildId: string, userId: string) => Promise<boolean>
   /**
