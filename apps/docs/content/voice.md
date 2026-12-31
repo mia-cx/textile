@@ -79,3 +79,4 @@ Closing the socket stops playback after any queued audio; the bot stays in the c
 leaves. Joining another channel in the same server moves the bot and closes its socket. An open
 socket keeps the bot online past its 24-hour idle timeout. Voice outlasts a resumed Gateway
 connection, but not a new Gateway session or a server restart: join again after a 1001 close.
+
