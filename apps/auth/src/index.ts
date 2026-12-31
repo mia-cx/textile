@@ -91,6 +91,8 @@ export type Env = {
   readonly WAITLIST?: D1
   /** How many sign-in requests one caller may make (`callers.ts`). */
   readonly SIGN_INS_PER_CALLER: RateLimit
+  /** How often one person may ask for their servers, or change settings in one (`servers.ts`). */
+  readonly SERVERS_PER_PERSON: RateLimit
 } & CentralEnv
 
 /**
@@ -365,13 +367,12 @@ const centralFor = (
         servers: createServers({
           storage,
           bots: {
-            serversAmong: async (botId, guildIds) =>
-              botOf(bots, botId).serversAmong(botId, guildIds),
             server: async (botId, guildId, userId) =>
               botOf(bots, botId).server(botId, guildId, userId),
             user: async (botId) => botOf(bots, botId).user(botId),
           },
           guilds: login.guilds,
+          perPerson: env.SERVERS_PER_PERSON,
           log,
         }),
       }),
@@ -413,7 +414,14 @@ let current:
   | undefined
 
 /** The bindings the login and central are built from, compared by identity. */
-const bindingsOf = (env: Env) => [env.WAITLIST, env.STORAGE, env.BOT, env.BUNDLER, env.DISPATCH]
+const bindingsOf = (env: Env) => [
+  env.WAITLIST,
+  env.STORAGE,
+  env.BOT,
+  env.BUNDLER,
+  env.DISPATCH,
+  env.SERVERS_PER_PERSON,
+]
 
 const servingOf = (env: Env) => {
   const settings = JSON.stringify(KEYED.map((setting) => env[setting]))

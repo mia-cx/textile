@@ -182,8 +182,8 @@ it('resumes an online bot after a restart without asking Discord first', async (
 
   // The next process shares nothing with the last but the database and the vault key, and
   // Discord's REST API is down.
-  const down = vi.fn(async () => new Response(null, { status: 503 }))
-  const after = startHost(storage, clock, down)
+  const down = vi.fn(async (_url: string) => new Response(null, { status: 503 }))
+  const after = startHost(storage, clock, down as typeof fetch)
   await vi.waitFor(() =>
     expect(gateway.connections[1]?.received[0]).toEqual({
       op: 6,
@@ -194,7 +194,10 @@ it('resumes an online bot after a restart without asking Discord first', async (
   gateway.connections[1]?.send({ op: 0, t: 'MESSAGE_CREATE', s: 3, d: {} })
   gateway.connections[1]?.send({ op: 0, t: 'RESUMED', s: 4, d: {} })
   await vi.waitFor(async () => expect(await storedSequences(storage)).toEqual({ 0: 4 }))
-  expect(down).not.toHaveBeenCalled()
+  // It asked only for the bot's servers, which nothing here waits on.
+  expect(down.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+    '/api/v10/users/@me/guilds',
+  ])
 
   await after.close()
   await gateway.close()
@@ -642,6 +645,85 @@ it("spreads a bot's shards across hosts, and a leaving host's shards resume on t
   await gateway.close()
   await storage.close()
 })
+
+it('says which servers a bot with settings is in, through joins, leaves, and a move to another host', async () => {
+  const storage = await inMemoryStorage()
+  const gateway = await fakeGateway(100 * HOUR)
+  const clock = manualClock()
+  const [weavers = '', tailors = '', knitters = '', elsewhere = ''] = Array.from(
+    { length: 4 },
+    (_, at) => String(223456789012345678n + BigInt(at)),
+  )
+  // Past one page of Discord's list, which the asked-about servers end.
+  gateway.servers.push(
+    ...Array.from({ length: 250 }, (_, at) => String(100000000000000000n + BigInt(at))),
+    weavers,
+    tailors,
+  )
+  const settings = [{ name: 'greet', description: 'Greet people', settings: {} }]
+  await storage.publishWorkflow({
+    botId: BOT_ID,
+    name: 'greeter',
+    source: '',
+    grants: { operations: [], families: [], hosts: [] },
+    events: [],
+    intents: 1,
+    settings,
+    actorId: ACTOR_ID,
+  })
+  await storage.setEnabledRevision(BOT_ID, 'greeter', 1, ACTOR_ID, new Date())
+  const inServers = () => storage.botsWithSettingsIn([weavers, tailors, knitters, elsewhere])
+  const inOnly = (...servers: ReadonlyArray<string>) => ({
+    bots: [{ botId: BOT_ID, servers }],
+    incomplete: false,
+  })
+
+  const before = startHost(storage, clock, gateway.discordFetch())
+  await before.use(BOT_ID, 'private-token-a')
+  await vi.waitFor(async () => expect(await inServers()).toEqual(inOnly(weavers, tailors)))
+
+  const say = (t: string, s: number, d: object, at = 0) =>
+    gateway.connections[at]?.send({ op: 0, t, s, d })
+  say('GUILD_CREATE', 2, { id: knitters })
+  // An outage, which the bot stays in the server through, and a server it was removed from.
+  say('GUILD_DELETE', 3, { id: weavers, unavailable: true })
+  say('GUILD_DELETE', 4, { id: tailors })
+  await vi.waitFor(async () => expect(await inServers()).toEqual(inOnly(weavers, knitters)))
+  await vi.waitFor(async () => expect(await storedSequences(storage)).toEqual({ 0: 4 }))
+
+  // No host runs the shard: the answer says so instead of naming no server.
+  await before.close()
+  expect(await inServers()).toEqual({ bots: [], incomplete: true })
+
+  // The next host resumes, so Discord never names the bot's servers on the Gateway. It lists them
+  // late, after the shard heard the bot leave one and join another.
+  gateway.servers.splice(-2, 2, weavers, knitters)
+  let list = () => {}
+  const listed = new Promise<void>((resolve) => (list = resolve))
+  const discord = gateway.discordFetch()
+  const after = startHost(
+    storage,
+    clock,
+    async (input, init) => {
+      const answer = await discord(input, init)
+      await listed
+      return answer
+    },
+    { self: 'host-b' },
+  )
+  await vi.waitFor(() => expect(gateway.connections[1]?.received[0]?.op).toBe(6))
+  say('GUILD_DELETE', 5, { id: weavers }, 1)
+  say('GUILD_CREATE', 6, { id: tailors }, 1)
+  say('RESUMED', 7, {}, 1)
+  await gateway.connections[1]?.delivered()
+  expect((await inServers()).incomplete).toBe(true)
+  list()
+  await vi.waitFor(async () => expect(await inServers()).toEqual(inOnly(tailors, knitters)))
+
+  await after.close()
+  await gateway.close()
+  await storage.close()
+}, 20_000)
 
 it('moves shards to a joining host, stopping each on its old host before it resumes', async () => {
   const storage = await inMemoryStorage()

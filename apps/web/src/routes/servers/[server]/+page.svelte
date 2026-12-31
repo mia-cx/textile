@@ -60,6 +60,9 @@ const channels = $derived(
       {/each}
     </section>
   {/each}
+  {#if data.incomplete}
+    <p class="incomplete">Some bots may be missing. Reload in a minute.</p>
+  {/if}
 </main>
 
 <style>
@@ -70,6 +73,10 @@ const channels = $derived(
   }
   .bot {
     margin-top: 2rem;
+  }
+  .incomplete {
+    margin-top: 2rem;
+    color: var(--muted);
   }
   .name {
     display: flex;

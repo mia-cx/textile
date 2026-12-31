@@ -43,6 +43,15 @@ export interface ServerAnswer {
   }>
   readonly roles: ReadonlyArray<Role>
   readonly channels: ReadonlyArray<ChannelGroup>
+  /** A bot in the server may be missing, because it couldn't be asked. */
+  readonly incomplete: boolean
+}
+
+/** `servers`: the servers the person can configure. */
+export interface ServersAnswer {
+  readonly servers: ReadonlyArray<Server>
+  /** A server may be missing, because a bot couldn't be asked whether it's there. */
+  readonly incomplete: boolean
 }
 
 const FORBIDDEN = 403
@@ -54,9 +63,9 @@ const FORBIDDEN = 403
 export async function serversOf(
   locals: App.Locals,
   cookies: Cookies,
-): Promise<ReadonlyArray<Server> | null> {
+): Promise<ServersAnswer | null> {
   const response = await call(locals, cookies, 'servers', {})
   if (response.status === FORBIDDEN) return null
   if (!response.ok) error(502, UNAVAILABLE)
-  return ((await response.json()) as { servers: ReadonlyArray<Server> }).servers
+  return (await response.json()) as ServersAnswer
 }

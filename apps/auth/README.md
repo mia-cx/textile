@@ -33,6 +33,7 @@ here, then sent to the owner, until the dispatch Worker takes the route. The Wor
 | `DISCORD_COMMUNITY_BOT_TOKEN` | secret | The bot token of the same Discord application, which adds people to the server. |
 | `WAITLIST` | D1 binding | Optional. The `textile-waitlist` database: each person's Discord user ID, the email Discord gave (or null), and when they first signed in. `migrations/` sets it up. A failed write is logged, without the email, and never blocks sign-in. Without it, sign-in saves no emails. |
 | `SIGN_INS_PER_CALLER` | rate limit | How many requests one caller may make to the four sign-in paths. |
+| `SERVERS_PER_PERSON` | rate limit | How many requests one person may make about their servers and the settings in them, which ask Discord as the bots there. Only central uses it. |
 
 The community settings go together: all three, or none to sign people in without the waitlist. The default roles
 are optional and need all three.

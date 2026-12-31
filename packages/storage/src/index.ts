@@ -1,7 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import type { RepositoryToken, StoredRepository } from './repositories.ts'
 import type { SealedFor } from './terms.ts'
-import { decode, encode, FEED_PATH, RPC_PATH } from './wire.ts'
+import {
+  ANSWERS_PARAM,
+  decode,
+  encode,
+  FEED_PATH,
+  RPC_PATH,
+  type ServersAnswer,
+  type ServersQuestion,
+  type ShardServers,
+} from './wire.ts'
 
 export {
   type DeployLimit,
@@ -12,6 +21,7 @@ export {
   type TrustedRepository,
 } from './repositories.ts'
 export { type RevisionTerms, type SealedFor, sealContext, termsOf } from './terms.ts'
+export type { ShardServers } from './wire.ts'
 
 /**
  * What a workflow revision may do: catalog operation IDs, operation families, outbound hosts, and
@@ -29,6 +39,10 @@ export const REVISIONS_KEPT = 30
 
 /** The lease a bot host runs a bot's shard under, which carries the shard's state. */
 export const shardLease = (botId: string, shardId: number) => `shard:${botId}:${shardId}`
+
+/** Discord sends a server's events on shard (guild_id >> 22) % shard_count. */
+export const shardOfGuild = (guildId: string, shardCount: number) =>
+  Number((BigInt(guildId) >> 22n) % BigInt(shardCount))
 
 /**
  * What a shard's bot host last saw of its Gateway connection: `connecting` until a new session
@@ -101,6 +115,17 @@ export interface DeclaredSettings {
   readonly workflowId: string
   readonly workflowName: string
   readonly features: ReadonlyArray<Feature>
+}
+
+/** Which bots with settings are in some servers, as the hosts running them say. */
+export interface BotsInServers {
+  /** Each bot that is in any of them, with those it is in. */
+  readonly bots: ReadonlyArray<{ readonly botId: string; readonly servers: ReadonlyArray<string> }>
+  /**
+   * A bot that may be missing: no host could say for one of its shards, as while it moves between
+   * hosts, or the bot isn't online yet.
+   */
+  readonly incomplete: boolean
 }
 
 /** A bot's workflow secret as listed: its name and when it was set, never its value. */
@@ -313,6 +338,8 @@ export interface StorageWatcher {
   readonly live: () => void
   /** Listening stopped: why its connection failed or dropped. It retries on its own. */
   readonly lost: (error: Error) => void
+  /** Says which of `servers` the bots of this host's shards are in. Without it, it isn't asked. */
+  readonly serversAmong?: (servers: ReadonlyArray<string>) => ShardServers
 }
 
 export interface PublishWorkflow {
@@ -801,8 +828,12 @@ export interface Storage {
   }>
   /** Each enabled workflow of the bot whose running revision declares features, by name. */
   readonly declaredSettings: (botId: string) => Promise<ReadonlyArray<DeclaredSettings>>
-  /** The bots `declaredSettings` finds features for, but for those whose token Discord refused. */
-  readonly botsWithSettings: () => Promise<ReadonlyArray<string>>
+  /**
+   * The bots `declaredSettings` finds features for that are in any of `servers`, asked of the bot
+   * hosts, which keep each bot's servers in memory: none are stored. Leaves out bots Discord
+   * refused, whose workflows can't run.
+   */
+  readonly botsWithSettingsIn: (servers: ReadonlyArray<string>) => Promise<BotsInServers>
   /** A workflow's stored value for `key`, as JSON text. */
   readonly loadWorkflowValue: (workflowId: string, key: string) => Promise<string | undefined>
   /**
@@ -1086,7 +1117,7 @@ const REMOTE = {
   workflowIdOf: true,
   listWorkflowValues: true,
   declaredSettings: true,
-  botsWithSettings: true,
+  botsWithSettingsIn: true,
   loadWorkflowValue: true,
   storeWorkflowValue: true,
   deleteWorkflowValue: true,
@@ -1217,14 +1248,16 @@ export const connectStorage = async ({
       scheduleHolds.delete(botId)
       await remote.releaseLease({ lease: scheduleLease(botId), hold })
     },
-    watch: async ({ optOutChanged, botChanged, live, lost }) => {
+    watch: async ({ optOutChanged, botChanged, live, lost, serversAmong }) => {
+      const feedUrl = new URL(listenUrl)
+      if (serversAmong !== undefined) feedUrl.searchParams.set(ANSWERS_PARAM, '')
       let stopped = false
       let current: WebSocket | undefined
       let retry: ReturnType<typeof setTimeout> | undefined
       const open = () => {
         if (stopped) return
         // Node's WebSocket (undici) takes headers beside the standard protocols.
-        const socket = new WebSocket(listenUrl, { headers } as unknown as string[])
+        const socket = new WebSocket(feedUrl, { headers } as unknown as string[])
         current = socket
         let ended = false
         let answered = true
@@ -1252,9 +1285,13 @@ export const connectStorage = async ({
             answered = true
             return
           }
-          const change = JSON.parse(String(data)) as VoiceOptOutChange | BotChange
-          if ('bot' in change) botChanged(change)
-          else optOutChanged(change)
+          const heard = JSON.parse(String(data)) as VoiceOptOutChange | BotChange | ServersQuestion
+          if ('question' in heard) {
+            const { question, servers } = heard
+            const shards = serversAmong?.(servers) ?? {}
+            socket.send(JSON.stringify({ question, shards } satisfies ServersAnswer))
+          } else if ('bot' in heard) botChanged(heard)
+          else optOutChanged(heard)
         })
         socket.addEventListener('error', () =>
           reopen(new Error("The storage feed's connection to the storage Worker failed.")),
