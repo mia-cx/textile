@@ -3,6 +3,8 @@ import {
   type ClientGrantStore,
   communityConfig,
   createDiscordLogin,
+  type InviteStore,
+  OAUTH_PATHS,
   type WaitlistStore,
 } from '@textile/login'
 import { connectStorage, type Storage } from '@textile/storage'
@@ -113,8 +115,6 @@ const d1Waitlist =
       .run()
   }
 
-/** What the auth server serves without central. */
-const PATHS = ['/register', '/authorize', '/token', '/auth/discord/callback']
 const ISSUER_METADATA = '/.well-known/oauth-authorization-server'
 /** `/mcp`'s metadata, which only central serves. */
 const RESOURCE_METADATA = '/.well-known/oauth-protected-resource'
@@ -135,6 +135,12 @@ const csv = (value: string) =>
 const storedGrants = (storage: () => Promise<Storage>): ClientGrantStore => ({
   create: async (grant) => (await storage()).createClientGrant(grant),
   use: async (id, userId) => (await storage()).useClientGrant(id, userId),
+})
+
+const storedInvites = (storage: () => Promise<Storage>): InviteStore => ({
+  joined: async (userId) => (await storage()).isInvited(userId),
+  state: async (code) => (await storage()).inviteState(code),
+  use: async (code, userId) => (await storage()).useInvite(code, userId),
 })
 
 /**
@@ -186,8 +192,11 @@ const loginFor = (env: Env, storage: (() => Promise<Storage>) | undefined) =>
       allowedUserIds: csv(allowed),
       ...(community === undefined ? {} : { community }),
       ...(env.WAITLIST === undefined ? {} : { waitlistStore: d1Waitlist(env.WAITLIST) }),
-      // Without storage, as where this only signs people in, no client has a grant to check.
-      ...(storage === undefined ? {} : { grants: storedGrants(storage) }),
+      // Without storage, as where this only signs people in, no client has a grant to check, and
+      // nobody can invite anyone.
+      ...(storage === undefined
+        ? {}
+        : { grants: storedGrants(storage), invites: storedInvites(storage) }),
       ...(bots === undefined ? {} : { bots }),
       activityHost: env.ACTIVITY_HOST || undefined,
       log,
@@ -229,7 +238,8 @@ const storageFor = (binding: Fetcher, secret: string) => {
 
 /**
  * Writes this Worker's allowlist to storage, where bot hosts and the broker check the people behind
- * open sockets against it. A failure is logged, and the list storage has stays as it was.
+ * open sockets against it and those who joined by invite. A failure is logged, and the list storage
+ * has stays as it was.
  */
 const allowlistSharer = (env: Env, storage: () => Promise<Storage>) => {
   let shared = false
@@ -457,11 +467,11 @@ export default {
     if (answered !== undefined) return answered
     const { pathname } = new URL(request.url)
     const served =
-      PATHS.includes(pathname) ||
+      OAUTH_PATHS.includes(pathname) ||
       pathname.startsWith(ISSUER_METADATA) ||
       (central !== undefined && pathname.startsWith(RESOURCE_METADATA))
     if (!served) return notFound()
-    if (PATHS.includes(pathname) && request.method !== 'OPTIONS') {
+    if (OAUTH_PATHS.includes(pathname) && request.method !== 'OPTIONS') {
       const refused = await pastSignInLimit(request, env.SIGN_INS_PER_CALLER)
       if (refused !== undefined) return refused
     }

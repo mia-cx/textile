@@ -223,7 +223,7 @@ export const createRepositories = ({
     >
   >
   /** Whether Textile lets a person in. */
-  readonly allowed: (userId: string) => boolean
+  readonly allowed: (userId: string) => Promise<boolean>
   /** How many tokens of one repository, by its GitHub ID, may be refused before it waits. */
   readonly refusals: RateLimit
   /** Operator-facing. Never receives a token. */
@@ -328,7 +328,9 @@ export const createRepositories = ({
       )
     }
     const { addedBy, limit } = entry.trusted
-    const ended = allowed(addedBy) ? await notManaging(bots, botId, addedBy) : NO_LONGER_TRUSTED
+    const ended = (await allowed(addedBy))
+      ? await notManaging(bots, botId, addedBy)
+      : NO_LONGER_TRUSTED
     if (ended !== undefined) {
       return ended.refused.error === 'not_bot_manager' ? NO_LONGER_TRUSTED : ended
     }

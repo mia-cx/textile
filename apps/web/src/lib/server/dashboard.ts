@@ -151,6 +151,13 @@ export interface AgentsAnswer {
   readonly agents: ReadonlyArray<ConnectedAgent>
 }
 
+/** `invite`: the signed-in person's own invite link. */
+export interface InviteAnswer {
+  readonly code: string
+  readonly left: number
+  readonly limit: number
+}
+
 /** A bot's secret as listed: its name and when it was set, never its value. */
 export interface Secret {
   readonly name: string
@@ -248,7 +255,8 @@ export const UNAVAILABLE = "This couldn't be loaded. Try again in a minute."
 
 /**
  * Ask the auth server's dashboard API for `path`, as the signed-in person. Signed out, or with a sign-in it no longer
- * accepts, they go to sign in, and a refused session is dropped. What they don't manage, or what isn't there, is 404.
+ * accepts, they go to sign in, and without access anymore, to the page that says so; either drops the session. What they
+ * don't manage, or what isn't there, is 404.
  */
 export async function dashboardApi<Answer>(
   locals: App.Locals,
@@ -345,6 +353,14 @@ export async function call(locals: App.Locals, cookies: Cookies, path: string, i
   if (response.status === 401) {
     endSession(cookies)
     redirect(303, '/login')
+  }
+  // Their access was taken away. The servers' API answers 403 for a reason of its own, so the body decides.
+  if (response.status === 403) {
+    const refusal = (await response.clone().json()) as { error?: string }
+    if (refusal.error === 'access_denied') {
+      endSession(cookies)
+      redirect(303, '/access?removed')
+    }
   }
   if (response.status === 404) error(404, 'Not found')
   return response

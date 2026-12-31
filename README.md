@@ -48,7 +48,9 @@ OAuth requests `identify`, plus `guilds.join` when a
 [community server](./apps/docs/content/operating.md#community-server-and-waitlist) is set, and
 `guilds` when someone signs in to the site. Operators can restrict access with
 `DISCORD_OAUTH_ALLOWED_USER_IDS`; unlisted accounts cannot finish login or use
-previously issued credentials. Without that restriction, any Discord human may sign in.
+previously issued credentials, unless they joined by an
+[invite link](./apps/docs/content/operating.md#invite-links). Without that restriction, any Discord
+human may sign in.
 Login does not prove bot ownership or restrict a bot to that human's guild permissions.
 Possession of a valid bot token grants that bot's existing authority.
 

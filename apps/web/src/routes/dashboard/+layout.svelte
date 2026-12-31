@@ -38,6 +38,7 @@ afterNavigate(() => {
       <li class="menu-add"><a href="/dashboard#add-bot">Add a bot</a></li>
       <li><a href="/servers">Servers</a></li>
       <li><a href="/dashboard/agents">Agents</a></li>
+      <li><a href="/dashboard/invites">Invites</a></li>
       <!-- On a phone, where the bar has room for the switcher alone. -->
       <li class="menu-account"><a href="/docs/">Docs</a></li>
       <li class="menu-account">

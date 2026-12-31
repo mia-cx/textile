@@ -252,7 +252,7 @@ const refused = (
   sentToken: boolean,
 ) => {
   if (error === 'access_denied')
-    return 'Discord account is not on the relay allowlist. Ask the operator for access.'
+    return 'This Discord account has no access. Open an invite link and sign in there, or ask the operator.'
   if (error === 'invalid_bot_token' && !sentToken)
     return "This relay needs your bot's token. Save it in bot.env, as the setup instructions describe."
   // The relay writes a description for the person when their login may not act as the bot.

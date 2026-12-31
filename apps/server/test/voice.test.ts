@@ -323,6 +323,24 @@ describe('the voice socket', () => {
     expect(((await closed) as [number])[0]).toBe(1008)
   })
 
+  it('keeps the socket of someone who joined by invite open until they are removed', async () => {
+    const { callTool, openAsCentral, storage, storageState } = await start()
+    const userId = '234567890123456789'
+    await storage.setAllowedUsers(['345678901234567891'])
+    const code = await storage.makeInviteLink({ name: 'post', limit: 1, endsAt: null })
+    await storage.useInvite(code ?? '', userId)
+    await storage.createClientGrant({ id: 'grant', userId, clientId: 'client', clientName: 'Ear' })
+    await callTool('discord_voice_join', { guildId: GUILD_ID, channelId: FAKE_VOICE_CHANNEL_ID })
+    const socket = await openAsCentral(`guild_id=${GUILD_ID}&codec=opus`, userId, 'grant')
+    if (typeof socket === 'number') throw new Error(`refused with ${socket}`)
+    const closed = once(socket, 'close')
+    const before = storageState.checks
+    await vi.waitFor(() => expect(storageState.checks).toBeGreaterThan(before + 1))
+    expect(socket.readyState).toBe(WebSocket.OPEN)
+    await storage.removePerson(userId)
+    expect(((await closed) as [number])[0]).toBe(1008)
+  })
+
   it('opens on the stored token for the bot central names, until its person no longer manages it', async () => {
     const { callTool, openAsCentral, storage, storageState, managers } = await start()
     const userId = '234567890123456789'
