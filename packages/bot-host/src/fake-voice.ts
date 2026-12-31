@@ -171,12 +171,16 @@ export interface FakeVoiceServer {
   readonly disconnectMember: (userId: string) => void
   /**
    * A connected person speaks: Discord names their SSRC with opcode 5, unless `announce` is false,
-   * then sends each Opus packet end-to-end encrypted as them.
+   * then sends each Opus packet end-to-end encrypted as them. `network` says which of the RTP
+   * packets arrive, and in what order: all as they were sent, by default.
    */
   readonly speak: (
     userId: string,
     packets: ReadonlyArray<Buffer>,
-    options?: { readonly announce?: boolean },
+    options?: {
+      readonly announce?: boolean
+      readonly network?: (sent: ReadonlyArray<Buffer>) => ReadonlyArray<Buffer>
+    },
   ) => Promise<void>
   /** Close the bot's voice WebSocket, as Discord does with 4014 when the bot is disconnected. */
   readonly disconnect: (code: number) => void
@@ -366,7 +370,7 @@ export const fakeVoiceServer = async ({
     packets,
     connect,
     disconnectMember: (userId) => send(Op.ClientDisconnect, { user_id: userId }),
-    speak: async (userId, opus, { announce = true } = {}) => {
+    speak: async (userId, opus, { announce = true, network } = {}) => {
       const member = members.get(userId)
       if (member === undefined || botAddress === undefined) {
         throw new Error(`${userId} is not in the fake voice channel's DAVE group.`)
@@ -379,8 +383,8 @@ export const fakeVoiceServer = async ({
         await new Promise((resolve) => setTimeout(resolve, 50))
       }
       const { address, port } = botAddress
-      for (const packet of opus)
-        udp.send(rtpPacket(ssrc, member.encryptOpus(packet)), port, address)
+      const sent = opus.map((packet) => rtpPacket(ssrc, member.encryptOpus(packet)))
+      for (const packet of network?.(sent) ?? sent) udp.send(packet, port, address)
     },
     disconnect: (code) => bot?.close(code),
     close: () =>

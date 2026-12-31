@@ -431,10 +431,11 @@ open on `main`. The workflows are `.github/workflows/ci.yml` (images and staging
 
 1. In a pull request into `main`, run `pnpm changeset` for each app the change ships
    ([`.changeset/README.md`](../.changeset/README.md)).
-2. Merge it. CI publishes `ghcr.io/mia-cx/textile/server` and `ghcr.io/mia-cx/textile/web`
-   tagged `sha-<commit>`, and deploys [staging](#staging): its Workers to Cloudflare and its
-   server image to GKE. Each staging deploy ships `main`'s newest commit, so re-running an older CI
-   run never moves staging back.
+2. Merge it. CI checks what the change affects, publishes the images it changes as
+   `ghcr.io/mia-cx/textile/<server, web or storage>:sha-<commit>`, and deploys the parts of
+   [staging](#what-a-push-checks-and-deploys) it changes: Workers to Cloudflare and the server image
+   to GKE. Each staging deploy ships `main`'s newest commit, so re-running an older CI run never
+   moves staging back.
 3. The Release workflow opens or updates `chore(release): version apps`, which bumps each app's
    version and writes its `CHANGELOG.md`. Only a run on `main`'s newest commit touches it. A
    re-run of an older Release run starts a fresh run on `main` instead.
@@ -465,8 +466,9 @@ reason.
 
 A server tag, `server-v<version>`, names the release commit, whose image is `sha-<commit>`. The tag
 job tags the Workers first, then waits for CI to publish each server image, including those of
-releases a newer one deployed for. A missing image fails only the server tag. CI builds every commit
-on `main` in its own run, so if one failed, re-run that commit's CI run, then re-run the tag job.
+releases a newer one deployed for. A missing image fails only the server tag. CI builds every image
+for a release commit, in that commit's own run, so if one failed, re-run that commit's CI run, then
+re-run the tag job.
 
 ### Rolling back
 
@@ -508,11 +510,41 @@ describes.
 | Storage Worker | `textile-storage-staging` (`packages/storage`, `env.staging`) at `https://staging-storage.textile.cx`, D1 `textile-storage-staging` |
 | CI deployer | `textile-staging-deployer@textile-515510.iam.gserviceaccount.com`, through Workload Identity Federation provider `projects/248969293116/locations/global/workloadIdentityPools/github/providers/textile` |
 
-Every push to `main` runs three deploys in `ci.yml`, each one at a time and each shipping `main`'s
-newest commit: `staging-storage` applies the storage migrations and deploys that Worker,
-`staging-web` builds and deploys the site, and `staging-gke` applies `deploy/staging` with the
+Each part of staging has a `staging-*` job in `ci.yml`. They run one at a time per part, and each
+ships `main`'s newest commit: `staging-storage` applies the storage migrations and deploys that
+Worker, `staging-web` builds and deploys the site, and `staging-gke` applies `deploy/staging` with the
 commit's server image digest and waits for the rollouts. The deployer can only be assumed from
 `ci.yml` on `main`, and edits only `textile-staging`.
+
+### What a push checks and deploys
+
+`.github/scripts/affected.mjs` works out which packages a change affects: those it touches, and those
+that depend on them through `package.json` or the script's `undeclared` list, such as the docs that
+the site is built with. A release, a version tag, the lockfile, root config, `.github/`, `docker/`, and
+any path the script doesn't know count as everything.
+
+- `Check` tests what is affected since the last commit on `main` whose `Check` passed, or on a pull
+  request, since its base. Its first step prints the packages, or the file that made it everything.
+- Each `staging-*` job compares `main`'s newest commit with the one it last deployed, so a change that
+  failed to deploy goes out with the next push, whatever that push touches. A job with nothing new
+  succeeds without deploying, and says so in a notice.
+- The commits come from GitHub deployments, one environment per job. This prints what staging runs:
+
+  ```sh
+  for part in storage bundler web broker workflows central gke; do
+    gh api "repos/mia-cx/textile/deployments?environment=staging-$part&per_page=1" \
+      --jq '.[] | [.environment, .sha, .created_at] | @tsv'
+  done
+  ```
+
+CI can't see a change made to staging by hand, such as a `wrangler deploy` from a branch. To deploy a
+part again, withdraw its record, then choose Re-run all jobs on `main`'s newest CI run:
+
+```sh
+part=staging-web
+id="$(gh api "repos/mia-cx/textile/deployments?environment=$part&per_page=1" --jq '.[0].id')"
+gh api "repos/mia-cx/textile/deployments/$id/statuses" -f state=inactive
+```
 
 If Google Cloud is ever unavailable, the same workloads run on any Kubernetes cluster with two
 Kubernetes Secrets in place of Secret Manager. Commit `6e8e1ad` (#248) has the overlay and the steps.
@@ -648,8 +680,9 @@ Two Workers run staging's inbound workflow routes in dispatch namespace `textile
 | `textile-broker-staging` | `apps/broker`, `env.staging` | The namespace's outbound Worker, and the `Bot` Durable Object, one per bot |
 | `textile-dispatch-staging` | `apps/dispatch`, `env.staging` | Uploads each revision as user Worker `wf-<workflow ID>-<revision>-<runtime version>` before it is enabled, runs it for `/workflows/*`, and records the run. It deletes a disabled or deleted workflow's Workers at once, and a replaced revision's five minutes later. Hourly, it also deletes every `wf-` Worker no enabled revision under the current runtime is named by and not uploaded in the last hour, at most 25 a sweep, so the namespace needs no cleanup by hand |
 
-`staging-workflows` in `ci.yml` deploys both on every push to `main`, but only while the
-repository variable `WORKFLOW_DISPATCH` is `on`. Until the owner points the route at the dispatch
+`staging-broker` and `staging-workflows` in `ci.yml` deploy them when a push to `main`
+[changes them](#what-a-push-checks-and-deploys), but `staging-workflows` only while the repository
+variable `WORKFLOW_DISPATCH` is `on`. Until the owner points the route at the dispatch
 Worker (step 6), route requests still reach bot hosts through the Tunnel. Do these once, in order:
 
 1. Create an account API token (Manage Account, Account API Tokens) with the role **Workers
@@ -831,8 +864,9 @@ each bot host through the Tunnel at a hostname of its own:
 | `textile-bot-host-0` | `staging-bot-host-0.textile.cx` | `http://textile-bot-host-0.textile-bot-host.textile-staging.svc.cluster.local:3000` |
 | `textile-bot-host-1` | `staging-bot-host-1.textile.cx` | `http://textile-bot-host-1.textile-bot-host.textile-staging.svc.cluster.local:3000` |
 
-`staging-central` in `ci.yml` deploys it on every push to `main` while the repository variable
-`CENTRAL_WORKER` is `on`, which it is. Its routes on `staging.textile.cx` are pointed at it by
+`staging-central` in `ci.yml` deploys it when a push to `main`
+[changes it](#what-a-push-checks-and-deploys), while the repository variable `CENTRAL_WORKER` is `on`,
+which it is. Its routes on `staging.textile.cx` are pointed at it by
 hand, as the dispatch Worker's are, so a deploy never moves them. The site signs people in through
 it with its `AUTH` binding, so the site's staging deploy fails while `textile-auth-staging`
 doesn't exist.

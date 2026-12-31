@@ -18,6 +18,8 @@ models: agents bring their own. Voice needs
 2. Open a WebSocket to that path on the relay's host (`wss:` for `https:`) with the same
    `Authorization` and `X-Discord-Bot-Token` headers as `/mcp`, adding the codec to the query:
    - `codec=opus`: each binary message is one Opus packet of 20 ms, 48 kHz stereo audio.
+   - `codec=opus-rtp`: as `opus`, and each packet the agent hears comes with its
+     [timing](#timing).
    - `codec=pcm16&sample_rate=R&channels=C`: little-endian 16-bit PCM, interleaved when stereo,
      at `R` of 8000, 12000, 16000, 24000, or 48000 Hz and `C` of 1 (default) or 2. Messages may
      split frames but not samples.
@@ -28,11 +30,17 @@ models: agents bring their own. Voice needs
 ## Receive
 
 With `receive: true`, the bot joins deafened and posts a notice in the voice channel's chat, which
-needs Send Messages there:
+needs Send Messages and Read Message History there:
 
-> I'm relaying voice in this channel to an AI agent.
+> Audio from this channel is being shared with a bot. The bot does not describe how it's being used. Possibilities include: AI transcriptions, storing as training data, Speech-to-Speech.\
+> You can opt out of having *your* voice shared with the bot below.
 
-Its buttons let anyone opt out: **Opt out here** of this bot in this server, or **Opt out of all
+Pass `notice` to `discord_voice_join` to say exactly how the bot uses the audio, such as what it
+records and how long it keeps it. Your text replaces the first line. The opt-out line and buttons
+always follow, and mentions in it ping nobody. Discord takes at most 2,000 characters for the whole
+notice. Joining again with another text posts a new notice.
+
+The notice's buttons let anyone opt out: **Opt out here** of this bot in this server, or **Opt out of all
 Textile bots** of every bot Textile hosts. Each reply is visible only to the person who clicked,
 and offers an undo. Once the notice is up the bot undeafens, and the socket sends:
 
@@ -47,18 +55,37 @@ Discord would send the buttons' clicks there instead of to Textile. Joining the 
 again switches receiving on or off. If the bot is moved to another channel, it stops receiving
 until it joins with `receive: true` there.
 
+The bot checks every 15 seconds that its notice is still up. Once someone deletes it, the bot
+deafens and only sends audio, and the socket sends a `leave` event for each person. Joining with
+`receive: true` again posts a new notice.
+
 Once a bot host knows of someone's opt-out, they never appear on it: their audio is dropped before
 it is decrypted. The bot host handling the button click applies the change before confirming it.
 Other bot hosts apply it when the storage Worker notifies them, usually within milliseconds; until
 then, they can still relay the person's audio.
 While a bot host's notification connection is down, it relays nobody, and it checks everyone again
 once it reconnects. Opt-outs are stored as user IDs only, with the bot and server for a per-bot
+opt-out, and the ID of the click, so an older undo that Discord sends again never cancels a newer
 opt-out. The buttons answer while the bot is online.
 
 Discord neither documents nor supports bots receiving voice, so receiving is best-effort and may
 break without notice. A speaker is heard only once Discord names their audio stream, so their
-first packets may be dropped. Packets carry no sequence numbers, so the agent can't detect loss or
-reordering. Audio a slow agent hasn't read past about 1 MiB is dropped.
+first packets may be dropped. With `opus` and `pcm16`, packets carry no sequence numbers, so the
+agent can't detect loss or reordering. Audio a slow agent hasn't read past about 1 MiB is dropped.
+
+### Timing
+
+`codec=opus-rtp` also says when each packet was spoken, so a recorder can tell silence from loss, put
+packets back in order, and keep people in step over a long call. All numbers are big-endian:
+
+| Bytes | Content |
+| --- | --- |
+| 0 to 7 | The speaker's user ID. |
+| 8 to 19 | The packet's RTP header as Discord sent it. The sequence number is in bytes 10 and 11, the timestamp, which counts at 48 kHz, in 12 to 15, and the SSRC in 16 to 19. |
+| 20 to 23 | Milliseconds from the socket opening to the packet reaching Textile. |
+| 24 on | The Opus packet. |
+
+Each speaker's sequence number and timestamp start anywhere, and both wrap around.
 
 ## Errors and closing
 

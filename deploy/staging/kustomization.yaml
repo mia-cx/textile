@@ -1,8 +1,8 @@
 # Staging on GKE: the bot hosts, and the Cloudflare Tunnel that carries central's requests to them.
 # Central, the website, and the storage Worker run on Cloudflare (apps/auth, apps/web, and
-# packages/storage, `env.staging`). CI's `staging-gke` job applies this on every push to `main`,
-# with the server image set to that commit's digest; the digest below is only a fallback for
-# rendering locally.
+# packages/storage, `env.staging`). CI's `staging-gke` job applies this when a push to `main` changes
+# it or the server, with the server image set to that commit's digest; the digest below is only a
+# fallback for rendering locally.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: textile-staging

@@ -123,6 +123,13 @@ real.MessagePayload.resolveFile = async function (fileLike) {
   return resolveFile.call(this, fileLike)
 }
 
+/** A guild's channels hand back a cached channel even when it is partial, unlike the client's. */
+const fetchGuildChannel = real.GuildChannelManager.prototype.fetch
+real.GuildChannelManager.prototype.fetch = function (id, options) {
+  const force = options?.force || this.cache.get(id)?.partial
+  return fetchGuildChannel.call(this, id, { ...options, force })
+}
+
 /** Every partial discord.js has: the numeric values of its enum, not their reverse names. */
 const PARTIALS = Object.values(real.Partials).filter((value) => typeof value === 'number')
 
@@ -150,6 +157,17 @@ export class Client extends real.Client {
     // it has not seen. Keep it instead; it works by ID.
     const fetchChannel = this.channels.fetch.bind(this.channels)
     this.channels.fetch = (id, options) => fetchChannel(id, { allowUnknownGuild: true, ...options })
+    // discord.js patches a cached channel in place, which leaves a stand-in of another type in the
+    // wrong class. Its own channel update replaces one whose type changed.
+    const addChannel = this.channels._add.bind(this.channels)
+    this.channels._add = (data, ...rest) => {
+      const cached = this.channels.cache.get(data.id)
+      if (cached === undefined || data.type === undefined) return addChannel(data, ...rest)
+      if (cached.type !== data.type) return this.actions.ChannelUpdate.handle(data).updated ?? null
+      // Its type is no longer a guess, which entry.js marks as partial.
+      delete cached.partial
+      return addChannel(data, ...rest)
+    }
     // Ready, so discord.js handles forwarded events at once instead of queueing them.
     this.ws.status = real.Status.Ready
     // The bot host holds the Gateway connection and sends commands, like setPresence, for it.

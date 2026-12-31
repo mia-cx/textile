@@ -216,7 +216,8 @@ discord.js would have cached with its own intents:
   host has it, so `member.voice.channel` works, and a `voiceStateUpdate`'s old state is the
   channel they left or moved from (see [Reading events](#reading-events));
 - for `messageUpdate` and `messageDelete`, the message as it was, so a deleted message's content
-  is readable. Without `MessageContent`, its content follows the rule for new messages.
+  is readable. Without `MessageContent`, its content follows the rule for new messages;
+- whatever the intents, the type of the event's channel, so `message.channel.isThread()` is right.
 
 The bot host keeps up to 4 MiB of cache per bot, voice states included, and the last 50 messages
 of each channel. Past that, it forgets the least recently used messages first, then members,
@@ -267,8 +268,18 @@ Other events read the same way. An update's state before is the bot host's cache
 channel, thread, role, or message as it was, or the guild for `guildUpdate`. Without one, it is
 a stand-in that knows only its IDs and a channel's type, so keep what you must compare against
 in KV. A delete hands over the cached object, or else what Discord sends: a deleted channel in
-full, a deleted role by its ID. Pins, invites, and webhook updates name their channel without
-its type, so an uncached one stands in as a text channel; use its `id`.
+full, a deleted role by its ID.
+
+Reactions, deletes, pins, invites, and webhook updates name their channel without its type. When
+the bot host doesn't know the type either, as right after it resumes a session, a partial text
+channel stands in. Fetch it before you rely on what kind of channel it is:
+
+```ts
+client.on(Events.MessageReactionAdd, async ({ message }) => {
+  if (message.channel.partial) await message.channel.fetch()
+  if (message.channel.isThread()) await message.channel.setArchived(true)
+})
+```
 
 `guildCreate` fires when the bot joins a guild and for each of its guilds whenever its Gateway
 session starts afresh: on startup, after a disconnect it can't resume, and when its workflows'
@@ -686,7 +697,8 @@ removes one. A value a run reads is redacted from its logs and errors.
 
 `agents.connect(client, 'helper')`, with `agents` from `textile`, passes direct messages to the bot
 and messages that mention it to an agent running on someone's own computer, which answers in
-Discord by itself. [Talk to your agent](agents.md) sets it up.
+Discord by itself. [Talk to your agent](agents.md) sets it up. `agents.deliver(name, event)` hands
+an event of your own to [a program you wrote](agents.md#reach-a-program-of-your-own).
 
 ### Discord Activities
 
