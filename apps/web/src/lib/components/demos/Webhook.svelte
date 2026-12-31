@@ -1,5 +1,5 @@
 <script lang="ts">
-import { ROUTE, SECRET } from '$lib/landing'
+import { ROUTE, SECRET } from '#lib/landing.ts'
 import Message from '../discord/Message.svelte'
 import { today } from '../discord/time'
 import Window from '../discord/Window.svelte'

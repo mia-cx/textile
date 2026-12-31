@@ -1,6 +1,6 @@
 import { type Cookies, error, redirect } from '@sveltejs/kit'
-import { authFetch, signInConfig } from '$lib/server/auth'
-import { endSession } from '$lib/server/session'
+import { authFetch, signInConfig } from '#lib/server/auth.ts'
+import { endSession } from '#lib/server/session.ts'
 
 /** A bot the signed-in person manages, as the auth server's dashboard API lists it. */
 export interface DashboardBot {

@@ -1,6 +1,6 @@
 import { redirect } from '@sveltejs/kit'
-import { FAILED, FLOW_COOKIE, type Flow, home, redeem, signInConfig } from '$lib/server/auth'
-import { cookieOptions, unseal, writeSession } from '$lib/server/session'
+import { FAILED, FLOW_COOKIE, type Flow, home, redeem, signInConfig } from '#lib/server/auth.ts'
+import { cookieOptions, unseal, writeSession } from '#lib/server/session.ts'
 import type { RequestHandler } from './$types'
 
 /**

@@ -1,5 +1,5 @@
-import { markdownPath } from '$lib/markdown-paths'
-import { PAGES } from '$lib/site'
+import { markdownPath } from '#lib/markdown-paths.ts'
+import { PAGES } from '#lib/site.ts'
 import { type DocsPage, docsPages } from './docs'
 
 const SUMMARY =

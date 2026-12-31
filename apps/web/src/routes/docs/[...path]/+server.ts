@@ -1,6 +1,6 @@
 import { redirect } from '@sveltejs/kit'
-import { pageOf } from '$lib/markdown-paths'
-import { DOCS_BASE } from '$lib/server/docs'
+import { pageOf } from '#lib/markdown-paths.ts'
+import { DOCS_BASE } from '#lib/server/docs.ts'
 import type { RequestHandler } from './$types'
 
 /** Svartz writes each docs page at `<path>/index.html`; this route adds the slash itself, below. */

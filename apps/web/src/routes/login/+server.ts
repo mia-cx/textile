@@ -7,8 +7,8 @@ import {
   home,
   signInConfig,
   startFlow,
-} from '$lib/server/auth'
-import { cookieOptions, seal } from '$lib/server/session'
+} from '#lib/server/auth.ts'
+import { cookieOptions, seal } from '#lib/server/session.ts'
 import type { RequestHandler } from './$types'
 
 /** Sends the person to the auth server to sign in, unless they already are. The flow waits in a short sealed cookie. */
@@ -26,5 +26,7 @@ export const GET: RequestHandler = async ({ url, cookies, locals }) => {
     ...cookieOptions,
     maxAge: FLOW_SECONDS,
   })
-  redirect(303, await authorizeUrl(issuer, url.origin, flow))
+  redirect(303, await authorizeUrl(issuer, url.origin, flow), {
+    external: [new URL(issuer).origin],
+  })
 }

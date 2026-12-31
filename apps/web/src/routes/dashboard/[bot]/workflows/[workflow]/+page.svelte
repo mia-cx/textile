@@ -1,8 +1,8 @@
 <script lang="ts">
+import Code from '#lib/components/Code.svelte'
+import { by, OUTCOMES, took, when } from '#lib/dashboard.ts'
+import { pending } from '#lib/pending.svelte.ts'
 import { enhance } from '$app/forms'
-import Code from '$lib/components/Code.svelte'
-import { by, OUTCOMES, took, when } from '$lib/dashboard'
-import { pending } from '$lib/pending.svelte'
 import type { PageProps } from './$types'
 
 let { data, form }: PageProps = $props()

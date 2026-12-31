@@ -19,12 +19,14 @@ let {
   children: Snippet
 } = $props()
 
-const effectiveLabel = new Date(`${effective}T00:00:00Z`).toLocaleDateString('en-GB', {
-  day: 'numeric',
-  month: 'long',
-  year: 'numeric',
-  timeZone: 'UTC',
-})
+const effectiveLabel = $derived(
+  new Date(`${effective}T00:00:00Z`).toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }),
+)
 </script>
 
 <Seo {path} />

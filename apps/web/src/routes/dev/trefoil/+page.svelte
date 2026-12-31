@@ -1,7 +1,7 @@
 <script lang="ts">
 import { onMount } from 'svelte'
-import Trefoil from '$lib/threads/Trefoil.svelte'
-import { MARK, type Mark } from '$lib/threads/trefoil'
+import Trefoil from '#lib/threads/Trefoil.svelte'
+import { MARK, type Mark } from '#lib/threads/trefoil.ts'
 
 /**
  * Textile's mark, alone on the site's ink, in development only: `pnpm logo` captures it into static/icons. `?size=` sets

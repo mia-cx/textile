@@ -1,10 +1,10 @@
 <script lang="ts">
 import '../app.css'
+import PageMarkdown from '#lib/components/PageMarkdown.svelte'
+import { GITHUB_URL } from '#lib/site.ts'
+import Trefoil from '#lib/threads/Trefoil.svelte'
+import { SMALL_MARK } from '#lib/threads/trefoil.ts'
 import { page } from '$app/state'
-import PageMarkdown from '$lib/components/PageMarkdown.svelte'
-import { GITHUB_URL } from '$lib/site'
-import Trefoil from '$lib/threads/Trefoil.svelte'
-import { SMALL_MARK } from '$lib/threads/trefoil'
 
 let { data, children } = $props()
 
