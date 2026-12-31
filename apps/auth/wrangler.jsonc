@@ -68,6 +68,8 @@
       "workers_dev": false,
       "preview_urls": false,
       "observability": { "enabled": true, "redact_query_string": true },
+      // Each minute, central writes its allowlist to storage, which open voice and agent sockets are checked against.
+      "triggers": { "crons": ["* * * * *"] },
       // Environments don't inherit bindings. Staging saves no emails, so it has no waitlist database.
       // `BUNDLER` and `DISPATCH` build and run scripts, publish probes, and workflows for the tools that run here.
       "services": [
@@ -128,6 +130,8 @@
     "production": {
       "workers_dev": false,
       "preview_urls": false,
+      // As staging's.
+      "triggers": { "crons": ["* * * * *"] },
       // Route patterns match the query string too, so the paths that carry one end in `*`. The dispatch Worker takes
       // `/workflows/*` (apps/dispatch).
       "routes": [
