@@ -6,15 +6,17 @@ import { type FSWatcher, watch } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { parseEnv } from 'node:util'
-import { loadRuntime, projectBundler, ScriptBuildError } from '@textile/isolate'
 import {
   causeOf,
   failure,
+  projectBundler,
   redactor,
   reportedOutcome,
+  ScriptBuildError,
   scriptModule,
   withSecrets,
-} from '@textile/isolate/cloud'
+} from '@textile/isolate/dev'
+import { loadRuntime } from '@textile/isolate/runtime'
 import { findBot } from './bot.ts'
 import { CONFIG_FILE, readConfig, targetOf, type WorkflowConfig } from './config.ts'
 import { type DeployOptions, deploy } from './deploy.ts'

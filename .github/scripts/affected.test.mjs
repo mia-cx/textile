@@ -81,6 +81,8 @@ const scratch = (t) => {
     ['apps/auth', ['packages/core', 'packages/storage']],
     ['apps/server', ['packages/core', 'packages/storage']],
     ['apps/broker', ['packages/core'], ['packages/storage']],
+    ['packages/isolate', ['packages/core']],
+    ['apps/cli', [], ['packages/isolate']],
     ['apps/web'],
     ['apps/docs'],
   ]) {
@@ -141,6 +143,7 @@ const EVERYTHING = {
   tests: '',
   site: 'true',
   catalog: 'true',
+  cli: 'true',
   images: '["server","web","storage"]',
 }
 
@@ -166,6 +169,7 @@ test('a pull request checks and builds what it changed and what depends on it', 
     tests: ['--passWithNoTests', ...tests].join(' '),
     site: 'false',
     catalog: 'false',
+    cli: 'false',
     images: JSON.stringify(images),
     ...more,
   })
@@ -180,11 +184,20 @@ test('a pull request checks and builds what it changed and what depends on it', 
       ['server', 'storage'],
     ),
   )
-  // Docs are built into the site, and one page is served by the server and central as well.
-  assert.deepEqual(pullRequest('apps/docs/content/voice.md'), only([], ['web'], { site: 'true' }))
+  // The CLI's npm package has the isolate package and what that needs inside it.
+  assert.deepEqual(
+    pullRequest('packages/isolate/src/bundle.ts'),
+    only(['apps/auth/', 'apps/cli/', 'apps/server/', 'packages/isolate/'], [], { cli: 'true' }),
+  )
+  // Docs are built into the site, the CLI's tests check their examples, and one page is served by the
+  // server and central as well.
+  assert.deepEqual(
+    pullRequest('apps/docs/content/voice.md'),
+    only(['apps/cli/'], ['web'], { site: 'true' }),
+  )
   assert.deepEqual(
     pullRequest('apps/docs/content/building-bots.md'),
-    only(['apps/auth/', 'apps/server/'], ['server', 'web'], { site: 'true' }),
+    only(['apps/auth/', 'apps/cli/', 'apps/server/'], ['server', 'web'], { site: 'true' }),
   )
   // Tests run the root's scripts, and nothing ships them.
   assert.deepEqual(pullRequest('scripts/agent.mjs'), only(['apps/auth/', 'apps/server/']))
@@ -223,9 +236,10 @@ test('main checks everything since the last commit that passed', (t) => {
   assert.deepEqual(check(), {
     everything: 'false',
     code: 'true',
-    tests: '--passWithNoTests apps/server/',
+    tests: '--passWithNoTests apps/cli/ apps/server/',
     site: 'true',
     catalog: 'false',
+    cli: 'false',
     images: '["server","web"]',
   })
   pass()
@@ -237,6 +251,7 @@ test('main checks everything since the last commit that passed', (t) => {
     tests: '--passWithNoTests',
     site: 'false',
     catalog: 'false',
+    cli: 'false',
     images: '["server","web"]',
   })
   deployed('staging-gke')

@@ -43,6 +43,7 @@ jobs:
       deployments: read
     outputs:
       catalog: ${{ steps.scope.outputs.catalog }}
+      cli: ${{ steps.scope.outputs.cli }}
       images: ${{ steps.scope.outputs.images }}
     steps:
       # All commits, without the contents of older files.
@@ -120,7 +121,7 @@ jobs:
   package:
     name: Package
     needs: check
-    if: needs.check.outputs.catalog == 'true'
+    if: needs.check.outputs.catalog == 'true' || needs.check.outputs.cli == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -136,7 +137,12 @@ jobs:
 
       # Packs @mia-cx/discord-catalog, installs the tarball in a workspace of its own, and runs it
       # in workerd with nodejs_compat off.
-      - run: pnpm package:verify
+      - if: needs.check.outputs.catalog == 'true'
+        run: pnpm package:verify
+
+      # Packs @mia-cx/textile, installs the tarball as `npm install -g` does, and runs a new bot with it.
+      - if: needs.check.outputs.cli == 'true'
+        run: pnpm cli:verify
 
   images:
     name: ${{ matrix.image }} (${{ matrix.platform.arch }})

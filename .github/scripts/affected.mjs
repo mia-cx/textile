@@ -9,6 +9,7 @@
 //       tests=<arguments>   for `pnpm test`; none means every test
 //       site=true|false     whether `pnpm site:check` has anything to check
 //       catalog=true|false  whether the published catalog package is affected
+//       cli=true|false      whether the npm package of the CLI is affected
 //       images=<JSON>       the images to build
 //   node affected.mjs deploy <deployment>
 //     deploy=true|false: whether HEAD changes that staging deployment since its last success.
@@ -72,7 +73,11 @@ const undeclared = {
       /^(apps|packages)\/[^/]+\/(wrangler\.jsonc|\.dev\.vars\.example)$/,
     ],
   },
-  'apps/cli': { tests: [/^apps\/docs\/content\//, /^packages\/isolate\/(runtime|src)\//] },
+  'apps/cli': {
+    // Bundled into its npm package, whose manifest can name only what npm has.
+    ships: ['packages/isolate'],
+    tests: [/^apps\/docs\/content\//, /^packages\/isolate\/(runtime|src)\//],
+  },
   'apps/dispatch': { tests: ['apps/broker', /^apps\/auth\/test\/workerd\.ts$/] },
 }
 
@@ -233,6 +238,7 @@ const check = () => {
         : '',
     site: site.some((directory) => checks.includes(directory)),
     catalog: checks.includes('packages/discord-catalog'),
+    cli: deploys('apps/cli'),
     images: JSON.stringify(
       Object.keys(images).filter(
         (image) => deploys(deployments[images[image]]) || undeployed(images[image]),

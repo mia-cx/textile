@@ -15,7 +15,13 @@ that ship it. The storage Worker (`packages/storage`) is one of them: every rele
 change to it names `@textile/server`. Merging into `main` collects the notes into the `chore(release): version apps` PR,
 and merging that PR deploys production. See [Releasing](../ops/production.md#releasing).
 
-`@mia-cx/discord-catalog` is the one exception: it publishes to npm on its own, outside
-Changesets. To release a catalog change, bump `version` in `packages/discord-catalog/package.json`
-and push a `discord-catalog-v<version>` tag naming that version, which runs
-`.github/workflows/npm-publish.yml`.
+Two packages publish to npm on their own, outside Changesets. To release one, bump `version` in its
+`package.json`, merge that, and push a tag naming the version:
+
+| Package | Version in | Tag | Workflow |
+| --- | --- | --- | --- |
+| `@mia-cx/discord-catalog` | `packages/discord-catalog/package.json` | `discord-catalog-v<version>` | `.github/workflows/npm-publish.yml` |
+| `@mia-cx/textile`, the CLI | `apps/cli/package.json` | `cli-v<version>` | `.github/workflows/npm-publish-cli.yml` |
+
+The CLI has [Textile's own packages inside it](../ops/production.md#publishing-the-cli), so a change to
+`packages/isolate` reaches people who have it only with a new version.

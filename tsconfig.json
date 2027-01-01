@@ -50,6 +50,9 @@
       "path": "./apps/cli"
     },
     {
+      "path": "./apps/cli/scripts"
+    },
+    {
       "path": "./apps/broker"
     },
     {

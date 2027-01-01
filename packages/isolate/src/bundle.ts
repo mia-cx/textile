@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { builtinModules, createRequire } from 'node:module'
+import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   type Bundler,
@@ -42,10 +43,11 @@ const stubs: Plugin = {
   },
 }
 
-/** The runtime file `name` and what it imports, as one CommonJS module. */
+/** The runtime file `name` and what it imports, as one CommonJS module, with the files it came from. */
 const bundled = async (name: string) => {
-  const { outputFiles } = await esbuild.build({
+  const { outputFiles, metafile } = await esbuild.build({
     ...WORKERD,
+    metafile: true,
     entryPoints: [runtimeFile(name)],
     // Keeps esbuild's source comments relative to runtime/, whatever the relay's cwd.
     absWorkingDir: runtimeFile(''),
@@ -55,27 +57,41 @@ const bundled = async (name: string) => {
   })
   const [output] = outputFiles
   if (output === undefined) throw new Error('esbuild produced no output.')
-  return output.text
+  return {
+    source: output.text,
+    files: Object.keys(metafile.inputs).map((file) => resolve(runtimeFile(''), file)),
+  }
 }
 
 /**
- * discord.js with the shim's Client, bundled once per process as a CommonJS module. CommonJS, so a
- * script's named imports become property reads and need no static export list. `textile` holds
- * what a workflow has beyond discord.js, such as its KV store, with the rules of settings.ts in it.
+ * discord.js with the shim's Client, bundled as a CommonJS module. CommonJS, so a script's named
+ * imports become property reads and need no static export list. `textile` holds what a workflow has
+ * beyond discord.js, such as its KV store, with the rules of settings.ts in it. `files` are the files
+ * bundled, for whoever ships the modules to ship their licences too.
  */
-let runtime: Promise<ReadonlyArray<ScriptModule>> | undefined
-export const loadRuntime = (): Promise<ReadonlyArray<ScriptModule>> => {
-  runtime ??= Promise.all([
+export const buildRuntime = async (): Promise<{
+  readonly modules: ReadonlyArray<ScriptModule>
+  readonly files: ReadonlyArray<string>
+}> => {
+  const [entry, shim, textile] = await Promise.all([
     readFile(runtimeFile('entry.js'), 'utf8'),
     bundled('shim.js'),
     bundled('textile.js'),
-  ]).then(
-    ([entry, shim, textile]): ReadonlyArray<ScriptModule> => [
+  ])
+  return {
+    modules: [
       { name: 'entry.js', type: 'esModule', source: entry },
-      { name: 'discord.js', type: 'commonJsModule', source: shim },
-      { name: 'textile', type: 'commonJsModule', source: textile },
+      { name: 'discord.js', type: 'commonJsModule', source: shim.source },
+      { name: 'textile', type: 'commonJsModule', source: textile.source },
     ],
-  )
+    files: [...shim.files, ...textile.files],
+  }
+}
+
+/** The runtime's modules, built once per process. */
+let runtime: Promise<ReadonlyArray<ScriptModule>> | undefined
+export const loadRuntime = (): Promise<ReadonlyArray<ScriptModule>> => {
+  runtime ??= buildRuntime().then(({ modules }) => modules)
   // A failed build is forgotten, so the next run builds again; runs waiting on it share its error.
   const building = runtime
   building.catch(() => {

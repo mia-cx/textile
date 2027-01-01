@@ -2,20 +2,47 @@
   "name": "@mia-cx/textile",
   "version": "0.1.0",
   "private": true,
-  "description": "Deploy hand-written Discord bots to Textile from a terminal.",
+  "description": "Deploy Discord bots to Textile from a terminal, and run them on your own computer.",
   "license": "MPL-2.0",
+  "homepage": "https://textile.cx/docs/cli",
+  "bugs": "https://github.com/mia-cx/textile/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mia-cx/textile.git",
+    "directory": "apps/cli"
+  },
+  "keywords": [
+    "discord",
+    "discord-bot",
+    "discord.js",
+    "textile",
+    "cli"
+  ],
   "type": "module",
   "bin": {
     "textile": "./dist/bin.js"
   },
+  "files": [
+    "dist",
+    "types",
+    "THIRD_PARTY_NOTICES.txt"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
   "dependencies": {
-    "@textile/isolate": "workspace:*",
     "esbuild": "0.28.1",
     "miniflare": "5.20261216.0",
-    "smol-toml": "1.9.1",
     "workerd": "1.20261030.1"
   },
   "devDependencies": {
-    "discord.js": "14.27.0"
+    "@textile/isolate": "workspace:*",
+    "@types/ws": "8.18.2",
+    "discord.js": "14.27.0",
+    "smol-toml": "1.9.1",
+    "ws": "8.23.4"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
