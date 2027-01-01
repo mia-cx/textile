@@ -235,16 +235,19 @@ grant; answering them takes the `interaction` and `webhook` families.
 - **What changes in Discord.** Commands are global. Enabling adds or replaces each by its name and
   type, and removes those the workflow no longer declares. Commands it never declared stay, such as
   ones a script registered. A command that didn't change costs no call, since Discord limits how
-  many an application creates in a day.
+  many an application creates in a day. At Discord's limit on how many it has, replacing one with
+  another name fails until you enable a revision without the old one.
 - **When a workflow stops.** Disabling or deleting it removes its commands. Rolling back registers
   the older revision's, and removes the rest.
 - **One workflow for each command.** Enabling a workflow fails while another enabled one declares the
   same command, and names that one.
 - **When Discord refuses a command.** The new revision isn't enabled, the one before keeps running, and
   the error says which command and why, and which were registered by then. Enable it again to go on
-  from there, or enable the one before to put its commands back.
+  from there, or enable the one before to put its commands back. Enabling also stops after 80 seconds,
+  and goes on the same way.
 - **When a command can't be removed.** The workflow runs, or has stopped, as you asked, and the error
-  names what Discord still shows. Do the same again to remove it.
+  names what Discord may still show. Textile removes it the next time any of the bot's workflows is
+  enabled, disabled, or deleted.
 - **When something else removed a command.** Textile doesn't notice. Disable the workflow and enable it
   again.
 

@@ -14,20 +14,22 @@ export interface WorkflowCommands {
   readonly commands: ReadonlyArray<DeclaredCommand>
 }
 
-/** A command as a workflow last registered it with Discord. */
-export interface RegisteredCommand {
-  readonly workflowName: string
-  /** Discord's ID for it. */
-  readonly id: string
-  readonly command: DeclaredCommand
+/** What names a command: a bot has only one of each type and name. */
+export type CommandName = Pick<DeclaredCommand, 'name' | 'type'>
+
+/** A command a workflow registered with Discord. */
+export interface RegisteredCommand extends CommandName {
+  /** Discord's ID for it, or null while none was heard. */
+  readonly id: string | null
+  /** The command as Discord last took it, or null once it was asked to change or remove it since. */
+  readonly command: DeclaredCommand | null
 }
 
 const MENUS: Readonly<Record<number, string>> = {
   2: 'user menu',
   3: 'message menu',
-  4: 'entry point',
 }
 
 /** A command as people know it: `/shop`, or `Report (message menu)`. */
-export const commandLabel = ({ name, type }: Pick<DeclaredCommand, 'name' | 'type'>) =>
+export const commandLabel = ({ name, type }: CommandName) =>
   MENUS[type] === undefined ? `/${name}` : `${name} (${MENUS[type]})`

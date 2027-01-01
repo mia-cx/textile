@@ -28,6 +28,11 @@ export interface DiscordRequest {
   readonly auditLogReason?: string
   /** Groups rate-guard accounting. Derived from the catalog once phase 2 lands. */
   readonly operationFamily: string
+  /**
+   * When to give it up, in epoch milliseconds, wherever it waits. Past it, nothing is sent: the caller
+   * went on without it.
+   */
+  readonly deadline?: number
   /** False sends no bot token, for routes that carry their own, such as interaction replies. */
   readonly auth?: false
 }
@@ -189,6 +194,13 @@ const perform = (
       // The caller's cancellation signal, when there is a caller.
       const callerSignal = yield* requestSignal
 
+      const deadline =
+        req.deadline === undefined
+          ? undefined
+          : req.deadline <= Date.now()
+            ? AbortSignal.abort()
+            : AbortSignal.timeout(req.deadline - Date.now())
+
       const runSync = Effect.runSyncWith(yield* Effect.context<never>())
       const result = yield* Effect.tryPromise({
         // Cancelling the caller or interrupting this effect, such as by a timeout, aborts the
@@ -206,10 +218,9 @@ const perform = (
                   appendToFormData: true,
                 }),
             ...(req.auditLogReason === undefined ? {} : { reason: req.auditLogReason }),
-            signal:
-              callerSignal === undefined
-                ? interrupted
-                : AbortSignal.any([interrupted, callerSignal]),
+            signal: AbortSignal.any(
+              [interrupted, callerSignal, deadline].filter((signal) => signal !== undefined),
+            ),
             auth: false,
             ...(req.auth === false
               ? {}
@@ -231,7 +242,8 @@ const perform = (
             }
           })
         },
-        catch: (cause) => cause,
+        catch: (cause) =>
+          deadline?.aborted ? new Error('Discord took too long to answer.') : cause,
       }).pipe(
         Effect.catch((cause) =>
           Effect.gen(function* () {

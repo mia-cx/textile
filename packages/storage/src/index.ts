@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import type { DeclaredCommand, RegisteredCommand, WorkflowCommands } from './commands.ts'
+import type {
+  CommandName,
+  DeclaredCommand,
+  RegisteredCommand,
+  WorkflowCommands,
+} from './commands.ts'
 import type { InvitedPerson, InviteLink, InviteState, NewInviteLink, OwnInvite } from './invites.ts'
 import type { RepositoryToken, StoredRepository } from './repositories.ts'
 import type { SealedFor } from './terms.ts'
@@ -15,6 +20,7 @@ import {
 } from './wire.ts'
 
 export {
+  type CommandName,
   commandLabel,
   type DeclaredCommand,
   type RegisteredCommand,
@@ -914,10 +920,19 @@ export interface Storage {
   readonly declaredCommands: (botId: string) => Promise<ReadonlyArray<WorkflowCommands>>
   /** What the bot's workflows registered with Discord and didn't remove since. */
   readonly registeredCommands: (botId: string) => Promise<ReadonlyArray<RegisteredCommand>>
-  /** Note a command Discord took, in place of any of its name and type, whose ever it was. */
-  readonly storeRegisteredCommand: (botId: string, registered: RegisteredCommand) => Promise<void>
-  /** Forget the command of Discord's ID `id`, once Discord has it no more. */
-  readonly deleteRegisteredCommand: (botId: string, id: string) => Promise<void>
+  /**
+   * Note that Discord is about to be asked to make, change, or remove a command, so that it counts as
+   * unknown until one of the two below says how that ended.
+   */
+  readonly changeRegisteredCommand: (botId: string, command: CommandName) => Promise<void>
+  /** Note that Discord took `command` as its `id`, in place of any other of that name or ID. */
+  readonly storeRegisteredCommand: (
+    botId: string,
+    id: string,
+    command: DeclaredCommand,
+  ) => Promise<void>
+  /** Forget a command, once Discord has none that a workflow registered. */
+  readonly deleteRegisteredCommand: (botId: string, command: CommandName) => Promise<void>
   /** Each enabled workflow of the bot whose running revision declares features, by name. */
   readonly declaredSettings: (botId: string) => Promise<ReadonlyArray<DeclaredSettings>>
   /**
@@ -1223,6 +1238,7 @@ const REMOTE = {
   listWorkflowValues: true,
   declaredCommands: true,
   registeredCommands: true,
+  changeRegisteredCommand: true,
   storeRegisteredCommand: true,
   deleteRegisteredCommand: true,
   declaredSettings: true,

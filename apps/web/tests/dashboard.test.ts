@@ -189,8 +189,8 @@ const WORKFLOWS = {
       source: "client.on('messageCreate', greet)",
       packages: ['ms@2.1.3'],
       events: ['messageCreate'],
+      // Nothing of its commands, as central from before them answers.
       schedules: [],
-      commands: ['/greet'],
       route: true,
       activity: false,
       grants: { families: ['message'], operations: [], hosts: ['api.test'], agents: [] },
@@ -288,7 +288,6 @@ it('keeps a bot online or lets it go offline, and says so when its workflows kee
     events: ['messageCreate'],
     route: null,
     schedules: [],
-    commands: [],
   }
   const held = await show(SOLUM, [{ name: 'greeter', latestRevision: 1, enabled }])
   expect(held).toContain('Enabled workflows keep it online.')

@@ -495,9 +495,23 @@ const naming = (what, check) => {
   }
 }
 
+/** Check the names and descriptions of `options`, and of those inside them, as builders check theirs. */
+const checkOptions = (what, options) => {
+  for (const [at, option] of (options ?? []).entries()) {
+    const which = `${what}.options[${at}]${typeof option.name === 'string' ? ` (${option.name})` : ''}`
+    checkNamed(which, option)
+    checkOptions(which, option.options)
+  }
+}
+
+const checkNamed = (what, { name, description }) => {
+  naming(`${what}: its name`, () => SlashCommandAssertions.validateName(name))
+  naming(`${what}: its description`, () => SlashCommandAssertions.validateDescription(description))
+}
+
 /**
  * A client's own commands as Discord's API takes them, made by discord.js as it makes those given
- * to `commands.create`, and a plain object's name and description checked as its builders check theirs.
+ * to `commands.create`, and the names and descriptions in a plain object checked as its builders check theirs.
  */
 const commandsOf = (client) => {
   const commands = client.options.commands ?? []
@@ -509,14 +523,12 @@ const commandsOf = (client) => {
   return commands.map((declared, at) => {
     const what = `commands[${at}]${typeof declared?.name === 'string' ? ` (${declared.name})` : ''}`
     const command = naming(what, () => ApplicationCommandManager.transformCommand(declared))
-    const { name, description, type = ApplicationCommandType.ChatInput } = command
+    const type = command.type ?? ApplicationCommandType.ChatInput
     if (type === ApplicationCommandType.ChatInput) {
-      naming(`${what}: its name`, () => SlashCommandAssertions.validateName(name))
-      naming(`${what}: its description`, () =>
-        SlashCommandAssertions.validateDescription(description),
-      )
+      checkNamed(what, command)
+      checkOptions(what, command.options)
     } else {
-      naming(`${what}: its name`, () => ContextMenuCommandAssertions.validateName(name))
+      naming(`${what}: its name`, () => ContextMenuCommandAssertions.validateName(command.name))
     }
     return { ...command, type }
   })

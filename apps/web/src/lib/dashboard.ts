@@ -93,7 +93,7 @@ export const revisionFacts = (revision: Revision) =>
   facts([
     ['Events', revision.events],
     ['Schedules', revision.schedules],
-    ['Commands', revision.commands],
+    ['Commands', revision.commands ?? []],
     ...usesOf(revision),
     [
       'Public',
@@ -116,7 +116,7 @@ export const runningLimit = (workflows: ReadonlyArray<WorkflowSummary>): Limit =
       operations: [
         ...new Set([
           ...all(({ grants }) => grants.operations),
-          ...(running.some(({ commands }) => commands.length > 0) ? [REGISTERS_COMMANDS] : []),
+          ...(running.some(({ commands = [] }) => commands.length > 0) ? [REGISTERS_COMMANDS] : []),
         ]),
       ].sort(),
       hosts: all(({ grants }) => grants.hosts),

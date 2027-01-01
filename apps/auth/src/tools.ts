@@ -28,7 +28,7 @@ import { BodyValidators, DiscordRest, relayTools } from '@textile/discord-api/re
 import { remoteDiscordRest, restErrorOf } from '@textile/discord-api/remote'
 import {
   buildingBotsGuideResource,
-  COMMANDS_WITHIN_MS,
+  CHANGE_ENDS_WITHIN_MS,
   type DeployManager,
   type DispatchConnection,
   defineScriptRun,
@@ -84,8 +84,9 @@ const NEVER = new AbortController().signal
 /** Why a bot can't be let go offline. */
 const HELD_BY_WORKFLOWS = 'Enabled workflows keep it online. Disable them first.'
 /**
- * How long past its own timeout a script or probe may hold its bot's turn, should its request
- * vanish without ending it: room for the upload to the dispatch Worker.
+ * How long past its own timeout a script, probe, or change may hold its bot's turn, should its request
+ * vanish without ending it: room for the upload to the dispatch Worker, or for a change to store what
+ * its last Discord call did, or to switch revisions.
  */
 const TURN_GRACE_MS = 60_000
 
@@ -227,7 +228,7 @@ export const workflowsOn = async (code: AgentCode, bots: DurableObjectNamespace<
         )
       ).outcome,
     validators,
-    inTurn: (botId, work) => inTurn(bots, botId, 'change', COMMANDS_WITHIN_MS, work),
+    inTurn: (botId, work) => inTurn(bots, botId, 'change', CHANGE_ENDS_WITHIN_MS, work),
     scan: remoteScriptTools(code.bundler).scanSource,
     secrets: {
       // Sealed by the broker, which holds the secret key; nothing here does.

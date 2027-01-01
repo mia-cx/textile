@@ -50,6 +50,34 @@ describe('DiscordRest', () => {
     limiter.close()
   })
 
+  it('gives a request up at its deadline, and never sends one whose deadline passed', async () => {
+    let sent = 0
+    const limiter = createRateLimiter(
+      { timeoutMs: 10_000, retries: 2, maxRateLimitWaitMs: 1_000 },
+      async (_input, init) => {
+        init?.signal?.throwIfAborted()
+        sent += 1
+        return new Promise((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+        })
+      },
+    )
+    const get = (deadline: number) =>
+      Effect.flatMap(DiscordRest, (rest) =>
+        rest.request({ method: 'GET', route: '/users/@me', operationFamily: 'test', deadline }),
+      ).pipe(
+        Effect.provide(DiscordRest.shared(Redacted.make('bot-token'), limiter)),
+        Effect.flip,
+        Effect.runPromise,
+      )
+
+    expect((await get(Date.now() + 50)).message).toBe('Discord took too long to answer.')
+    expect(sent).toBe(1)
+    await get(Date.now() - 1)
+    expect(sent).toBe(1)
+    limiter.close()
+  })
+
   it('says how long Discord asked to wait when a rate limit is too long to wait out', async () => {
     const limiter = createRateLimiter(
       { timeoutMs: 1_000, retries: 0, maxRateLimitWaitMs: 1_000 },

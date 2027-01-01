@@ -67,7 +67,7 @@ const recordingDispatch = (storage: Storage) => {
       if (failing.route !== undefined) throw new Error(failing.route)
       return new Response(`${name} answered ${request.method}`, { status: 201 })
     },
-    // Every probe there finds a listener for messages.
+    // Every probe there finds a listener for messages, and, as before commands, says nothing of them.
     script: async (script) => {
       scripts.push(script)
       const result = {
@@ -75,7 +75,6 @@ const recordingDispatch = (storage: Storage) => {
         intents: GUILD_MESSAGES,
         route: false,
         schedules: [],
-        commands: [],
         settings: [],
       }
       return { outcome: { outcome: 'completed', result, logs: [] }, denied: [] }

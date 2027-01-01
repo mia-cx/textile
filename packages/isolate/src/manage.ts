@@ -28,7 +28,7 @@ import {
   activityFiles,
   activityTarget,
 } from './activities.ts'
-import { checkCommands, commandsOf } from './commands.ts'
+import { checkCommands, commandsOf, LEFT_FOR_LATER } from './commands.ts'
 import { checkScheduleFloor, MIN_SCHEDULE_INTERVAL_MINUTES, parseCron } from './cron.ts'
 import {
   type DatabaseAnswer,
@@ -180,9 +180,9 @@ export interface WorkflowManager {
    * before keeps running. `check` throws to refuse the very revision that would run.
    *
    * The commands it declares are registered next, before it runs: when Discord refuses one, the
-   * revision before keeps running too. Those it no longer declares are removed once it runs, and it
-   * keeps running when that fails. Either way this rejects with what is left to do, and enabling it
-   * again does that.
+   * revision before keeps running too, and enabling it again goes on from there. Commands that no
+   * enabled workflow declares are removed once it runs, and it keeps running when that fails, which
+   * rejects with what is left.
    */
   readonly enable: (
     caller: WorkflowCaller,
@@ -192,8 +192,8 @@ export interface WorkflowManager {
     check?: (revision: WorkflowRevision) => Promise<void>,
   ) => Promise<WorkflowRevision>
   /**
-   * Stop the workflow, whatever Discord says, then remove the commands it declared. Rejects when
-   * any is left, which disabling it again removes.
+   * Stop the workflow, whatever Discord says, then remove the commands no enabled workflow declares.
+   * Rejects when any is left, which the bot's next change removes.
    */
   readonly disable: (caller: WorkflowCaller, name: string) => Promise<void>
   /** As `disable`, and delete it with its revisions. */
@@ -332,15 +332,10 @@ export const makeWorkflowManager = ({
   const runningOn = async (botId: string, name: string) =>
     dispatch === undefined ? undefined : running(botId, name)
 
-  /** Remove the commands workflow `name` declared, now that it is `stopped`. */
-  const withdrawAll = async (
-    caller: WorkflowCaller,
-    name: string,
-    stopped: 'disabled' | 'deleted',
-    again: string,
-  ) => {
-    const left = await commandsOf(storage, caller.discord, caller.botId, name).withdraw([])
-    if (left !== undefined) throw invalid(`Workflow ${name} is ${stopped}. ${left}`, again)
+  /** Remove the commands no enabled workflow declares, after the change `done` tells of. */
+  const sweepAfter = async (commands: ReturnType<typeof commandsOf>, done: string) => {
+    const left = await commands.sweep()
+    if (left !== undefined) throw invalid(`${done} ${left}`, LEFT_FOR_LATER)
   }
 
   /**
@@ -394,7 +389,8 @@ export const makeWorkflowManager = ({
       readonly intents: number
       readonly route: boolean
       readonly schedules: ReadonlyArray<unknown>
-      readonly commands: ReadonlyArray<unknown>
+      /** Missing from a dispatch Worker from before commands. */
+      readonly commands?: ReadonlyArray<unknown>
       readonly settings: ReadonlyArray<unknown>
     }
   }
@@ -467,7 +463,7 @@ export const makeWorkflowManager = ({
           `source: add a listener with client.on(), for one of ${[...WORKFLOW_EVENTS].join(', ')}, or ${SCHEDULE_EVENT}; or answer HTTP requests with export default { fetch(request) { ... } }.`,
         )
       }
-      const commands = await checkCommands(declared.commands, validators)
+      const commands = await checkCommands(validators, declared.commands)
       const files = checked?.files ?? []
       const published = await storage.publishWorkflow({
         botId: caller.botId,
@@ -584,6 +580,7 @@ export const makeWorkflowManager = ({
     },
 
     enable: async (caller, name, requested, applicationFlags, check) => {
+      const commands = commandsOf(storage, caller.discord, caller.botId)
       const revision = await storage.loadWorkflowRevision(caller.botId, name, requested)
       if (revision === undefined) {
         throw invalid(
@@ -595,8 +592,7 @@ export const makeWorkflowManager = ({
       }
       await check?.(revision)
       await refuseUnready(caller, revision, applicationFlags)
-      const commands = commandsOf(storage, caller.discord, caller.botId, name)
-      await commands.refuseTaken(revision.commands)
+      await commands.refuseTaken(name, revision.commands)
       const previous = await runningOn(caller.botId, name)
       // Uploaded before storage points at it, so a revision that can't run never replaces one
       // that does, and its first event, an interaction most of all, doesn't wait for it.
@@ -625,7 +621,7 @@ export const makeWorkflowManager = ({
             ? []
             : [`Registered for it already: ${taken.map(commandLabel).join(', ')}.`]),
           before === undefined
-            ? `The workflow stays disabled. Enable revision ${revision.revision} again to go on from there, or disable the workflow to remove what was registered.`
+            ? `The workflow stays disabled. Enable revision ${revision.revision} again to go on from there. ${LEFT_FOR_LATER}`
             : `Revision ${before} stays enabled and running. Enable revision ${revision.revision} again to go on from there, or revision ${before} to put its commands back.`,
         )
       }
@@ -644,11 +640,17 @@ export const makeWorkflowManager = ({
         const still = (await storage.declaredCommands(caller.botId)).find(
           ({ workflowName }) => workflowName === name,
         )
-        const left = await commands.withdraw(still?.commands ?? [])
+        const back = still && (await commands.register(still.commands))
+        const left = await commands.sweep()
         throw invalid(
           `Workflow ${name}, or its revision ${revision.revision}, was deleted or replaced while it was being enabled.`,
           'name: list workflows with discord_workflow_list, then enable it again.',
-          ...(left === undefined ? [] : [left]),
+          ...(back?.failed === undefined
+            ? []
+            : [
+                `The revision that runs still needs its commands back. ${back.failed} Enable that revision again to put them back.`,
+              ]),
+          ...(left === undefined ? [] : [left, LEFT_FOR_LATER]),
         )
       }
       await changed(caller.botId)
@@ -659,17 +661,15 @@ export const makeWorkflowManager = ({
           revision: previous.revision,
         })
       }
-      const left = await commands.withdraw(revision.commands)
-      if (left !== undefined) {
-        throw invalid(
-          `Revision ${revision.revision} of workflow ${name} is enabled and running. ${left}`,
-          `Enable revision ${revision.revision} again to remove what is left.`,
-        )
-      }
+      await sweepAfter(
+        commands,
+        `Revision ${revision.revision} of workflow ${name} is enabled and running.`,
+      )
       return revision
     },
 
     disable: async (caller, name) => {
+      const commands = commandsOf(storage, caller.discord, caller.botId)
       const previous = await runningOn(caller.botId, name)
       const disabled = await storage.setEnabledRevision(
         caller.botId,
@@ -686,24 +686,21 @@ export const makeWorkflowManager = ({
       if (previous !== undefined) {
         await retire({ botId: caller.botId, workflowId: previous.workflowId })
       }
-      await withdrawAll(caller, name, 'disabled', 'Disable it again to remove what is left.')
+      await sweepAfter(commands, `Workflow ${name} is disabled.`)
     },
 
     delete: async (caller, name) => {
+      const commands = commandsOf(storage, caller.discord, caller.botId)
       // A disabled workflow's user Workers went when it was disabled.
       const previous = await runningOn(caller.botId, name)
       if (!(await storage.deleteWorkflow(caller.botId, name, caller.actorId, caller.via))) {
-        // Deleted before, it may have left commands that Discord didn't remove then.
-        const registered = await storage.registeredCommands(caller.botId)
-        if (!registered.some(({ workflowName }) => workflowName === name)) {
-          throw invalid(`No workflow is named ${name}.`)
-        }
+        throw invalid(`No workflow is named ${name}.`)
       }
       await changed(caller.botId)
       if (previous !== undefined) {
         await retire({ botId: caller.botId, workflowId: previous.workflowId })
       }
-      await withdrawAll(caller, name, 'deleted', 'Delete it again to remove what is left.')
+      await sweepAfter(commands, `Workflow ${name} is deleted.`)
     },
 
     runs: (botId, query) =>

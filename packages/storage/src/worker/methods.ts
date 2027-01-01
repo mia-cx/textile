@@ -9,6 +9,7 @@ import type {
   ChangeSource,
   CheckIn,
   ClientGrant,
+  CommandName,
   DeclaredCommand,
   DeclaredSettings,
   DueSchedule,
@@ -1631,33 +1632,39 @@ export const methods = (env: Env) => {
     registeredCommands: async (botId: string): Promise<ReadonlyArray<RegisteredCommand>> => {
       const { results } = await db
         .prepare(
-          `SELECT workflow_name, id, command FROM registered_commands WHERE bot_id = ?
+          `SELECT type, name, id, command FROM registered_commands WHERE bot_id = ?
            ORDER BY type, name`,
         )
         .bind(botId)
-        .all<{ workflow_name: string; id: string; command: string }>()
-      return results.map(({ workflow_name, id, command }) => ({
-        workflowName: workflow_name,
-        id,
-        command: JSON.parse(command) as DeclaredCommand,
+        .all<{ type: number; name: string; id: string | null; command: string | null }>()
+      return results.map((row) => ({
+        ...row,
+        command: row.command === null ? null : JSON.parse(row.command),
       }))
     },
-    storeRegisteredCommand: async (
-      botId: string,
-      { workflowName, id, command }: RegisteredCommand,
-    ) => {
+    changeRegisteredCommand: async (botId: string, { type, name }: CommandName) => {
       await db
         .prepare(
-          `INSERT OR REPLACE INTO registered_commands (bot_id, type, name, workflow_name, id, command)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO registered_commands (bot_id, type, name) VALUES (?, ?, ?)
+           ON CONFLICT (bot_id, type, name) DO UPDATE SET command = NULL`,
         )
-        .bind(botId, command.type, command.name, workflowName, id, JSON.stringify(command))
+        .bind(botId, type, name)
         .run()
     },
-    deleteRegisteredCommand: async (botId: string, id: string) => {
+    storeRegisteredCommand: async (botId: string, id: string, command: DeclaredCommand) => {
+      // Replaces the row of its name, and the row of its ID.
       await db
-        .prepare('DELETE FROM registered_commands WHERE bot_id = ? AND id = ?')
-        .bind(botId, id)
+        .prepare(
+          `INSERT OR REPLACE INTO registered_commands (bot_id, type, name, id, command)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .bind(botId, command.type, command.name, id, JSON.stringify(command))
+        .run()
+    },
+    deleteRegisteredCommand: async (botId: string, { type, name }: CommandName) => {
+      await db
+        .prepare('DELETE FROM registered_commands WHERE bot_id = ? AND type = ? AND name = ?')
+        .bind(botId, type, name)
         .run()
     },
     declaredSettings: async (botId: string): Promise<ReadonlyArray<DeclaredSettings>> => {
