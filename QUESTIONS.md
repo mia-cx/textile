@@ -1,7 +1,5 @@
 # Questions for the owner
 
-Each question stands on its own. Delete one once it's answered, and the file once it's empty.
-
 ## Needed before the next production release
 
 ### 1. Is this voice wording right for the terms?
