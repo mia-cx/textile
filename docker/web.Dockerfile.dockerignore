@@ -17,7 +17,6 @@ dist
 
 .git
 .github
-spike
 
 # The research vault is never published, so it stays out of the site image.
 apps/docs/research
