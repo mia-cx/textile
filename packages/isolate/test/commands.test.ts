@@ -404,6 +404,57 @@ it('leaves a command alone that a script made after Textile last asked for one o
   expect(discord.shown()).toEqual({ shop: 'scripted' })
 })
 
+it('leaves a script’s command alone however long Discord refuses the workflow’s', async () => {
+  const { discord, publish, enable, deploy } = setup()
+  await publish('shop', "[slash('shop', 'v1')]")
+  discord.failing.set(
+    'POST shop',
+    new DiscordApiError({ message: 'No.', httpStatus: 400, retryable: false, issues: [] }),
+  )
+  await expect(enable('shop')).rejects.toThrow('/shop')
+
+  const { now } = Date
+  const hours = { passed: 1 }
+  vi.spyOn(Date, 'now').mockImplementation(() => now() + hours.passed * 60 * 60 * 1000)
+  discord.make({ name: 'shop', type: 1, description: 'scripted' })
+  hours.passed = 24
+  await expect(enable('shop')).rejects.toThrow('/shop')
+  await deploy('other', '[]')
+  expect(discord.shown()).toEqual({ shop: 'scripted' })
+})
+
+it('removes both the command a script renamed and the one Discord then made without an answer', async () => {
+  const { discord, publish, enable, deploy, host, caller } = setup()
+  await deploy('shop', "[slash('shop', 'v1')]")
+  const id = [...discord.commands].find(([, { name }]) => name === 'shop')?.[0] ?? ''
+  discord.commands.set(id, { name: 'buy', type: 1, description: 'renamed' })
+  await publish('shop', "[slash('shop', 'v2')]")
+  discord.lost.set('POST shop', unavailable)
+  await expect(enable('shop')).rejects.toThrow('/shop')
+  expect(discord.shown()).toEqual({ buy: 'renamed', shop: 'v2' })
+
+  await host.disable(caller, 'shop')
+  expect(discord.shown()).toEqual({})
+})
+
+it('removes a command that Discord made without an answer, long after it was asked', async () => {
+  const { discord, publish, enable, deploy } = setup()
+  await publish('shop', "[slash('shop', 'v1')]")
+  const { now } = Date
+  let passed = 0
+  vi.spyOn(Date, 'now').mockImplementation(() => now() + passed)
+  // Storage was slow to note it, and then Discord to make it.
+  discord.during.call = () => {
+    passed += 50_000
+  }
+  discord.lost.set('POST shop', unavailable)
+  await expect(enable('shop')).rejects.toThrow('/shop')
+
+  discord.during.call = () => {}
+  await deploy('other', '[]')
+  expect(discord.shown()).toEqual({})
+})
+
 it('removes a command it registered, whatever a script named it since', async () => {
   const { discord, host, caller, deploy } = setup()
   await deploy('shop', "[slash('shop', 'v1')]")
@@ -485,7 +536,7 @@ it('marks nothing once a slow storage read took its time', async () => {
     passed += 90_000
     return registeredCommands(botId)
   })
-  const marked = vi.spyOn(storage, 'changeRegisteredCommand')
+  const marked = vi.spyOn(storage, 'storeRegisteredCommand')
 
   await expect(enable('shop')).rejects.toThrow('It took longer than 80 seconds')
   expect(marked).not.toHaveBeenCalled()
@@ -498,7 +549,11 @@ it('sends a command again when storage never heard that Discord took it, or remo
   await publish('shop', "[slash('shop', 'v2')]")
   const lost = () => Promise.reject(new Error('connection lost'))
 
-  vi.spyOn(storage, 'storeRegisteredCommand').mockImplementationOnce(lost)
+  const { storeRegisteredCommand } = storage
+  // What it notes before asking Discord is stored, and what Discord answered isn't.
+  vi.spyOn(storage, 'storeRegisteredCommand')
+    .mockImplementationOnce(storeRegisteredCommand)
+    .mockImplementationOnce(lost)
   await expect(enable('shop', 2)).rejects.toThrow('connection lost')
   expect(discord.shown()).toEqual({ shop: 'v2' })
   await enable('shop', 1)

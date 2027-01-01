@@ -228,6 +228,8 @@ export const workflowsOn = async (code: AgentCode, bots: DurableObjectNamespace<
         )
       ).outcome,
     validators,
+    // When the broker restarts between two changes, both can run, and one's sweep can remove what the other
+    // just registered, until that workflow is disabled and enabled again.
     inTurn: (botId, work) => inTurn(bots, botId, 'change', CHANGE_ENDS_WITHIN_MS, work),
     scan: remoteScriptTools(code.bundler).scanSource,
     secrets: {

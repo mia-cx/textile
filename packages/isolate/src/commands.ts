@@ -130,20 +130,23 @@ const whyOf = (error: DiscordRestError) => {
   return [error.message, ...('issues' in error ? error.issues : [])].map(sentence).join(' ')
 }
 
+/** A command as Discord lists it. */
+type Shown = CommandName & { readonly id: string }
+
 /** How a call to Discord ended; `missing` says that Discord has no such command. */
-type Answer =
-  | { readonly ok: true; readonly value: unknown }
+type Answer<Value> =
+  | { readonly ok: true; readonly value: Value }
   | { readonly ok: false; readonly why: string; readonly missing?: boolean }
 
-/** Make `request` before `until`, waiting out rate limits that end by then. Each try is `mark`ed first. */
-const ask = async (
+/** Make `request` before `until`, waiting out rate limits that end by then. `mark` notes it first. */
+const ask = async <Value>(
   discord: Discord,
   request: DiscordRequest,
   until: number,
   mark = async () => {},
-): Promise<Answer> => {
+): Promise<Answer<Value>> => {
+  if (Date.now() <= until) await mark()
   for (;;) {
-    if (Date.now() <= until) await mark()
     if (Date.now() > until) return { ok: false, why: TOOK_TOO_LONG }
     const given = AbortSignal.timeout(CALL_WITHIN_MS)
     // Whoever makes the call, such as the broker, gives it up too: it must never land after this.
@@ -153,7 +156,7 @@ const ask = async (
       return undefined
     })
     if (outcome === undefined) return { ok: false, why: 'Discord took too long to answer.' }
-    if (outcome.ok) return outcome
+    if (outcome.ok) return { ok: true, value: outcome.value as Value }
     const { error } = outcome
     if (error._tag === 'DiscordRateLimitError' && Date.now() + error.retryAfterMs <= until) {
       await new Promise((resolve) => setTimeout(resolve, error.retryAfterMs))
@@ -180,36 +183,39 @@ export const commandsOf = async (
   const operationFamily = 'application'
   const before = await storage.declaredCommands(botId)
 
-  /**
-   * The ID of the command to remove for `registered`, or undefined when Discord has none of a
-   * workflow's. While Discord's side is unknown, its own list says: the one a workflow registered,
-   * whatever it's called now, or one of that name made while Textile was asking for it. Any other of
-   * that name is someone else's.
-   */
-  const idOf = async ({ type, name, id, command, firstAsked, lastAsked }: RegisteredCommand) => {
-    if (command !== null) return id
-    const listed = await ask(discord, { method: 'GET', route, operationFamily }, until)
-    if (!listed.ok) throw new Error(listed.why)
-    const shown = listed.value as ReadonlyArray<CommandName & { readonly id: string }>
-    const made = (each: CommandName & { readonly id: string }) =>
-      each.type === type &&
-      each.name === name &&
-      firstAsked !== null &&
-      lastAsked !== null &&
-      madeAt(each.id) >= firstAsked - CLOCK_SKEW_MS &&
-      madeAt(each.id) <= lastAsked + CALL_WITHIN_MS + CLOCK_SKEW_MS
-    return (shown.find((each) => each.id === id) ?? shown.find(made))?.id
+  /** Discord's own list of the bot's commands, asked for once, when first needed. */
+  const lister = () => {
+    let listed: Promise<Answer<ReadonlyArray<Shown>>> | undefined
+    return () => (listed ??= ask(discord, { method: 'GET', route, operationFamily }, until))
   }
 
+  /**
+   * Which of the commands Discord `shown` are a workflow's, for one `registered` whose state is
+   * unknown: the one of its ID, whatever it's called now, and one of its name made during the change
+   * that asked for it. Any other of that name is someone else's.
+   */
+  const ours = (registered: RegisteredCommand, shown: ReadonlyArray<Shown>) =>
+    shown.filter((each) => {
+      if (each.id === registered.id) return true
+      if (keyOf(each) !== keyOf(registered) || registered.askedAt === null) return false
+      const after = madeAt(each.id) - registered.askedAt
+      return after >= -CLOCK_SKEW_MS && after <= CHANGE_ENDS_WITHIN_MS + CLOCK_SKEW_MS
+    })
+
   /** Remove `registered` from Discord and forget it. Rejects when it may be left. */
-  const remove = async (registered: RegisteredCommand) => {
-    const id = await idOf(registered)
-    if (id !== undefined) {
+  const remove = async (registered: RegisteredCommand, list: ReturnType<typeof lister>) => {
+    let ids = [registered.id]
+    if (registered.command === null) {
+      const listed = await list()
+      if (!listed.ok) throw new Error(listed.why)
+      ids = ours(registered, listed.value).map(({ id }) => id)
+    }
+    for (const id of ids) {
       const answer = await ask(
         discord,
         { method: 'DELETE', route: `${route}/${id}`, operationFamily },
         until,
-        () => storage.changeRegisteredCommand(botId, registered, null),
+        () => storage.storeRegisteredCommand(botId, { ...registered, command: null }),
       )
       if (!answer.ok && !answer.missing) throw new Error(answer.why)
     }
@@ -255,24 +261,34 @@ export const commandsOf = async (
       const registered = new Map(
         commands.length === 0
           ? []
-          : (await storage.registeredCommands(botId)).map((each) => [keyOf(each), each.command]),
+          : (await storage.registeredCommands(botId)).map((each) => [keyOf(each), each]),
       )
+      const list = lister()
       for (const command of commands) {
-        if (JSON.stringify(registered.get(keyOf(command))) === JSON.stringify(command)) continue
-        const answer = await ask(
+        const known = registered.get(keyOf(command))
+        if (known && JSON.stringify(known.command) === JSON.stringify(command)) continue
+        const failed = (why: string) => ({
+          taken,
+          failed: `Discord didn't register ${commandLabel(command)}. ${why}`,
+        })
+        const row = { type: command.type, name: command.name, id: known?.id ?? null }
+        if (known?.command === null) {
+          // What an earlier change asked for is found now, since its time is forgotten below.
+          const listed = await list()
+          if (!listed.ok) return failed(listed.why)
+          const made = ours(known, listed.value).find((each) => keyOf(each) === keyOf(command))
+          row.id = made?.id ?? row.id
+        }
+        const answer = await ask<{ readonly id: string }>(
           discord,
           { method: 'POST', route, body: command, operationFamily },
           until,
-          () => storage.changeRegisteredCommand(botId, command, Date.now()),
+          () =>
+            storage.storeRegisteredCommand(botId, { ...row, command: null, askedAt: Date.now() }),
         )
-        if (!answer.ok) {
-          return {
-            taken,
-            failed: `Discord didn't register ${commandLabel(command)}. ${answer.why}`,
-          }
-        }
-        const { id } = answer.value as { readonly id: string }
-        await storage.storeRegisteredCommand(botId, id, command)
+        if (!answer.ok) return failed(answer.why)
+        const { id } = answer.value
+        await storage.storeRegisteredCommand(botId, { ...row, id, command, askedAt: null })
         taken.push(command)
       }
       return Date.now() > until ? { taken, failed: TOOK_TOO_LONG } : { taken }
@@ -299,8 +315,9 @@ export const commandsOf = async (
         for (const { commands } of await storage.declaredCommands(botId)) {
           for (const command of commands) keep.add(keyOf(command))
         }
+        const list = lister()
         for (const command of registered) {
-          if (!keep.has(keyOf(command))) await remove(command).catch(failed([command]))
+          if (!keep.has(keyOf(command))) await remove(command, list).catch(failed([command]))
         }
       } catch (error) {
         failed(dropped)(error)

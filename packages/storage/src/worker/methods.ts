@@ -1640,8 +1640,8 @@ export const methods = (env: Env) => {
     registeredCommands: async (botId: string): Promise<ReadonlyArray<RegisteredCommand>> => {
       const { results } = await db
         .prepare(
-          `SELECT type, name, id, command, first_asked AS firstAsked, last_asked AS lastAsked
-           FROM registered_commands WHERE bot_id = ? ORDER BY type, name`,
+          `SELECT type, name, id, command, asked_at AS askedAt FROM registered_commands
+           WHERE bot_id = ? ORDER BY type, name`,
         )
         .bind(botId)
         .all<Omit<RegisteredCommand, 'command'> & { command: string | null }>()
@@ -1650,29 +1650,17 @@ export const methods = (env: Env) => {
         command: row.command === null ? null : JSON.parse(row.command),
       }))
     },
-    changeRegisteredCommand: async (
+    storeRegisteredCommand: async (
       botId: string,
-      { type, name }: CommandName,
-      askedAt: number | null,
+      { type, name, id, command, askedAt }: RegisteredCommand,
     ) => {
-      await db
-        .prepare(
-          `INSERT INTO registered_commands (bot_id, type, name, first_asked, last_asked)
-           VALUES (?1, ?2, ?3, ?4, ?4)
-           ON CONFLICT (bot_id, type, name) DO UPDATE SET command = NULL,
-             first_asked = coalesce(first_asked, ?4), last_asked = coalesce(?4, last_asked)`,
-        )
-        .bind(botId, type, name, askedAt)
-        .run()
-    },
-    storeRegisteredCommand: async (botId: string, id: string, command: DeclaredCommand) => {
       // Replaces the row of its name, and the row of its ID.
       await db
         .prepare(
-          `INSERT OR REPLACE INTO registered_commands (bot_id, type, name, id, command)
-           VALUES (?, ?, ?, ?, ?)`,
+          `INSERT OR REPLACE INTO registered_commands (bot_id, type, name, id, command, asked_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
         )
-        .bind(botId, command.type, command.name, id, JSON.stringify(command))
+        .bind(botId, type, name, id, command && JSON.stringify(command), askedAt)
         .run()
     },
     deleteRegisteredCommand: async (botId: string, { type, name }: CommandName) => {

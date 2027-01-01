@@ -62,6 +62,11 @@ const network = async (request: Request, keys: object) => {
     // Discord won't remove any.
     if (request.method === 'DELETE') return new Response(null, { status: 503 })
     if (pathname.endsWith(`/applications/${BOT}/commands`)) {
+      if (request.method === 'GET') {
+        return Response.json(
+          registered.map((name) => ({ name, type: 1, id: '700000000000000001' })),
+        )
+      }
       const command = JSON.parse(await request.text())
       registered.push(command.name)
       return Response.json({ ...command, id: '700000000000000001' })

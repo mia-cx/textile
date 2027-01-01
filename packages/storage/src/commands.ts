@@ -24,11 +24,10 @@ export interface RegisteredCommand extends CommandName {
   /** The command as Discord last took it, or null once it was asked to change or remove it since. */
   readonly command: DeclaredCommand | null
   /**
-   * While `command` is null, when Discord was first and last asked to make or change it, in epoch
-   * milliseconds; null when it was only asked to remove it.
+   * While `command` is null, when a change first asked Discord for it, in epoch milliseconds; null
+   * when it was only asked to remove it.
    */
-  readonly firstAsked: number | null
-  readonly lastAsked: number | null
+  readonly askedAt: number | null
 }
 
 const MENUS: Readonly<Record<number, string>> = {

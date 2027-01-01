@@ -922,20 +922,10 @@ export interface Storage {
   /** What the bot's workflows registered with Discord and didn't remove since. */
   readonly registeredCommands: (botId: string) => Promise<ReadonlyArray<RegisteredCommand>>
   /**
-   * Note that Discord is about to be asked to make, change, or remove a command, so that it counts as
-   * unknown until one of the two below says how that ended. `askedAt` is now, or null to remove it.
+   * Note what is known of a command, in place of any other of its name or ID. Before Discord is asked
+   * to make, change, or remove it, note it with a null `command`, and again once Discord answered.
    */
-  readonly changeRegisteredCommand: (
-    botId: string,
-    command: CommandName,
-    askedAt: number | null,
-  ) => Promise<void>
-  /** Note that Discord took `command` as its `id`, in place of any other of that name or ID. */
-  readonly storeRegisteredCommand: (
-    botId: string,
-    id: string,
-    command: DeclaredCommand,
-  ) => Promise<void>
+  readonly storeRegisteredCommand: (botId: string, registered: RegisteredCommand) => Promise<void>
   /** Forget a command, once Discord has none that a workflow registered. */
   readonly deleteRegisteredCommand: (botId: string, command: CommandName) => Promise<void>
   /** Each enabled workflow of the bot whose running revision declares features, by name. */
@@ -1243,7 +1233,6 @@ const REMOTE = {
   listWorkflowValues: true,
   declaredCommands: true,
   registeredCommands: true,
-  changeRegisteredCommand: true,
   storeRegisteredCommand: true,
   deleteRegisteredCommand: true,
   declaredSettings: true,
