@@ -157,6 +157,7 @@ describe('the discord.js shim', () => {
         // Guilds, GuildMessages, and MessageContent.
         intents: 1 | 512 | 32768,
         schedules: ['0 9 * * *', '30 17 * * 5', '0 0 * * *'],
+        commands: [],
         route: false,
         settings: [],
       },
@@ -1199,7 +1200,7 @@ export default {
 
     expect(outcome).toEqual({
       outcome: 'completed',
-      result: { schedules: [], events: [], intents: 0, route: true, settings: [] },
+      result: { schedules: [], commands: [], events: [], intents: 0, route: true, settings: [] },
       logs: [],
     })
   })

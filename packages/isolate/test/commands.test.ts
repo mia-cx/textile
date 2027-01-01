@@ -1,0 +1,370 @@
+import { OperationCatalog } from '@mia-cx/discord-catalog'
+import { createSecretVault } from '@textile/bot-host'
+import { manualClock } from '@textile/bot-host/testing'
+import { DiscordApiError, DiscordRateLimitError } from '@textile/core'
+import { inMemoryStorage } from '@textile/storage/testing'
+import { Effect } from 'effect'
+import { afterAll, afterEach, expect, it, vi } from 'vitest'
+import { makeIsolateHost } from '../src/isolate-host.ts'
+import { makeWorkflowHost } from '../src/workflows.ts'
+
+const HUMAN = '234567890123456789'
+const grants = { operations: [], families: [], hosts: [], agents: [] }
+
+const catalog = await Effect.runPromise(Effect.provide(OperationCatalog, OperationCatalog.layer))
+const isolates = makeIsolateHost()
+/** Starting it takes seconds, so the tests share it, each with a bot of its own. */
+const storage = await inMemoryStorage()
+afterAll(() => storage.close())
+let bots = 345678901234567890n
+const cleanup: Array<() => unknown> = []
+afterEach(async () => {
+  for (const step of cleanup.splice(0).reverse()) await step()
+})
+
+type Body = { readonly name: string; readonly type?: number; readonly description?: string }
+
+/** Discord's list of the bot's global commands, which starts with two no workflow made. */
+const fakeDiscord = (botId: string) => {
+  const route = `/applications/${botId}/commands`
+  const commands = new Map<string, Body>([
+    ['1', { name: 'launch', type: 4 }],
+    ['2', { name: 'scripted', type: 1, description: 'Made by a script' }],
+  ])
+  /** Each call that changes commands, as `POST shop` or `DELETE shop`. */
+  const calls: string[] = []
+  /** The error a call fails with, by how `calls` names it. */
+  const failing = new Map<string, DiscordApiError | DiscordRateLimitError>()
+  let made = 100
+  const request = (call: { method: string; route: string; body?: unknown }) =>
+    Effect.suspend(() => {
+      const id = call.route.slice(route.length + 1)
+      const body = call.body as Body
+      const label = `${call.method} ${call.method === 'POST' ? body.name : (commands.get(id)?.name ?? id)}`
+      calls.push(label)
+      const failure = failing.get(label)
+      if (failure !== undefined) return Effect.fail(failure)
+      if (call.method === 'POST' && call.route === route) {
+        const same = [...commands].find(
+          ([, { name, type = 1 }]) => name === body.name && type === (body.type ?? 1),
+        )
+        const taken = same?.[0] ?? String(made++)
+        commands.set(taken, body)
+        return Effect.succeed({ ...body, id: taken })
+      }
+      if (call.method === 'DELETE' && commands.delete(id)) return Effect.succeed(undefined)
+      return Effect.fail(
+        new DiscordApiError({
+          message: 'Unknown application command',
+          httpStatus: 404,
+          retryable: false,
+          issues: [],
+        }),
+      )
+    })
+  return {
+    calls,
+    failing,
+    commands,
+    service: { request },
+    /** What a workflow's commands look like in Discord now, by name. */
+    shown: () =>
+      Object.fromEntries(
+        [...commands.values()]
+          .filter(({ name }) => name !== 'launch' && name !== 'scripted')
+          .map(({ name, description }) => [name, description]),
+      ),
+  }
+}
+
+const unavailable = new DiscordApiError({
+  message: 'Service unavailable.',
+  httpStatus: 503,
+  retryable: true,
+  issues: [],
+})
+
+const setup = () => {
+  const BOT = { id: String(bots++), username: 'textile', discriminator: '0', bot: true }
+  const discord = fakeDiscord(BOT.id)
+  const host = makeWorkflowHost({
+    storage,
+    isolates,
+    bots: {
+      hold: async () => {},
+      follow: () => {},
+      updatePresence: vi.fn(),
+      tokenOf: () => 'private-bot-token',
+      holds: () => false,
+    },
+    clock: manualClock(),
+    operations: catalog.all,
+    rest: () => ({ client: discord.service, release: () => {} }),
+    secrets: createSecretVault(Buffer.alloc(32, 1), storage),
+    log: () => {},
+  })
+  cleanup.push(() => host.close())
+  const caller = {
+    botId: BOT.id,
+    botUser: BOT,
+    actorId: HUMAN,
+    via: 'agent' as const,
+    discord: discord.service,
+  }
+  /** Publish workflow `name`, whose Client's `commands` option is the code `commands`. */
+  const publish = (name: string, commands: string) =>
+    host.publish(caller, {
+      name,
+      grants,
+      source: `
+        import { Client, ContextMenuCommandBuilder, SlashCommandBuilder } from 'discord.js'
+        import { defineSettings } from 'textile'
+        const slash = (name, description) => new SlashCommandBuilder().setName(name).setDescription(description)
+        const autorole = defineSettings({
+          name: 'autorole',
+          description: 'Give new members a role',
+          settings: { role: { type: 'role', description: 'The role' } },
+        })
+        const client = new Client({ intents: [], commands: ${commands} })
+        client.on('interactionCreate', () => {})
+      `,
+    })
+  const enable = (name: string, revision?: number) => host.enable(caller, name, revision, 0)
+  const deploy = async (name: string, commands: string) => {
+    await publish(name, commands)
+    return enable(name)
+  }
+  const running = async () =>
+    (await storage.enabledRevisions(BOT.id)).map(({ name, revision }) => `${name} ${revision}`)
+  return { botId: BOT.id, host, discord, caller, publish, enable, deploy, running }
+}
+
+it('stores builders, plain objects, and a feature’s command as the JSON Discord takes', async () => {
+  const { botId, publish } = setup()
+  await publish(
+    'mixed',
+    `[
+      slash('shop', 'Open the shop'),
+      new ContextMenuCommandBuilder().setName('Report message').setType(3),
+      { name: 'ban', description: 'Ban someone', defaultMemberPermissions: ['BanMembers'],
+        options: [{ type: 6, name: 'who', description: 'Whom to ban', required: true }] },
+      autorole.command,
+    ]`,
+  )
+  expect((await storage.loadWorkflowRevision(botId, 'mixed'))?.commands).toMatchObject([
+    { name: 'shop', type: 1, description: 'Open the shop' },
+    { name: 'Report message', type: 3 },
+    {
+      name: 'ban',
+      type: 1,
+      default_member_permissions: '4',
+      options: [{ type: 6, name: 'who', description: 'Whom to ban', required: true }],
+    },
+    { name: 'autorole', type: 1, default_member_permissions: '32' },
+  ])
+})
+
+it.each([
+  [
+    'the same name and type twice',
+    "[slash('shop', 'a'), slash('shop', 'b')]",
+    '/shop more than once',
+  ],
+  [
+    'a name no slash command has',
+    "[{ name: 'My Shop', description: 'a' }]",
+    'commands[0] (My Shop): its name',
+  ],
+  [
+    'a slash command without a description',
+    "[{ name: 'shop' }]",
+    'commands[0] (shop): its description',
+  ],
+  [
+    'a builder left unfinished',
+    "[new SlashCommandBuilder().setName('shop')]",
+    'commands[0] (shop)',
+  ],
+  [
+    'an option without a description',
+    "[{ name: 'shop', description: 'a', options: [{ type: 3, name: 'item' }] }]",
+    "commands.0 (shop).options.0: must have required property 'description'",
+  ],
+  ['something that is no command', '[null]', 'commands[0]'],
+  ['commands outside a list', "slash('shop', 'a')", 'must be an array'],
+  [
+    'an entry point command',
+    "[{ name: 'launch', description: 'a', type: 4, handler: 1 }]",
+    'PRIMARY_ENTRY_POINT',
+  ],
+])('refuses to publish %s, naming it', async (_, commands, said) => {
+  const { publish } = setup()
+  const refused = await publish('shop', commands).then(
+    () => 'published',
+    ({ message, issues }) => [message, ...issues].join('\n'),
+  )
+  expect(refused).toContain(said)
+})
+
+it('registers what changed, removes what is gone, and leaves the bot’s other commands alone', async () => {
+  const { discord, enable, deploy, host, caller } = setup()
+  await deploy('shop', "[slash('shop', 'v1'), slash('sell', 'v1')]")
+  expect(discord.shown()).toEqual({ shop: 'v1', sell: 'v1' })
+
+  await deploy('shop', "[slash('shop', 'v2'), slash('sell', 'v1')]")
+  await deploy('shop', "[slash('shop', 'v2')]")
+  expect(discord.calls.splice(0)).toEqual(['POST shop', 'POST sell', 'POST shop', 'DELETE sell'])
+
+  // The same commands again, in a new revision and the old one.
+  await deploy('shop', "[slash('shop', 'v2')]")
+  await enable('shop', 3)
+  expect(discord.calls).toEqual([])
+
+  // A rollback.
+  await enable('shop', 1)
+  expect(discord.shown()).toEqual({ shop: 'v1', sell: 'v1' })
+
+  await host.disable(caller, 'shop')
+  expect(discord.shown()).toEqual({})
+  await enable('shop')
+  expect(discord.shown()).toEqual({ shop: 'v2' })
+  await host.delete(caller, 'shop')
+  expect([...discord.commands.values()].map(({ name }) => name)).toEqual(['launch', 'scripted'])
+})
+
+it('keeps the running revision when Discord refuses a command, says which and why, and goes on from there', async () => {
+  const { discord, publish, enable, deploy, running } = setup()
+  await deploy('shop', "[slash('shop', 'v1'), slash('sell', 'v1')]")
+  await publish('shop', "[slash('shop', 'v2'), slash('buy', 'v2')]")
+  discord.failing.set(
+    'POST buy',
+    new DiscordApiError({
+      message: 'Discord rejected the request body.',
+      httpStatus: 400,
+      retryable: false,
+      issues: ['name: not that one'],
+    }),
+  )
+
+  await expect(enable('shop')).rejects.toMatchObject({
+    message:
+      "Revision 2 of workflow shop was not enabled. Discord didn't register /buy. Discord rejected the request body. name: not that one",
+    issues: [
+      'Registered for it already: /shop.',
+      expect.stringContaining('Revision 1 stays enabled and running.'),
+    ],
+  })
+  expect(await running()).toEqual(['shop 1'])
+  expect(discord.shown()).toEqual({ shop: 'v2', sell: 'v1' })
+
+  // Back to what runs, or on to what was asked.
+  await enable('shop', 1)
+  expect(discord.shown()).toEqual({ shop: 'v1', sell: 'v1' })
+  discord.failing.clear()
+  await enable('shop', 2)
+  expect(await running()).toEqual(['shop 2'])
+  expect(discord.shown()).toEqual({ shop: 'v2', buy: 'v2' })
+})
+
+it('stops a workflow even while Discord can’t be reached, and removes its commands when asked again', async () => {
+  const { discord, host, caller, deploy, running } = setup()
+  await deploy('shop', "[slash('shop', 'v1')]")
+  discord.failing.set('DELETE shop', unavailable)
+
+  await expect(host.disable(caller, 'shop')).rejects.toThrow(
+    "Workflow shop is disabled. Discord still shows /shop, which it didn't remove. Service unavailable.",
+  )
+  expect(await running()).toEqual([])
+  await expect(host.delete(caller, 'shop')).rejects.toThrow('Workflow shop is deleted.')
+
+  discord.failing.clear()
+  await host.delete(caller, 'shop')
+  expect(discord.shown()).toEqual({})
+  await expect(host.delete(caller, 'shop')).rejects.toThrow('No workflow is named shop.')
+})
+
+it('runs the new revision though an old command stays, and removes it as it is enabled again', async () => {
+  const { discord, enable, deploy, running } = setup()
+  await deploy('shop', "[slash('shop', 'v1'), slash('sell', 'v1')]")
+  discord.failing.set('DELETE sell', unavailable)
+
+  await expect(deploy('shop', "[slash('shop', 'v1')]")).rejects.toThrow(
+    'Revision 2 of workflow shop is enabled and running. Discord still shows /sell',
+  )
+  expect(await running()).toEqual(['shop 2'])
+
+  discord.failing.clear()
+  await enable('shop')
+  expect(discord.shown()).toEqual({ shop: 'v1' })
+})
+
+it('waits out a short rate limit, and gives up on a long one', async () => {
+  const { discord, publish, enable } = setup()
+  const limited = (retryAfterMs: number) =>
+    new DiscordRateLimitError({ message: 'Too many creates.', retryAfterMs, global: false })
+  await publish('shop', "[slash('shop', 'v1')]")
+
+  discord.failing.set('POST shop', limited(24 * 60 * 60 * 1000))
+  await expect(enable('shop')).rejects.toThrow(/\/shop\. Too many creates\. Try again after 2/)
+
+  discord.failing.set('POST shop', limited(50))
+  const enabling = enable('shop')
+  await vi.waitFor(() => expect(discord.calls.length).toBeGreaterThan(2))
+  discord.failing.clear()
+  await enabling
+  expect(discord.shown()).toEqual({ shop: 'v1' })
+})
+
+it('lets one enabled workflow declare a command, even when two ask at once', async () => {
+  const { discord, host, caller, publish, enable, running } = setup()
+  await publish('first', "[slash('shop', 'first')]")
+  await publish('second', "[slash('shop', 'second')]")
+
+  const [won, lost] = await Promise.allSettled([enable('first'), enable('second')])
+  expect(won.status).toBe('fulfilled')
+  expect(lost).toMatchObject({
+    reason: {
+      message: expect.stringContaining('workflow first is enabled and declares /shop too'),
+    },
+  })
+  expect(await running()).toEqual(['first 1'])
+  expect(discord.shown()).toEqual({ shop: 'first' })
+
+  await host.disable(caller, 'first')
+  await enable('second')
+  expect(discord.shown()).toEqual({ shop: 'second' })
+})
+
+it('leaves a command it drops to another enabled workflow that declares it', async () => {
+  const { botId, discord, host, caller, publish, deploy } = setup()
+  await deploy('first', "[slash('shop', 'first')]")
+  // Enabled past the check, as storage allows.
+  await publish('second', "[slash('shop', 'second')]")
+  await storage.setEnabledRevision(botId, 'second', 1, HUMAN, new Date())
+
+  await host.disable(caller, 'first')
+  expect(discord.shown()).toEqual({ shop: 'first' })
+  await host.disable(caller, 'second')
+  expect(discord.shown()).toEqual({})
+})
+
+it('enables, lists, and disables a revision from before commands without asking Discord', async () => {
+  const { botId, discord, host, caller, enable } = setup()
+  await storage.publishWorkflow({
+    botId: botId,
+    name: 'old',
+    source: '',
+    bundle: '',
+    packages: [],
+    grants,
+    events: ['messageCreate'],
+    intents: 0,
+    route: false,
+    schedules: [],
+    actorId: HUMAN,
+  })
+  expect((await enable('old')).commands).toEqual([])
+  expect((await host.list(botId)).workflows[0]?.enabled?.commands).toEqual([])
+  await host.disable(caller, 'old')
+  expect(discord.calls).toEqual([])
+})

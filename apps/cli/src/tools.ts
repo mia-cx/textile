@@ -22,6 +22,8 @@ export interface Revision {
   readonly revision: number
   readonly route: string | null
   readonly schedules: ReadonlyArray<string>
+  /** The commands enabling it registers, such as `/shop`. A relay older than this CLI says none. */
+  readonly commands?: ReadonlyArray<string>
   readonly grants: Grants
 }
 

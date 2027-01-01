@@ -323,7 +323,7 @@ function close(
 
   <Section id="slash" title="Slash commands" event="interactionCreate" layout="centred">
     <p>
-      Register your slash commands and handle them in a workflow. Try /standup below to save an update and see your previous one.
+      List your slash commands in a workflow, and enabling it registers them with Discord. Try /standup below to save an update and see your previous one.
     </p>
     {#snippet demo()}<Slash />{/snippet}
   </Section>

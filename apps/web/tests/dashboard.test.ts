@@ -63,6 +63,7 @@ const WORKFLOWS = {
             route: `/workflows/${SOLUM.id}/greeter`,
             activity: null,
             schedules: ['0 9 * * *'],
+            commands: ['/greet'],
             grants: { families: ['message'], operations: [], hosts: ['api.test'], agents: [] },
             secrets: ['WEBHOOK_KEY'],
             database: false,
@@ -189,6 +190,7 @@ const WORKFLOWS = {
       packages: ['ms@2.1.3'],
       events: ['messageCreate'],
       schedules: [],
+      commands: ['/greet'],
       route: true,
       activity: false,
       grants: { families: ['message'], operations: [], hosts: ['api.test'], agents: [] },
@@ -281,7 +283,13 @@ it('keeps a bot online or lets it go offline, and says so when its workflows kee
     `bots/${SOLUM.id}/go-offline`,
   ])
 
-  const enabled = { revision: 1, events: ['messageCreate'], route: null, schedules: [] }
+  const enabled = {
+    revision: 1,
+    events: ['messageCreate'],
+    route: null,
+    schedules: [],
+    commands: [],
+  }
   const held = await show(SOLUM, [{ name: 'greeter', latestRevision: 1, enabled }])
   expect(held).toContain('Enabled workflows keep it online.')
   expect(held).not.toContain('Let go offline')
@@ -522,6 +530,8 @@ it('lets a repository deploy with at most what is typed, starting from what the 
   const html = await (await request(page, { headers: await signedIn() })).text()
   expect(html).toMatch(/name="hosts"[^>]*value="api\.test"/)
   expect(html).toMatch(/name="secrets"[^>]*value="WEBHOOK_KEY"/)
+  // Its running workflow declares a command.
+  expect(html).toMatch(/name="operations"[^>]*value="create_application_command"/)
   // Its running workflow answers an HTTP route.
   expect(html).toMatch(/name="public" checked/)
 

@@ -102,7 +102,8 @@ and serialise refreshes with a lock file, and every other machine signs in separ
 - **Workflows.** Published discord.js code with pinned npm dependencies, bundled at publish into
   immutable revisions. Triggers: Gateway events (interactions included), cron schedules (each tick
   at most once, by a per-bot advisory lock), and inbound HTTP routes (bounded, each handler
-  authenticates its own callers). Workflows keep small state in a per-workflow KV store, and
+  authenticates its own callers). A workflow lists its slash commands in its code, and enabling it
+  registers them with Discord and removes those it no longer declares. Workflows keep small state in a per-workflow KV store, and
   agents read their runs and logs, with tokens redacted.
 - **Deploys.** Enabling a revision uploads its user Worker first and switches to it only once the
   upload succeeded, so a failed deploy leaves the previous revision running; rolling back is

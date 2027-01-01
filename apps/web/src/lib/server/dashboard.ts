@@ -40,6 +40,8 @@ export interface WorkflowSummary {
         /** Its Discord Activity's URL mapping target, or null when it carries none. */
         readonly activity: string | null
         readonly schedules: ReadonlyArray<string>
+        /** The commands it registered, such as `/shop`. */
+        readonly commands: ReadonlyArray<string>
       } & Uses)
     | null
 }
@@ -106,6 +108,8 @@ export interface Revision extends RevisionSummary, Uses {
   readonly packages: ReadonlyArray<string>
   readonly events: ReadonlyArray<string>
   readonly schedules: ReadonlyArray<string>
+  /** The commands enabling it registers, such as `/shop`. */
+  readonly commands: ReadonlyArray<string>
   readonly route: boolean
   readonly activity: boolean
 }

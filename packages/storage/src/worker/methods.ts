@@ -9,6 +9,7 @@ import type {
   ChangeSource,
   CheckIn,
   ClientGrant,
+  DeclaredCommand,
   DeclaredSettings,
   DueSchedule,
   EnabledRevision,
@@ -19,6 +20,7 @@ import type {
   OnlineBot,
   PublishWorkflow,
   RecordedWorkflowRun,
+  RegisteredCommand,
   Renewal,
   RepositoryToken,
   RevisionSummary,
@@ -33,6 +35,7 @@ import type {
   UnsealedRevision,
   VoiceOptOutChange,
   VoiceOptOutScope,
+  WorkflowCommands,
   WorkflowRevision,
   WorkflowRun,
   WorkflowRunQuery,
@@ -158,11 +161,11 @@ const onlineBots = (rows: ReadonlyArray<BotRow>): ReadonlyArray<Omit<OnlineBot, 
  */
 const CHECK_IN_READ_MS = 3_000
 
-/** A revision's columns but its source, which `enabledRevisions` leaves out with the bundle. */
+/** A revision's columns but its source and commands, which `enabledRevisions` leaves out with the bundle. */
 const ENABLED_COLUMNS = `w.id AS workflow_id, w.bot_id, w.name, r.revision, r.packages, r.grants,
   r.events, r.intents, r.route, r.schedules, r.secrets, r.database, r.activity, r.seal,
   r.published_by, r.published_at, r.from_commit`
-const REVISION_COLUMNS = `${ENABLED_COLUMNS}, r.source`
+const REVISION_COLUMNS = `${ENABLED_COLUMNS}, r.source, r.commands`
 /** Whether the repository bound at `at`, in lower case, may enable a `workflows` row (`mayEnable`). */
 const mayEnableBy = (at: string) => `CASE WHEN enabled_revision IS NULL THEN deployed_by IS ${at}
   ELSE EXISTS (SELECT 1 FROM workflow_revisions ran WHERE ran.workflow_id = workflows.id
@@ -199,6 +202,7 @@ interface EnabledRow {
 
 interface RevisionRow extends EnabledRow {
   source: string
+  commands: string
 }
 
 const revision = (row: EnabledRow): EnabledRevision => ({
@@ -369,7 +373,7 @@ export const methods = (env: Env) => {
       .bind(row.workflow_id, row.revision)
       .all<{ data: string }>()
     const bundle = results.length === 0 ? null : results.map(({ data }) => data).join('')
-    return { ...revision(row), source: row.source, bundle }
+    return { ...revision(row), source: row.source, commands: JSON.parse(row.commands), bundle }
   }
 
   /** Cancel one of a workflow's schedules, resolving its handler, or undefined when none is pending. */
@@ -1087,6 +1091,7 @@ export const methods = (env: Env) => {
       commit: from,
       botId,
       name,
+      commands = [],
       settings = [],
       secrets = [],
       database = false,
@@ -1120,9 +1125,9 @@ export const methods = (env: Env) => {
         db
           .prepare(
             `INSERT INTO workflow_revisions (workflow_id, revision, source, packages, grants,
-             events, intents, route, schedules, settings, secrets, database, activity, published_by,
-             published_grant, from_commit, published_at)
-             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
+             events, intents, route, schedules, commands, settings, secrets, database, activity,
+             published_by, published_grant, from_commit, published_at)
+             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
           )
           .bind(
             published.source,
@@ -1132,6 +1137,7 @@ export const methods = (env: Env) => {
             published.intents,
             published.route === true ? 1 : 0,
             JSON.stringify(published.schedules ?? []),
+            JSON.stringify(commands),
             JSON.stringify(settings),
             JSON.stringify(secrets),
             database ? 1 : 0,
@@ -1165,6 +1171,7 @@ export const methods = (env: Env) => {
         revision: created.latest_revision,
         publishedBy: actorId,
         publishedAt: new Date(publishedAt),
+        commands,
         secrets,
         database,
         activity: activity.length > 0,
@@ -1218,7 +1225,9 @@ export const methods = (env: Env) => {
         )
         .bind(botId, name, number)
         .first<RevisionRow & { client: string | null }>()
-      return row === null ? undefined : { ...revision(row), source: row.source, client: row.client }
+      if (row === null) return undefined
+      const { source, commands, client } = row
+      return { ...revision(row), source, commands: JSON.parse(commands), client }
     },
     setEnabledRevision: async (
       botId: string,
@@ -1604,6 +1613,52 @@ export const methods = (env: Env) => {
         incomplete:
           bots.length < results.length || leases.some((lease) => found[lease] === undefined),
       }
+    },
+    declaredCommands: async (botId: string): Promise<ReadonlyArray<WorkflowCommands>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT w.name, r.commands FROM workflows w
+           JOIN workflow_revisions r ON r.workflow_id = w.id AND r.revision = w.enabled_revision
+           WHERE w.bot_id = ? AND r.commands <> '[]' ORDER BY w.name`,
+        )
+        .bind(botId)
+        .all<{ name: string; commands: string }>()
+      return results.map(({ name, commands }) => ({
+        workflowName: name,
+        commands: JSON.parse(commands),
+      }))
+    },
+    registeredCommands: async (botId: string): Promise<ReadonlyArray<RegisteredCommand>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT workflow_name, id, command FROM registered_commands WHERE bot_id = ?
+           ORDER BY type, name`,
+        )
+        .bind(botId)
+        .all<{ workflow_name: string; id: string; command: string }>()
+      return results.map(({ workflow_name, id, command }) => ({
+        workflowName: workflow_name,
+        id,
+        command: JSON.parse(command) as DeclaredCommand,
+      }))
+    },
+    storeRegisteredCommand: async (
+      botId: string,
+      { workflowName, id, command }: RegisteredCommand,
+    ) => {
+      await db
+        .prepare(
+          `INSERT OR REPLACE INTO registered_commands (bot_id, type, name, workflow_name, id, command)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(botId, command.type, command.name, workflowName, id, JSON.stringify(command))
+        .run()
+    },
+    deleteRegisteredCommand: async (botId: string, id: string) => {
+      await db
+        .prepare('DELETE FROM registered_commands WHERE bot_id = ? AND id = ?')
+        .bind(botId, id)
+        .run()
     },
     declaredSettings: async (botId: string): Promise<ReadonlyArray<DeclaredSettings>> => {
       const { results } = await db

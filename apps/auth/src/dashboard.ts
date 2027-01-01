@@ -48,6 +48,7 @@ import type {
   Storage,
   WorkflowGrants,
 } from '@textile/storage'
+import { commandLabel } from '@textile/storage'
 import { botIdFromToken } from './hosts.ts'
 import type { Repositories } from './repositories.ts'
 import { refreshTeamsOf, TEAM_FRESH_MS } from './team.ts'
@@ -374,7 +375,8 @@ export const createDashboard = ({
     const number = Number(n)
     if (!/^[1-9]\d*$/.test(n) || !Number.isSafeInteger(number)) return notFound()
     const found = await (await storage()).loadRevisionSource(botId, name, number)
-    return found === undefined ? notFound() : json(200, { revision: found })
+    if (found === undefined) return notFound()
+    return json(200, { revision: { ...found, commands: found.commands.map(commandLabel) } })
   }
 
   /** A page of the workflow's stored values, after the key `after` names. */

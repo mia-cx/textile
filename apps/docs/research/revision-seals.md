@@ -58,6 +58,11 @@ the ones that were checked ("Sealing revisions" in `ops/production.md`). It is n
 
 - Which revision is enabled, and a workflow's schedules, events, settings, and saved state. They
   decide when published code runs and what it reads, not what it may do.
+- The commands a revision declares, and the list of those registered. They decide how people reach the
+  code, not what it may do. Nothing that runs reads them: central sends them to Discord as someone
+  enables the revision, and holds no key to open a seal with. So whoever writes to storage can change a
+  command's text, or who Discord shows it to, at the next enable, and a handler checks permissions
+  itself where they matter.
 - What is in a bot's own database.
 - Self-hosted bot hosts that run workflows themselves, without the dispatch Worker. They read storage's
   columns, and hold the vault key themselves.

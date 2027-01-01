@@ -93,12 +93,16 @@ export const revisionFacts = (revision: Revision) =>
   facts([
     ['Events', revision.events],
     ['Schedules', revision.schedules],
+    ['Commands', revision.commands],
     ...usesOf(revision),
     [
       'Public',
       [...(revision.route ? ['HTTP route'] : []), ...(revision.activity ? ['Activity'] : [])],
     ],
   ])
+
+/** The operation that registers a command. */
+const REGISTERS_COMMANDS = 'create_application_command'
 
 /** Everything a bot's running workflows may use together. */
 export const runningLimit = (workflows: ReadonlyArray<WorkflowSummary>): Limit => {
@@ -108,7 +112,13 @@ export const runningLimit = (workflows: ReadonlyArray<WorkflowSummary>): Limit =
   return {
     grants: {
       families: all(({ grants }) => grants.families),
-      operations: all(({ grants }) => grants.operations),
+      // Registering the commands a workflow declares takes no grant, but a repository's limit has to allow it.
+      operations: [
+        ...new Set([
+          ...all(({ grants }) => grants.operations),
+          ...(running.some(({ commands }) => commands.length > 0) ? [REGISTERS_COMMANDS] : []),
+        ]),
+      ].sort(),
       hosts: all(({ grants }) => grants.hosts),
       agents: all(({ grants }) => grants.agents),
     },

@@ -16,14 +16,22 @@ const SECRET_NAME = 'WEBHOOK_SECRET'
 export const STANDUP_POST = 'What did you ship?'
 
 /** One workflow with all three kinds of trigger: a cron schedule, a slash command, and an HTTP route. */
-export const WORKFLOW = `import { Client, Events } from 'discord.js'
+export const WORKFLOW = `import { Client, Events, SlashCommandBuilder } from 'discord.js'
 import { kv, secrets } from 'textile'
 
 const STANDUP = '123456789012345678' // the #standup channel
 
+const standup = new SlashCommandBuilder()
+  .setName('standup')
+  .setDescription('Log what you shipped')
+  .addStringOption((option) =>
+    option.setName('shipped').setDescription('What you shipped').setRequired(true),
+  )
+
 const client = new Client({
   intents: [],
   schedules: ['${CRON}'],
+  commands: [standup], // registered as the workflow is enabled
 })
 
 // Weekdays at 9:00 UTC
@@ -86,6 +94,7 @@ const revision = (enabled: boolean) =>
     intents: [],
     route: ROUTE,
     schedules: [CRON],
+    commands: ['/standup'],
     grants: GRANTS,
     packages: [],
     secrets: [SECRET_NAME],
@@ -101,7 +110,7 @@ export const CALLS = [
       name: WORKFLOW_NAME,
       grants: { families: GRANTS.families },
       secrets: [SECRET_NAME],
-      source: "import { Client, Events } from 'discord.js'…",
+      source: "import { Client, Events, SlashCommandBuilder } from 'discord.js'…",
     }),
     result: revision(false),
   },
@@ -188,8 +197,7 @@ The \`/standup\` command saves your update and shows the previous one:
 
 > ${standupReply('the onboarding flow', 'dark mode for the docs')}
 
-Register the command through \`discord_api_admin\` with a required \`shipped\` string option before using it.
-Publishing the workflow does not register the command.
+The workflow lists the command in its code, and enabling it registers the command with Discord.
 
 ## Scheduled messages
 

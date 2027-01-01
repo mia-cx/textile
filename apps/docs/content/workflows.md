@@ -71,7 +71,8 @@ emojis:
 
 The `emoji` family lists application emojis. Creating, editing, or deleting one changes the
 application, so each must be named, as must `create_application_command`, which registers
-commands, `PRIMARY_ENTRY_POINT` commands included. Polls, entitlements, and a server's
+commands, `PRIMARY_ENTRY_POINT` commands included. A workflow registers
+[its own commands](#slash-commands-and-context-menus) without it. Polls, entitlements, and a server's
 soundboard sounds have families of their own: `poll`, `entitlement`, and `soundboard`.
 
 The catalog holds every operation in Discord's published OpenAPI document. Scripts and
@@ -137,7 +138,8 @@ client.login(process.env.DISCORD_TOKEN)
 ```
 
 `discord_workflow_publish` bundles the source with esbuild and loads it once in workerd to
-find the events its clients listen for and the intents and schedules they declare, then stores
+find the events its clients listen for and the intents, schedules, and
+[commands](#slash-commands-and-context-menus) they declare, then stores
 the bundle as the workflow's next immutable revision. A workflow keeps its 30 most recent
 revisions and the one it runs; publishing past that deletes the oldest, with its bundle. A
 revision older than those 30 goes once it stops running, so it can't be enabled again.
@@ -153,7 +155,7 @@ which [throw when a run makes one](#interactions). Installs are capped at 256 MB
 and two at a time per bot host. discord.js and `textile` always come from the platform, even
 for a package that installs its own.
 
-`discord_workflow_enable` runs a revision and returns its grants, intents, and schedules;
+`discord_workflow_enable` runs a revision and returns its grants, intents, schedules, and commands;
 Discord's privileged intents must be on in the Developer Portal first. While any workflow is
 enabled, the bot stays online without agent calls. After a restart, workflows also run the
 events Discord replays. A bot host that crashes can lose the few events it had received and not
@@ -207,6 +209,48 @@ events run in order; [interactions](#interactions) have an order of their own. T
 messages, typing, presence, audit log entries, and messages AutoMod blocked are not delivered,
 since answering them could loop. Grants work as for scripts, and a workflow may also set the
 bot's presence.
+
+### Slash commands and context menus
+
+List a workflow's commands in its Client's `commands` option, and enabling it registers them with
+Discord:
+
+```ts
+import { Client, Events, SlashCommandBuilder } from 'discord.js'
+
+const shop = new SlashCommandBuilder().setName('shop').setDescription('Open the shop')
+
+const client = new Client({ intents: [], commands: [shop] })
+
+client.on(Events.InteractionCreate, async (interaction) => {
+  if (!interaction.isChatInputCommand() || interaction.commandName !== 'shop') return
+  await interaction.reply('Welcome to the shop.')
+})
+```
+
+An entry is a `SlashCommandBuilder`, a `ContextMenuCommandBuilder`, plain JSON, or the
+[`command` of a feature](building-bots.md#settings) from `defineSettings`. Registering them takes no
+grant; answering them takes the `interaction` and `webhook` families.
+
+- **What changes in Discord.** Commands are global. Enabling adds or replaces each by its name and
+  type, and removes those the workflow no longer declares. Commands it never declared stay, such as
+  ones a script registered. A command that didn't change costs no call, since Discord limits how
+  many an application creates in a day.
+- **When a workflow stops.** Disabling or deleting it removes its commands. Rolling back registers
+  the older revision's, and removes the rest.
+- **One workflow for each command.** Enabling a workflow fails while another enabled one declares the
+  same command, and names that one.
+- **When Discord refuses a command.** The new revision isn't enabled, the one before keeps running, and
+  the error says which command and why, and which were registered by then. Enable it again to go on
+  from there, or enable the one before to put its commands back.
+- **When a command can't be removed.** The workflow runs, or has stopped, as you asked, and the error
+  names what Discord still shows. Do the same again to remove it.
+- **When something else removed a command.** Textile doesn't notice. Disable the workflow and enable it
+  again.
+
+Publishing fails on a command Discord would refuse, where that shows beforehand, such as a name with
+spaces or the same command listed twice. An Activity's
+[entry point command](#discord-activities) can't be listed.
 
 ### What is fresh in each run
 
@@ -433,31 +477,28 @@ so state those also write can interleave with them.
 
 A command installed to a user works wherever that user is: in DMs with the bot, in group DMs
 and DMs with other people, and in guilds the bot never joined. Turn on **User Install** under
-**Installation** in the Developer Portal, then register the command with `integration_types`
-and `contexts`. This script registers `/shop` for both kinds of install, everywhere, granted
-`create_application_command`:
+**Installation** in the Developer Portal, then give the command `integration_types` and
+`contexts`. This `/shop` is for both kinds of install, everywhere:
 
 ```ts
 import {
   ApplicationIntegrationType,
-  type Client,
+  Client,
   InteractionContextType,
   SlashCommandBuilder,
 } from 'discord.js'
 
-export default async ({ client }: { client: Client<true> }) => {
-  await client.application.commands.create(
-    new SlashCommandBuilder()
-      .setName('shop')
-      .setDescription('Open the shop')
-      .setIntegrationTypes(ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall)
-      .setContexts(
-        InteractionContextType.Guild,
-        InteractionContextType.BotDM,
-        InteractionContextType.PrivateChannel,
-      ),
+const shop = new SlashCommandBuilder()
+  .setName('shop')
+  .setDescription('Open the shop')
+  .setIntegrationTypes(ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall)
+  .setContexts(
+    InteractionContextType.Guild,
+    InteractionContextType.BotDM,
+    InteractionContextType.PrivateChannel,
   )
-}
+
+const client = new Client({ intents: [], commands: [shop] })
 ```
 
 The workflow answers these as any other interaction. Outside the bot's guilds, its answer is

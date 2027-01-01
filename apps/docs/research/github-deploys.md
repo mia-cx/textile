@@ -111,6 +111,10 @@ dashboard, where a person sees what sets it off and what it may do, and enables 
 workflow is the repository's own. The deploy fails with a link there, so the run turns red until
 someone looks.
 
+Declaring commands takes no grant, since the code says it outright. Registering them still changes what
+everyone who uses the bot sees, so a revision that declares any is within the limit only when the
+limit's operations list `create_application_command`, the operation that registers one.
+
 The limit is compared name by name. An operation counts only if the limit lists it, even when a family
 in the limit covers it. That refuses a little more than it must, and leaves nothing to interpret.
 

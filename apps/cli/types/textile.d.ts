@@ -95,7 +95,7 @@ declare module 'textile' {
 
   /** A feature's per-server settings. */
   export interface Settings<Declared extends Readonly<Record<string, Setting>>> {
-    /** The slash command people change the settings with, to register once. */
+    /** The slash command people change the settings with, for the Client's `commands`. */
     readonly command: RESTPostAPIChatInputApplicationCommandsJSONBody
     /** Answer the command and its selects. Resolves false for any other interaction. */
     handle(interaction: Interaction): Promise<boolean>

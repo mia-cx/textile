@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { DeclaredCommand, RegisteredCommand, WorkflowCommands } from './commands.ts'
 import type { InvitedPerson, InviteLink, InviteState, NewInviteLink, OwnInvite } from './invites.ts'
 import type { RepositoryToken, StoredRepository } from './repositories.ts'
 import type { SealedFor } from './terms.ts'
@@ -13,6 +14,12 @@ import {
   type ShardServers,
 } from './wire.ts'
 
+export {
+  commandLabel,
+  type DeclaredCommand,
+  type RegisteredCommand,
+  type WorkflowCommands,
+} from './commands.ts'
 export type { InviteState } from './invites.ts'
 export {
   type DeployLimit,
@@ -75,6 +82,8 @@ export interface WorkflowRevision {
   readonly route: boolean
   /** The cron expressions its clients declare, in UTC. */
   readonly schedules: ReadonlyArray<string>
+  /** The application commands its clients declare, which enabling it registers. */
+  readonly commands: ReadonlyArray<DeclaredCommand>
   /** The names of the bot's secrets its runs may read. */
   readonly secrets: ReadonlyArray<string>
   /** Whether its runs use the bot's D1 database, which its user Worker binds as `DB`. */
@@ -162,8 +171,11 @@ export interface UnsealedRevision
   readonly enabled: boolean
 }
 
-/** An enabled revision as `enabledRevisions` lists it: everything but its source and bundle. */
-export interface EnabledRevision extends Omit<WorkflowRevision, 'source' | 'bundle'> {
+/**
+ * An enabled revision as `enabledRevisions` lists it: everything but its source and bundle, and its
+ * commands, which `declaredCommands` reads.
+ */
+export interface EnabledRevision extends Omit<WorkflowRevision, 'source' | 'bundle' | 'commands'> {
   /**
    * Someone runs it on their own computer (`textile dev`), so its bot's broker object is asked for
    * that computer before its user Worker runs.
@@ -366,6 +378,8 @@ export interface PublishWorkflow {
   readonly intents: number
   readonly route: boolean
   readonly schedules: ReadonlyArray<string>
+  /** None when omitted. */
+  readonly commands?: ReadonlyArray<DeclaredCommand>
   /** The features it declares, read back with `declaredSettings`; none when omitted. */
   readonly settings?: ReadonlyArray<Feature>
   /** None when omitted. */
@@ -896,6 +910,14 @@ export interface Storage {
     readonly values: ReadonlyArray<{ readonly key: string; readonly value: string }>
     readonly more: boolean
   }>
+  /** Each enabled workflow of the bot whose running revision declares commands, by name. */
+  readonly declaredCommands: (botId: string) => Promise<ReadonlyArray<WorkflowCommands>>
+  /** What the bot's workflows registered with Discord and didn't remove since. */
+  readonly registeredCommands: (botId: string) => Promise<ReadonlyArray<RegisteredCommand>>
+  /** Note a command Discord took, in place of any of its name and type, whose ever it was. */
+  readonly storeRegisteredCommand: (botId: string, registered: RegisteredCommand) => Promise<void>
+  /** Forget the command of Discord's ID `id`, once Discord has it no more. */
+  readonly deleteRegisteredCommand: (botId: string, id: string) => Promise<void>
   /** Each enabled workflow of the bot whose running revision declares features, by name. */
   readonly declaredSettings: (botId: string) => Promise<ReadonlyArray<DeclaredSettings>>
   /**
@@ -1199,6 +1221,10 @@ const REMOTE = {
   pendingSchedules: true,
   workflowIdOf: true,
   listWorkflowValues: true,
+  declaredCommands: true,
+  registeredCommands: true,
+  storeRegisteredCommand: true,
+  deleteRegisteredCommand: true,
   declaredSettings: true,
   botsWithSettingsIn: true,
   loadWorkflowValue: true,
@@ -1223,6 +1249,8 @@ const REMOTE = {
 
 const declaring = <R extends EnabledRevision>(revision: R): R => ({
   ...revision,
+  // `enabledRevisions` lists none, and takes them as they come.
+  ...('source' in revision && { commands: (revision as Partial<WorkflowRevision>).commands ?? [] }),
   // One published before agents took a grant holds none.
   grants: { ...revision.grants, agents: revision.grants.agents ?? [] },
   secrets: revision.secrets ?? [],

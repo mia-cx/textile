@@ -1,8 +1,8 @@
 // The isolate's main module. One request runs the agent's code once and reports what happened:
 // a script's default export, a workflow's listeners for one Gateway event or schedule tick, the
 // export one of its schedules calls, its fetch handler for one HTTP request, or a probe of which
-// events, intents, and schedules a workflow's clients declare, whether it has a fetch handler, and
-// the features it declares settings for.
+// events, intents, schedules, and commands a workflow's clients declare, whether it has a fetch
+// handler, and the features it declares settings for.
 // A GET serves a Discord Activity's file instead.
 // `discord.js`, `textile`, and `script.js` are CommonJS modules beside this one; importing them
 // yields `module.exports`. An isolate that serves many runs loads each once, so `script.js` exports
@@ -11,7 +11,18 @@ import { format } from 'node:util'
 import discord from 'discord.js'
 import textileModule from 'textile'
 
-const { ChannelType, Client, ClientApplication, ClientUser, User, textile } = discord
+const {
+  ApplicationCommandManager,
+  ApplicationCommandType,
+  ChannelType,
+  Client,
+  ClientApplication,
+  ClientUser,
+  ContextMenuCommandAssertions,
+  SlashCommandAssertions,
+  User,
+  textile,
+} = discord
 const { useDatabase, useRuns } = textileModule
 useRuns(() => textile.current)
 
@@ -473,12 +484,51 @@ const schedulesOf = (client) => {
   return schedules
 }
 
+/** `check`'s result, its failure told as what is wrong with `what`. */
+const naming = (what, check) => {
+  try {
+    return check()
+  } catch (error) {
+    // discord.js's builders say what they wanted beside the message.
+    const wanted = typeof error?.expected === 'string' ? `: ${error.expected}` : ''
+    throw new TypeError(`${what} isn't valid. ${error?.message ?? error}${wanted}`)
+  }
+}
+
+/**
+ * A client's own commands as Discord's API takes them, made by discord.js as it makes those given
+ * to `commands.create`, and a plain object's name and description checked as its builders check theirs.
+ */
+const commandsOf = (client) => {
+  const commands = client.options.commands ?? []
+  if (!Array.isArray(commands)) {
+    throw new TypeError(
+      "A Client's commands option must be an array of commands: each a SlashCommandBuilder, a ContextMenuCommandBuilder, or its JSON.",
+    )
+  }
+  return commands.map((declared, at) => {
+    const what = `commands[${at}]${typeof declared?.name === 'string' ? ` (${declared.name})` : ''}`
+    const command = naming(what, () => ApplicationCommandManager.transformCommand(declared))
+    const { name, description, type = ApplicationCommandType.ChatInput } = command
+    if (type === ApplicationCommandType.ChatInput) {
+      naming(`${what}: its name`, () => SlashCommandAssertions.validateName(name))
+      naming(`${what}: its description`, () =>
+        SlashCommandAssertions.validateDescription(description),
+      )
+    } else {
+      naming(`${what}: its name`, () => ContextMenuCommandAssertions.validateName(name))
+    }
+    return { ...command, type }
+  })
+}
+
 const probe = (script, { settings }) => {
   const route = routeHandler(script) !== undefined
   // A workflow that only answers its route needs no client.
   const clients = route ? textile.clients : workflowClients()
   return {
     schedules: [...new Set(clients.flatMap(schedulesOf))],
+    commands: clients.flatMap(commandsOf),
     events: [
       ...new Set(
         clients.flatMap((client) =>

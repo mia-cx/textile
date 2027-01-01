@@ -2,8 +2,10 @@
 // and run records. Workers-safe, so central on Cloudflare manages workflows as bot hosts do; what
 // differs is passed in: how a revision is bundled and probed, and what follows a change.
 import { ValidationError } from '@textile/core'
+import type { BodyValidators, DiscordRest } from '@textile/discord-api/relay'
 import {
   type ChangeSource,
+  commandLabel,
   type EnabledRevision,
   type Feature,
   type PendingSchedule,
@@ -26,6 +28,7 @@ import {
   activityFiles,
   activityTarget,
 } from './activities.ts'
+import { checkCommands, commandsOf } from './commands.ts'
 import { checkScheduleFloor, MIN_SCHEDULE_INTERVAL_MINUTES, parseCron } from './cron.ts'
 import {
   type DatabaseAnswer,
@@ -74,6 +77,8 @@ export const invalid = (message: string, ...issues: ReadonlyArray<string>) =>
 export interface WorkflowCaller {
   readonly botId: string
   readonly botUser: unknown
+  /** Discord as the bot, which registers and removes the commands its workflows declare. */
+  readonly discord: DiscordRest['Service']
   /** The Discord user ID of the human whose relay login made the call. */
   readonly actorId: string
   /** Where the call came from, which the bot's change log records with each change. */
@@ -95,6 +100,8 @@ export interface WorkflowListing {
       /** The path of its inbound HTTP route, or null when it has no fetch handler. */
       readonly route: string | null
       readonly schedules: ReadonlyArray<string>
+      /** The commands it declares, as people know them, such as `/shop`. */
+      readonly commands: ReadonlyArray<string>
       readonly grants: WorkflowGrants
       readonly packages: ReadonlyArray<string>
       readonly secrets: ReadonlyArray<string>
@@ -124,8 +131,8 @@ export interface DeployManager extends Omit<WorkflowManager, 'list'> {
 /** What an agent does with a bot's workflows, wherever it's served. */
 export interface WorkflowManager {
   /**
-   * Load the source in an isolate to find its events, intents, schedules, and settings, then store
-   * a new revision.
+   * Load the source in an isolate to find its events, intents, schedules, commands, and settings,
+   * then store a new revision.
    */
   readonly publish: (
     caller: WorkflowCaller,
@@ -171,6 +178,11 @@ export interface WorkflowManager {
    * application's, which decide whether Discord allows its privileged intents. With the dispatch
    * Worker, the revision's user Worker is uploaded first: when that fails, the revision that ran
    * before keeps running. `check` throws to refuse the very revision that would run.
+   *
+   * The commands it declares are registered next, before it runs: when Discord refuses one, the
+   * revision before keeps running too. Those it no longer declares are removed once it runs, and it
+   * keeps running when that fails. Either way this rejects with what is left to do, and enabling it
+   * again does that.
    */
   readonly enable: (
     caller: WorkflowCaller,
@@ -179,7 +191,12 @@ export interface WorkflowManager {
     applicationFlags: number,
     check?: (revision: WorkflowRevision) => Promise<void>,
   ) => Promise<WorkflowRevision>
+  /**
+   * Stop the workflow, whatever Discord says, then remove the commands it declared. Rejects when
+   * any is left, which disabling it again removes.
+   */
   readonly disable: (caller: WorkflowCaller, name: string) => Promise<void>
+  /** As `disable`, and delete it with its revisions. */
   readonly delete: (caller: WorkflowCaller, name: string) => Promise<void>
   /** The bot's most recent unexpired workflow runs, newest first. */
   readonly runs: (
@@ -194,6 +211,10 @@ export interface WorkflowManagerOptions {
   readonly bundler: Bundler
   /** Load a bundled revision once, calling nothing, to learn what it listens for. */
   readonly probe: (caller: WorkflowCaller, bundle: string) => Promise<ScriptOutcome>
+  /** The catalog's body validators, compiled ahead of time, where code can't be made at run time. */
+  readonly validators?: BodyValidators['Service'] | undefined
+  /** Run `work` once the bot's changes before it ended, so no two claim one command. */
+  readonly inTurn: <A>(botId: string, work: () => Promise<A>) => Promise<A>
   /** Find what publishing warns about in a source. */
   readonly scan: (source: string) => Promise<SourceScan>
   readonly secrets: Pick<SecretVault, 'set' | 'delete' | 'list' | 'sealTerms'>
@@ -274,6 +295,8 @@ export const makeWorkflowManager = ({
   storage,
   bundler,
   probe: load,
+  validators,
+  inTurn,
   scan,
   secrets,
   dispatch,
@@ -301,11 +324,24 @@ export const makeWorkflowManager = ({
       via: caller.via,
     })
 
-  /** The revision of workflow `name` that runs on the dispatch Worker now, if any runs there. */
+  /** The revision of workflow `name` that runs now, if any. */
+  const running = async (botId: string, name: string) =>
+    (await storage.enabledRevisions(botId)).find((enabled) => enabled.name === name)
+
+  /** As `running`, where it runs on the dispatch Worker. */
   const runningOn = async (botId: string, name: string) =>
-    dispatch === undefined
-      ? undefined
-      : (await storage.enabledRevisions(botId)).find((running) => running.name === name)
+    dispatch === undefined ? undefined : running(botId, name)
+
+  /** Remove the commands workflow `name` declared, now that it is `stopped`. */
+  const withdrawAll = async (
+    caller: WorkflowCaller,
+    name: string,
+    stopped: 'disabled' | 'deleted',
+    again: string,
+  ) => {
+    const left = await commandsOf(storage, caller.discord, caller.botId, name).withdraw([])
+    if (left !== undefined) throw invalid(`Workflow ${name} is ${stopped}. ${left}`, again)
+  }
 
   /**
    * Have the dispatch Worker delete user Workers nothing runs. A failure never fails the agent's
@@ -321,6 +357,33 @@ export const makeWorkflowManager = ({
       )
   }
 
+  /** Refuse a revision whose privileged intents Discord would refuse, or whose secrets aren't set. */
+  const refuseUnready = async (
+    caller: WorkflowCaller,
+    revision: WorkflowRevision,
+    applicationFlags: number,
+  ) => {
+    const refused = PRIVILEGED.filter(
+      ([, intent, flags]) => (revision.intents & intent) !== 0 && (applicationFlags & flags) === 0,
+    ).map(([intent]) => intent)
+    if (refused.length > 0) {
+      throw invalid(
+        `Discord would refuse this bot's ${refused.join(' and ')} intent.`,
+        `Turn on ${refused.join(' and ')} under Bot → Privileged Gateway Intents in the Discord Developer Portal, then enable the workflow again.`,
+      )
+    }
+    if (revision.secrets.length > 0) {
+      const set = new Set((await secrets.list(caller.botId)).map((secret) => secret.name))
+      const unset = revision.secrets.filter((secret) => !set.has(secret))
+      if (unset.length > 0) {
+        throw invalid(
+          `The workflow reads secrets that are not set: ${unset.join(', ')}.`,
+          'Set each with discord_secret_set, then enable the workflow again.',
+        )
+      }
+    }
+  }
+
   const probe = async (caller: WorkflowCaller, bundle: string) => {
     const outcome = await load(caller, bundle)
     if (outcome.outcome !== 'completed') {
@@ -331,11 +394,12 @@ export const makeWorkflowManager = ({
       readonly intents: number
       readonly route: boolean
       readonly schedules: ReadonlyArray<unknown>
+      readonly commands: ReadonlyArray<unknown>
       readonly settings: ReadonlyArray<unknown>
     }
   }
 
-  return {
+  const manager: WorkflowManager = {
     publish: async (
       caller,
       { name, source, grants, dependencies = {}, lockfile, database = false, activity, ...input },
@@ -403,6 +467,7 @@ export const makeWorkflowManager = ({
           `source: add a listener with client.on(), for one of ${[...WORKFLOW_EVENTS].join(', ')}, or ${SCHEDULE_EVENT}; or answer HTTP requests with export default { fetch(request) { ... } }.`,
         )
       }
+      const commands = await checkCommands(declared.commands, validators)
       const files = checked?.files ?? []
       const published = await storage.publishWorkflow({
         botId: caller.botId,
@@ -415,6 +480,7 @@ export const makeWorkflowManager = ({
         intents: declared.intents,
         route: declared.route,
         schedules,
+        commands,
         settings: checkSettings(declared.settings),
         secrets: declaredSecrets,
         database,
@@ -480,15 +546,17 @@ export const makeWorkflowManager = ({
     listSecrets: (botId) => secrets.list(botId),
 
     list: async (botId) => {
-      const [workflows, running, scheduled, changes] = await Promise.all([
+      const [workflows, enabled, declared, scheduled, changes] = await Promise.all([
         storage.listWorkflows(botId),
         storage.enabledRevisions(botId),
+        storage.declaredCommands(botId),
         storage.pendingSchedules(botId, SCHEDULES_LISTED),
         storage.changeLog(botId, 20),
       ])
       return {
         workflows: workflows.map(({ name, latestRevision }) => {
-          const revision = running.find((r) => r.name === name)
+          const revision = enabled.find((r) => r.name === name)
+          const commands = declared.find(({ workflowName }) => workflowName === name)?.commands
           return {
             name,
             latestRevision,
@@ -501,6 +569,7 @@ export const makeWorkflowManager = ({
                     intents: intentNames(revision.intents),
                     route: revision.route ? routePath(botId, name) : null,
                     schedules: revision.schedules,
+                    commands: (commands ?? []).map(commandLabel),
                     grants: revision.grants,
                     packages: revision.packages,
                     secrets: revision.secrets,
@@ -525,26 +594,9 @@ export const makeWorkflowManager = ({
         )
       }
       await check?.(revision)
-      const refused = PRIVILEGED.filter(
-        ([, intent, flags]) =>
-          (revision.intents & intent) !== 0 && (applicationFlags & flags) === 0,
-      ).map(([intent]) => intent)
-      if (refused.length > 0) {
-        throw invalid(
-          `Discord would refuse this bot's ${refused.join(' and ')} intent.`,
-          `Turn on ${refused.join(' and ')} under Bot → Privileged Gateway Intents in the Discord Developer Portal, then enable the workflow again.`,
-        )
-      }
-      if (revision.secrets.length > 0) {
-        const set = new Set((await secrets.list(caller.botId)).map((secret) => secret.name))
-        const unset = revision.secrets.filter((secret) => !set.has(secret))
-        if (unset.length > 0) {
-          throw invalid(
-            `The workflow reads secrets that are not set: ${unset.join(', ')}.`,
-            'Set each with discord_secret_set, then enable the workflow again.',
-          )
-        }
-      }
+      await refuseUnready(caller, revision, applicationFlags)
+      const commands = commandsOf(storage, caller.discord, caller.botId, name)
+      await commands.refuseTaken(revision.commands)
       const previous = await runningOn(caller.botId, name)
       // Uploaded before storage points at it, so a revision that can't run never replaces one
       // that does, and its first event, an interaction most of all, doesn't wait for it.
@@ -563,6 +615,20 @@ export const makeWorkflowManager = ({
               : `Revision ${previous.revision} stays enabled and running. Enable revision ${revision.revision} again to retry the upload.`,
           )
         })
+      // Before the switch too: a refused command leaves what ran before running, which answers it.
+      const { taken, failed } = await commands.register(revision.commands)
+      if (failed !== undefined) {
+        const before = (await running(caller.botId, name))?.revision
+        throw invalid(
+          `Revision ${revision.revision} of workflow ${name} was not enabled. ${failed}`,
+          ...(taken.length === 0
+            ? []
+            : [`Registered for it already: ${taken.map(commandLabel).join(', ')}.`]),
+          before === undefined
+            ? `The workflow stays disabled. Enable revision ${revision.revision} again to go on from there, or disable the workflow to remove what was registered.`
+            : `Revision ${before} stays enabled and running. Enable revision ${revision.revision} again to go on from there, or revision ${before} to put its commands back.`,
+        )
+      }
       const enabled = await storage.setEnabledRevision(
         caller.botId,
         name,
@@ -575,9 +641,14 @@ export const makeWorkflowManager = ({
         caller.commit,
       )
       if (!enabled) {
+        const still = (await storage.declaredCommands(caller.botId)).find(
+          ({ workflowName }) => workflowName === name,
+        )
+        const left = await commands.withdraw(still?.commands ?? [])
         throw invalid(
           `Workflow ${name}, or its revision ${revision.revision}, was deleted or replaced while it was being enabled.`,
           'name: list workflows with discord_workflow_list, then enable it again.',
+          ...(left === undefined ? [] : [left]),
         )
       }
       await changed(caller.botId)
@@ -587,6 +658,13 @@ export const makeWorkflowManager = ({
           workflowId: previous.workflowId,
           revision: previous.revision,
         })
+      }
+      const left = await commands.withdraw(revision.commands)
+      if (left !== undefined) {
+        throw invalid(
+          `Revision ${revision.revision} of workflow ${name} is enabled and running. ${left}`,
+          `Enable revision ${revision.revision} again to remove what is left.`,
+        )
       }
       return revision
     },
@@ -608,21 +686,33 @@ export const makeWorkflowManager = ({
       if (previous !== undefined) {
         await retire({ botId: caller.botId, workflowId: previous.workflowId })
       }
+      await withdrawAll(caller, name, 'disabled', 'Disable it again to remove what is left.')
     },
 
     delete: async (caller, name) => {
       // A disabled workflow's user Workers went when it was disabled.
       const previous = await runningOn(caller.botId, name)
       if (!(await storage.deleteWorkflow(caller.botId, name, caller.actorId, caller.via))) {
-        throw invalid(`No workflow is named ${name}.`)
+        // Deleted before, it may have left commands that Discord didn't remove then.
+        const registered = await storage.registeredCommands(caller.botId)
+        if (!registered.some(({ workflowName }) => workflowName === name)) {
+          throw invalid(`No workflow is named ${name}.`)
+        }
       }
       await changed(caller.botId)
       if (previous !== undefined) {
         await retire({ botId: caller.botId, workflowId: previous.workflowId })
       }
+      await withdrawAll(caller, name, 'deleted', 'Delete it again to remove what is left.')
     },
 
     runs: (botId, query) =>
       storage.workflowRuns(botId, { ...query, since: new Date(now() - RUN_RETENTION_MS) }),
+  }
+  return {
+    ...manager,
+    enable: (caller, ...rest) => inTurn(caller.botId, () => manager.enable(caller, ...rest)),
+    disable: (caller, name) => inTurn(caller.botId, () => manager.disable(caller, name)),
+    delete: (caller, name) => inTurn(caller.botId, () => manager.delete(caller, name)),
   }
 }

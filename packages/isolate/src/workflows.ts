@@ -1078,6 +1078,18 @@ export const makeWorkflowHost = ({
       missable(schedule, { scheduled: scheduledCall(schedule) }, token),
   })
 
+  /** Each bot's last change to its workflows, which the next one waits for. */
+  const changing = new Map<string, Promise<unknown>>()
+  const inTurn = <A>(botId: string, work: () => Promise<A>): Promise<A> => {
+    const done = (changing.get(botId) ?? Promise.resolve()).then(work)
+    const ended = done.catch(() => {})
+    changing.set(botId, ended)
+    void ended.then(() => {
+      if (changing.get(botId) === ended) changing.delete(botId)
+    })
+    return done
+  }
+
   /** Load the revision once, on the dispatch Worker when there is one, calling nothing. */
   const loaded = async (caller: WorkflowCaller, script: string) => {
     const queued = { botId: caller.botId, queue: `${caller.botId}:publish` }
@@ -1112,6 +1124,7 @@ export const makeWorkflowHost = ({
       storage,
       bundler,
       probe: loaded,
+      inTurn,
       scan: scanSourceIn,
       secrets,
       dispatch,
