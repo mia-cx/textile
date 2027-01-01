@@ -362,6 +362,7 @@ Public routing lives in `mia-cx/yggdrasil-spec`. Consult
 ```sh
 corepack pnpm check        # Formatting, TypeScript build, and ordinary tests
 corepack pnpm spec:check   # Catalog coverage, classification, permissions, and determinism
+corepack pnpm cli:verify   # The textile command, installed from its npm tarball
 ```
 
 After changing the storage Worker's D1 tables, add a migration to `packages/storage/migrations/`

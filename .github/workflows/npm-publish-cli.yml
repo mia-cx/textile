@@ -1,0 +1,50 @@
+name: Publish @mia-cx/textile
+
+# Publishes the CLI on a `cli-v<version>` tag through npm trusted publishing, as npm-publish.yml does
+# the catalog. The tag must match the version in apps/cli/package.json. ops/production.md has the
+# first publish, which is by hand, and how a later version ships.
+on:
+  push:
+    tags: ['cli-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # Trusted publishing needs the OIDC token. npm adds provenance by itself once the repository is public.
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Check the tag matches the package version
+        run: |
+          version="$(node -p "require('./apps/cli/package.json').version")"
+          if [ "${GITHUB_REF_NAME}" != "cli-v${version}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match package version ${version}."
+            exit 1
+          fi
+
+      - run: pnpm check
+
+      # It leaves the tarball it verified in apps/cli/dist/npm.
+      - run: pnpm cli:verify
+
+      - name: Publish
+        run: npm publish ./apps/cli/dist/npm/*.tgz

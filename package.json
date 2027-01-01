@@ -26,7 +26,8 @@
     "spec:generate": "tsx packages/discord-catalog/scripts/generate-catalog.ts",
     "spec:check": "tsx packages/discord-catalog/scripts/check-catalog.ts",
     "spec:drift": "tsx packages/discord-catalog/scripts/drift.ts",
-    "package:verify": "tsx packages/discord-catalog/scripts/verify-package.ts"
+    "package:verify": "tsx packages/discord-catalog/scripts/verify-package.ts",
+    "cli:verify": "tsc --build && node apps/cli/scripts/verify-package.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.5",

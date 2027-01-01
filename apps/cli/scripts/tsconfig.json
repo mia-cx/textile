@@ -1,0 +1,6 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": ".", "outDir": "../dist/scripts", "lib": ["es2024"] },
+  "include": ["**/*", "../../../types/globals.d.ts"],
+  "references": [{ "path": "../../../packages/isolate" }]
+}

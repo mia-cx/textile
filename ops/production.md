@@ -637,6 +637,73 @@ its cron trigger from `apps/dispatch/wrangler.jsonc`, and scales the bot hosts t
 [check production](#checking-production): `activities.textile.cx` answers 404 again once its new DNS
 record has spread.
 
+## Publishing the CLI
+
+The `textile` command is `@mia-cx/textile` on npm. It has its own version, in `apps/cli/package.json`,
+and no part in a production release.
+
+### The first version
+
+npm takes a trusted publisher only for a package that exists, so the first version is published by hand.
+On your own computer, in a clean checkout of `main`, sign in to npm as an owner of the `mia-cx` scope:
+
+```sh
+git switch main
+git pull
+npm login
+```
+
+Build and verify it. This installs the package in an empty folder and runs a new bot with it, against a
+made-up relay:
+
+```sh
+npx pnpm install --frozen-lockfile
+npx pnpm cli:verify
+```
+
+Publish the tarball it verified:
+
+```sh
+npm publish ./apps/cli/dist/npm/mia-cx-textile-0.1.0.tgz
+```
+
+Then check it:
+
+```sh
+npm install -g @mia-cx/textile
+textile --version
+```
+
+### Letting GitHub publish the rest
+
+On npmjs.com, open `@mia-cx/textile`, Settings, Trusted publishing, and choose GitHub Actions:
+
+| Field | Value |
+| --- | --- |
+| Organization or user | `mia-cx` |
+| Repository | `textile` |
+| Workflow filename | `npm-publish-cli.yml` |
+| Environment name | Leave it empty |
+| Allowed actions | Allow `npm publish`; without it, npm only stages a version for you to approve |
+
+Under Publishing access, choose to require two-factor authentication and disallow tokens: trusted
+publishing works without one.
+
+### A later version
+
+1. Bump `version` in `apps/cli/package.json` in a pull request, and merge it.
+2. Tag that commit on `main`, with the same version:
+
+   ```sh
+   git switch main
+   git pull
+   git tag cli-v0.1.1
+   git push origin cli-v0.1.1
+   ```
+
+`.github/workflows/npm-publish-cli.yml` checks the code, verifies the package, and publishes it. npm
+never takes the same version twice, so fix a bad one with a new one.
+
 ## Sealing revisions
 
 Publishing seals what a revision is and may do, and the dispatch Worker runs only what the seal says

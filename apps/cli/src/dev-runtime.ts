@@ -6,7 +6,7 @@ import {
   type ScriptModule,
   USER_WORKER_COMPATIBILITY_DATE,
   USER_WORKER_COMPATIBILITY_FLAGS,
-} from '@textile/isolate/cloud'
+} from '@textile/isolate/dev'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 
 /** Where a project keeps what `textile dev` stores on this computer: its workflows' database. */

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline/promises'
 import { Writable } from 'node:stream'
 import { text } from 'node:stream/consumers'
@@ -40,6 +41,7 @@ const USAGE = `Usage: textile <command>
 
   --env <NAME>      Act on the bot of this environment in textile.toml, for deploy,
                     dev, logs, rollback, and secret set.
+  --version         Print the version of this command.
 `
 
 /** A command typed wrong: its message is shown with the usage. */
@@ -110,10 +112,18 @@ const readArgs = () => {
         failed: { type: 'boolean', default: false },
         env: { type: 'string' },
         help: { type: 'boolean', short: 'h', default: false },
+        version: { type: 'boolean', short: 'v', default: false },
       },
     })
   } catch (error) {
     throw new UsageError(error instanceof Error ? error.message : String(error))
+  }
+}
+
+/** Refuse `--env` on a command that acts on no bot. */
+const checkEnvironment = (environment: string | undefined, command = '') => {
+  if (environment !== undefined && ['login', 'init', 'types'].includes(command)) {
+    throw new UsageError(`${command} is the same for every environment, so it takes no --env.`)
   }
 }
 
@@ -132,9 +142,12 @@ const run = async () => {
     process.stdout.write(USAGE)
     return true
   }
-  if (values.env !== undefined && ['login', 'init', 'types'].includes(command ?? '')) {
-    throw new UsageError(`${command} is the same for every environment, so it takes no --env.`)
+  if (values.version) {
+    const manifest = await readFile(new URL('../package.json', import.meta.url), 'utf8')
+    project.print(JSON.parse(manifest).version)
+    return true
   }
+  checkEnvironment(values.env, command)
   switch (command) {
     case 'login': {
       const [endpoint] = rest
