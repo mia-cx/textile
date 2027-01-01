@@ -4,14 +4,16 @@
 // events, intents, and schedules a workflow's clients declare, whether it has a fetch handler, and
 // the features it declares settings for.
 // A GET serves a Discord Activity's file instead.
-// `discord.js` and `script.js` are CommonJS modules beside this one; importing them yields
-// `module.exports`.
+// `discord.js`, `textile`, and `script.js` are CommonJS modules beside this one; importing them
+// yields `module.exports`. An isolate that serves many runs loads each once, so `script.js` exports
+// a function that evaluates the agent's code, and every run calls it for an instance of its own.
 import { format } from 'node:util'
 import discord from 'discord.js'
 import textileModule from 'textile'
 
 const { ChannelType, Client, ClientApplication, ClientUser, User, textile } = discord
-const { declaredSettings, loadedSecrets, useDatabase, useExports } = textileModule
+const { useDatabase, useRuns } = textileModule
+useRuns(() => textile.current)
 
 const LOG_LIMIT_CHARS = 64 * 1024
 const LEVELS = ['debug', 'info', 'log', 'warn', 'error']
@@ -20,14 +22,33 @@ const REDACTED = '[redacted]'
 const INSPECT_DEPTH = 4
 const INSPECT_CUSTOM = Symbol.for('nodejs.util.inspect.custom')
 
+/** A run's own state, which nothing of another run in the same isolate reaches. */
+const newRun = () => ({
+  /** The discord.js Clients the agent's code created. */
+  clients: [],
+  /** What the agent's code exports, once evaluated. */
+  exports: {},
+  /** The features it declared settings for, by name. */
+  settings: new Map(),
+  /** The secret values it read, which its console lines are redacted of. */
+  secrets: new Set(),
+  /** What its listeners returned, for the run to wait for. */
+  pending: [],
+  /** Its console lines, and how many characters they take. */
+  lines: [],
+  chars: 0,
+  /** Its timers still waiting. */
+  timers: new Set(),
+})
+
 /**
  * The run's secrets as they read verbatim and JSON-escaped, longest first, so a value inside
  * another never leaves the rest of the longer one showing. Two per secret the workflow declared.
  */
-const needles = () =>
-  [
-    ...new Set([...loadedSecrets].flatMap((value) => [value, JSON.stringify(value).slice(1, -1)])),
-  ].sort((a, b) => b.length - a.length)
+const needles = ({ secrets }) =>
+  [...new Set([...secrets].flatMap((value) => [value, JSON.stringify(value).slice(1, -1)]))].sort(
+    (a, b) => b.length - a.length,
+  )
 
 const scrub = (text, found) =>
   found.reduce((redacted, needle) => redacted.replaceAll(needle, REDACTED), text)
@@ -88,9 +109,9 @@ const redactor = (found) => {
   return (value) => redact(value, 0)
 }
 
-/** `args` as the console prints them, without the secrets the run has read. */
-const formatted = (args) => {
-  const found = needles()
+/** `args` as the console prints them, without the secrets `run` has read. */
+const formatted = (run, args) => {
+  const found = needles(run)
   if (found.length === 0) return format(...args)
   // Scrubbed again after formatting for %j, which prints JSON as deep as it goes.
   return scrub(format(...args.map(redactor(found))), found)
@@ -106,7 +127,7 @@ for (const level of LEVELS) {
     const run = textile.current
     // Past the limit, nothing more is kept, so nothing more is formatted.
     if (run === undefined || run.chars > LOG_LIMIT_CHARS) return
-    const line = level === 'log' ? formatted(args) : `${level}: ${formatted(args)}`
+    const line = level === 'log' ? formatted(run, args) : `${level}: ${formatted(run, args)}`
     run.chars += line.length
     if (run.chars <= LOG_LIMIT_CHARS) run.lines.push(line)
     else if (run.lines.at(-1) !== '[logs truncated]') run.lines.push('[logs truncated]')
@@ -452,7 +473,7 @@ const schedulesOf = (client) => {
   return schedules
 }
 
-const probe = (script) => {
+const probe = (script, { settings }) => {
   const route = routeHandler(script) !== undefined
   // A workflow that only answers its route needs no client.
   const clients = route ? textile.clients : workflowClients()
@@ -469,8 +490,18 @@ const probe = (script) => {
     ],
     intents: clients.reduce((all, client) => all | client.options.intents.bitfield, 0),
     route,
-    settings: [...declaredSettings.values()],
+    settings: [...settings.values()],
   }
+}
+
+/** Evaluate the agent's code, and the packages bundled with it, afresh for `run`. */
+const evaluate = async (run) => {
+  // Loaded here, not at the top, so a failing import is the agent's error, not workerd's.
+  const { default: script } = await import('./script.js')
+  const module = { exports: run.exports }
+  script.call(module.exports, module, module.exports)
+  run.exports = module.exports
+  return run.exports
 }
 
 /** Run what `input` asks for and report it, with the run's own console lines. */
@@ -480,16 +511,14 @@ const execute = async (
 ) => {
   const { lines: logs } = run
   try {
-    // Loaded here, not at the top, so a failing import is the agent's error, not workerd's.
-    const exported = (await import('./script.js')).default
-    useExports(exported)
+    const exported = await evaluate(run)
     const script = exported.default
     let result
     if (event !== undefined) result = await deliver(event, slice, user)
     else if (tick !== undefined) result = await fire(tick, user)
     else if (scheduled !== undefined) result = await call(exported, scheduled, user)
     else if (inbound !== undefined) result = await respond(script, inbound, user)
-    else if (probing) result = probe(script)
+    else if (probing) result = probe(script, run)
     else {
       if (typeof script !== 'function') {
         throw new TypeError(
@@ -526,7 +555,7 @@ export default {
     useDatabase(env.DB)
     const input = await request.json()
     // Each request is its own run, even while another runs in this isolate.
-    const run = { pending: [], lines: [], chars: 0, timers: new Set() }
+    const run = newRun()
     return textile.run(run, () => execute(input, run))
   },
 }

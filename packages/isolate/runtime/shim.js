@@ -12,24 +12,27 @@ const GATEWAY_URL = 'https://gateway.textile.internal/'
 
 /**
  * The run each piece of work belongs to. One isolate can serve overlapping requests, as a user
- * Worker on Cloudflare does, so what a run logs and waits for is kept per run, not per isolate.
+ * Worker on Cloudflare does, so what a run creates, logs, and waits for is kept per run, not per
+ * isolate.
  */
 const runs = new AsyncLocalStorage()
 
 /**
- * What the entry module reads back: every client agent code created, the events discord.js itself
- * listens for on each, and the current run's state. `pending` holds what the current run's
+ * What the entry module reads back: every client the current run's agent code created, the events
+ * discord.js itself listens for on each, and the run's state. `pending` holds what the run's
  * listeners returned, so the run waits for async handlers and reports their errors; work begun
  * outside any run, as by a timer a finished run left behind, belongs to no run and is not awaited.
  */
 export const textile = {
-  clients: [],
   ownEvents: new WeakMap(),
-  /** Run `work` as one run, with `state` (its `pending` list and console lines) its own. */
+  /** Run `work` as one run, with `state` (`newRun` in entry.js) its own. */
   run: (state, work) => runs.run(state, work),
   /** The current run's state, or undefined outside any run. */
   get current() {
     return runs.getStore()
+  },
+  get clients() {
+    return runs.getStore()?.clients ?? []
   },
   get pending() {
     return runs.getStore()?.pending ?? []

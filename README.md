@@ -48,7 +48,9 @@ OAuth requests `identify`, plus `guilds.join` when a
 [community server](./apps/docs/content/operating.md#community-server-and-waitlist) is set, and
 `guilds` when someone signs in to the site. Operators can restrict access with
 `DISCORD_OAUTH_ALLOWED_USER_IDS`; unlisted accounts cannot finish login or use
-previously issued credentials. Without that restriction, any Discord human may sign in.
+previously issued credentials, unless they joined by an
+[invite link](./apps/docs/content/operating.md#invite-links). Without that restriction, any Discord
+human may sign in.
 Login does not prove bot ownership or restrict a bot to that human's guild permissions.
 Possession of a valid bot token grants that bot's existing authority.
 
@@ -229,7 +231,7 @@ Keep the environment file private. Rotating the encryption key invalidates all l
 | `ACTIVITY_HOST` | Optional hostname on which the dispatch Worker serves workflows' Discord Activities, its own `ACTIVITY_HOST`. With it and `WORKFLOW_DISPATCH_URL`, workflows can carry an Activity, and publishing shows its URL mapping target. Without either, publishing one is refused. |
 | `DISPATCH_SECRET` | Required with `WORKFLOW_DISPATCH_URL`. The secret the dispatch Worker lets bot hosts in with. Access, where it guards the dispatch Worker, takes `STORAGE_ACCESS_CLIENT_ID` and `STORAGE_ACCESS_CLIENT_SECRET`. |
 | `GATEWAY_CACHE_BYTES` | `4194304` (4 MiB). The most each bot's Gateway cache holds on a bot host, measured as JSON. Workflows' events carry slices of it. `0` turns it off. |
-| `TOKEN_VAULT_KEY` | Required for bot hosting. Stable random 32-byte base64 key that encrypts stored bot tokens and Gateway sessions. |
+| `TOKEN_VAULT_KEY` | Required for bot hosting. Stable random 32-byte base64 key that encrypts stored bot tokens, workflow secrets, and Gateway sessions. It can hold several keys with commas between: the first encrypts, and all of them decrypt. To [change it](./ops/production.md#changing-the-vault-key) without losing anything, go from `old` to `old,new`, `new,old`, then `new`, restarting every bot host at each step. |
 | `TOKEN_VAULT_DERIVED_KEYS` | Optional, `false` by default. `true` seals tokens, sessions, and workflow secrets under separate keys derived from `TOKEN_VAULT_KEY`, as the broker on Cloudflare needs, and seals those already stored again when a bot host starts. Set it only once every bot host runs a version that reads them. |
 | `DISCORD_TOKEN` | Stdio only. Ignored by the HTTP relay. |
 | `DISCORD_MCP_TIER` | `all` runs both tiers in one process; `central` or `bot-host` runs one. See [Tiers](#tiers). |
@@ -325,9 +327,11 @@ disagree on the list, a bot's new owner answers 503 until its old owner restarts
 `BOT_HOSTS` with a rolling restart; centrals can update in any order.
 
 A bot's shards spread across the bot hosts that are running, each shard on one host at a time.
-Each host renews its leases in storage every five seconds. When a host stops, the others
-resume its shards within five seconds; when one dies, within about 20, once its leases expire.
-Discord replays the events sent in between. The host that runs a bot's workflows remembers each
+Each host renews its leases in storage every five seconds. When a host is told to stop, it takes no
+new events, finishes those it accepted, for at most eight seconds, and then the others resume its
+shards within five. When one dies, they do within about 20, once its leases expire.
+Discord replays the events sent in between, but not those a host accepted, so one that dies loses
+the few it hadn't run yet. The host that runs a bot's workflows remembers each
 event for two minutes, so one that arrives again runs once, unless that host itself died in
 between. A host that cannot reach storage stops its shards
 before its leases expire, so another host never runs them at the same time. Each take of a lease
@@ -383,5 +387,5 @@ removed; [workflows](#scripts-and-workflows) now run in workerd.
 ## License
 
 Copyright © 2026 Mia and the Textile contributors.
-Licensed under the [MCX License v1.0](./LICENSE).
+Licensed under the [Mozilla Public License 2.0](./LICENSE).
 Third-party code and specifications retain their original licenses.

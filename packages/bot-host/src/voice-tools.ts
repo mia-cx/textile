@@ -32,7 +32,7 @@ export const voiceTools = (voice: () => Pick<BotVoice, 'join' | 'leave'> | undef
       'Send audio as binary messages: one 20 ms, 48 kHz stereo Opus packet per message, or little-endian 16-bit PCM, interleaved when stereo.',
       'The bot speaks while audio arrives and stops when it pauses.',
       '',
-      "With receive: true, the bot first posts a notice in the voice channel's chat whose buttons let anyone opt out of being relayed; it needs Send Messages and Read Message History there. The result's receiving says whether it worked, and reason why not. Set notice to say in it exactly how you use the audio; a new notice text is posted as a new message. If the notice is deleted, the bot stops receiving within about 15 seconds; join again to post it anew.",
+      "With receive: true, the bot first posts a notice in the voice channel's chat whose buttons let anyone opt out of being relayed; it needs Send Messages and Read Message History there. The result's receiving says whether it worked, and reason why not. Set notice to say in it exactly how you use the audio; a new notice text is posted as a new message. If the notice is deleted or edited, the bot stops receiving within about 15 seconds; join again to post it anew.",
       'While receiving, each binary message the socket sends is one speaker: their user ID as 8 bytes, big-endian, then one packet in your codec. Text messages are JSON events: {"type":"join"|"leave","user_id"} and {"type":"speaking","user_id","speaking":true|false}.',
       'People who opted out never appear. Receiving is unsupported by Discord and best-effort: packets may be lost or arrive out of order, and a speaker is heard only once Discord names them.',
     ].join('\n'),

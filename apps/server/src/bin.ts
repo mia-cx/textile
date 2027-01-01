@@ -2,6 +2,7 @@
 import { createServer, type IncomingMessage } from 'node:http'
 import { hostname } from 'node:os'
 import type { Duplex } from 'node:stream'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { NodeRuntime } from '@effect/platform-node'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import {
@@ -13,6 +14,7 @@ import {
   createTokenVault,
   DEFAULT_CACHE_BYTES,
   type Handoff,
+  parseVaultKeys,
   resealStoredEnvelopes,
   systemClock,
 } from '@textile/bot-host'
@@ -65,8 +67,6 @@ const csv = (value: string) =>
     .map((part) => part.trim())
     .filter(Boolean)
 
-const VAULT_KEY_BYTES = 32
-
 /** Where this process sits among the bot hosts sharing the database. */
 interface Placement {
   /** This host's name among them, such as its URL. */
@@ -78,10 +78,12 @@ interface Placement {
    * Where the workflow events of this host's shards run: on the bot's REST owner, so their calls
    * share its one rate limiter.
    */
-  readonly route: (local: {
-    readonly bots: BotRuntimes
-    readonly workflows: WorkflowHost
-  }) => (event: WorkflowEvent) => void
+  readonly route: (local: { readonly bots: BotRuntimes; readonly workflows: WorkflowHost }) => ((
+    event: WorkflowEvent,
+  ) => void) & {
+    /** Resolves once every event is with whoever runs it. Without it, each is at once. */
+    readonly settled?: () => Promise<void>
+  }
   /**
    * Whether a bot's REST calls stop once this host loses the bot's REST lease. Bot hosts fence
    * them; one process serving every bot has nobody to hand a bot to.
@@ -90,6 +92,12 @@ interface Placement {
   /** Opens the tokens central records agent calls with, so this host brings their bots online. */
   readonly handoff?: Handoff
 }
+
+/**
+ * How long a stopping host finishes the events it accepted, within the 10 seconds its leases last
+ * and Docker waits before it kills a container.
+ */
+const DRAIN_MS = 8_000
 
 /** STORAGE_URL, or '' when this process runs without the storage Worker. */
 const storageUrl = Config.string('STORAGE_URL').pipe(Config.withDefault(''))
@@ -183,18 +191,16 @@ const startBotHosting = (
       )
       return undefined
     }
-    const vaultKey = Buffer.from(
-      Redacted.value(yield* Config.redacted('TOKEN_VAULT_KEY')),
-      'base64',
-    )
-    if (vaultKey.length !== VAULT_KEY_BYTES) {
-      return yield* Effect.fail(
-        new ConfigurationError({
-          variable: 'TOKEN_VAULT_KEY',
-          message: `Expected ${VAULT_KEY_BYTES} bytes, base64-encoded. Generate one with: openssl rand -base64 32`,
-        }),
-      )
-    }
+    const vaultKeyError = (cause: unknown) =>
+      new ConfigurationError({
+        variable: 'TOKEN_VAULT_KEY',
+        message: cause instanceof Error ? cause.message : String(cause),
+      })
+    const vaultKeys = Redacted.value(yield* Config.redacted('TOKEN_VAULT_KEY'))
+    const { key: vaultKey, alsoOpens } = yield* Effect.try({
+      try: () => parseVaultKeys(vaultKeys),
+      catch: vaultKeyError,
+    })
     // On once every bot host runs a version that opens envelopes under the derived keys.
     const vaultDerivedKeys = yield* Config.boolean('TOKEN_VAULT_DERIVED_KEYS').pipe(
       Config.withDefault(false),
@@ -210,11 +216,24 @@ const startBotHosting = (
     const activityHost = yield* Config.string('ACTIVITY_HOST').pipe(Config.withDefault(''))
     const context = yield* Effect.context<never>()
     const log = (message: string) => Effect.runForkWith(context)(Effect.log(message))
-    if (vaultDerivedKeys) {
+    const vaultOptions = { derivedKeys: vaultDerivedKeys, alsoOpens, log }
+    const vault = createTokenVault(vaultKey, storage, vaultOptions)
+    // A host that can't open an online bot's token could run none of its share of the bots, and yet
+    // keep the other host from them. Stopping here stops the rollout too, and leaves them to it.
+    yield* Effect.tryPromise({ try: () => vault.loadOnline(), catch: vaultKeyError })
+    yield* Effect.log(
+      `TOKEN_VAULT_KEY holds ${1 + alsoOpens.length} vault key(s); the first seals.`,
+    )
+    if (vaultDerivedKeys || alsoOpens.length > 0) {
       // In the background, so the broker can open every stored token and secret without waiting
-      // for this host to read it first.
-      resealStoredEnvelopes(vaultKey, storage, log).then(
-        (count) => log(`Sealed ${count} stored tokens and secrets again under their derived keys.`),
+      // for this host to read it first, and a key being replaced ends up sealing nothing.
+      resealStoredEnvelopes(vaultKey, storage, vaultOptions).then(
+        ({ resealed, left, tokenKeyId, secretKeyId }) =>
+          log(
+            left === 0
+              ? `Sealed ${resealed} stored tokens and secrets again. Every token is under key ${tokenKeyId}, and every secret under key ${secretKeyId}.`
+              : `Sealed ${resealed} stored tokens and secrets again. ${left} are still not under keys ${tokenKeyId} and ${secretKeyId}: restart a bot host to try them again.`,
+          ),
         (error: unknown) =>
           log(`Stored tokens and secrets were not sealed again: ${String(error)}`),
       )
@@ -234,10 +253,11 @@ const startBotHosting = (
     // The runtimes hand events to the workflow host, which needs the runtimes in turn.
     let route: ((event: WorkflowEvent) => void) | undefined
     let reload: ((botId: string | undefined) => void) | undefined
+    let drain = async () => {}
     const { bots, workflows } = yield* Effect.acquireRelease(
       Effect.sync(() => {
         const bots: BotRuntimes = createBotRuntimes({
-          vault: createTokenVault(vaultKey, storage, { derivedKeys: vaultDerivedKeys, log }),
+          vault,
           storage,
           clock: systemClock,
           log,
@@ -255,6 +275,7 @@ const startBotHosting = (
           },
           // A workflow enabled, disabled, or deleted elsewhere, such as by central on Cloudflare.
           onWorkflowsChanged: (botId) => reload?.(botId),
+          drain: () => drain(),
         })
         serving = bots
         const workflows = makeWorkflowHost({
@@ -270,10 +291,23 @@ const startBotHosting = (
           ...(bundler && { bundler }),
           ...(activityHost !== '' && { activityHost }),
           rest: limiters.lend,
-          secrets: createSecretVault(vaultKey, storage, { derivedKeys: vaultDerivedKeys, log }),
+          secrets: createSecretVault(vaultKey, storage, vaultOptions),
           log,
         })
-        route = placement.route({ bots, workflows })
+        const routed = placement.route({ bots, workflows })
+        route = routed
+        drain = async () => {
+          const finished = async () => {
+            // Closing the schedules waits for storage, so it counts towards the limit too.
+            await workflows.close()
+            await routed.settled?.()
+            await workflows.settled()
+            return true
+          }
+          if (!(await Promise.race([finished(), sleep(DRAIN_MS, false, { ref: false })]))) {
+            log(`Stopping with events still running after ${DRAIN_MS / 1000} seconds.`)
+          }
+        }
         reload = (botId) =>
           void workflows
             .reload(botId)
@@ -284,8 +318,8 @@ const startBotHosting = (
       }),
       ({ bots, workflows }) =>
         Effect.promise(async () => {
-          // No tick fires for a bot that is going offline.
-          await workflows.close()
+          // No tick fires for a bot that is going offline. The drain waits for this, up to its limit.
+          void workflows.close()
           await bots.close()
         }),
     )
@@ -299,6 +333,11 @@ const startBotHosting = (
       grantStands: (grantId: string, userId: string) =>
         storage.useClientGrant(grantId, userId).catch((error: unknown) => {
           log(`An open voice socket's client grant was not checked: ${String(error)}`)
+          return undefined
+        }),
+      allows: (userId: string) =>
+        storage.isAllowedUser(userId).catch((error: unknown) => {
+          log(`An open voice socket's person was not checked with the allowlist: ${String(error)}`)
           return undefined
         }),
       manages: async (botId: string, userId: string) => {
@@ -487,7 +526,7 @@ const main = Effect.gen(function* () {
   /** Voice sockets for this process's bots, which bot hosting serves. */
   const voiceFor = (
     hosting:
-      | (Pick<VoiceUpgradeOptions, 'grantStands' | 'manages'> & {
+      | (Pick<VoiceUpgradeOptions, 'grantStands' | 'manages' | 'allows'> & {
           readonly bots: BotRuntimes
           readonly limiters: BotLimiters
         })
@@ -499,6 +538,7 @@ const main = Effect.gen(function* () {
       checkToken: createTokenCheck({ rest, limiters: hosting.limiters }),
       grantStands: hosting.grantStands,
       manages: hosting.manages,
+      allows: hosting.allows,
     })
   const closing = (hosting: { readonly bots: BotRuntimes } | undefined) =>
     hosting === undefined ? {} : { close: () => hosting.bots.close() }

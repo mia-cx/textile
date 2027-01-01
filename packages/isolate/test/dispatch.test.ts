@@ -5,12 +5,13 @@ import type { Storage } from '@textile/storage'
 import { inMemoryStorage } from '@textile/storage/testing'
 import { Effect } from 'effect'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type {
-  DeployedRevision,
-  Dispatch,
-  DispatchedRun,
-  DispatchedScript,
-  RetiredWorkers,
+import {
+  type DeployedRevision,
+  type Dispatch,
+  type DispatchedRun,
+  type DispatchedScript,
+  type RetiredWorkers,
+  RevisionReplaced,
 } from '../src/dispatch.ts'
 import { makeWorkflowHost, type WorkflowEvent } from '../src/workflows.ts'
 
@@ -92,6 +93,7 @@ const setup = async () => {
     storage,
     bots: {
       hold: vi.fn(async () => {}),
+      follow: () => {},
       updatePresence: vi.fn(),
       tokenOf: () => 'private-bot-token',
       holds: () => false,
@@ -184,7 +186,7 @@ describe('a bot host with the dispatch Worker', () => {
         botId: BOT.id,
         user: BOT,
         script: published.bundle,
-        grants: { operations: [], families: [], hosts: [] },
+        grants: { operations: [], families: [], hosts: [], agents: [] },
         timeoutMs: expect.any(Number),
       },
     ])
@@ -296,6 +298,21 @@ describe('a bot host with the dispatch Worker', () => {
     posted[0]?.finish()
     await vi.waitFor(() => expect(posted).toHaveLength(2))
     expect(carried(posted)).toEqual(['first', 'second'])
+  })
+
+  it('posts an event again for the revision enabled elsewhere when the dispatch Worker runs that one', async () => {
+    const { storage, host, posted, publish } = await setup()
+    host.dispatch(message('hello'))
+    await vi.waitFor(() => expect(posted).toHaveLength(1))
+
+    // Central enables revision 2 in storage, and this host hasn't heard of it yet.
+    await publish()
+    await storage.setEnabledRevision(BOT.id, 'listener', 2, HUMAN, new Date())
+    posted[0]?.fail(new RevisionReplaced('Revision 2 runs.'))
+
+    await vi.waitFor(() => expect(posted).toHaveLength(2))
+    expect(posted.map(({ run }) => run.revision)).toEqual([1, 2])
+    expect(carried(posted)).toEqual(['hello', 'hello'])
   })
 
   it("posts an event with its cache slice, as the workflow's intents show it", async () => {

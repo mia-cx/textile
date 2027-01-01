@@ -1,5 +1,5 @@
-import { findBot } from './bot.ts'
-import { CONFIG_FILE, grantLines, grantsBeyond, readConfig } from './config.ts'
+import { type CommandOptions, findBot } from './bot.ts'
+import { CONFIG_FILE, grantLines, grantsBeyond, readConfig, targetOf } from './config.ts'
 import { readWorkflow } from './project.ts'
 import { RelayError, SignInError, savedLogin } from './relay.ts'
 import { callTool, type Listing, type Revision } from './tools.ts'
@@ -10,15 +10,11 @@ import { callTool, type Listing, type Revision } from './tools.ts'
  */
 const PUBLISH_TIMEOUT_MS = 290_000
 
-export interface DeployOptions {
-  /** The project's directory, which holds textile.toml. */
-  readonly directory: string
+export interface DeployOptions extends CommandOptions {
   /** Asks the person a yes-or-no question. Undefined when nobody is there to answer. */
   readonly confirm: ((question: string) => Promise<boolean>) | undefined
   /** Enable without asking, whatever grants are new. */
   readonly yes: boolean
-  /** Shows the person a line. */
-  readonly print: (line: string) => void
 }
 
 /** Run `work`, naming what failed in front of the reason. */
@@ -39,17 +35,24 @@ const naming = async <A>(what: string, work: () => Promise<A>): Promise<A> => {
 /**
  * Deploy the project in `directory`: publish each workflow textile.toml lists, then enable them.
  * Nothing is enabled unless every one was published. Resolves false when the person said no.
+ *
+ * From GitHub Actions, nobody is asked: Textile enables only what the bot lets the repository grant.
+ * What it doesn't waits for a person, while the rest is enabled, and the deploy fails to say so.
  */
-export const deploy = async ({ directory, confirm, yes, print }: DeployOptions) => {
+export const deploy = async ({ directory, environment, confirm, yes, print }: DeployOptions) => {
   const config = await readConfig(directory)
+  const target = targetOf(config, environment)
   const workflows = await Promise.all(
     config.workflows.map(async (workflow) => ({
       ...workflow,
       code: await readWorkflow(directory, workflow.main),
     })),
   )
-  const { resource } = await savedLogin()
-  const bot = await findBot(config.applicationId)
+  const bot = await findBot(target)
+  const { github } = bot.acting
+  const { resource } = github ?? (await savedLogin())
+  const allowed = yes || github !== undefined
+  print(`Deploying to ${bot.label}`)
   const listing = await callTool<Listing>(bot.acting, 'discord_workflow_list', {})
   const running = new Map(
     listing.workflows.flatMap(({ name, enabled }) => (enabled ? [[name, enabled.grants]] : [])),
@@ -58,11 +61,12 @@ export const deploy = async ({ directory, confirm, yes, print }: DeployOptions) 
     const lines = grantLines(grantsBeyond(grants, running.get(name)))
     return lines.length > 0 ? [`${name} asks for new grants:`, ...lines.map((l) => `  ${l}`)] : []
   })
-  if (added.length > 0 && !yes && confirm === undefined) {
-    throw new RelayError([...added, 'Run textile deploy --yes to allow them.'].join('\n'))
+  if (added.length > 0 && !allowed && confirm === undefined) {
+    throw new RelayError(
+      [...added, `Run textile deploy${target.flag} --yes to allow them.`].join('\n'),
+    )
   }
 
-  print(`Deploying to ${bot.label}`)
   const published: Array<{ readonly name: string; readonly revision: number }> = []
   for (const { name, grants, secrets, database, code } of workflows) {
     const { revision, warnings } = await naming(
@@ -81,15 +85,22 @@ export const deploy = async ({ directory, confirm, yes, print }: DeployOptions) 
   }
 
   for (const line of added) print(line)
-  if (added.length > 0 && !yes && !(await confirm?.('Enable with these grants?'))) {
+  if (added.length > 0 && !allowed && !(await confirm?.('Enable with these grants?'))) {
     print('Nothing was enabled.')
     return false
   }
 
+  const failed: string[] = []
   for (const { name, revision } of published) {
-    const { route, schedules } = await naming(`Enabling ${name} failed`, () =>
+    const enabled = await naming(`Enabling ${name} failed`, () =>
       callTool<Revision>(bot.acting, 'discord_workflow_enable', { name, revision }),
-    )
+    ).catch((error: unknown) => {
+      if (github === undefined || !(error instanceof RelayError)) throw error
+      failed.push(error.message)
+      return undefined
+    })
+    if (enabled === undefined) continue
+    const { route, schedules } = enabled
     print(`Enabled ${name}, revision ${revision}`)
     if (route !== null) print(`  Route: ${new URL(route, resource)}`)
     if (schedules.length > 0) print(`  Schedules (UTC): ${schedules.join(', ')}`)
@@ -100,5 +111,6 @@ export const deploy = async ({ directory, confirm, yes, print }: DeployOptions) 
       print(`${name} isn't in ${CONFIG_FILE} and keeps running.`)
     }
   }
+  if (failed.length > 0) throw new RelayError(failed.join('\n'))
   return true
 }

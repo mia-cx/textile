@@ -88,8 +88,8 @@ storage's D1, cut into row-sized parts as bundles are, so the lazy upload after 
 can rebuild it. The dispatch Worker uploads them with the script, with `run_worker_first: true`:
 the runtime posts runs to its user Worker, and must never be answered with a file, so the runtime
 hands GETs to `ASSETS` itself. `not_found_handling: single-page-application` serves `index.html` for
-an unknown path, as an Activity's client-side routes need. Textile's limits are 200 files and 8 MiB
-together: a publish carries them in one request, and Activities are small.
+an unknown path, as an Activity's client-side routes need. Textile's limits are 200 files and 2 MiB
+together: a publish carries them in one request of at most 4 MiB, as base64 where they aren't text.
 
 `html_handling: auto-trailing-slash` redirects a directory asked for without its slash, `help` to
 `help/`, so relative URLs on its `index.html` resolve inside it. The dispatch Worker asks the

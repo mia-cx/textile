@@ -4,8 +4,9 @@ import { fileURLToPath } from 'node:url'
 import {
   type Bundler,
   bundleWorkflow as bundleWith,
-  compileScript,
+  compileScript as compileWith,
   type Esbuild,
+  install,
   makeBundler,
   type SourceScan,
   STUBS,
@@ -14,8 +15,10 @@ import {
 } from '@textile/workflow-bundle'
 import { build, type Plugin, transform } from 'esbuild'
 import { compiling } from './esbuild.ts'
+import { type ScriptModule, scriptModule } from './script-module.ts'
 
 export { ScriptBuildError } from '@textile/workflow-bundle'
+export type { ScriptModule }
 
 const runtimeFile = (name: string) => fileURLToPath(new URL(`../runtime/${name}`, import.meta.url))
 
@@ -25,13 +28,6 @@ const NODE_BUILTINS = [...builtinModules, ...builtinModules.map((m) => `node:${m
 const esbuild: Esbuild = {
   build: (options) => compiling(() => build(options)),
   transform: (input, options) => compiling(() => transform(input, options)),
-}
-
-/** One module in an isolate's workerd config. */
-export interface ScriptModule {
-  readonly name: string
-  readonly type: 'esModule' | 'commonJsModule'
-  readonly source: string
 }
 
 /** undici and ws as the stubs every bundle takes in their place. */
@@ -91,12 +87,15 @@ export const loadRuntime = (): Promise<ReadonlyArray<ScriptModule>> => {
 /** The modules an isolate runs agent code with: the entry, discord.js, and `script.js`. */
 export const withRuntime = async (script: string): Promise<ReadonlyArray<ScriptModule>> => [
   ...(await loadRuntime()),
-  { name: 'script.js', type: 'commonJsModule', source: script },
+  scriptModule(script),
 ]
+
+/** Compile a one-off script's source, as the bundling Worker does for central. */
+export const compileScript = (source: string): Promise<string> => compileWith(source, esbuild)
 
 /** Compile agent source into the modules an isolate runs: the entry, discord.js, and the script. */
 export const prepareScript = async (source: string): Promise<ReadonlyArray<ScriptModule>> =>
-  withRuntime(await compileScript(source, esbuild))
+  withRuntime(await compileScript(source))
 
 /** Bundle a workflow without dependencies, as revisions stored before bundles were. */
 export const bundleWorkflow = (source: string): Promise<string> =>
@@ -107,3 +106,20 @@ export const scanSourceIn = (source: string): Promise<SourceScan> => scanSource(
 
 /** Publishing's bundler in this process, installing from `registry`, npm's by default. */
 export const localBundler = (registry?: string): Bundler => makeBundler(esbuild, registry)
+
+/**
+ * The same, for one project built again on every save: packages are installed once, and again only
+ * when what they are pinned to changes.
+ */
+export const projectBundler = (): Bundler => {
+  const installed = new Map<string, ReturnType<typeof install>>()
+  return makeBundler(esbuild, undefined, (wanted, registry) => {
+    const key = JSON.stringify(wanted)
+    const known = installed.get(key)
+    if (known !== undefined) return known
+    const installing = install(wanted, registry)
+    installed.set(key, installing)
+    installing.catch(() => installed.delete(key))
+    return installing
+  })
+}

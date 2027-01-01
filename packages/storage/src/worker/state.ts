@@ -1,23 +1,39 @@
 import type { BotChange, Fence, Lease, Renewal, ShardState, VoiceOptOutChange } from '../index.ts'
-import { type Call, decode, encode, FEED_PATH } from '../wire.ts'
+import {
+  ANSWERS_PARAM,
+  type Call,
+  decode,
+  encode,
+  FEED_PATH,
+  type ServersAnswer,
+  type ServersQuestion,
+  type ShardServers,
+} from '../wire.ts'
 import type { DurableObjectState, SqlStorage } from './cloudflare.ts'
 
 const OPT_OUT_LISTENERS = 'opt-outs'
 const BOT_LISTENERS = 'bots'
+/** Bot hosts that answer questions. One from before they were asked would misread them. */
+const ANSWERERS = 'answers'
+/** How long a question waits for a host that doesn't answer. */
+const ANSWER_WAIT_MS = 2_000
 
 /**
  * Shard leases and Gateway sessions, in the one Durable Object every bot host shares, so each
- * claim, renewal, and fenced write runs alone. Its methods never await, so none interleave.
+ * claim, renewal, and fenced write runs alone. Its methods never await, so none interleave, but for
+ * `serversByShard`, which touches nothing stored.
  *
  * Each claim that takes a lease, rather than extending the same holder's live hold, gets a new
  * `hold`. A session write lands only under the hold it was made for: a holder that lost a lease and
  * took it back cannot overwrite what the holder in between stored.
  *
  * It also relays voice opt-out changes, and which bots changed, to every bot host listening on a
- * WebSocket.
+ * WebSocket, and asks them there which servers their bots are in.
  */
 export class State {
   private readonly sql: SqlStorage
+  /** Takes each host's answer to the questions still waiting, by question. */
+  private readonly questions = new Map<string, (shards: ShardServers) => void>()
 
   constructor(private readonly ctx: DurableObjectState) {
     this.sql = ctx.storage.sql
@@ -59,16 +75,23 @@ export class State {
       const { 0: client, 1: server } = new WebSocketPair()
       // A host from before the feed carried bot changes listens on the opt-outs path, and would
       // misread one.
-      const feed = new URL(request.url).pathname === FEED_PATH
-      this.ctx.acceptWebSocket(
-        server,
-        feed ? [OPT_OUT_LISTENERS, BOT_LISTENERS] : [OPT_OUT_LISTENERS],
-      )
+      const { pathname, searchParams } = new URL(request.url)
+      this.ctx.acceptWebSocket(server, [
+        OPT_OUT_LISTENERS,
+        ...(pathname === FEED_PATH ? [BOT_LISTENERS] : []),
+        ...(searchParams.has(ANSWERS_PARAM) ? [ANSWERERS] : []),
+      ])
       return new Response(null, { status: 101, webSocket: client } as ResponseInit)
     }
     const { method, args } = decode(await request.text()) as Call
     const run = this.methods[method as keyof State['methods']] as (...args: unknown[]) => unknown
-    return new Response(encode({ result: run(...args) }))
+    return new Response(encode({ result: await run(...args) }))
+  }
+
+  /** Called by workerd with a host's answer; the runtime itself answers its `ping`s. */
+  webSocketMessage(_socket: WebSocket, message: string | ArrayBuffer) {
+    const { question, shards } = JSON.parse(String(message)) as ServersAnswer
+    this.questions.get(question)?.(shards)
   }
 
   webSocketClose(socket: WebSocket, code: number, reason: string) {
@@ -235,6 +258,28 @@ export class State {
           shardId: row.shard_id,
           sealedSession: row.sealed_session,
         })),
+    /**
+     * Which of `servers` the bot of each shard is in, by shard lease, as the hosts running the
+     * shards say, once they have for all of `leases` or time is up. Kept nowhere.
+     */
+    serversByShard: (servers: ReadonlyArray<string>, leases: ReadonlyArray<string>) =>
+      new Promise<ShardServers>((resolve) => {
+        const question = crypto.randomUUID()
+        const missing = new Set(leases)
+        let found: ShardServers = {}
+        const finish = () => {
+          clearTimeout(timer)
+          this.questions.delete(question)
+          resolve(found)
+        }
+        const timer = setTimeout(finish, ANSWER_WAIT_MS)
+        this.questions.set(question, (shards) => {
+          found = { ...found, ...shards }
+          for (const lease of Object.keys(shards)) missing.delete(lease)
+          if (missing.size === 0) finish()
+        })
+        this.announce(ANSWERERS, JSON.stringify({ question, servers } satisfies ServersQuestion))
+      }),
     announceVoiceOptOut: (change: VoiceOptOutChange) =>
       this.announce(OPT_OUT_LISTENERS, JSON.stringify(change)),
     /** A bot's online state, token, intents, presence, requests, or running workflows changed. */

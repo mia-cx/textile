@@ -6,6 +6,9 @@ The generic setup, with what each setting means, is
 [the operating guide](../apps/docs/content/operating.md#the-auth-server-and-the-site-on-cloudflare). This file holds
 the values and steps for Textile's own deployment.
 
+In zsh, a Mac's default shell, run `setopt interactive_comments` before you paste anything from here:
+without it, zsh runs a comment as a command.
+
 ## Where it runs
 
 | What | Value |
@@ -48,7 +51,7 @@ partway where a Worker's required secret is missing.
 
 | Hostname | Goes to | Guarded by | Made by |
 | --- | --- | --- | --- |
-| `textile.cx` central paths, `textile.cx/workflows/*` | central, the dispatch Worker | the allowlist; each workflow's own checks | the release (Worker routes) |
+| `textile.cx` central paths, `textile.cx/workflows/*` | central, the dispatch Worker | the allowlist and invites; each workflow's own checks | the release (Worker routes) |
 | `storage.textile.cx`, `dispatch.textile.cx` | storage, the dispatch Worker | Access, bot hosts' service token, and each Worker's secret | the release (custom domains) |
 | `bot-host-0.textile.cx`, `bot-host-1.textile.cx` | bot hosts, through the Tunnel | Access, central's service token, and `BOT_HOST_SECRET` | step 5 |
 | `activities.textile.cx` | the dispatch Worker, Activities only | public: each request carries the user's Discord token | the release (custom domain) |
@@ -63,8 +66,11 @@ so they reach production's while the two environments share it:
   ([tested on staging](#workflow-routes-on-workers-for-platforms)).
 - `CLOUDFLARE_D1_TOKEN`, directly. D1 Edit is granted per account.
 
-Bot tokens and workflow secrets are sealed in storage's database, under keys no database holds.
-Everything else there, and in bots' own databases, is readable.
+Both can read and change what a database holds. Bot tokens, workflow secrets, and what each published
+revision is and may do are sealed in storage's database, under keys no database holds: a token or
+secret can't be read there, and a sealed revision runs only as it was published. Everything else
+there, and in bots' own databases, can be read and changed.
+[Sealing revisions](#sealing-revisions) covers the revisions published before that.
 
 The owner accepts this: production and staging share the account. So guard staging's two tokens as
 production's own, and keep them only on staging's dispatch Worker.
@@ -104,8 +110,8 @@ keep() {
 secret() { gcloud secrets versions access latest --secret "textile-$1" --project textile-515510; }
 ```
 
-Check that none of the secrets has a value yet. Step 3 replaces any that does, and a replaced vault
-key makes every stored bot token unreadable:
+Check that none of the secrets has a value yet. Step 3 replaces any that does, and a vault key replaced
+that way makes every stored bot token unreadable ([changing it](#changing-the-vault-key) doesn't):
 
 ```sh
 for name in token-vault-key bot-host-secret storage-secret bundler-secret dispatch-secret; do
@@ -276,7 +282,7 @@ secret allowed-user-ids | put apps/auth DISCORD_OAUTH_ALLOWED_USER_IDS
 
 `broker-key.ts` derives each of the broker's keys from the vault key with HKDF, as bot hosts do with
 `TOKEN_VAULT_DERIVED_KEYS` on, so the broker opens bot tokens and workflow secrets but never Gateway
-sessions. Put both again whenever the vault key changes.
+sessions. [Changing the vault key](#changing-the-vault-key) says when to put both again.
 
 Bot hosts and cloudflared read theirs from Secret Manager, as `deploy/production/secrets.yaml` lists:
 those from step 3 except the bundler's, `textile-allowed-user-ids`, `textile-storage-access-client-id` and `-secret`,
@@ -382,6 +388,85 @@ hours after its last call.
 
 ## Inviting someone
 
+Someone has access when central's allowlist names them, or when they joined by an invite link and
+weren't removed. Everyone with access has a link for 5 people at `https://textile.cx/dashboard/invites`
+(`INVITES_PER_PERSON` in `packages/storage/src/invites.ts`). Links of your own have a name and a limit,
+and work until you turn them off, so make one per post or channel to see what brings people in.
+
+From the root of a checkout of `main`, signed in to Google Cloud, choose production in a new shell:
+
+```sh
+PREFIX=textile; STORAGE_URL=https://storage.textile.cx; SITE_URL=https://textile.cx
+```
+
+Or staging:
+
+```sh
+PREFIX=textile-staging; STORAGE_URL=https://staging-storage.textile.cx; SITE_URL=https://staging.textile.cx
+```
+
+Then define this in the same shell. It prints no secret:
+
+```sh
+secret_of() { gcloud secrets versions access latest --secret "$PREFIX-$1" --project textile-515510; }
+invites() {
+  STORAGE_URL="$STORAGE_URL" SITE_URL="$SITE_URL" STORAGE_SECRET="$(secret_of storage-secret)" \
+    STORAGE_ACCESS_CLIENT_ID="$(secret_of storage-access-client-id)" \
+    STORAGE_ACCESS_CLIENT_SECRET="$(secret_of storage-access-client-secret)" \
+    node packages/storage/scripts/invites.ts "$@"
+}
+```
+
+- **Make a link:** `invites make "launch post" 50`, or `invites make "launch post" 50 2027-01-31` for
+  one that works through that day, in UTC. It prints the link. Each name works once.
+- **See what they did:** `invites` lists your links, with how many people joined through each, then
+  everyone who joined: their Discord user ID, whose link they used, and when.
+- **Turn a link off:** `invites stop "launch post"`. The people who joined through it stay.
+
+### Removing someone
+
+Run `invites remove <Discord user ID>`. If it says they are still on the allowlist, take them off that
+too: put a version without their ID, as [below](#adding-someone-by-hand). Run it for someone who never
+joined by invite as well, since it is what keeps an invite from letting them back in. It says when
+someone never did, in case the ID is wrong.
+
+Their next request is refused, their invite link stops working, and the sockets they have open end: a
+connected agent's at its next message, a voice socket within a minute, or each a minute later when
+the allowlist named them. The people they invited stay. A bot they brought online stays up until it
+has been idle for 24 hours, or for as long as its workflows are enabled.
+
+To undo it, run `invites restore <Discord user ID>`. Someone who had joined by invite has access again.
+Anyone else gets none by it, but can join by invite again.
+
+**Once, after the release that adds invites:** people taken off the allowlist before it can come back
+by invite until they are removed here too. This lists the IDs that an older version of the allowlist
+names and the newest doesn't:
+
+```sh
+listed() { gcloud secrets versions access "$1" --secret "$PREFIX-allowed-user-ids" --project textile-515510 </dev/null | tr -s ', ' '\n' | sort -u; }
+comm -23 \
+  <(gcloud secrets versions list "$PREFIX-allowed-user-ids" --project textile-515510 --filter=state=ENABLED --format='value(name.basename())' \
+    | while read -r version; do listed "$version"; done | sort -u) \
+  <(listed latest)
+```
+
+Run `invites remove` with those that should stay out.
+
+### When a link spreads too far
+
+A link's limit counts only the people who join through it. Each of them gets a link for 5 more, and so
+does everyone those bring in, so a link for 5 people can let in 25 more, and then 125.
+
+1. Turn it off with `invites stop "<name>"`. For a person's own link, ask them to replace it on the
+   dashboard, or remove them.
+2. Run `invites` to see who joined through it, and when.
+3. Remove the people who shouldn't be in: `invites remove <ID> <ID> …`.
+4. Removing someone leaves the people they invited. For each ID you removed, look for
+   `invited by <ID>` in the list, remove those people where needed, and do the same for theirs.
+5. Make a new link under another name, with a lower limit or an end date, and share that one.
+
+### Adding someone by hand
+
 Central checks the allowlist on every request, so a person gets in as soon as central's copy names
 them. Secret Manager holds the copy you can read, so this adds the ID to that one and then puts the
 result on central. Run it from the root of the checkout. It changes nothing unless every ID is well
@@ -398,13 +483,13 @@ else echo 'Nothing changed: that is not a Discord user ID, or the current list c
 unset list id
 ```
 
-Bot hosts need no restart: they read the list only to check that one is set. They pick up the new
-version the next time they start.
+Bot hosts need no restart: they read their copy only to check that one is set, and pick up the new
+version the next time they start. Open voice and agent sockets are checked against central's list,
+which its cron trigger writes to storage each minute.
 
 Then tell the person to sign in at `https://textile.cx/login` and to connect their agent to
-`https://textile.cx/mcp`. To remove someone, add a version without their ID and put it the same way.
-Their next request is refused, but a bot they brought online stays up until it has been idle for 24
-hours, or for as long as its workflows are enabled.
+`https://textile.cx/mcp`. To take someone off the list, add a version without their ID and put it the
+same way.
 
 ## Releasing
 
@@ -537,19 +622,297 @@ release rolls production back to it. This is the only way to deploy a release ol
 Database migrations stay applied. Re-running a retry deploys the same pinned commit again, even if a
 newer release has gone live since, so re-run one only while you still want that commit live.
 
-The first release has no earlier one. To take it back, return central and the site to the versions
-noted in [step 8](#8-allow-the-release), then stop the bot hosts:
+Expect three things:
+
+- Nothing changes for the first several minutes, because the run checks the release's code again.
+- Storage goes back first. Until the bot hosts follow, about two minutes later, calls that only the
+  newer release makes to storage fail.
+- What the newer release stored stays, but the older one ignores it. It all counts again after the
+  next release.
+
+The releases up to `server-v0.2.1` (`f4d3287`) come from before storage migrations 0012 to 0017. Their
+storage, central, and broker tests pass on the newer tables, and they open the tokens and secrets that
+newer releases seal, unless a [vault key change](#changing-the-vault-key) is under way: finish it, or
+go back to its step 1, before rolling back to one of them. On them:
+
+| Stored since | On those releases |
+| --- | --- |
+| The bots an agent was given when it connected (0014) | Unused: the agent must send its bot's token with each request. One that connects meanwhile gets no bots, so it connects again after the next release. |
+| Bots kept online from the dashboard (0013) | Go offline 24 hours after their last call, unless they have an enabled workflow. |
+| Settings that workflows declare (0015) | `/servers` is gone. A workflow published meanwhile declares none until it is published again. |
+| Clicks on a voice opt-out (0012), tries at reading a bot's team (0016), which bot host is storing a new token (0017) | Unused. Opt-outs still hold. A bot host that stops while it checks a new token loses it, so the person brings it again. |
+| Changes that keep a bot online, let it go offline, or set or reset its settings | A bot's dashboard page fails while its recent changes list one. MCP keeps working. |
+
+A release from before invite links (0022) lets in only the people on the allowlist. Everyone who joined
+by invite is refused, and their sockets end, until the next release, which lets them in again. To keep
+someone in meanwhile, [add them by hand](#adding-someone-by-hand).
+
+Workflows run in the older runtime within minutes, so one that uses something newer, such as
+`agents.deliver`, fails until the next release. The rate limits on webhooks, sign-ins, and new bot
+tokens go too, because each is part of its Worker's config (`ratelimits` in `wrangler.jsonc`).
+
+#### Before the first release
+
+The first release, `4fb4164`, has no earlier one. Taking it back leaves sign-in and the waitlist, with
+no bots, workflows, or Activities.
+
+1. In a checkout of `main`, signed in as [step 2](#2-prepare-a-shell) describes, return central and the
+   site to the versions noted in [step 8](#8-allow-the-release), then stop the bot hosts. Without the
+   note, take each Worker's newest version from before 2026-12-29 20:02 UTC, under Deployments in the
+   dashboard. Cloudflare may delete versions after 30 days, and then this procedure no longer works.
+
+   ```sh
+   export CLOUDFLARE_ACCOUNT_ID=492214885e7a580ccc1d141dfdb4dc5f
+   (cd apps/auth && pnpm exec wrangler rollback <version ID> --env production)
+   (cd apps/web && pnpm exec wrangler rollback <version ID> --env production)
+   gcloud container clusters get-credentials textile --project=textile-515510 --location=us-east1 --dns-endpoint
+   kubectl -n textile scale statefulset/textile-bot-host --replicas=0
+   ```
+
+   Wrangler lists the secrets that changed since that version. Confirm: the version brings its own
+   copies back, so people invited since then lose access until the next release.
+2. The dispatch Worker still runs workflows and serves Activities by itself. In the dashboard, open
+   `textile-dispatch-production`, Settings, and remove:
+   - the route `textile.cx/workflows/*`;
+   - the custom domain `activities.textile.cx`, which also removes its DNS record;
+   - the cron trigger `* * * * *`.
+
+   Leave `dispatch.textile.cx`: Access lets in only the bot hosts, which are stopped.
+3. Check it, with `code` from [Checking production](#checking-production):
+
+   ```sh
+   code https://textile.cx/.well-known/oauth-authorization-server   # 200
+   code -X POST https://textile.cx/mcp                              # 404
+   code https://activities.textile.cx/                              # 000: no such host
+   kubectl -n textile get pods                                      # cloudflared only
+   ```
+
+[Adding someone by hand](#adding-someone-by-hand) fails until the next release, because Cloudflare
+refuses to change a secret while a Worker's newest version isn't the live one.
+
+To put everything back, merge the next release, or run the Release workflow with
+`retry_release_commit` as above. The deploy sets the dispatch Worker's route, both custom domains, and
+its cron trigger from `apps/dispatch/wrangler.jsonc`, and scales the bot hosts to two. Then
+[check production](#checking-production): `activities.textile.cx` answers 404 again once its new DNS
+record has spread.
+
+## Sealing revisions
+
+Publishing seals what a revision is and may do, and the dispatch Worker runs only what the seal says
+(`apps/docs/research/revision-seals.md` says how). Revisions published before that have no seal. They
+run until `SEALED_REVISIONS_ONLY` is `on` in `apps/dispatch/wrangler.jsonc`, so seal them first. Do it
+on staging, then on production, once each runs a release with this section in it.
+
+1. From the root of a checkout of that commit, after `pnpm install --frozen-lockfile && pnpm build`,
+   signed in to Google Cloud, choose staging in a new shell:
+
+   ```sh
+   PREFIX=textile-staging; STORAGE_URL=https://staging-storage.textile.cx
+   ```
+
+   Or production:
+
+   ```sh
+   PREFIX=textile; STORAGE_URL=https://storage.textile.cx
+   ```
+
+   Then define this in the same shell. It prints no secret:
+
+   ```sh
+   secret_of() { gcloud secrets versions access latest --secret "$PREFIX-$1" --project textile-515510; }
+   seal_revisions() {
+     secret_of token-vault-key | STORAGE_URL="$STORAGE_URL" STORAGE_SECRET="$(secret_of storage-secret)" \
+       STORAGE_ACCESS_CLIENT_ID="$(secret_of storage-access-client-id)" \
+       STORAGE_ACCESS_CLIENT_SECRET="$(secret_of storage-access-client-secret)" \
+       node packages/bot-host/scripts/seal-revisions.ts "$@"
+   }
+   ```
+
+2. Run `seal_revisions`. It lists every revision without a seal, with who published it and what it may
+   do, and changes nothing.
+3. Check the list with whoever published each. Sealing vouches for a revision as it is stored now,
+   and the list can't show whether its code is what they wrote. Where that matters, publish the
+   workflow again from its source and enable it, which seals the new revision. Delete a workflow
+   nobody knows.
+4. Run `seal_revisions --seal <fingerprint>`, with the fingerprint the last list ended with. It seals
+   those revisions, or none if any has changed since. `seal_revisions` then lists none.
+5. In a pull request, set `SEALED_REVISIONS_ONLY` to `on` for that environment. From that deploy, a
+   revision without a seal doesn't run, and its runs say to publish the workflow again.
+
+**Way back:** set it to `off`. After a [roll back](#rolling-back) to a release without this section,
+revisions published on that release have no seal: do steps 2 to 4 again once the newer release is back.
+
+## Changing the vault key
+
+Change `TOKEN_VAULT_KEY` when it may have leaked. Bots stay online throughout. Each restart moves its
+host's bots to the other for a few seconds, as a release does. Do all of it on staging first.
+
+`TOKEN_VAULT_KEY` can hold several keys with commas between. The first seals, and all of them open.
+The broker's two keys are derived from it in the same order. The change takes three steps, and at any
+moment some processes may still be one step behind the others:
+
+| Step | `TOKEN_VAULT_KEY` | Safe beside the step before, because |
+| --- | --- | --- |
+| Now | `old` | |
+| 1 | `old,new` | everything still seals under `old`, which all of them open |
+| 2 | `new,old` | all of them already open `new` |
+| 3 | `new` | nothing seals under `old` or is stored under it |
+
+**Never skip step 1, or start a step before the last one's checks pass.** A pod that restarts for any
+reason reads the secret's newest version, so each step begins when its version is saved. A bot host
+that can't open an online bot's token stops as it starts. That halts the rollout and leaves every bot
+to the other host, but a host already running keeps its share, and can bring no other bot online.
+
+### Before you start
+
+Both bot hosts and the broker must run a release with this section in it. From the root of a checkout
+of that commit, after `pnpm install --frozen-lockfile && pnpm build`, signed in to Google Cloud and
+Cloudflare as in [step 2](#2-prepare-a-shell), choose staging in a new shell:
+
+```sh
+ENVIRONMENT=staging; SECRET=textile-staging-token-vault-key; NAMESPACE=textile-staging; DATABASE=textile-storage-staging
+```
+
+Or production:
+
+```sh
+ENVIRONMENT=production; SECRET=textile-token-vault-key; NAMESPACE=textile; DATABASE=textile-storage
+```
+
+Then define these in the same shell and keep it open. None prints a key:
 
 ```sh
 export CLOUDFLARE_ACCOUNT_ID=492214885e7a580ccc1d141dfdb4dc5f
-(cd apps/auth && pnpm exec wrangler rollback <version ID> --env production)
-(cd apps/web && pnpm exec wrangler rollback <version ID> --env production)
-kubectl -n textile scale statefulset/textile-bot-host --replicas=0
+gcloud container clusters get-credentials textile --project=textile-515510 --location=us-east1 --dns-endpoint
+
+vault_key() { gcloud secrets versions access "${1:-latest}" --secret "$SECRET" --project textile-515510; }
+# Saves the keys on stdin as the secret's newest version, unless one is missing or malformed.
+save_vault_key() {
+  value="$(cat)"
+  if ! printf %s "$value" | node packages/bot-host/scripts/broker-key.ts BOT_TOKEN_KEY >/dev/null 2>&1; then
+    echo 'Not a list of vault keys; nothing saved.' >&2; return 1
+  fi
+  printf %s "$value" | gcloud secrets versions add "$SECRET" --project textile-515510 --data-file=-
+}
+put_broker_keys() {
+  for key in BOT_TOKEN_KEY WORKFLOW_SECRET_KEY; do
+    value="$(vault_key | node packages/bot-host/scripts/broker-key.ts "$key")" || return 1
+    printf %s "$value" | (cd apps/broker && pnpm exec wrangler secret put "$key" --env "$ENVIRONMENT") || return 1
+  done
+  unset value
+}
+restart_hosts() {
+  kubectl -n "$NAMESPACE" rollout restart statefulset/textile-bot-host \
+    && kubectl -n "$NAMESPACE" rollout status statefulset/textile-bot-host --timeout=15m
+}
+host_logs() { for n in 0 1; do kubectl -n "$NAMESPACE" logs "textile-bot-host-$n" | grep -E 'vault key|stored tokens and secrets'; done; }
+# How many tokens and secrets are stored under each key, by the ID their envelopes end with. Sealed
+# revisions and trusted repositories are under the secrets' key, and count as secrets.
+keys_in_use() {
+  (cd packages/storage && pnpm exec wrangler d1 execute "$DATABASE" --remote --env "$ENVIRONMENT" --command "
+    SELECT kind, CASE WHEN length(sealed) - length(replace(sealed, '.', '')) = 4
+      THEN substr(sealed, -8) ELSE 'names no key' END AS key, count(*) AS stored
+    FROM (SELECT 'token' AS kind, sealed_token AS sealed FROM bots
+          UNION ALL SELECT 'secret', sealed_value FROM workflow_secrets
+          UNION ALL SELECT 'secret', seal FROM workflow_revisions WHERE seal IS NOT NULL
+          UNION ALL SELECT 'secret', seal FROM trusted_repositories)
+    GROUP BY 1, 2")
+}
 ```
 
-Sign-in and the waitlist then work as before, and `/mcp` answers 404. The dispatch Worker keeps
-running workflows' routes and schedules until you delete its route and cron trigger in the
-dashboard. The next release puts all of it back.
+Then check the starting point:
+
+```sh
+vault_key | awk -F, '{ print NF }'   # 1: one key
+keys_in_use                          # one key for tokens and one for secrets, neither "names no key"
+```
+
+If any names no key, run `restart_hosts`, which seals those again, and look again.
+
+### Step 1: everything opens the new key
+
+```sh
+{ vault_key | awk -F, 'NF == 1 { printf "%s,", $1; ok = 1 } END { exit !ok }' \
+    && openssl rand -base64 32 | tr -d '\n'; } | save_vault_key
+put_broker_keys
+restart_hosts
+```
+
+Check, then save the new key in the password manager beside the old one:
+
+```sh
+host_logs   # both hosts: "TOKEN_VAULT_KEY holds 2 vault key(s)"
+```
+
+Wait two minutes for the broker's running objects to take the new secrets. Then open the dashboard: a
+bot listed by its name shows that the broker still opens its token.
+
+**Way back:** `vault_key | awk -F, 'NF == 2 { printf "%s", $1 }' | save_vault_key`, `put_broker_keys`,
+`restart_hosts`. Nothing is stored under the new key yet. After coming back here from step 2, run
+`keys_in_use` first: it must show one key for tokens and one for secrets.
+
+### Step 2: everything seals under the new key
+
+The broker goes first, so by the time the last bot host starts, nothing seals under the old key. Each
+host seals every stored token and secret again as it starts:
+
+```sh
+vault_key | awk -F, 'NF == 2 { printf "%s,%s", $2, $1 }' | save_vault_key
+put_broker_keys
+restart_hosts
+```
+
+It is safe to drop the old key only when both of these hold:
+
+```sh
+host_logs     # both hosts: "Every token is under key <ID>, and every secret under key <ID>", with the same IDs
+keys_in_use   # one key for tokens and one for secrets, with those IDs
+```
+
+If another key still shows, or a host says some are "still not under keys", run `restart_hosts` and look
+again. If one stays, the host's log names the bot, and its token has to be brought again on the
+dashboard, or its secret set again. If it names a workflow's revision, publish that workflow again. If
+it names a trusted repository, someone who manages the bot adds it again on the bot's Deploys tab.
+Leave step 3 until none does.
+
+**Way back:** the same three commands swap the keys again, and the hosts seal everything under the old
+one. Don't [roll back](#rolling-back) to a release without this section while on this step: it reads
+only the first key. Come back to step 1 first.
+
+### Step 3: the old key goes
+
+```sh
+vault_key | awk -F, 'NF == 2 { printf "%s", $1 }' | save_vault_key
+put_broker_keys
+restart_hosts
+host_logs   # both hosts: "TOKEN_VAULT_KEY holds 1 vault key(s)"
+```
+
+Check that the bots are online on the dashboard. A bot whose Gateway session was last saved under the
+old key starts a new one, and misses the events of those few seconds.
+
+**Way back:** save the version before this one again, then `put_broker_keys` and `restart_hosts`:
+
+```sh
+gcloud secrets versions list "$SECRET" --project textile-515510 --limit 3   # newest first
+vault_key <the second one's number> | save_vault_key
+```
+
+### Afterwards
+
+Destroy every version of the secret but the newest, which ends the way back:
+
+```sh
+gcloud secrets versions destroy <number> --secret "$SECRET" --project textile-515510
+```
+
+Keep the old key in the password manager for 30 days: D1's Time Travel can restore the database as it
+was up to then, with everything under the old key. Before restoring one, save `new,old` as the secret
+again, then run `put_broker_keys` and `restart_hosts`; after it, `restart_hosts` once more.
+
+A new key protects what is stored from now on. If someone may have both the old key and a copy of the
+database, they can open the tokens in that copy, so reset those bots' tokens in the Discord Developer
+Portal too.
 
 ## Staging
 

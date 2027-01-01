@@ -11,6 +11,7 @@ const TABS = [
   { path: '/runs', label: 'Runs' },
   { path: '/database', label: 'Database' },
   { path: '/secrets', label: 'Secrets' },
+  { path: '/deploys', label: 'Deploys' },
   { path: '/activity', label: 'Activity' },
   { path: '/settings', label: 'Settings' },
 ] as const

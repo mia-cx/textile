@@ -3,7 +3,7 @@ import { McpRequestContext, ValidationError } from '@textile/core'
 import { DiscordRest } from '@textile/discord-api/relay'
 import { Context, Effect } from 'effect'
 import { type Denial, makeBroker } from './broker.ts'
-import { prepareScript, ScriptBuildError } from './bundle.ts'
+import { compileScript, ScriptBuildError, withRuntime } from './bundle.ts'
 import { DENIALS_REPORTED, type Dispatch } from './dispatch.ts'
 import { fetchPublic } from './egress.ts'
 import { type IsolateHost, makeRunQueue } from './isolate-host.ts'
@@ -41,8 +41,8 @@ export class ScriptRunner extends Context.Service<ScriptRunner, IsolateHost>()(
 ) {}
 
 /** Compile in this process; a source esbuild can't read is the agent's to fix. */
-const prepare = (source: string) =>
-  Effect.promise(() => prepareScript(source)).pipe(
+const compile = (source: string) =>
+  Effect.promise(() => compileScript(source)).pipe(
     Effect.catchDefect((error) =>
       error instanceof ScriptBuildError
         ? Effect.fail(new ValidationError({ message: error.message, issues: error.issues }))
@@ -56,7 +56,7 @@ const prepare = (source: string) =>
  */
 export const scriptRun = defineScriptRun(({ source, grants, timeoutMs }) =>
   Effect.gen(function* () {
-    const modules = yield* prepare(source)
+    const script = yield* compile(source)
     const catalog = yield* OperationCatalog
     const rest = yield* DiscordRest
     const runner = yield* ScriptRunner
@@ -69,7 +69,6 @@ export const scriptRun = defineScriptRun(({ source, grants, timeoutMs }) =>
 
     const dispatch = yield* Effect.serviceOption(ScriptDispatch)
     if (dispatch._tag === 'Some') {
-      const script = modules.find((module) => module.name === 'script.js')?.source ?? ''
       // The broker there acts with the bot's stored token, which agent calls keep current.
       const { outcome, denied } = yield* Effect.promise((signal) =>
         dispatch.value.script(
@@ -93,12 +92,12 @@ export const scriptRun = defineScriptRun(({ source, grants, timeoutMs }) =>
       },
     })
     // A failure here is workerd failing to run at all: a defect, not something the agent can fix.
-    const outcome = yield* Effect.promise((signal) =>
+    const outcome = yield* Effect.promise(async (signal) =>
       runner.run({
         botId: bot.id,
         queue: bot.id,
         botUser: bot,
-        modules,
+        modules: await withRuntime(script),
         timeoutMs,
         broker,
         signal,

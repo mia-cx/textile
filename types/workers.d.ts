@@ -26,6 +26,8 @@ interface DurableObjectState {
   /** Take a WebSocket that stays open while the object hibernates, found again by its tags. */
   acceptWebSocket(socket: WorkerWebSocket, tags?: ReadonlyArray<string>): void
   getWebSockets(tag?: string): WorkerWebSocket[]
+  /** The tags a WebSocket was accepted with. */
+  getTags(socket: WorkerWebSocket): string[]
   setWebSocketAutoResponse(pair: WebSocketRequestResponsePair): void
 }
 

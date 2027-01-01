@@ -66,7 +66,13 @@ const program = Effect.gen(function* () {
 await Effect.runPromise(program.pipe(Effect.provide(OperationCatalog.layer)))
 ```
 
-The request-body schemas load on first use of `schemas` or `bodySchema`.
+The request-body schemas load on first use of `schemas` or `bodySchema`. Every operation that
+takes a body has one. A body the specification writes inline is named after its operation, such
+as `BulkDeleteMessagesBody`.
+
+The schemas differ from the specification where it would refuse a body Discord accepts: permission
+bitfields may be strings of digits as well as integers, and an empty `enum` is dropped. Treat
+`format` as a hint: Discord takes timestamps without a time zone, for example.
 
 ## Source
 
@@ -77,4 +83,4 @@ developer documentation; `permissionSources` records the revision last checked.
 
 ## License
 
-[MCX License v1.0](./LICENSE). Discord's API specification retains its own license.
+[Mozilla Public License 2.0](./LICENSE). Discord's API specification retains its own license.

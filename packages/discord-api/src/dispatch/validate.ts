@@ -1,7 +1,6 @@
 import type { OperationEntry } from '@mia-cx/discord-catalog'
 import { type AuthMode, ValidationError } from '@textile/core'
 import { Ajv2020 } from 'ajv/dist/2020.js'
-import * as ajvFormats from 'ajv-formats'
 import { Context, Effect } from 'effect'
 
 /**
@@ -26,19 +25,13 @@ export interface DispatchArgs {
 }
 
 /**
- * `ajv-formats` ships an ESM-shaped `.d.ts` for a CJS module, so TypeScript collapses its
- * `export default` into the namespace and neither the namespace nor `.default` types as callable.
- * Node hands back `module.exports`, which is the plugin function. Asserting the one shape we rely
- * on is more honest than turning on `esModuleInterop` globally to paper over one dependency.
+ * Ajv's options, which `scripts/body-validators.ts` compiles ahead of time with too. Formats are
+ * left to Discord, which reads them more loosely than their standards: it takes a timestamp
+ * without a time zone and a URL with letters outside ASCII.
  */
-const addFormats = (ajvFormats as unknown as { readonly default: (instance: Ajv2020) => void })
-  .default
-
-/** Ajv's options, which `scripts/body-validators.ts` compiles ahead of time with too. */
-export const AJV_OPTIONS = { allErrors: true, strict: false, validateFormats: true } as const
+export const AJV_OPTIONS = { allErrors: true, strict: false, validateFormats: false } as const
 
 const ajv = new Ajv2020(AJV_OPTIONS)
-addFormats(ajv)
 
 /** A body schema's validator, as Ajv compiles it. */
 export interface BodyValidator {

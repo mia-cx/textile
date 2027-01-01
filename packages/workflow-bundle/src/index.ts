@@ -13,7 +13,7 @@ export {
   WORKERD,
   type WorkflowSource,
 } from './bundle.ts'
-export { type Dependencies, NPM_REGISTRY, RUNTIME_MODULES } from './dependencies.ts'
+export { type Dependencies, install, NPM_REGISTRY, RUNTIME_MODULES } from './dependencies.ts'
 export { ScriptBuildError } from './errors.ts'
 export {
   type BundlerConnection,

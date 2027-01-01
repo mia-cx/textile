@@ -4,6 +4,7 @@ import type {
   BotRanAs,
   BotRequest,
   BotRole,
+  BotsInServers,
   ChangeLogEntry,
   ChangeSource,
   CheckIn,
@@ -19,14 +20,17 @@ import type {
   PublishWorkflow,
   RecordedWorkflowRun,
   Renewal,
+  RepositoryToken,
   RevisionSummary,
   ScheduledWorkflow,
   SealedEnvelopes,
   SealedSecret,
   SecretSummary,
   StoredBot,
+  StoredRepository,
   TeamMember,
   TokenBringer,
+  UnsealedRevision,
   VoiceOptOutChange,
   VoiceOptOutScope,
   WorkflowRevision,
@@ -35,8 +39,15 @@ import type {
   WorkflowSchedule,
   WorkflowSummary,
 } from '../index.ts'
-import { REVISIONS_KEPT, shardLease } from '../index.ts'
+import {
+  REPOSITORIES_KEPT,
+  REVISIONS_KEPT,
+  repositoryOf,
+  shardLease,
+  shardOfGuild,
+} from '../index.ts'
 import { decode, encode } from '../wire.ts'
+import { accessMethods } from './access.ts'
 import type { D1Database, DurableObjectNamespace } from './cloudflare.ts'
 import type { State } from './state.ts'
 
@@ -57,12 +68,15 @@ const call =
   async <Method extends keyof StateMethods>(
     method: Method,
     ...args: Parameters<StateMethods[Method]>
-  ): Promise<ReturnType<StateMethods[Method]>> => {
+  ) => {
     const response = await state(env).fetch('https://state/rpc', {
       method: 'POST',
       body: encode({ method, args }),
     })
-    return (decode(await response.text()) as { result: ReturnType<StateMethods[Method]> }).result
+    const { result } = decode(await response.text()) as {
+      result: Awaited<ReturnType<StateMethods[Method]>>
+    }
+    return result
   }
 
 /**
@@ -146,9 +160,14 @@ const CHECK_IN_READ_MS = 3_000
 
 /** A revision's columns but its source, which `enabledRevisions` leaves out with the bundle. */
 const ENABLED_COLUMNS = `w.id AS workflow_id, w.bot_id, w.name, r.revision, r.packages, r.grants,
-  r.events, r.intents, r.route, r.schedules, r.secrets, r.database, r.activity, r.published_by,
-  r.published_at`
+  r.events, r.intents, r.route, r.schedules, r.secrets, r.database, r.activity, r.seal,
+  r.published_by, r.published_at, r.from_commit`
 const REVISION_COLUMNS = `${ENABLED_COLUMNS}, r.source`
+/** Whether the repository bound at `at`, in lower case, may enable a `workflows` row (`mayEnable`). */
+const mayEnableBy = (at: string) => `CASE WHEN enabled_revision IS NULL THEN deployed_by IS ${at}
+  ELSE EXISTS (SELECT 1 FROM workflow_revisions ran WHERE ran.workflow_id = workflows.id
+    AND ran.revision = workflows.enabled_revision
+    AND lower(substr(ran.from_commit, 1, length(${at}) + 1)) = ${at} || '@') END`
 /** Each enabled workflow `w` with the revision `r` it runs, where that declares features. */
 const DECLARING_SETTINGS = `workflows w
   JOIN workflow_revisions r ON r.workflow_id = w.id AND r.revision = w.enabled_revision
@@ -172,8 +191,10 @@ interface EnabledRow {
   secrets: string
   database: number
   activity: number
+  seal: string | null
   published_by: string
   published_at: number
+  from_commit: string | null
 }
 
 interface RevisionRow extends EnabledRow {
@@ -194,8 +215,10 @@ const revision = (row: EnabledRow): EnabledRevision => ({
   secrets: JSON.parse(row.secrets),
   database: row.database === 1,
   activity: row.activity === 1,
+  seal: row.seal,
   publishedBy: row.published_by,
   publishedAt: new Date(row.published_at),
+  commit: row.from_commit,
 })
 
 /** A D1 row holds at most 2 MB, and a JavaScript character is at most 3 UTF-8 bytes. */
@@ -272,8 +295,9 @@ export const methods = (env: Env) => {
   const requestHeld = (botId: string) =>
     db
       .prepare(
-        `INSERT OR IGNORE INTO bot_requests (bot_id, handoff) SELECT id, NULL FROM bots
-         WHERE id = ? AND online_until IS NULL AND rejected_code IS NULL AND ${HELD}`,
+        `INSERT INTO bot_requests (bot_id, handoff) SELECT id, NULL FROM bots
+         WHERE id = ? AND online_until IS NULL AND rejected_code IS NULL AND ${HELD}
+         ON CONFLICT (bot_id) DO UPDATE SET taken_until = 0`,
       )
       .bind(botId)
   /**
@@ -314,16 +338,24 @@ export const methods = (env: Env) => {
    */
   const change = (
     botId: string,
-    { workflowName, action, revision, subject, actorId, via }: Omit<ChangeLogEntry, 'at'>,
+    {
+      workflowName,
+      action,
+      revision,
+      subject,
+      actorId,
+      via,
+      commit = null,
+    }: Omit<ChangeLogEntry, 'at' | 'commit'> & { readonly commit?: string | null },
     afterWrite = true,
   ) =>
     db
       .prepare(
         `INSERT INTO workflow_changes
-         (bot_id, workflow_name, action, revision, subject, actor_id, via, at)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ? ${afterWrite ? 'WHERE changes() > 0' : ''}`,
+         (bot_id, workflow_name, action, revision, subject, actor_id, via, from_commit, at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? ${afterWrite ? 'WHERE changes() > 0' : ''}`,
       )
-      .bind(botId, workflowName ?? '', action, revision, subject, actorId, via, Date.now())
+      .bind(botId, workflowName ?? '', action, revision, subject, actorId, via, commit, Date.now())
   const prune = (botId: string, name: string) => db.prepare(PRUNE).bind(botId, name, REVISIONS_KEPT)
   /**
    * A revision with its bundle put back together, or null when it has no parts. One bundle is at
@@ -431,7 +463,8 @@ export const methods = (env: Env) => {
         db
           .prepare(
             `INSERT INTO bot_requests (bot_id, handoff, verified) VALUES (?1, ?2, ?3)
-             ON CONFLICT (bot_id) DO UPDATE SET handoff = excluded.handoff, verified = excluded.verified
+             ON CONFLICT (bot_id) DO UPDATE
+             SET handoff = excluded.handoff, verified = excluded.verified, taken_until = 0
              WHERE excluded.verified OR NOT bot_requests.verified`,
           )
           .bind(botId, handoff, verified ? 1 : 0)
@@ -440,15 +473,42 @@ export const methods = (env: Env) => {
       if (queued) await announce(botId)
       return queued
     },
-    takeBotRequests: async (): Promise<ReadonlyArray<BotRequest>> => {
-      const { results } = await db
-        .prepare('DELETE FROM bot_requests RETURNING bot_id, handoff, by_agent')
-        .all<{ bot_id: string; handoff: string | null; by_agent: number }>()
+    takeBotRequests: async (lease?: {
+      readonly now: number
+      readonly until: number
+    }): Promise<ReadonlyArray<BotRequest>> => {
+      const taking =
+        lease === undefined
+          ? // Bot hosts from before leases never finish a request, so theirs is gone once taken.
+            db
+              .prepare(
+                'DELETE FROM bot_requests WHERE taken_until <= ? RETURNING bot_id, handoff, by_agent',
+              )
+              .bind(Date.now())
+          : db
+              .prepare(
+                `UPDATE bot_requests SET taken_until = ? WHERE taken_until <= ?
+                 RETURNING bot_id, handoff, by_agent`,
+              )
+              .bind(lease.until, lease.now)
+      const { results } = await taking.all<{
+        bot_id: string
+        handoff: string | null
+        by_agent: number
+      }>()
       return results.map(({ bot_id, handoff, by_agent }) => ({
         botId: bot_id,
         handoff,
         ...(by_agent === 1 && { byAgent: true }),
       }))
+    },
+    finishBotRequest: async ({ botId, handoff }: BotRequest, until: number) => {
+      // One changed since it was taken, or taken again, says something this host hasn't done. Two
+      // hosts can have the same `until`, but no two handoffs are the same.
+      await db
+        .prepare('DELETE FROM bot_requests WHERE bot_id = ? AND taken_until = ? AND handoff IS ?')
+        .bind(botId, until, handoff)
+        .run()
     },
     markToken: async (botId: string, sealedToken: string, tokenMark: string) => {
       await db
@@ -540,7 +600,7 @@ export const methods = (env: Env) => {
           .prepare(
             `INSERT INTO bot_requests (bot_id, handoff, by_agent) SELECT id, NULL, 1 FROM bots
              WHERE id = ? AND online_until IS NULL AND rejected_code IS NULL
-             ON CONFLICT (bot_id) DO UPDATE SET by_agent = 1 WHERE by_agent = 0`,
+             ON CONFLICT (bot_id) DO UPDATE SET by_agent = 1, taken_until = 0 WHERE by_agent = 0`,
           )
           .bind(botId),
       ])
@@ -566,6 +626,18 @@ export const methods = (env: Env) => {
           .run()
       return true
     },
+    // Central writes it each minute, so one that didn't change costs no write.
+    setAllowedUsers: async (userIds: ReadonlyArray<string>) => {
+      await db
+        .prepare(
+          `INSERT INTO allowlist (id, user_ids) VALUES (1, ?)
+           ON CONFLICT (id) DO UPDATE SET user_ids = excluded.user_ids
+           WHERE user_ids != excluded.user_ids`,
+        )
+        .bind(JSON.stringify(userIds))
+        .run()
+    },
+    ...accessMethods(db),
     clientGrants: async (userId: string): Promise<ReadonlyArray<ClientGrant>> => {
       const { results } = await db
         .prepare(
@@ -605,6 +677,93 @@ export const methods = (env: Env) => {
           .bind(Date.now(), id, userId)
           .run(),
       ),
+    trustRepository: (
+      botId: string,
+      {
+        id,
+        repository,
+        seal,
+      }: { readonly id: string; readonly repository: string; readonly seal: string },
+    ) =>
+      changed(
+        db
+          .prepare(
+            `INSERT INTO trusted_repositories (id, bot_id, repository, seal, added_at)
+             SELECT ?1, ?2, lower(?3), ?4, ?5
+             WHERE (SELECT count(*) FROM trusted_repositories WHERE bot_id = ?2 AND id != ?1) < ?6
+             ON CONFLICT (id) DO UPDATE SET seal = excluded.seal, added_at = excluded.added_at
+             WHERE bot_id = excluded.bot_id AND repository = excluded.repository`,
+          )
+          .bind(id, botId, repository, seal, Date.now(), REPOSITORIES_KEPT)
+          .run(),
+      ),
+    trustedRepositories: async (
+      botId: string,
+      repository: string | null,
+    ): Promise<ReadonlyArray<StoredRepository>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT id, seal, added_at, repository_id, owner_id, last_used_at
+           FROM trusted_repositories WHERE bot_id = ?1 AND (?2 IS NULL OR repository = lower(?2))
+           ORDER BY added_at, id`,
+        )
+        .bind(botId, repository ?? null)
+        .all<{
+          id: string
+          seal: string
+          added_at: number
+          repository_id: string | null
+          owner_id: string | null
+          last_used_at: number | null
+        }>()
+      return results.map((row) => ({
+        id: row.id,
+        seal: row.seal,
+        addedAt: new Date(row.added_at),
+        pinned:
+          row.repository_id === null || row.owner_id === null
+            ? null
+            : { repositoryId: row.repository_id, ownerId: row.owner_id },
+        lastUsedAt: row.last_used_at === null ? null : new Date(row.last_used_at),
+      }))
+    },
+    untrustRepository: (botId: string, id: string) =>
+      changed(
+        db
+          .prepare('DELETE FROM trusted_repositories WHERE bot_id = ? AND id = ?')
+          .bind(botId, id)
+          .run(),
+      ),
+    resealRepository: async (id: string, from: string, to: string) => {
+      await db
+        .prepare('UPDATE trusted_repositories SET seal = ? WHERE id = ? AND seal = ?')
+        .bind(to, id, from)
+        .run()
+    },
+    // One transaction, so of two requests with one token only one is new, and of two first deploys
+    // only one repository is pinned. An expired token is refused by the time that forgets used ones,
+    // so none counts again once it's forgotten.
+    useTrustedRepository: async (botId: string, id: string, token: RepositoryToken) => {
+      const now = Date.now()
+      const [, spent, used] = await db.batch([
+        db.prepare('DELETE FROM used_repository_tokens WHERE expires_at < ?').bind(now),
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO used_repository_tokens (id, expires_at)
+             SELECT ?1, ?2 WHERE ?2 >= ?3`,
+          )
+          .bind(token.id, token.expiresAt.getTime(), now),
+        db
+          .prepare(
+            `UPDATE trusted_repositories SET repository_id = ?1, owner_id = ?2, last_used_at = ?3
+             WHERE bot_id = ?4 AND id = ?5 AND coalesce(repository_id, ?1) = ?1
+             AND coalesce(owner_id, ?2) = ?2 AND changes() > 0`,
+          )
+          .bind(token.repositoryId, token.ownerId, now, botId, id),
+      ])
+      if ((spent?.meta.changes ?? 0) === 0) return 'spent' as const
+      return (used?.meta.changes ?? 0) > 0 ? ('used' as const) : ('untrusted' as const)
+    },
     pruneClientGrants: async () => {
       await db
         .prepare(
@@ -898,7 +1057,9 @@ export const methods = (env: Env) => {
       })
       const read = db.batch<BotRow>([
         db.prepare(ONLINE_BOTS),
-        db.prepare('SELECT bot_id AS id FROM bot_requests LIMIT 1'),
+        db
+          .prepare('SELECT bot_id AS id FROM bot_requests WHERE taken_until <= ? LIMIT 1')
+          .bind(now),
       ])
       const [leases, bots] = await Promise.all([
         inState('checkIn', renewals, now, ttlMs, prefixes),
@@ -923,6 +1084,7 @@ export const methods = (env: Env) => {
       actorId,
       via,
       grantId,
+      commit: from,
       botId,
       name,
       settings = [],
@@ -932,6 +1094,7 @@ export const methods = (env: Env) => {
       ...published
     }: PublishWorkflow): Promise<WorkflowRevision> => {
       const publishedAt = Date.now()
+      const commit = from ?? null
       const workflow = 'FROM workflows WHERE bot_id = ? AND name = ?'
       /** Statements storing `text` in pieces in `table`, for the revision being published. */
       const stored = (table: string, text: string) =>
@@ -947,17 +1110,19 @@ export const methods = (env: Env) => {
       const [upserted] = await db.batch<{ id: string; latest_revision: number }>([
         db
           .prepare(
-            `INSERT INTO workflows (id, bot_id, name, latest_revision) VALUES (?, ?, ?, 1)
-             ON CONFLICT (bot_id, name) DO UPDATE SET latest_revision = latest_revision + 1
+            `INSERT INTO workflows (id, bot_id, name, latest_revision, deployed_by)
+             VALUES (?, ?, ?, 1, ?)
+             ON CONFLICT (bot_id, name) DO UPDATE SET latest_revision = latest_revision + 1,
+               deployed_by = CASE WHEN deployed_by = excluded.deployed_by THEN deployed_by END
              RETURNING id, latest_revision`,
           )
-          .bind(crypto.randomUUID(), botId, name),
+          .bind(crypto.randomUUID(), botId, name, commit === null ? null : repositoryOf(commit)),
         db
           .prepare(
             `INSERT INTO workflow_revisions (workflow_id, revision, source, packages, grants,
              events, intents, route, schedules, settings, secrets, database, activity, published_by,
-             published_grant, published_at)
-             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
+             published_grant, from_commit, published_at)
+             SELECT id, latest_revision, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${workflow}`,
           )
           .bind(
             published.source,
@@ -973,16 +1138,18 @@ export const methods = (env: Env) => {
             activity.length > 0 ? 1 : 0,
             actorId,
             grantId ?? null,
+            commit,
             publishedAt,
             botId,
             name,
           ),
         db
           .prepare(
-            `INSERT INTO workflow_changes (bot_id, workflow_name, action, revision, actor_id, via, at)
-             SELECT bot_id, name, 'publish', latest_revision, ?, ?, ? ${workflow}`,
+            `INSERT INTO workflow_changes
+             (bot_id, workflow_name, action, revision, actor_id, via, from_commit, at)
+             SELECT bot_id, name, 'publish', latest_revision, ?, ?, ?, ? ${workflow}`,
           )
-          .bind(actorId, via ?? null, publishedAt, botId, name),
+          .bind(actorId, via ?? null, commit, publishedAt, botId, name),
         ...(typeof published.bundle === 'string'
           ? stored('workflow_bundle_parts', published.bundle)
           : []),
@@ -1001,6 +1168,8 @@ export const methods = (env: Env) => {
         secrets,
         database,
         activity: activity.length > 0,
+        seal: null,
+        commit,
         ...published,
       }
     },
@@ -1059,15 +1228,25 @@ export const methods = (env: Env) => {
       at: Date,
       via?: ChangeSource,
       workflowId?: string,
+      commit?: string,
     ) => {
       const [updated] = await db.batch([
         db
           .prepare(
-            `UPDATE workflows SET enabled_revision = ?1, schedule_cursor = ?2
-             WHERE bot_id = ?3 AND name = ?4 AND (?1 IS NULL OR ?1 BETWEEN 1 AND latest_revision)
-             AND (?5 IS NULL OR id = ?5)`,
+            `UPDATE workflows SET enabled_revision = ?1, schedule_cursor = ?2,
+               deployed_by = CASE WHEN ?1 IS NULL THEN NULL ELSE deployed_by END
+             WHERE bot_id = ?3 AND name = ?4 AND (?5 IS NULL OR id = ?5) AND (?1 IS NULL OR EXISTS (
+               SELECT 1 FROM workflow_revisions r WHERE r.workflow_id = workflows.id AND r.revision = ?1))
+             AND (?6 IS NULL OR ${mayEnableBy('?6')})`,
           )
-          .bind(enabled, enabled === null ? null : at.getTime(), botId, name, workflowId ?? null),
+          .bind(
+            enabled,
+            enabled === null ? null : at.getTime(),
+            botId,
+            name,
+            workflowId ?? null,
+            commit === undefined || commit === null ? null : repositoryOf(commit),
+          ),
         change(botId, {
           workflowName: name,
           action: enabled === null ? 'disable' : 'enable',
@@ -1075,6 +1254,7 @@ export const methods = (env: Env) => {
           subject: null,
           actorId,
           via: via ?? null,
+          commit: commit ?? null,
         }),
         ...workflowsChanged(botId),
         // Last, since the statements above read `changes()`. The revision that ran until now
@@ -1085,6 +1265,34 @@ export const methods = (env: Env) => {
       await announce(botId, true)
       return true
     },
+    setDeveloped: async (botId: string, name: string, actorId: string | null) => {
+      const [marked] = await db.batch([
+        db
+          .prepare(
+            `UPDATE workflows SET developed = ?
+             WHERE bot_id = ? AND name = ? AND enabled_revision IS NOT NULL`,
+          )
+          .bind(actorId === null ? 0 : 1, botId, name),
+        ...(actorId === null
+          ? []
+          : [
+              change(botId, {
+                workflowName: name,
+                action: 'develop',
+                revision: null,
+                subject: null,
+                actorId,
+                via: 'agent',
+              }),
+            ]),
+      ])
+      return (marked?.meta.changes ?? 0) > 0
+    },
+    mayEnable: async (workflowId: string, repository: string) =>
+      (await db
+        .prepare(`SELECT 1 FROM workflows WHERE id = ?1 AND ${mayEnableBy('?2')}`)
+        .bind(workflowId, repository.toLowerCase())
+        .first()) !== null,
     deleteWorkflow: async (botId: string, name: string, actorId: string, via?: ChangeSource) => {
       const [deleted] = await db.batch([
         db.prepare('DELETE FROM workflows WHERE bot_id = ? AND name = ?').bind(botId, name),
@@ -1105,13 +1313,16 @@ export const methods = (env: Env) => {
     enabledRevisions: async (botId: string | null): Promise<ReadonlyArray<EnabledRevision>> => {
       const { results } = await db
         .prepare(
-          `SELECT ${ENABLED_COLUMNS} FROM workflow_revisions r
+          `SELECT ${ENABLED_COLUMNS}, w.developed FROM workflow_revisions r
            JOIN workflows w ON w.id = r.workflow_id AND w.enabled_revision = r.revision
            WHERE ?1 IS NULL OR w.bot_id = ?1 ORDER BY w.bot_id, w.name`,
         )
         .bind(botId ?? null)
-        .all<EnabledRow>()
-      return results.map(revision)
+        .all<EnabledRow & { developed: number }>()
+      return results.map((row) => ({
+        ...revision(row),
+        ...(row.developed === 1 && { developed: true }),
+      }))
     },
     listWorkflowRevisions: async (
       botId: string,
@@ -1119,7 +1330,7 @@ export const methods = (env: Env) => {
     ): Promise<ReadonlyArray<RevisionSummary>> => {
       const { results } = await db
         .prepare(
-          `SELECT r.revision, r.published_by, r.published_at, ${PUBLISHED_CLIENT}
+          `SELECT r.revision, r.published_by, r.published_at, r.from_commit, ${PUBLISHED_CLIENT}
            FROM workflow_revisions r
            JOIN workflows w ON w.id = r.workflow_id
            WHERE w.bot_id = ? AND w.name = ? ORDER BY r.revision DESC`,
@@ -1129,6 +1340,7 @@ export const methods = (env: Env) => {
           revision: number
           published_by: string
           published_at: number
+          from_commit: string | null
           client: string | null
         }>()
       return results.map((row) => ({
@@ -1136,6 +1348,7 @@ export const methods = (env: Env) => {
         publishedBy: row.published_by,
         publishedAt: new Date(row.published_at),
         client: row.client,
+        commit: row.from_commit,
       }))
     },
     // For callers from before `changeLog`, which know workflow changes only: they read these until
@@ -1166,7 +1379,8 @@ export const methods = (env: Env) => {
     changeLog: async (botId: string, limit: number): Promise<ReadonlyArray<ChangeLogEntry>> => {
       const { results } = await db
         .prepare(
-          `SELECT workflow_name, action, revision, subject, actor_id, via, at FROM workflow_changes
+          `SELECT workflow_name, action, revision, subject, actor_id, via, from_commit, at
+           FROM workflow_changes
            WHERE bot_id = ? ORDER BY id DESC LIMIT ?`,
         )
         .bind(botId, limit)
@@ -1177,6 +1391,7 @@ export const methods = (env: Env) => {
           subject: string | null
           actor_id: string
           via: ChangeSource | null
+          from_commit: string | null
           at: number
         }>()
       return results.map((row) => ({
@@ -1186,12 +1401,15 @@ export const methods = (env: Env) => {
         subject: row.subject,
         actorId: row.actor_id,
         via: row.via,
+        commit: row.from_commit,
         at: new Date(row.at),
       }))
     },
     recordChange: async (
       botId: string,
-      recorded: Omit<ChangeLogEntry, 'revision' | 'via' | 'at'> & { readonly via: ChangeSource },
+      recorded: Omit<ChangeLogEntry, 'revision' | 'via' | 'commit' | 'at'> & {
+        readonly via: ChangeSource
+      },
     ) => {
       await change(botId, { ...recorded, revision: null }, false).run()
     },
@@ -1277,7 +1495,11 @@ export const methods = (env: Env) => {
     ): Promise<ReadonlyArray<DueSchedule>> => {
       const { results } = await db
         .prepare(
-          `SELECT s.*, w.bot_id, w.name, w.enabled_revision ${DUE} ORDER BY s.due_at LIMIT ?3`,
+          // Every bot's soonest, then every bot's second, so no bot's backlog holds up another's.
+          `SELECT * FROM (
+             SELECT s.*, w.bot_id, w.name, w.enabled_revision,
+               row_number() OVER (PARTITION BY w.bot_id ORDER BY s.due_at) AS turn ${DUE}
+           ) ORDER BY turn, due_at LIMIT ?3`,
         )
         .bind(now.getTime(), botIds == null ? null : JSON.stringify(botIds), limit)
         .all<ScheduleRow & { bot_id: string; name: string; enabled_revision: number }>()
@@ -1358,16 +1580,30 @@ export const methods = (env: Env) => {
         .all<{ key: string; value: string }>()
       return { values: results.slice(0, limit), more: results.length > limit }
     },
-    botsWithSettings: async () => {
-      // Refused intents leave the token working, so such a bot can still answer for its servers.
+    botsWithSettingsIn: async (servers: ReadonlyArray<string>): Promise<BotsInServers> => {
       const { results } = await db
         .prepare(
-          `SELECT DISTINCT w.bot_id FROM ${DECLARING_SETTINGS} JOIN bots ON bots.id = w.bot_id
-           WHERE bots.rejected_code IS NULL OR bots.rejected_code IN (${INTENT_REFUSALS})
-           ORDER BY w.bot_id`,
+          `SELECT DISTINCT bots.id, bots.shard_count
+           FROM ${DECLARING_SETTINGS} JOIN bots ON bots.id = w.bot_id
+           WHERE bots.rejected_code IS NULL ORDER BY bots.id`,
         )
-        .all<{ bot_id: string }>()
-      return results.map((row) => row.bot_id)
+        .all<Pick<BotRow, 'id' | 'shard_count'>>()
+      // The shards that would hear those servers. A bot not online yet has none to ask about.
+      const bots = results.flatMap(({ id, shard_count: count }) => {
+        if (count === null) return []
+        const shards = new Set(servers.map((server) => shardOfGuild(server, count)))
+        return [{ botId: id, leases: [...shards].map((shardId) => shardLease(id, shardId)) }]
+      })
+      const leases = bots.flatMap((bot) => bot.leases)
+      const found = leases.length === 0 ? {} : await inState('serversByShard', servers, leases)
+      return {
+        bots: bots.flatMap(({ botId, leases }) => {
+          const present = leases.flatMap((lease) => found[lease] ?? [])
+          return present.length === 0 ? [] : [{ botId, servers: present }]
+        }),
+        incomplete:
+          bots.length < results.length || leases.some((lease) => found[lease] === undefined),
+      }
     },
     declaredSettings: async (botId: string): Promise<ReadonlyArray<DeclaredSettings>> => {
       const { results } = await db
@@ -1433,7 +1669,7 @@ export const methods = (env: Env) => {
         db
           .prepare(
             `INSERT INTO workflow_runs (workflow_id, revision, event, outcome, error, logs,
-             received_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+             received_at, finished_at, local) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .bind(
             run.workflowId,
@@ -1444,6 +1680,7 @@ export const methods = (env: Env) => {
             JSON.stringify(run.logs),
             run.receivedAt.getTime(),
             run.finishedAt.getTime(),
+            run.local === true ? 1 : 0,
           ),
         // The run ranked `keep + 1`, newest first, and every older one go.
         db
@@ -1462,7 +1699,7 @@ export const methods = (env: Env) => {
       const { results } = await db
         .prepare(
           `SELECT r.id, w.name, r.revision, r.event, r.outcome, r.error, r.logs, r.received_at,
-           r.finished_at FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id
+           r.finished_at, r.local FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id
            WHERE w.bot_id = ?1 AND (?2 IS NULL OR w.name = ?2)
            AND (?3 = 0 OR r.outcome <> 'completed') AND r.finished_at >= ?4
            ORDER BY r.id DESC LIMIT ?5`,
@@ -1478,6 +1715,7 @@ export const methods = (env: Env) => {
           logs: string
           received_at: number
           finished_at: number
+          local: number
         }>()
       return results.map((row) => ({
         id: row.id,
@@ -1489,6 +1727,7 @@ export const methods = (env: Env) => {
         logs: JSON.parse(row.logs),
         receivedAt: new Date(row.received_at),
         finishedAt: new Date(row.finished_at),
+        ...(row.local === 1 && { local: true }),
       }))
     },
     pruneWorkflowRuns: async (before: Date) =>
@@ -1531,9 +1770,45 @@ export const methods = (env: Env) => {
         .bind(to, botId, name, from)
         .run()
     },
+    sealRevision: (workflowId: string, number: number, from: string | null, to: string) =>
+      changed(
+        db
+          .prepare(
+            'UPDATE workflow_revisions SET seal = ? WHERE workflow_id = ? AND revision = ? AND seal IS ?',
+          )
+          .bind(to, workflowId, number, from)
+          .run(),
+      ),
+    unsealedRevisions: async (): Promise<ReadonlyArray<UnsealedRevision>> => {
+      const { results } = await db
+        .prepare(
+          `SELECT w.bot_id, w.id, w.name, r.revision, r.published_by, r.published_at,
+             r.revision IS w.enabled_revision AS enabled
+           FROM workflow_revisions r JOIN workflows w ON w.id = r.workflow_id
+           WHERE r.seal IS NULL ORDER BY w.bot_id, w.name, r.revision`,
+        )
+        .all<{
+          bot_id: string
+          id: string
+          name: string
+          revision: number
+          published_by: string
+          published_at: number
+          enabled: number
+        }>()
+      return results.map((row) => ({
+        botId: row.bot_id,
+        workflowId: row.id,
+        name: row.name,
+        revision: row.revision,
+        publishedBy: row.published_by,
+        publishedAt: new Date(row.published_at),
+        enabled: row.enabled === 1,
+      }))
+    },
     envelopesSealedAs: async (prefix: string): Promise<SealedEnvelopes> => {
       // substr, not LIKE, so no character of the prefix is a wildcard.
-      const [tokens, secrets] = await db.batch<Record<string, string>>([
+      const [tokens, secrets, revisions, repositories] = await db.batch<Record<string, string>>([
         db
           .prepare('SELECT id, sealed_token FROM bots WHERE substr(sealed_token, 1, ?) = ?')
           .bind(prefix.length, prefix),
@@ -1542,8 +1817,28 @@ export const methods = (env: Env) => {
             'SELECT bot_id, name, sealed_value FROM workflow_secrets WHERE substr(sealed_value, 1, ?) = ?',
           )
           .bind(prefix.length, prefix),
+        db
+          .prepare(
+            `SELECT w.bot_id, w.id, r.revision, r.seal FROM workflow_revisions r
+             JOIN workflows w ON w.id = r.workflow_id WHERE substr(r.seal, 1, ?) = ?`,
+          )
+          .bind(prefix.length, prefix),
+        db
+          .prepare('SELECT bot_id, id, seal FROM trusted_repositories WHERE substr(seal, 1, ?) = ?')
+          .bind(prefix.length, prefix),
       ])
       return {
+        repositories: (repositories?.results ?? []).map((row) => ({
+          botId: String(row.bot_id),
+          id: String(row.id),
+          seal: String(row.seal),
+        })),
+        revisions: (revisions?.results ?? []).map((row) => ({
+          botId: String(row.bot_id),
+          workflowId: String(row.id),
+          revision: Number(row.revision),
+          seal: String(row.seal),
+        })),
         tokens: (tokens?.results ?? []).map((row) => ({
           botId: String(row.id),
           sealedToken: String(row.sealed_token),
@@ -1594,7 +1889,7 @@ export const methods = (env: Env) => {
       scope: VoiceOptOutScope,
       userId: string,
       optedOut: boolean,
-      clickId?: string | null,
+      optOutId: string,
     ) => {
       const global = 'everywhere' in scope
       const row = global
@@ -1612,25 +1907,26 @@ export const methods = (env: Env) => {
       // person up, so they end on what storage holds whatever order overlapping changes arrive in,
       // and a retry reaches a host that missed it.
       if (optedOut) await announce(true)
-      const click = clickId ?? null
-      await (optedOut
-        ? db
-            .prepare(
-              `INSERT INTO ${row.table} (${columns}, click_id)
-               VALUES (${row.values.map(() => '?').join(', ')}, CAST(? AS INTEGER))
-               ON CONFLICT DO UPDATE SET click_id = excluded.click_id
-               WHERE excluded.click_id > coalesce(click_id, 0)`,
-            )
-            .bind(...row.values, click)
-        : db
-            .prepare(
-              `DELETE FROM ${row.table} WHERE ${row.match}
-               AND coalesce(click_id < CAST(? AS INTEGER), TRUE)`,
-            )
-            .bind(...row.values, click)
-      ).run()
+      const [, held] = await db.batch([
+        optedOut
+          ? db
+              .prepare(
+                `INSERT INTO ${row.table} (${columns}, click_id)
+                 VALUES (${row.values.map(() => '?').join(', ')}, CAST(? AS INTEGER))
+                 ON CONFLICT DO UPDATE SET click_id = excluded.click_id
+                 WHERE excluded.click_id > coalesce(click_id, 0)`,
+              )
+              .bind(...row.values, optOutId)
+          : db
+              .prepare(
+                `DELETE FROM ${row.table} WHERE ${row.match} AND click_id = CAST(? AS INTEGER)`,
+              )
+              .bind(...row.values, optOutId),
+        db.prepare(`SELECT 1 FROM ${row.table} WHERE ${row.match}`).bind(...row.values),
+      ])
       if (optedOut) await announce(true)
       await announce(false)
+      return (held?.results.length === 1) === optedOut
     },
     voiceOptedOut: async (botId: string, guildId: string, userId: string) =>
       (await db

@@ -61,7 +61,11 @@ const WORKFLOWS = {
             revision: 2,
             events: ['messageCreate'],
             route: `/workflows/${SOLUM.id}/greeter`,
+            activity: null,
             schedules: ['0 9 * * *'],
+            grants: { families: ['message'], operations: [], hosts: ['api.test'], agents: [] },
+            secrets: ['WEBHOOK_KEY'],
+            database: false,
           },
         },
         { name: 'retired', latestRevision: 1, enabled: null },
@@ -134,6 +138,7 @@ const WORKFLOWS = {
         error: 'TypeError: nope',
         receivedAt: '2026-12-11T16:30:00.000Z',
         finishedAt: '2026-12-11T16:30:02.400Z',
+        local: true,
       },
     ],
     secrets: [{ name: 'WEBHOOK_KEY', setAt: '2026-12-11T16:00:00.000Z' }],
@@ -184,7 +189,11 @@ const WORKFLOWS = {
       packages: ['ms@2.1.3'],
       events: ['messageCreate'],
       schedules: [],
-      route: false,
+      route: true,
+      activity: false,
+      grants: { families: ['message'], operations: [], hosts: ['api.test'], agents: [] },
+      secrets: ['WEBHOOK_KEY'],
+      database: false,
     },
   },
 }
@@ -329,6 +338,8 @@ it("shows a bot's newest runs on its overview and every one under Runs, flagging
   expect(runs).toContain('Threw')
   expect(runs).toContain('TypeError: nope')
   expect(runs).toContain('84 ms')
+  // One of them ran its developer's code, not the revision's.
+  expect(runs.match(/2, local code/g)).toHaveLength(1)
   expect(runs).toContain(`href="/dashboard/${SOLUM.id}/workflows/greeter"`)
 })
 
@@ -343,6 +354,9 @@ it("shows a workflow's running revision's source, who published each revision, a
   expect(html).toContain('href="?revision=3"')
   expect(html).toMatch(/Published by you(?:<!--\S*-->)? through <bdi>Claude Code<\/bdi>/)
   expect(html).toContain('ms@2.1.3')
+  // What sets it off, and that anyone can reach it, for whoever is about to run it.
+  expect(html).toMatch(/Events<\/dt>\s*<dd[^>]*>messageCreate</)
+  expect(html).toMatch(/Public<\/dt>\s*<dd[^>]*>HTTP route</)
   expect(html).toContain('greet')
   expect(html).toContain('Threw')
   expect(html).toContain('MESSAGE_CREATE')
@@ -498,6 +512,61 @@ describe("a workflow's data", () => {
   })
 })
 
+it('lets a repository deploy with at most what is typed, starting from what the bot runs now', async () => {
+  env.DASHBOARD = 'on'
+  const path = `bots/${SOLUM.id}/repositories`
+  const refusal = Response.json({ error: 'Unknown family "massage".' }, { status: 422 })
+  const answers = { ...WORKFLOWS, [path]: { repositories: [], viewer: VIEWER } }
+  authServer(BOTS, { ...answers, [`${path}/trust`]: refusal })
+  const page = `/dashboard/${SOLUM.id}/deploys`
+  const html = await (await request(page, { headers: await signedIn() })).text()
+  expect(html).toMatch(/name="hosts"[^>]*value="api\.test"/)
+  expect(html).toMatch(/name="secrets"[^>]*value="WEBHOOK_KEY"/)
+  // Its running workflow answers an HTTP route.
+  expect(html).toMatch(/name="public" checked/)
+
+  const typed = {
+    repository: 'octo/bot',
+    branch: 'main',
+    workflow: 'deploy.yml',
+    families: 'message, massage',
+    operations: '',
+    hosts: 'api.test',
+    agents: '',
+    secrets: '',
+    database: 'on',
+  }
+  const answer = await request(`${page}?/trust`, {
+    method: 'POST',
+    headers: { ...(await signedIn()), origin: 'https://textile.cx', accept: 'text/html' },
+    body: new URLSearchParams(typed),
+  })
+  const refused = await answer.text()
+  expect(refused).toContain('Unknown family')
+  expect(refused).toMatch(/name="families"[^>]*value="message, massage"/)
+  expect(changes).toEqual([
+    {
+      path: `${path}/trust`,
+      body: {
+        repository: 'octo/bot',
+        branch: 'main',
+        workflow: 'deploy.yml',
+        limit: {
+          grants: {
+            families: ['message', 'massage'],
+            operations: [],
+            hosts: ['api.test'],
+            agents: [],
+          },
+          secrets: [],
+          database: true,
+          public: false,
+        },
+      },
+    },
+  ])
+})
+
 it("lists a bot's recent changes in words, saying who made each and where", async () => {
   env.DASHBOARD = 'on'
   authServer(BOTS, WORKFLOWS)
@@ -508,6 +577,27 @@ it("lists a bot's recent changes in words, saying who made each and where", asyn
   expect(html).toContain('You enabled revision 2 of greeter through an agent')
   // A change from before sources were recorded says none.
   expect(html).toMatch(/999999999999999999 disabled retired</)
+})
+
+it('shows a change of a kind only newer code knows, as after a rollback', async () => {
+  env.DASHBOARD = 'on'
+  const newer = {
+    workflowName: null,
+    action: 'a-newer-kind',
+    revision: null,
+    subject: 'something',
+    actorId: VIEWER,
+    via: 'dashboard',
+    at: '2026-12-11T16:20:00.000Z',
+  }
+  const changes = [newer, { ...newer, workflowName: 'greeter', via: 'agent' }]
+  const path = `bots/${SOLUM.id}/workflows`
+  authServer(BOTS, { [path]: { ...WORKFLOWS[path], workflows: { workflows: [], changes } } })
+  const page = await request(`/dashboard/${SOLUM.id}`, { headers: await signedIn() })
+  expect(page.status).toBe(200)
+  const html = await page.text()
+  expect(html).toMatch(/You made a change from the dashboard</)
+  expect(html).toMatch(/You made a change to greeter through an agent</)
 })
 
 it('replaces the bot’s token, only with this bot’s, never sending it back to the page', async () => {
@@ -681,6 +771,48 @@ describe("a bot's database", () => {
 it("isn't there where the auth server has no dashboard", async () => {
   authServer(BOTS)
   expect((await request('/dashboard', { headers: await signedIn() })).status).toBe(404)
+})
+
+it('signs out someone whose access was taken away, and says so', async () => {
+  env.DASHBOARD = 'on'
+  authServer(BOTS, { bots: Response.json({ error: 'access_denied' }, { status: 403 }) })
+  const response = await request('/dashboard', { headers: await signedIn() })
+  expect(response.headers.getSetCookie().join()).toMatch(
+    new RegExp(`${SESSION_COOKIE}=;.*Max-Age=0`),
+  )
+  const landed = await request(response.headers.get('location') ?? '')
+  expect(await landed.text()).toContain('You no longer have access')
+})
+
+describe('the invites page', () => {
+  const page = async () =>
+    (await request('/dashboard/invites', { headers: await signedIn() })).text()
+
+  it('shows the person their link and how many invites they have left, and replaces it', async () => {
+    env.DASHBOARD = 'on'
+    authServer(BOTS, {
+      invite: { code: 'the-code', left: 3, limit: 5 },
+      'invite/replace': { done: 'replace-invite' },
+    })
+    const html = await page()
+    expect(html).toContain('value="https://textile.cx/invite/the-code"')
+    expect(html).toContain('3 of 5 left')
+    const replaced = await request('/dashboard/invites?/replace', {
+      method: 'POST',
+      headers: { ...(await signedIn()), origin: 'https://textile.cx', accept: 'text/html' },
+      body: new URLSearchParams(),
+    })
+    expect(await replaced.text()).toContain('Your old link no longer works.')
+    expect(changes).toEqual([{ path: 'invite/replace', body: {} }])
+  })
+
+  it('offers no link once every invite is used', async () => {
+    env.DASHBOARD = 'on'
+    authServer(BOTS, { invite: { code: 'the-code', left: 0, limit: 5 } })
+    const html = await page()
+    expect(html).toContain("You've used all your invites.")
+    expect(html).not.toContain('Copy link')
+  })
 })
 
 describe('the agents page', () => {

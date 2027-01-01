@@ -567,6 +567,11 @@ describe('work a workflow schedules', () => {
     })
   })
 
+  it('count a time already past as now', () => {
+    const now = Date.parse('2026-11-02T09:00:00Z')
+    expect(firstFiring({ at: 0 }, now)).toEqual({ cron: null, dueAt: new Date(now) })
+  })
+
   it('refuse a cron that first fires more than 366 days ahead, as a one-off would be', () => {
     // On 1 March 2028, a leap-day cron first fires on 29 February 2032.
     expect(firstFiring('0 0 29 2 *', Date.parse('2028-03-01T00:00:00Z'))).toEqual({
@@ -592,6 +597,38 @@ describe('scheduled calls on a bot host', () => {
     await storage.setEnabledRevision(botId, name, 1, HUMAN, new Date(START))
     return workflowId
   }
+
+  it('fire on the revision enabled while the call was being claimed', async () => {
+    const memory = await inMemoryStorage()
+    cleanup.push(() => memory.close())
+    const workflowId = await enabledWorkflow(memory, BOT.id, 'later')
+    const storage: Storage = {
+      ...memory,
+      claimSchedule: async (...args) => {
+        const claimed = await memory.claimSchedule(...args)
+        await memory.publishWorkflow({
+          botId: BOT.id,
+          name: 'later',
+          source: '',
+          grants,
+          events: ['messageCreate'],
+          intents: 0,
+          actorId: HUMAN,
+        })
+        await memory.setEnabledRevision(BOT.id, 'later', 2, HUMAN, new Date(START))
+        return claimed
+      },
+    }
+    const id = await memory.addSchedule(
+      { workflowId, handler: 'lift', payload: '{}', cron: null, dueAt: new Date(START) },
+      10,
+    )
+    const host = botHost(storage)
+
+    await host.start()
+
+    await vi.waitFor(() => expect(host.ticks()).toMatchObject([{ scheduled: { id } }]))
+  })
 
   it("fire an online bot's call behind an offline bot's backlog, which waits", async () => {
     const server = await storageServer()

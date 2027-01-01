@@ -13,8 +13,9 @@ order: 6
   login never does. That list grants nothing. Before the site shows or changes a server's settings,
   Textile asks Discord, as the bot, whether that person has Manage Server there now.
   Operators restrict access with `DISCORD_OAUTH_ALLOWED_USER_IDS`: unlisted accounts can't
-  finish login or use credentials issued earlier. Stored tokens, scripts, workflows, and voice
-  run only with that list set.
+  finish login or use credentials issued earlier, unless they joined by an
+  [invite link](./operating.md#invite-links) and weren't removed. Stored tokens, scripts, workflows,
+  and voice run only with that list set.
 - **The agent's record says which bots it may act as.** Where central runs on Cloudflare with the
   storage Worker and runs the tools itself, you choose the bots as you connect the agent. The agent
   never holds their tokens: Textile acts with the ones it stores. The page offers only bots that
@@ -65,18 +66,24 @@ holds a key that opens one. No page or answer shows a stored token.
 ## Agent code
 
 Scripts and workflows run in sandboxed [workerd](https://github.com/cloudflare/workerd)
-isolates, each run in a fresh process under a deadline. The isolate never sees the bot's token.
+isolates, each run under a deadline. An isolate runs one script, or one revision of one workflow:
+runs of that revision may share it, though each
+[evaluates the code afresh](workflows.md#what-is-fresh-in-each-run). It never sees the bot's token.
 
 - **Every request goes to the broker.** Whatever URL the code fetches, the request reaches
   Textile's broker. It matches each Discord call to a catalog operation, checks the code's
   grants, and replays allowed calls with the real token.
 - **Grants are explicit.** Each script and workflow declares the operations it may call and the
-  hosts it may reach. Destructive and admin operations must be named one by one. A refused call
-  fails with HTTP 403.
+  hosts it may reach. Destructive and admin operations must be named one by one. A workflow also
+  names each [connected agent](agents.md) it may send messages to. A refused call fails with HTTP
+  403.
 - **Egress reaches public hosts only.** Outbound HTTP goes to granted hosts. The broker checks
   every address a hostname resolves to and every redirect target, refuses private, loopback,
   link-local, cloud metadata, and IPv4-mapped addresses, and connects to the address it checked.
 - **Logs are redacted.** Bot and interaction tokens in workflow logs and errors read `[redacted]`.
+- **Published means fixed.** Publishing a workflow seals its code, grants, secret names, and use of
+  the bot's database, under a key the database that stores them doesn't hold. Where workflows run on
+  Cloudflare, a revision that no longer matches its seal doesn't run.
 - **Changes are attributed.** Every workflow publish, enable, disable, and delete is recorded
   with the acting human's Discord user ID.
 
@@ -89,8 +96,8 @@ security policy. See [Scripts and workflows](workflows.md).
 Before a bot receives anyone's voice, it posts a notice in the channel's chat with two buttons:
 **Opt out here**, for this bot in this server, and **Opt out of all Textile bots**. Textile
 handles those clicks itself; they never reach workflows or agents. Opted-out speakers' audio is
-dropped before it is decrypted. If the notice can't be posted, or once it is deleted, the session
-only sends audio.
+dropped before it is decrypted. If the notice can't be posted, or once it is deleted or edited,
+the session only sends audio. An opt-out is undone only from Textile's own reply to it.
 Textile never stores audio. See [Voice](voice.md).
 
 ## Permissions

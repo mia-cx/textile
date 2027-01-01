@@ -37,12 +37,23 @@
       "name": "ROUTES_IN_TOTAL",
       "namespace_id": "6122",
       "simple": { "limit": 2000, "period": 10 }
+    },
+    {
+      "name": "ACTIVITIES_PER_WORKER",
+      "namespace_id": "6321",
+      "simple": { "limit": 2000, "period": 10 }
+    },
+    {
+      "name": "ACTIVITIES_IN_TOTAL",
+      "namespace_id": "6322",
+      "simple": { "limit": 4000, "period": 10 }
     }
   ],
   "vars": {
     "CLOUDFLARE_ACCOUNT_ID": "492214885e7a580ccc1d141dfdb4dc5f",
     "DISPATCH_NAMESPACE": "textile-staging",
     "FIRE_SCHEDULES": "off",
+    "SEALED_REVISIONS_ONLY": "off",
     // The hostname that serves Discord Activities, and nothing else, so their code never runs beside Textile's sessions.
     "ACTIVITY_HOST": "activities.textile.cx"
   },
@@ -92,12 +103,26 @@
           "name": "ROUTES_IN_TOTAL",
           "namespace_id": "6102",
           "simple": { "limit": 2000, "period": 10 }
+        },
+        // Activities, which reach their users through Discord's proxy: one zone's Workers, to Cloudflare. Anyone else
+        // is held to ROUTES_PER_CALLER.
+        {
+          "name": "ACTIVITIES_PER_WORKER",
+          "namespace_id": "6301",
+          "simple": { "limit": 2000, "period": 10 }
+        },
+        {
+          "name": "ACTIVITIES_IN_TOTAL",
+          "namespace_id": "6302",
+          "simple": { "limit": 4000, "period": 10 }
         }
       ],
       "vars": {
         "CLOUDFLARE_ACCOUNT_ID": "492214885e7a580ccc1d141dfdb4dc5f",
         "DISPATCH_NAMESPACE": "textile",
         "FIRE_SCHEDULES": "on",
+        // `on` once every revision is sealed (ops/production.md, "Sealing revisions").
+        "SEALED_REVISIONS_ONLY": "off",
         "ACTIVITY_HOST": "activities.textile.cx"
       },
       // Bot hosts and central need all of these from the first deploy, so one without them is refused.
@@ -155,6 +180,16 @@
           "name": "ROUTES_IN_TOTAL",
           "namespace_id": "6112",
           "simple": { "limit": 2000, "period": 10 }
+        },
+        {
+          "name": "ACTIVITIES_PER_WORKER",
+          "namespace_id": "6311",
+          "simple": { "limit": 2000, "period": 10 }
+        },
+        {
+          "name": "ACTIVITIES_IN_TOTAL",
+          "namespace_id": "6312",
+          "simple": { "limit": 4000, "period": 10 }
         }
       ],
       "vars": {
@@ -162,6 +197,7 @@
         "DISPATCH_NAMESPACE": "textile-staging",
         // `on` in the same change that gives bot hosts WORKFLOW_DISPATCH_URL, which stops them firing schedules.
         "FIRE_SCHEDULES": "on",
+        "SEALED_REVISIONS_ONLY": "off",
         "ACTIVITY_HOST": "staging-activities.textile.cx"
       },
       "secrets": { "required": ["STORAGE_SECRET", "CLOUDFLARE_NAMESPACE_TOKEN"] }

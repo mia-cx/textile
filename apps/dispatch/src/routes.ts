@@ -11,6 +11,7 @@ import {
   type ServeRoute,
 } from '@textile/isolate/cloud'
 import { botOf, type Env, labelOf, log, recorder, recordOutcome, run, storageOf } from './run.ts'
+import { checkRevision } from './terms.ts'
 
 /**
  * Serve one route request with the bot's enabled revision of workflow `name`, within the bot's
@@ -21,15 +22,16 @@ export const serveRoute =
   async (botId, name, request: RouteRequest, signal) => {
     const receivedAt = new Date()
     const storage = await storageOf(env)
-    const revision = (await storage.enabledRevisions(botId)).find(
+    const stored = (await storage.enabledRevisions(botId)).find(
       (enabled) => enabled.name === name && enabled.route,
     )
-    if (revision === undefined) return refuseRoute(404, 'not_found')
+    if (stored === undefined) return refuseRoute(404, 'not_found')
     const bot = botOf(env, botId)
     // The slot lasts no longer than the request may, even if its release never arrives.
     const lease = await bot.admit(ROUTE_REQUESTS_PER_BOT, ROUTE_DEADLINE_MS)
     if (lease === undefined) return refuseRoute(503, 'unavailable', { 'retry-after': '1' })
     try {
+      const revision = await checkRevision(env, stored)
       const runId = crypto.randomUUID()
       const event = `HTTP ${request.method}`
       const record = recorder(ctx, storage, bot, revision, { runId, event, receivedAt })
@@ -52,10 +54,11 @@ export const serveRoute =
       }
       const response = answer(outcome.result)
       if (response !== undefined) {
-        record('completed', null, outcome.logs)
+        recordOutcome(record, outcome)
         return response
       }
-      record('crashed', 'The fetch handler answered with a malformed response.', outcome.logs)
+      const malformed = 'The fetch handler answered with a malformed response.'
+      record('crashed', malformed, outcome.logs, outcome.local)
       return refuseRoute(502, 'workflow_failed')
     } finally {
       // Kept alive past the response, so a caller hanging up doesn't cancel it.

@@ -28,6 +28,14 @@ const REFRESH_SECONDS = 30 * 24 * 3600
 const BODY_LIMIT = 16_384
 /** The confirm page's answer carries the sealed grant, which lists every bot the page offered. */
 const CONSENT_BODY_LIMIT = 65_536
+/** What a login serves besides its metadata. The site alone asks `/invite`. */
+export const OAUTH_PATHS = [
+  '/register',
+  '/authorize',
+  '/token',
+  '/auth/discord/callback',
+  '/invite',
+]
 const random = () => randomBytes(32).toString('base64url')
 const challenge = (value: string) => createHash('sha256').update(value).digest('base64url')
 const now = () => Math.floor(Date.now() / 1000)
@@ -196,6 +204,16 @@ export interface ClientGrantStore {
   readonly use: (id: string, userId: string) => Promise<boolean>
 }
 
+/** Where invites are kept, and who joined by one. */
+export interface InviteStore {
+  /** Whether `userId` joined by invite and wasn't removed since. */
+  readonly joined: (userId: string) => Promise<boolean>
+  /** Whether the link `code` lets someone new in, and why not. */
+  readonly state: (code: string) => Promise<string>
+  /** Let `userId` in by the link `code`, once. Resolves whether they are in by invite now. */
+  readonly use: (code: string, userId: string) => Promise<boolean>
+}
+
 export interface LoginConfig {
   readonly publicBaseUrl: string
   readonly clientId: string
@@ -204,6 +222,8 @@ export interface LoginConfig {
   readonly encryptionKey: Redacted.Redacted<string>
   /** Undefined allows any human; an empty list denies everyone. Checked on every request. */
   readonly allowedUserIds?: ReadonlyArray<string>
+  /** Set, people that list doesn't name can join by invite. */
+  readonly invites?: InviteStore
   /** Set, sign-in asks for `guilds.join` and adds everyone to this server's waitlist. */
   readonly community?: Community
   /** Set, sign-in asks for `email` and saves everyone who signs in here. Unset, it saves nothing. */
@@ -219,6 +239,8 @@ export interface LoginConfig {
    * act as, and add one. Unset, a client acts only as bots whose tokens it holds.
    */
   readonly bots?: BotChoices
+  /** The hostname workflows' Discord Activities are served on, which no client may send codes to. */
+  readonly activityHost?: string | undefined
   /** Reports failures sign-in carries on through, such as a failed join. Defaults to stderr. */
   readonly log?: (message: string) => void
 }
@@ -243,14 +265,21 @@ class DiscordUnavailable extends Error {
   }
 }
 class DiscordAccessDenied extends Error {}
-/** The client grant couldn't be checked: worth a retry, and no reason to sign in again. */
-class GrantsUnavailable extends Error {}
-/** 503 for a `GrantsUnavailable`, as `/mcp` and the OAuth routes answer it. */
-const grantsUnavailable = () =>
+/**
+ * A client grant or an invite couldn't be read, so nobody knows whether to let the person in: worth
+ * a retry, and no reason to sign in again.
+ */
+class StorageUnavailable extends Error {}
+/** 503 for a `StorageUnavailable`, as `/mcp` and the OAuth routes answer it. */
+const storageUnavailable = () =>
   json(503, { error: 'temporarily_unavailable' }, { 'retry-after': '1' })
+const LOOPBACK = ['127.0.0.1', '[::1]', 'localhost']
+/** Whether `url` is on `host` or below it. A trailing dot names the same host. */
+const isWithin = (url: URL, host: string) =>
+  `.${url.hostname.replace(/\.$/, '')}`.endsWith(`.${host}`)
 const safeRedirect = (value: string) => {
   const url = new URL(value)
-  const loopback = ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
+  const loopback = LOOPBACK.includes(url.hostname)
   if (
     (url.protocol !== 'https:' && !(loopback && url.protocol === 'http:')) ||
     url.username ||
@@ -295,6 +324,7 @@ export const createDiscordLogin = (
   discordFetch: typeof fetch = fetch,
 ): {
   authorize: (request: Request) => Promise<AuthInfo | Response>
+  allowed: (userId: string) => Promise<boolean>
   guilds: (request: Request) => Promise<ReadonlyArray<PersonGuild> | undefined>
   fetch: (request: Request) => Promise<Response | undefined>
 } => {
@@ -307,10 +337,8 @@ export const createDiscordLogin = (
   if (base.pathname !== '/' || base.search || base.hash || base.username || base.password) {
     throw new Error('PUBLIC_BASE_URL must be an origin, without a path or credentials.')
   }
-  if (
-    base.protocol !== 'https:' &&
-    !(base.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname))
-  ) {
+  const local = LOOPBACK.includes(base.hostname)
+  if (base.protocol !== 'https:' && !(base.protocol === 'http:' && local)) {
     throw new Error('PUBLIC_BASE_URL must use HTTPS outside loopback.')
   }
   const issuer = base.origin
@@ -318,6 +346,19 @@ export const createDiscordLogin = (
   const callback = `${issuer}/auth/discord/callback`
   /** The site's own sign-in callback (apps/web), on the issuer's origin. It skips consent. */
   const firstPartyRedirect = `${issuer}/auth/callback`
+  /**
+   * Whether `redirect` is on Textile's own hosts, which only the site's callback may be: workflows
+   * answer requests there too, and the confirm page would show Textile's address for them. On
+   * loopback, another port is another program, such as the client.
+   */
+  const isOurs = (redirect: string) => {
+    if (redirect === firstPartyRedirect) return false
+    const url = new URL(redirect)
+    return (
+      (local ? url.origin === issuer : isWithin(url, base.hostname)) ||
+      (config.activityHost !== undefined && isWithin(url, config.activityHost))
+    )
+  }
   const metadataUrl = `${issuer}/.well-known/oauth-protected-resource/mcp`
   const key = Buffer.from(Redacted.value(config.encryptionKey), 'base64')
   if (key.length !== 32) throw new Error('OAUTH_ENCRYPTION_KEY must encode 32 random bytes.')
@@ -354,12 +395,16 @@ export const createDiscordLogin = (
     if (nonce === undefined || nonce !== claims.nonce) throw new Error('Wrong browser state')
   }
   const discordJson = async (path: string, init: RequestInit = {}) => {
+    // No answer, or half of one, is an outage too, and no reason to sign in again.
+    const unanswered = () => {
+      throw new DiscordUnavailable(502, '1')
+    }
     const response = await discordFetch(`https://discord.com/api/v10${path}`, {
       ...init,
       // workerd refuses `redirect: 'error'`. Discord's API never redirects, so a 3xx is an outage.
       redirect: 'manual',
       signal: AbortSignal.timeout(15_000),
-    })
+    }).catch(unanswered)
     if (response.status === 401 || response.status === 400) {
       throw new OAuthError(
         OAuthErrorCode.InvalidToken,
@@ -373,7 +418,7 @@ export const createDiscordLogin = (
           ? (response.headers.get('retry-after') ?? '1')
           : '1',
       )
-    return response.json() as Promise<unknown>
+    return (response.json() as Promise<unknown>).catch(unanswered)
   }
   /** The Discord user a valid grant for this application belongs to, allowed or not. */
   const discordUser = async (token: string, subject?: string) => {
@@ -394,14 +439,30 @@ export const createDiscordLogin = (
       throw new OAuthError(OAuthErrorCode.InvalidToken, 'Invalid Discord authorization.')
     return auth.user
   }
-  const allowed = (userId: string) => allowedUsers === undefined || allowedUsers.has(userId)
-  const identity = async (token: string, subject?: string) => {
-    const userId = (await discordUser(token, subject)).id
-    if (!allowed(userId))
-      throw new DiscordAccessDenied('Your Discord account is not allowed to use this relay.')
-    return userId
-  }
   const log = config.log ?? ((message: string) => process.stderr.write(`${message}\n`))
+  const reason = (error: unknown) => (error instanceof Error ? error.message : 'unknown error')
+  /** What storage answers to `asked`. Fails closed when it can't be read, as `StorageUnavailable`. */
+  const fromStorage = async <Answer>(doing: string, asked: Promise<Answer>) => {
+    try {
+      return await asked
+    } catch (error) {
+      log(`Couldn't ${doing}: ${reason(error)}`)
+      throw new StorageUnavailable()
+    }
+  }
+  /**
+   * Whether a person has access: the allowlist names them, or they joined by invite. The list comes
+   * first, so nobody on it waits for storage or is kept out while it's down.
+   */
+  const allowed = async (userId: string) => {
+    if (allowedUsers === undefined || allowedUsers.has(userId)) return true
+    if (config.invites === undefined) return false
+    return fromStorage('check who joined by invite', config.invites.joined(userId))
+  }
+  const checkAllowed = async (userId: string) => {
+    if (!(await allowed(userId)))
+      throw new DiscordAccessDenied('Your Discord account is not allowed to use this relay.')
+  }
   /**
    * Adds the person to the community server with the Waitlist role and the default roles, as the
    * community bot. Resolves to whether they now hold them all. A failure is logged without
@@ -546,26 +607,31 @@ export const createDiscordLogin = (
    * own sign-in. Copied from the code onto both tokens, and from each refresh token onto the next.
    */
   const issuedFor = ({ site, grantId }: JWTPayload) => (site === true ? { site } : { grantId })
-  const reason = (error: unknown) => (error instanceof Error ? error.message : 'unknown error')
-  /** Refuses a client's credential unless its grant stands. Fails closed when that can't be read. */
+  /** Refuses a client's credential unless its grant stands. */
   const checkGrant = async (claims: JWTPayload) => {
     if (config.grants === undefined || claims.site === true) return
-    let stands = false
-    if (typeof claims.grantId === 'string')
-      try {
-        stands = await config.grants.use(claims.grantId, text(claims.sub))
-      } catch (error) {
-        log(`Couldn't check a client grant: ${reason(error)}`)
-        throw new GrantsUnavailable()
-      }
+    const stands =
+      typeof claims.grantId === 'string' &&
+      (await fromStorage(
+        'check a client grant',
+        config.grants.use(claims.grantId, text(claims.sub)),
+      ))
     if (!stands) throw new OAuthError(OAuthErrorCode.InvalidToken, 'Log in with Discord again.')
   }
-  const issue = async (
-    tokens: typeof TokenResponse.Type,
-    clientId: string,
-    subject: string,
-    claims: JWTPayload,
-  ) => {
+  /**
+   * Rotates the Discord refresh token sealed in `claims`, a code's or a relay refresh token's, and
+   * issues the client its next tokens. Rotating spends it, so everything that can refuse or fail
+   * comes first, and nothing asks Discord again before the client has the new one. Who it belongs to
+   * was checked before it was sealed, and Discord is asked again on each request.
+   */
+  const rotate = async (clientId: string, claims: JWTPayload) => {
+    const subject = text(claims.sub)
+    await checkGrant(claims)
+    await checkAllowed(subject)
+    const tokens = await exchange({
+      grant_type: 'refresh_token',
+      refresh_token: text(claims.discordRefresh),
+    })
     const expiresIn = Math.min(ACCESS_SECONDS, Math.floor(tokens.expires_in))
     return json(200, {
       access_token: await seal(
@@ -602,7 +668,8 @@ export const createDiscordLogin = (
           throw new OAuthError(OAuthErrorCode.InvalidToken, 'Log in with Discord again.')
         }
         await checkGrant(claims)
-        const subject = await identity(text(claims.discordToken), text(claims.sub))
+        const { id: subject } = await discordUser(text(claims.discordToken), text(claims.sub))
+        await checkAllowed(subject)
         return {
           token,
           clientId: text(claims.clientId),
@@ -635,6 +702,7 @@ export const createDiscordLogin = (
     )
       throw new Error('Invalid client metadata')
     const redirects = client.redirect_uris.map(safeRedirect)
+    if (redirects.some(isOurs)) throw new Error('Redirect on our own host')
     if (JSON.stringify(redirects).length > 2048) throw new Error('Client redirects too large')
     return json(201, {
       ...client,
@@ -659,6 +727,8 @@ export const createDiscordLogin = (
     if (
       !Array.isArray(client.redirects) ||
       !client.redirects.includes(redirect) ||
+      // Checked again, for a client that registered before this was.
+      isOurs(redirect) ||
       params.get('response_type') !== 'code' ||
       params.get('code_challenge_method') !== 'S256' ||
       !/^[A-Za-z0-9_-]{43}$/.test(params.get('code_challenge') ?? '') ||
@@ -681,6 +751,9 @@ export const createDiscordLogin = (
         challenge: params.get('code_challenge'),
         nonce,
         discordVerifier,
+        // The site says its person came by an invite, never which: this URL can be anyone's making,
+        // so the invite itself comes with the code, from the browser that opened the link.
+        invited: redirect === firstPartyRedirect && params.has('invited'),
       },
       FLOW_SECONDS,
     )
@@ -773,6 +846,8 @@ export const createDiscordLogin = (
     // can start over, rather than leaving the person on an error page.
     let tokens: typeof TokenResponse.Type
     let user: Awaited<ReturnType<typeof discordUser>>
+    let joined: boolean
+    let access: boolean
     try {
       tokens = await exchange({
         grant_type: 'authorization_code',
@@ -781,17 +856,19 @@ export const createDiscordLogin = (
         code_verifier: text(flow.discordVerifier),
       })
       user = await discordUser(tokens.access_token)
+      // Everyone who signs in joins the waitlist, allowed or not, so it happens before the check.
+      ;[joined] = await Promise.all([
+        joinWaitlist?.(user.id, tokens) ?? false,
+        saveToWaitlist?.(user.id, tokens),
+      ])
+      access = await allowed(user.id)
     } catch (error) {
-      const outage = error instanceof DiscordUnavailable
+      const outage = error instanceof DiscordUnavailable || error instanceof StorageUnavailable
       return toClient(flow, { error: outage ? 'temporarily_unavailable' : 'server_error' })
     }
-    // Everyone who signs in joins the waitlist, allowed or not, so it happens before the check.
-    const [joined] = await Promise.all([
-      joinWaitlist?.(user.id, tokens) ?? false,
-      saveToWaitlist?.(user.id, tokens),
-    ])
     const name = user.global_name ?? user.username
-    if (!allowed(user.id)) {
+    // Someone with an invite gets a code all the same, which redeems only with an invite that lets them in.
+    if (!access && flow.invited !== true) {
       // Tells the client when this denial put the person on the waitlist, in the community server.
       const denied = { error: 'access_denied', ...(joined ? { waitlist: 'joined' } : {}) }
       // The site says so on its own access page; any other client's person hears it here first.
@@ -877,7 +954,7 @@ export const createDiscordLogin = (
     token: string,
   ) => {
     const userId = text(grant.sub)
-    if (!allowed(userId)) throw new DiscordAccessDenied()
+    await checkAllowed(userId)
     if (token === '') return confirmPage(grant, offered, picked, "Paste the bot's token first.")
     const added = await choices.add(userId, token).catch((error: unknown) => {
       log(`Couldn't add a bot for Discord user ${userId}: ${reason(error)}`)
@@ -934,6 +1011,23 @@ export const createDiscordLogin = (
     return toClient(grant, await codeFor(grant))
   }
 
+  /**
+   * Let a person in by the invite they brought, which someone who has access already keeps unspent.
+   * Resolves whether they have access now.
+   */
+  const joinBy = async (invite: string, userId: string) => {
+    if (await allowed(userId)) return true
+    if (config.invites === undefined) return false
+    return fromStorage('use an invite', config.invites.use(invite, userId))
+  }
+
+  /** Whether the invite link in the body lets someone in, and why not; never whose it is. */
+  const invite = async (request: Request) => {
+    const code = text(new URLSearchParams(await readBody(request)).get('code'))
+    if (config.invites === undefined) return json(200, { state: 'unknown' })
+    return json(200, { state: await fromStorage('read an invite', config.invites.state(code)) })
+  }
+
   const token = async (request: Request) => {
     const params = new URLSearchParams(await readBody(request))
     const clientId = text(params.get('client_id'))
@@ -949,14 +1043,11 @@ export const createDiscordLogin = (
         code.challenge !== challenge(verifier)
       )
         throw new Error('Wrong code binding')
-      // Before Discord rotates, so a grant that can't be checked spends nothing.
-      await checkGrant(code)
+      const invite = params.get('invite')
+      if (invite !== null && !(await joinBy(invite, text(code.sub))))
+        return json(403, { error: 'access_denied' })
       // Redeeming rotates the sealed Discord refresh token, so a replayed code fails at Discord.
-      const tokens = await exchange({
-        grant_type: 'refresh_token',
-        refresh_token: text(code.discordRefresh),
-      })
-      return issue(tokens, clientId, await identity(tokens.access_token, text(code.sub)), code)
+      return rotate(clientId, code)
     }
     if (params.get('grant_type') === 'refresh_token') {
       // The sealed client ID was a live registration at sign-in, so a chain outlives its expiry.
@@ -964,12 +1055,7 @@ export const createDiscordLogin = (
       const grant = await open('refresh', text(params.get('refresh_token')))
       if (grant.clientId !== clientId || !['mcp', null].includes(params.get('scope')))
         throw new Error('Wrong refresh binding')
-      await checkGrant(grant)
-      const tokens = await exchange({
-        grant_type: 'refresh_token',
-        refresh_token: text(grant.discordRefresh),
-      })
-      return issue(tokens, clientId, await identity(tokens.access_token, text(grant.sub)), grant)
+      return rotate(clientId, grant)
     }
 
     return json(400, { error: 'unsupported_grant_type' })
@@ -991,6 +1077,7 @@ export const createDiscordLogin = (
     'POST /authorize': authorizeConsent,
     'GET /auth/discord/callback': discordCallback,
     'POST /token': token,
+    'POST /invite': invite,
     'OPTIONS /register': preflight,
     'OPTIONS /token': preflight,
   }
@@ -1008,7 +1095,7 @@ export const createDiscordLogin = (
         if (error instanceof DiscordAccessDenied) {
           return json(403, { error: 'access_denied', error_description: error.message })
         }
-        if (error instanceof GrantsUnavailable) return grantsUnavailable()
+        if (error instanceof StorageUnavailable) return storageUnavailable()
         if (error instanceof DiscordUnavailable)
           return json(
             error.status,
@@ -1020,6 +1107,11 @@ export const createDiscordLogin = (
           : json(502, { error: 'discord_login_unavailable' })
       }
     },
+    /**
+     * Whether a person has access, by the allowlist or by invite, for work done in their name without
+     * their login. Rejects while that can't be read.
+     */
+    allowed,
     /**
      * The servers the person behind `request`, which `authorize` let in, belongs to, as Discord
      * lists them now, or undefined when they signed in without the `guilds` scope. Rejects when
@@ -1047,14 +1139,13 @@ export const createDiscordLogin = (
         discovery.headers.set('cache-control', 'no-store')
         return discovery
       }
-      if (!['/register', '/authorize', '/auth/discord/callback', '/token'].includes(url.pathname))
-        return undefined
+      if (!OAUTH_PATHS.includes(url.pathname)) return undefined
       const route = routes[`${request.method} ${url.pathname}`]
       if (route === undefined) return json(405, { error: 'invalid_request' })
       try {
         return await route(request)
       } catch (error) {
-        if (error instanceof GrantsUnavailable) return grantsUnavailable()
+        if (error instanceof StorageUnavailable) return storageUnavailable()
         if (error instanceof DiscordUnavailable)
           return json(
             error.status,

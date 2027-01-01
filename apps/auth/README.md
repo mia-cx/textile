@@ -32,6 +32,8 @@ here, then sent to the owner, until the dispatch Worker takes the route. The Wor
 | `DISCORD_OAUTH_ALLOWED_USER_IDS` | secret | Comma-separated Discord user IDs. Empty lets nobody in. A secret, so user IDs stay out of Git. |
 | `DISCORD_COMMUNITY_BOT_TOKEN` | secret | The bot token of the same Discord application, which adds people to the server. |
 | `WAITLIST` | D1 binding | Optional. The `textile-waitlist` database: each person's Discord user ID, the email Discord gave (or null), and when they first signed in. `migrations/` sets it up. A failed write is logged, without the email, and never blocks sign-in. Without it, sign-in saves no emails. |
+| `SIGN_INS_PER_CALLER` | rate limit | How many requests one caller may make to the four sign-in paths. |
+| `SERVERS_PER_PERSON` | rate limit | How many requests one person may make about their servers and the settings in them, which ask Discord as the bots there. Only central uses it. |
 
 The community settings go together: all three, or none to sign people in without the waitlist. The default roles
 are optional and need all three.
@@ -46,7 +48,7 @@ Central's settings, all optional; `BOT_HOSTS` turns central on:
 | `ALLOWED_ORIGINS` | var | Comma-separated browser origins, besides `PUBLIC_BASE_URL`'s, that may call `/mcp` and `/voice`. |
 | `STORAGE`, `STORAGE_SECRET` | service binding, secret | Together: the storage Worker, where each agent call is recorded so bot hosts bring its bot online, and each agent a person connects is kept, so they can revoke it. Setting them has every agent and site session signed in before sign in once more. |
 | `TOOLS_ON_WORKER` | var | Which MCP messages run in this Worker rather than on the bot's owner. `all`: every message but a voice tool's call, scripts and workflows included. `off`, or unset: none. |
-| `BOT` | Durable Object binding | Required unless `TOOLS_ON_WORKER` is `off`: the broker's `Bot` class (`apps/broker`), one object per bot, which checks the agent's token with Discord, makes the tools' calls on the bot's rate limiter, and seals workflow secrets. |
+| `BOT` | Durable Object binding | Required unless `TOOLS_ON_WORKER` is `off`: the broker's `Bot` class (`apps/broker`), one object per bot, which checks the agent's token with Discord, voice included, within a limit per person, makes the tools' calls on the bot's rate limiter, and seals workflow secrets. |
 | `BUNDLER`, `BUNDLER_SECRET` | service binding, secret | Required with `TOOLS_ON_WORKER` all: the bundling Worker (`apps/bundler`), which compiles scripts and bundles and scans workflows. |
 | `DISPATCH`, `DISPATCH_SECRET` | service binding, secret | Required with `TOOLS_ON_WORKER` all: the dispatch Worker (`apps/dispatch`), which runs scripts and publish probes, uploads enabled revisions, and serves bots' databases. |
 | `ACTIVITY_HOST` | var | With `TOOLS_ON_WORKER` all: the dispatch Worker's hostname for Discord Activities, where it serves them. |

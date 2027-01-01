@@ -2,8 +2,11 @@
 import type {
   Change,
   DashboardBot,
+  Limit,
+  Revision,
   Run,
   ShardState,
+  Uses,
   WorkflowSummary,
 } from '#lib/server/dashboard.ts'
 
@@ -62,6 +65,66 @@ export const triggers = ({ enabled }: WorkflowSummary) =>
         ...(enabled.route === null ? [] : ['HTTP route']),
       ]
 
+/** A kind of thing, and which of it: a line of a `FactList`. */
+export type Fact = readonly [kind: string, listed: string]
+
+/** Each kind that lists anything. */
+const facts = (kinds: ReadonlyArray<readonly [string, ReadonlyArray<string>]>) =>
+  kinds.flatMap(([kind, listed]): Fact[] =>
+    listed.length === 0 ? [] : [[kind, listed.join(', ')]],
+  )
+
+const usesOf = ({ grants, secrets, database }: Uses) =>
+  [
+    ['Families', grants.families],
+    ['Operations', grants.operations],
+    ['Hosts', grants.hosts],
+    ['Agents', grants.agents],
+    ['Secrets', secrets],
+    ['Database', database ? ['yes'] : []],
+  ] as const
+
+/** The most a trusted repository's workflows may use. */
+export const limitFacts = (limit: Limit) =>
+  facts([...usesOf(limit), ['Public', limit.public ? ['yes'] : []]])
+
+/** What sets a revision off, what it may use, and how the public reaches it. */
+export const revisionFacts = (revision: Revision) =>
+  facts([
+    ['Events', revision.events],
+    ['Schedules', revision.schedules],
+    ...usesOf(revision),
+    [
+      'Public',
+      [...(revision.route ? ['HTTP route'] : []), ...(revision.activity ? ['Activity'] : [])],
+    ],
+  ])
+
+/** Everything a bot's running workflows may use together. */
+export const runningLimit = (workflows: ReadonlyArray<WorkflowSummary>): Limit => {
+  const running = workflows.flatMap(({ enabled }) => enabled ?? [])
+  const all = (of: (uses: Uses) => ReadonlyArray<string>) =>
+    [...new Set(running.flatMap(of))].sort()
+  return {
+    grants: {
+      families: all(({ grants }) => grants.families),
+      operations: all(({ grants }) => grants.operations),
+      hosts: all(({ grants }) => grants.hosts),
+      agents: all(({ grants }) => grants.agents),
+    },
+    secrets: all(({ secrets }) => secrets),
+    database: running.some(({ database }) => database),
+    public: running.some(({ route, activity }) => route !== null || activity !== null),
+  }
+}
+
+const SHORT_COMMIT = 7
+/** A repository and commit as people read it: `octo/bot@c0ffee0`. */
+export const shortCommit = (commit: string) => {
+  const [repository, sha = ''] = commit.split('@')
+  return `${repository}@${sha.slice(0, SHORT_COMMIT)}`
+}
+
 /** What each change did, after who did it. A subject is a name, never a value. */
 const DID: { readonly [action in Change['action']]: (change: Change) => string } = {
   publish: ({ revision, workflowName }) => `published revision ${revision} of ${workflowName}`,
@@ -80,16 +143,36 @@ const DID: { readonly [action in Change['action']]: (change: Change) => string }
   'go-offline': () => 'let the bot go offline',
   'set-settings': ({ subject }) => `changed the settings of ${subject}`,
   'reset-settings': ({ subject }) => `turned off ${subject}`,
+  'trust-repository': ({ subject }) => `let ${subject} deploy`,
+  'untrust-repository': ({ subject }) => `stopped ${subject ?? 'a repository'} from deploying`,
+  develop: ({ workflowName }) => `started developing ${workflowName} on a computer`,
 }
 
-const FROM = { agent: ' through an agent', dashboard: ' from the dashboard' } as const
+/** What a change of any kind did, saying no more than that it happened, and to which workflow. */
+const changed = ({ workflowName }: Change) =>
+  workflowName === null ? 'made a change' : `made a change to ${workflowName}`
 
-/** A change in words: "You enabled revision 2 of standup from the dashboard", or a user ID in place of "You". */
+const FROM = {
+  agent: ' through an agent',
+  dashboard: ' from the dashboard',
+  github: ' from GitHub',
+} as const
+
+/**
+ * A change in words: "You enabled revision 2 of standup from the dashboard", with a user ID in place of "You", or the
+ * repository and commit for a deploy from GitHub.
+ */
 export const described = (change: Change, viewer: string) => {
-  const who = by(change.actorId, viewer)
+  const who = change.commit ? shortCommit(change.commit) : by(change.actorId, viewer)
   const from = change.via === null ? '' : FROM[change.via]
-  return `${who === 'you' ? 'You' : who} ${DID[change.action](change)}${from}`
+  // Newer code can have recorded a kind of change this site doesn't know, as after a rollback.
+  const did: ((change: Change) => string) | undefined = DID[change.action]
+  return `${who === 'you' ? 'You' : who} ${(did ?? changed)(change)}${from}`
 }
+
+/** The revision a run was of, and that its developer's own code ran in its place when it did. */
+export const ranAs = ({ revision, local }: Pick<Run, 'revision' | 'local'>) =>
+  local ? `${revision}, local code` : `${revision}`
 
 /** How each run ended, in words; only a run that didn't complete is flagged. */
 export const OUTCOMES: { readonly [outcome in Run['outcome']]: string } = {

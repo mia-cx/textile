@@ -12,7 +12,8 @@ channel (#249). The terms should say that the text has to be true. Goes under "U
 > If your bot receives voice, Textile posts a notice in the channel first. You can replace its
 > description of how the audio is used. Your description must be truthful and verifiable: say what
 > your bot really does with the audio, including whether it is recorded and how long it is kept, in a
-> way that people in the channel and Textile can check.
+> way that people in the channel and Textile can check. Your bot must not post anything that imitates
+> Textile's notice or its buttons.
 
 ### 2. Is this opt-out wording right for the privacy policy?
 
@@ -79,6 +80,47 @@ textile.cx" becoming "open the Servers page" if only that page asks:
 > server, we record your Discord user ID, the feature, the server's ID, and when, and the bot's
 > managers can see that.
 
+## Needed before deploys from GitHub and `textile dev` go to production (#74)
+
+### 12. Is this wording right for the privacy policy?
+
+A bot can trust a GitHub repository to deploy it, and a developer can run a bot's code on their own
+computer. Both go under "Bots we host". The second one follows the sentence about passing events to
+workflows:
+
+> If you let a GitHub repository deploy a bot, we store its name, branch and workflow file, what it
+> may use, GitHub's numeric IDs for the repository and its owner, and who added it. We record the
+> repository and commit with each version it deploys.
+
+> While someone who manages the bot runs a workflow on their own computer, we send that workflow's
+> events there instead.
+
+## Needed before invite links go to production (#356)
+
+Someone opens an invite link, signs in with Discord, and is in at once.
+
+### 13. Should people who join by invite get invites of their own?
+
+- **Not yet (recommended).** Only you and the people you add by hand have a link. Invited people get
+  theirs once there are limits per person and a way to handle abuse.
+- **Yes, 5 each**, as it is built now. Access then spreads without you: in a test, one person's link had
+  let in 155 people after three rounds.
+
+### 14. Is this wording right for the privacy policy?
+
+It keeps a removed person's Discord ID even when they ask for deletion, because without it another
+invite would let them back in. Under "Your account":
+
+> - Your invite links: each one's address, when you made it, and when you replaced it.
+> - If you joined by invite: the link you used, which tells us who invited you, and when you joined.
+> - If we took your access away: when.
+
+After that list:
+
+> Only we can see who invited whom. The person who invited you sees how many of their invites are left,
+> not who used them. We keep this until you ask us to delete it. If we took your access away, we keep
+> your user ID and that date, so that an invite doesn't let you back in.
+
 ## Whenever it suits
 
 ### 8. Is `@mia-cx/textile` the right name for the command on npm?
@@ -96,3 +138,9 @@ agents and people both forget the script.
 
 It's an experiment from the start of the project that nothing uses, and it causes 33 of the repo's 38
 security alerts, among them the only critical one. Git keeps it.
+
+### 11. Should GitHub require a pull request with green checks for every change to `main`?
+
+It doesn't today. Recommended: yes. Every change already goes that way, so nothing changes in how you
+or your agents work. The steps are in #333, which also lets only `main` use the Cloudflare deploy
+token. Two of them need you: making the new token in Cloudflare, and the organisation's secrets.

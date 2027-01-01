@@ -43,7 +43,8 @@ notice. Joining again with another text posts a new notice.
 
 The notice's buttons let anyone opt out: **Opt out here** of this bot in this server, or **Opt out of all
 Textile bots** of every bot Textile hosts. Each reply is visible only to the person who clicked,
-and offers an undo. Once the notice is up the bot undeafens, and the socket sends:
+and offers an undo. Only the undo on a person's newest opt-out counts; any other tells them how to
+get a new one. Once the notice is up the bot undeafens, and the socket sends:
 
 - A binary message per packet: the speaker's user ID as 8 bytes, big-endian, then one packet in
   the socket's codec. `pcm16` decodes each speaker separately.
@@ -56,9 +57,9 @@ Discord would send the buttons' clicks there instead of to Textile. Joining the 
 again switches receiving on or off. If the bot is moved to another channel, it stops receiving
 until it joins with `receive: true` there.
 
-The bot checks every 15 seconds that its notice is still up. Once someone deletes it, the bot
-deafens and only sends audio, and the socket sends a `leave` event for each person. Joining with
-`receive: true` again posts a new notice.
+The bot checks every 15 seconds that its notice is still up as it was posted. Once it is deleted or
+edited, the bot deafens and only sends audio, and the socket sends a `leave` event for each person.
+Joining with `receive: true` again posts a new notice.
 
 Once a bot host knows of someone's opt-out, they never appear on it: their audio is dropped before
 it is decrypted. The bot host handling the button click applies the change before confirming it.
@@ -66,8 +67,8 @@ Other bot hosts apply it when the storage Worker notifies them, usually within m
 then, they can still relay the person's audio.
 While a bot host's notification connection is down, it relays nobody, and it checks everyone again
 once it reconnects. Opt-outs are stored as user IDs only, with the bot and server for a per-bot
-opt-out, and the ID of the click, so an older undo that Discord sends again never cancels a newer
-opt-out. The buttons answer while the bot is online.
+opt-out, and the ID of the click, which its undo button names. The buttons
+answer while the bot is online.
 
 Discord neither documents nor supports bots receiving voice, so receiving is best-effort and may
 break without notice. A speaker is heard only once Discord names their audio stream, so their
@@ -90,8 +91,9 @@ Each speaker's sequence number and timestamp start anywhere, and both wrap aroun
 
 ## Errors and closing
 
-Before upgrading, the relay answers 401 or 403 for bad credentials, 400 for a bad query, and
-409 when the bot is not in a voice channel in that server. The socket closes with:
+Before upgrading, the relay answers 401 or 403 for bad credentials, 429 after too many token
+checks, 400 for a bad query, and 409 when the bot is not in a voice channel in that server. The
+socket closes with:
 
 | Code | Meaning |
 | --- | --- |
@@ -99,7 +101,7 @@ Before upgrading, the relay answers 401 or 403 for bad credentials, 400 for a ba
 | 1001 | The bot went offline, or the server is shutting down. |
 | 1003 | A text message arrived; send audio as binary messages. |
 | 1007 | A message was not valid audio for the codec. |
-| 1008 | The agent was revoked on the dashboard. The bot host checks once a minute. |
+| 1008 | The agent was revoked on the dashboard, or its person no longer has access to the relay. The bot host checks once a minute. |
 | 1009 | A message was larger than 256 KiB. |
 | 4000 | A newer socket for the same server replaced this one. |
 

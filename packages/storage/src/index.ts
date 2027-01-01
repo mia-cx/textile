@@ -1,11 +1,40 @@
 import { randomUUID } from 'node:crypto'
-import { decode, encode, FEED_PATH, RPC_PATH } from './wire.ts'
+import type { InvitedPerson, InviteLink, InviteState, NewInviteLink, OwnInvite } from './invites.ts'
+import type { RepositoryToken, StoredRepository } from './repositories.ts'
+import type { SealedFor } from './terms.ts'
+import {
+  ANSWERS_PARAM,
+  decode,
+  encode,
+  FEED_PATH,
+  RPC_PATH,
+  type ServersAnswer,
+  type ServersQuestion,
+  type ShardServers,
+} from './wire.ts'
 
-/** What a workflow revision may do: catalog operation IDs, operation families, outbound hosts. */
+export type { InviteState } from './invites.ts'
+export {
+  type DeployLimit,
+  REPOSITORIES_KEPT,
+  type RepositoryToken,
+  repositoryContext,
+  repositoryOf,
+  type StoredRepository,
+  type TrustedRepository,
+} from './repositories.ts'
+export { type RevisionTerms, type SealedFor, sealContext, termsOf } from './terms.ts'
+export type { ShardServers } from './wire.ts'
+
+/**
+ * What a workflow revision may do: catalog operation IDs, operation families, outbound hosts, and
+ * the connected agents it may send messages to, by name.
+ */
 export interface WorkflowGrants {
   readonly operations: ReadonlyArray<string>
   readonly families: ReadonlyArray<string>
   readonly hosts: ReadonlyArray<string>
+  readonly agents: ReadonlyArray<string>
 }
 
 /** How many of a workflow's most recent revisions it keeps, besides its enabled one. */
@@ -13,6 +42,10 @@ export const REVISIONS_KEPT = 30
 
 /** The lease a bot host runs a bot's shard under, which carries the shard's state. */
 export const shardLease = (botId: string, shardId: number) => `shard:${botId}:${shardId}`
+
+/** Discord sends a server's events on shard (guild_id >> 22) % shard_count. */
+export const shardOfGuild = (guildId: string, shardCount: number) =>
+  Number((BigInt(guildId) >> 22n) % BigInt(shardCount))
 
 /**
  * What a shard's bot host last saw of its Gateway connection: `connecting` until a new session
@@ -48,9 +81,13 @@ export interface WorkflowRevision {
   readonly database: boolean
   /** Whether it carries a Discord Activity's static files, read with `loadActivityFiles`. */
   readonly activity: boolean
-  /** The Discord user ID of the human who published it. */
+  /** Its terms (`RevisionTerms`), sealed as it was published; null for one from before seals. */
+  readonly seal: string | null
+  /** The Discord user ID of the human who published it, or who trusted the repository that did. */
   readonly publishedBy: string
   readonly publishedAt: Date
+  /** The GitHub repository and commit it was deployed from, as `owner/name@sha`, or null. */
+  readonly commit: string | null
 }
 
 export type SettingType = 'string' | 'integer' | 'boolean' | 'user' | 'channel' | 'role'
@@ -83,6 +120,17 @@ export interface DeclaredSettings {
   readonly features: ReadonlyArray<Feature>
 }
 
+/** Which bots with settings are in some servers, as the hosts running them say. */
+export interface BotsInServers {
+  /** Each bot that is in any of them, with those it is in. */
+  readonly bots: ReadonlyArray<{ readonly botId: string; readonly servers: ReadonlyArray<string> }>
+  /**
+   * A bot that may be missing: no host could say for one of its shards, as while it moves between
+   * hosts, or the bot isn't online yet.
+   */
+  readonly incomplete: boolean
+}
+
 /** A bot's workflow secret as listed: its name and when it was set, never its value. */
 export interface SecretSummary {
   readonly name: string
@@ -99,14 +147,33 @@ export interface SealedSecret {
 export interface SealedEnvelopes {
   readonly tokens: ReadonlyArray<{ readonly botId: string; readonly sealedToken: string }>
   readonly secrets: ReadonlyArray<SealedSecret & { readonly botId: string }>
+  readonly revisions: ReadonlyArray<SealedFor & { readonly seal: string }>
+  readonly repositories: ReadonlyArray<{
+    readonly botId: string
+    readonly id: string
+    readonly seal: string
+  }>
+}
+
+/** A kept revision published before revisions were sealed. */
+export interface UnsealedRevision
+  extends SealedFor,
+    Pick<WorkflowRevision, 'name' | 'publishedBy' | 'publishedAt'> {
+  readonly enabled: boolean
 }
 
 /** An enabled revision as `enabledRevisions` lists it: everything but its source and bundle. */
-export type EnabledRevision = Omit<WorkflowRevision, 'source' | 'bundle'>
+export interface EnabledRevision extends Omit<WorkflowRevision, 'source' | 'bundle'> {
+  /**
+   * Someone runs it on their own computer (`textile dev`), so its bot's broker object is asked for
+   * that computer before its user Worker runs.
+   */
+  readonly developed?: true
+}
 
 /** A kept revision as a workflow's history lists it. */
 export interface RevisionSummary
-  extends Pick<WorkflowRevision, 'revision' | 'publishedBy' | 'publishedAt'> {
+  extends Pick<WorkflowRevision, 'revision' | 'publishedBy' | 'publishedAt' | 'commit'> {
   /**
    * The name of the agent that published it, as its client registered it, so untrusted; null when
    * no client grant was recorded with it.
@@ -142,8 +209,8 @@ export interface WorkflowSummary {
   readonly enabledRevision: number | null
 }
 
-/** Where a change came from: an agent's tool call, or a person on the dashboard. */
-export type ChangeSource = 'agent' | 'dashboard'
+/** Where a change came from: an agent's tool call, a person on the dashboard, or a trusted repository. */
+export type ChangeSource = 'agent' | 'dashboard' | 'github'
 
 /** Who brought a bot's token, and where from. */
 export interface TokenBringer {
@@ -174,6 +241,9 @@ export interface ChangeLogEntry {
     | 'go-offline'
     | 'set-settings'
     | 'reset-settings'
+    | 'trust-repository'
+    | 'untrust-repository'
+    | 'develop'
   /** The revision published or enabled; null for every other change. */
   readonly revision: number | null
   /**
@@ -185,6 +255,8 @@ export interface ChangeLogEntry {
   readonly actorId: string
   /** Null for a change recorded before sources were. */
   readonly via: ChangeSource | null
+  /** The GitHub repository and commit it came from, as `owner/name@sha`, or null. */
+  readonly commit: string | null
   readonly at: Date
 }
 
@@ -205,6 +277,11 @@ export interface WorkflowRun {
   readonly logs: ReadonlyArray<string>
   readonly receivedAt: Date
   readonly finishedAt: Date
+  /**
+   * Whether the code on a developer's computer ran (`textile dev`), which can differ from the
+   * revision's. Read back only when true.
+   */
+  readonly local?: boolean
 }
 
 /** A recorded run, as an agent reads it back. */
@@ -274,6 +351,8 @@ export interface StorageWatcher {
   readonly live: () => void
   /** Listening stopped: why its connection failed or dropped. It retries on its own. */
   readonly lost: (error: Error) => void
+  /** Says which of `servers` the bots of this host's shards are in. Without it, it isn't asked. */
+  readonly serversAmong?: (servers: ReadonlyArray<string>) => ShardServers
 }
 
 export interface PublishWorkflow {
@@ -300,6 +379,8 @@ export interface PublishWorkflow {
   readonly via?: ChangeSource
   /** The client grant of the agent that published it, recorded with it; none when omitted. */
   readonly grantId?: string | undefined
+  /** The repository and commit it was deployed from, recorded with it; none when omitted. */
+  readonly commit?: string | undefined
 }
 
 /** One static file of a revision's Discord Activity. */
@@ -372,7 +453,7 @@ export interface Storage {
    * online until at least `until`; otherwise, unless Discord refused that token, a bot host is
    * asked to bring the bot online with `handoff`, the token sealed for bot hosts. Resolves whether
    * one was asked with this call's `handoff`. With `verified`, the token was checked with Discord
-   * as the bot's, and a later unchecked call doesn't replace the request before a host takes it.
+   * as the bot's, and a later unchecked call doesn't replace the request while it waits.
    * A token other than the stored one, brought `by` someone, is logged as their token change once
    * a bot host, which checks it with Discord first, stores it with `storeSealedToken`.
    */
@@ -386,9 +467,19 @@ export interface Storage {
   ) => Promise<boolean>
   /**
    * Take every waiting request: each `useBot` that asked for a host, and each offline bot that a
-   * workflow change left held. No other host takes them too.
+   * workflow change left held. No other host takes them too, until `lease.until`: one not finished
+   * by then with `finishBotRequest`, as when its host stopped, waits to be taken again. Without
+   * `lease`, a request is gone once taken.
    */
-  readonly takeBotRequests: () => Promise<ReadonlyArray<BotRequest>>
+  readonly takeBotRequests: (lease?: {
+    readonly now: number
+    readonly until: number
+  }) => Promise<ReadonlyArray<BotRequest>>
+  /**
+   * Remove `request`, taken until `until`, as dealt with. One that changed since, as by a newer
+   * token, stays for a host to take.
+   */
+  readonly finishBotRequest: (request: BotRequest, until: number) => Promise<void>
   /** Give a token stored before tokens had marks its mark, if `sealedToken` is still stored. */
   readonly markToken: (botId: string, sealedToken: string, tokenMark: string) => Promise<void>
   /**
@@ -430,6 +521,47 @@ export interface Storage {
    * minute, when it is.
    */
   readonly useClientGrant: (id: string, userId: string) => Promise<boolean>
+  /** Replace the copy of central's allowlist that `isAllowedUser` reads with `userIds`. */
+  readonly setAllowedUsers: (userIds: ReadonlyArray<string>) => Promise<void>
+  /**
+   * Whether `userId` has access: central's allowlist names them, or they joined by invite and weren't
+   * removed. True for anyone until central first wrote its list here.
+   */
+  readonly isAllowedUser: (userId: string) => Promise<boolean>
+  /**
+   * Whether `userId` joined by invite and wasn't removed: central's half of the same answer, for
+   * someone its own list, which is newer than the copy here, doesn't name.
+   */
+  readonly isInvited: (userId: string) => Promise<boolean>
+  readonly inviteState: (code: string) => Promise<InviteState>
+  /**
+   * Let `userId` in by the link `code`, if it's open, which spends one of its invites. Resolves
+   * whether they are in by invite now. Someone who already was spends nothing, and someone removed
+   * stays out.
+   */
+  readonly useInvite: (code: string, userId: string) => Promise<boolean>
+  /** `userId`'s own link, made on first use. */
+  readonly ownInvite: (userId: string) => Promise<OwnInvite>
+  /** Stop `userId`'s own link and make a new one, for the invites they have left. */
+  readonly replaceInvite: (userId: string) => Promise<void>
+  /** Make a link of the owner's. Resolves to its code, or to undefined when the name was ever used. */
+  readonly makeInviteLink: (link: NewInviteLink) => Promise<string | undefined>
+  /** Turn off the owner's link `name`. False when there is none. */
+  readonly stopInviteLink: (name: string) => Promise<boolean>
+  /** The links the owner made, oldest first. */
+  readonly inviteLinks: () => Promise<ReadonlyArray<InviteLink>>
+  /** Everyone who joined by invite or was removed, oldest first. */
+  readonly invitedPeople: () => Promise<ReadonlyArray<InvitedPerson>>
+  /**
+   * Take away the access `userId` got by invite, and refuse them any other. Central's allowlist still
+   * lets in someone it names. Resolves whether they had joined by invite.
+   */
+  readonly removePerson: (userId: string) => Promise<boolean>
+  /**
+   * Undo `removePerson`: someone who had joined by invite is in again, and anyone else may join by
+   * one again. False when `userId` wasn't removed.
+   */
+  readonly restorePerson: (userId: string) => Promise<boolean>
   /** The agents `userId` connected that can still act, most recently used first. */
   readonly clientGrants: (userId: string) => Promise<ReadonlyArray<ClientGrant>>
   /** Revoke `userId`'s client grant `id`, if it isn't already. False when they have none by that ID. */
@@ -608,7 +740,8 @@ export interface Storage {
    * when the name is another workflow's by now, as after a delete and a republish. The revision
    * that ran until now is deleted when it is older than the newest `REVISIONS_KEPT`. Any workflow
    * change lets a bot whose intents Discord refused try again, and asks a bot host to bring an
-   * offline bot it leaves held online.
+   * offline bot it leaves held online. With `commit`, false too when its repository may not enable
+   * the workflow by itself (`mayEnable`).
    */
   readonly setEnabledRevision: (
     botId: string,
@@ -618,7 +751,18 @@ export interface Storage {
     at: Date,
     via?: ChangeSource,
     workflowId?: string,
+    commit?: string,
   ) => Promise<boolean>
+  /**
+   * Note that `actorId` now runs an enabled workflow on their own computer, which the bot's changes
+   * record, or with null that nobody does. False when the bot runs no such workflow.
+   */
+  readonly setDeveloped: (botId: string, name: string, actorId: string | null) => Promise<boolean>
+  /**
+   * Whether `repository` may enable workflow `workflowId` without a person: the revision enabled now
+   * is its own, or none is and nobody else has published to the workflow or disabled it.
+   */
+  readonly mayEnable: (workflowId: string, repository: string) => Promise<boolean>
   /** Delete a workflow and its revisions. False when it does not exist. */
   readonly deleteWorkflow: (
     botId: string,
@@ -640,8 +784,40 @@ export interface Storage {
    */
   readonly recordChange: (
     botId: string,
-    change: Omit<ChangeLogEntry, 'revision' | 'via' | 'at'> & { readonly via: ChangeSource },
+    change: Omit<ChangeLogEntry, 'revision' | 'via' | 'commit' | 'at'> & {
+      readonly via: ChangeSource
+    },
   ) => Promise<void>
+  /**
+   * Trust `repository`, sealed as `seal`, as entry `id`. An entry of that ID is replaced and keeps its
+   * pinned IDs. False when the bot trusts `REPOSITORIES_KEPT` others already.
+   */
+  readonly trustRepository: (
+    botId: string,
+    entry: { readonly id: string; readonly repository: string; readonly seal: string },
+  ) => Promise<boolean>
+  /** The repositories a bot trusts, oldest first, or only its entries for `repository`. */
+  readonly trustedRepositories: (
+    botId: string,
+    repository?: string,
+  ) => Promise<ReadonlyArray<StoredRepository>>
+  /** False when the bot trusts no such repository. */
+  readonly untrustRepository: (botId: string, id: string) => Promise<boolean>
+  /**
+   * Take the token of a deploy from trusted repository `id`, whose first one pins the repository's
+   * numeric IDs. `spent` when the token was used before or has expired, and `untrusted` when the IDs
+   * aren't the pinned ones or the repository was removed.
+   */
+  readonly useTrustedRepository: (
+    botId: string,
+    id: string,
+    token: RepositoryToken,
+  ) => Promise<'used' | 'spent' | 'untrusted'>
+  /**
+   * Replace trusted repository `id`'s seal `from` with `to`, which seals the same anew. Does nothing
+   * once it has another.
+   */
+  readonly resealRepository: (id: string, from: string, to: string) => Promise<void>
   /** Every bot's enabled revisions with schedules. */
   readonly scheduledWorkflows: () => Promise<ReadonlyArray<ScheduledWorkflow>>
   /**
@@ -678,9 +854,9 @@ export interface Storage {
   /** The bots with enabled workflows' schedules due by `now`. */
   readonly dueScheduleBots: (now: Date) => Promise<ReadonlyArray<string>>
   /**
-   * Enabled workflows' schedules due by `now`, soonest first, at most `limit`, of the bots among
-   * `botIds`, or of every bot when it is omitted. A disabled workflow's wait until it is enabled
-   * again.
+   * Enabled workflows' schedules due by `now`, at most `limit`, of the bots among `botIds`, or of
+   * every bot when it is omitted. Bots take turns, each with its soonest first, so they share the
+   * limit evenly. A disabled workflow's wait until it is enabled again.
    */
   readonly dueSchedules: (
     now: Date,
@@ -722,8 +898,12 @@ export interface Storage {
   }>
   /** Each enabled workflow of the bot whose running revision declares features, by name. */
   readonly declaredSettings: (botId: string) => Promise<ReadonlyArray<DeclaredSettings>>
-  /** The bots `declaredSettings` finds features for, but for those whose token Discord refused. */
-  readonly botsWithSettings: () => Promise<ReadonlyArray<string>>
+  /**
+   * The bots `declaredSettings` finds features for that are in any of `servers`, asked of the bot
+   * hosts, which keep each bot's servers in memory: none are stored. Leaves out bots Discord
+   * refused, whose workflows can't run.
+   */
+  readonly botsWithSettingsIn: (servers: ReadonlyArray<string>) => Promise<BotsInServers>
   /** A workflow's stored value for `key`, as JSON text. */
   readonly loadWorkflowValue: (workflowId: string, key: string) => Promise<string | undefined>
   /**
@@ -759,7 +939,18 @@ export interface Storage {
    * is still stored. Unlike `storeSealedSecret`, it keeps when the secret was set.
    */
   readonly resealSecret: (botId: string, name: string, from: string, to: string) => Promise<void>
-  /** Every bot's stored tokens and secrets whose envelopes start with `prefix`. */
+  /**
+   * Store the seal of a revision that has the seal `from`, or none when null: as it's published, and
+   * when its key is changed. False, changing nothing, when it has another or is gone.
+   */
+  readonly sealRevision: (
+    workflowId: string,
+    revision: number,
+    from: string | null,
+    to: string,
+  ) => Promise<boolean>
+  readonly unsealedRevisions: () => Promise<ReadonlyArray<UnsealedRevision>>
+  /** Every stored token, secret, and revision's or repository's seal that starts with `prefix`. */
   readonly envelopesSealedAs: (prefix: string) => Promise<SealedEnvelopes>
   /** The envelopes of the secrets among `names` that the bot has set. */
   readonly loadSealedSecrets: (
@@ -775,15 +966,15 @@ export interface Storage {
   readonly recordBotDatabase: (botId: string, databaseId: string) => Promise<string>
   /**
    * Opt a person out of voice relay, or back in, in `scope`. Repeating either changes nothing.
-   * `clickId` is the interaction that asked for it: opting back in leaves an opt-out from a newer
-   * one, since Discord can replay an old click.
+   * `optOutId` is the interaction that opted them out, and opting back in undoes only that one.
+   * Resolves whether the person is now as asked: false when another opt-out in `scope` holds.
    */
   readonly setVoiceOptOut: (
     scope: VoiceOptOutScope,
     userId: string,
     optedOut: boolean,
-    clickId?: string,
-  ) => Promise<void>
+    optOutId: string,
+  ) => Promise<boolean>
   /** Whether a person opted out of relay by this bot in this server, or by every bot. */
   readonly voiceOptedOut: (botId: string, guildId: string, userId: string) => Promise<boolean>
   /**
@@ -932,6 +1123,7 @@ const REMOTE = {
   storeSealedToken: true,
   useBot: true,
   takeBotRequests: true,
+  finishBotRequest: true,
   markToken: true,
   resealToken: true,
   loadBot: true,
@@ -942,6 +1134,19 @@ const REMOTE = {
   grantedBots: true,
   useGrantedBot: true,
   useClientGrant: true,
+  setAllowedUsers: true,
+  isAllowedUser: true,
+  isInvited: true,
+  inviteState: true,
+  useInvite: true,
+  ownInvite: true,
+  replaceInvite: true,
+  makeInviteLink: true,
+  stopInviteLink: true,
+  inviteLinks: true,
+  invitedPeople: true,
+  removePerson: true,
+  restorePerson: true,
   clientGrants: true,
   revokeClientGrant: true,
   pruneClientGrants: true,
@@ -972,10 +1177,17 @@ const REMOTE = {
   loadRevisionSource: true,
   loadActivityFiles: true,
   setEnabledRevision: true,
+  setDeveloped: true,
+  mayEnable: true,
   deleteWorkflow: true,
   enabledRevisions: true,
   changeLog: true,
   recordChange: true,
+  trustRepository: true,
+  trustedRepositories: true,
+  untrustRepository: true,
+  useTrustedRepository: true,
+  resealRepository: true,
   scheduledWorkflows: true,
   advanceScheduleCursor: true,
   addSchedule: true,
@@ -988,7 +1200,7 @@ const REMOTE = {
   workflowIdOf: true,
   listWorkflowValues: true,
   declaredSettings: true,
-  botsWithSettings: true,
+  botsWithSettingsIn: true,
   loadWorkflowValue: true,
   storeWorkflowValue: true,
   deleteWorkflowValue: true,
@@ -999,6 +1211,8 @@ const REMOTE = {
   deleteSecret: true,
   listSecrets: true,
   resealSecret: true,
+  sealRevision: true,
+  unsealedRevisions: true,
   envelopesSealedAs: true,
   loadSealedSecrets: true,
   botDatabase: true,
@@ -1009,9 +1223,13 @@ const REMOTE = {
 
 const declaring = <R extends EnabledRevision>(revision: R): R => ({
   ...revision,
+  // One published before agents took a grant holds none.
+  grants: { ...revision.grants, agents: revision.grants.agents ?? [] },
   secrets: revision.secrets ?? [],
   database: revision.database ?? false,
   activity: revision.activity ?? false,
+  seal: revision.seal ?? null,
+  commit: revision.commit ?? null,
 })
 
 const rootMessage = (error: unknown): string =>
@@ -1113,14 +1331,16 @@ export const connectStorage = async ({
       scheduleHolds.delete(botId)
       await remote.releaseLease({ lease: scheduleLease(botId), hold })
     },
-    watch: async ({ optOutChanged, botChanged, live, lost }) => {
+    watch: async ({ optOutChanged, botChanged, live, lost, serversAmong }) => {
+      const feedUrl = new URL(listenUrl)
+      if (serversAmong !== undefined) feedUrl.searchParams.set(ANSWERS_PARAM, '')
       let stopped = false
       let current: WebSocket | undefined
       let retry: ReturnType<typeof setTimeout> | undefined
       const open = () => {
         if (stopped) return
         // Node's WebSocket (undici) takes headers beside the standard protocols.
-        const socket = new WebSocket(listenUrl, { headers } as unknown as string[])
+        const socket = new WebSocket(feedUrl, { headers } as unknown as string[])
         current = socket
         let ended = false
         let answered = true
@@ -1148,9 +1368,13 @@ export const connectStorage = async ({
             answered = true
             return
           }
-          const change = JSON.parse(String(data)) as VoiceOptOutChange | BotChange
-          if ('bot' in change) botChanged(change)
-          else optOutChanged(change)
+          const heard = JSON.parse(String(data)) as VoiceOptOutChange | BotChange | ServersQuestion
+          if ('question' in heard) {
+            const { question, servers } = heard
+            const shards = serversAmong?.(servers) ?? {}
+            socket.send(JSON.stringify({ question, shards } satisfies ServersAnswer))
+          } else if ('bot' in heard) botChanged(heard)
+          else optOutChanged(heard)
         })
         socket.addEventListener('error', () =>
           reopen(new Error("The storage feed's connection to the storage Worker failed.")),

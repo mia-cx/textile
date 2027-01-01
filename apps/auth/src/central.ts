@@ -13,12 +13,14 @@ import {
   readBody,
   routePath,
   type ServeRoute,
+  WORKFLOW_NAME,
 } from '@textile/isolate/cloud'
 import type { createDiscordLogin } from '@textile/login'
 import type { ChangeSource, Storage } from '@textile/storage'
 import type { Choice, GrantedAgent, Refused } from './acting.ts'
 import { DASHBOARD_PREFIX, type Dashboard, segmentsOf } from './dashboard.ts'
 import { botIdFromToken, handoffSealer, ownerOf, tokenMark } from './hosts.ts'
+import type { Repositories, RepositoryRun } from './repositories.ts'
 import type { Servers } from './servers.ts'
 
 /** Where agents open the voice WebSocket, on the same origin as `/mcp`. */
@@ -26,6 +28,8 @@ export const VOICE_PATH = '/voice'
 const MCP_PATH = '/mcp'
 /** Where a person's own agent connects to its bot, as `/agents/<name>` (scripts/agent.mjs). */
 const AGENTS_PREFIX = '/agents/'
+/** Below it, where a workflow someone develops on their computer connects, as `dev/<workflow>`. */
+export const DEV_PREFIX = 'dev/'
 const HEALTH_PATHS = ['/health/live', '/health/ready']
 const SWITCHING_PROTOCOLS = 101
 const SERVER_ERROR = 500
@@ -96,6 +100,11 @@ export interface CentralSettings {
   readonly publicBaseUrl: string
   readonly authorize: Login['authorize']
   /**
+   * Makes sure storage has this Worker's allowlist, which a socket is checked against while it's
+   * open, so an old one there never ends the socket of someone added since. Never rejects.
+   */
+  readonly shareAllowlist?: (() => Promise<void>) | undefined
+  /**
    * Records an agent call, so the bot comes online whether or not its owner answers, and links
    * the bot to the person whose login made it. Never rejects: a failure is logged
    * (`recordAgentCalls`), so awaiting it never fails a call.
@@ -115,6 +124,8 @@ export interface CentralSettings {
   readonly dashboard?: Dashboard | undefined
   /** The settings panels' part of it, below `servers`. */
   readonly servers?: Servers | undefined
+  /** Lets in deploys from the GitHub repositories bots trust. Needs `tools`. */
+  readonly repositories?: Pick<Repositories, 'admit'> | undefined
 }
 
 /** The tools central runs itself: which messages they answer, and how one runs as a bot. */
@@ -124,8 +135,22 @@ export interface LocalTools {
    * request of another method.
    */
   readonly serves: (body: string | undefined) => boolean
+  /**
+   * Why a request that goes on to a bot host is refused first, if its token is. A bot host checks
+   * tokens too, but doesn't count how many bad ones a person sent.
+   */
+  readonly check: (admitted: Admitted) => Promise<Response | undefined>
   readonly run: (request: Request, admitted: Admitted) => Promise<Response>
-  /** Open the socket that connects the agent `name` to its bot, whose workflows then reach it. */
+  /** Answer an MCP request of a deploy from GitHub, with only the tools and limit a deploy has. */
+  readonly runDeploy: (
+    request: Request,
+    run: RepositoryRun,
+    publicBaseUrl: string,
+  ) => Promise<Response>
+  /**
+   * Open the socket that connects the agent `name` to its bot, whose workflows then reach it, or
+   * `dev/<workflow>`, whose runs then go to the person's computer.
+   */
   readonly connect: (request: Request, name: string, admitted: Admitted) => Promise<Response>
   /** The bot an agent that sent no bot token acts as, or why it may not (`acting.ts`). */
   readonly choose: (agent: GrantedAgent, asked: unknown) => Promise<Choice>
@@ -192,7 +217,7 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
   Response.json(body, { status, headers: { 'cache-control': 'no-store', ...headers } })
 
 /** Why an agent may not act, as its script or its MCP client reads it. */
-const refusal = ({ status, error, message, retryAfter }: Refused) =>
+export const refusal = ({ status, error, message, retryAfter }: Refused): Response =>
   json(
     status,
     { error, error_description: message },
@@ -346,11 +371,13 @@ export const createCentral = ({
   allowedOrigins,
   publicBaseUrl,
   authorize,
+  shareAllowlist,
   record,
   refreshTeam,
   tools,
   dashboard,
   servers,
+  repositories,
 }: CentralSettings) => {
   const names = Object.keys(hosts)
 
@@ -390,6 +417,7 @@ export const createCentral = ({
   const admit = async (request: Request): Promise<Admitted | Response> => {
     const signedIn = await signIn(request)
     if (signedIn instanceof Response) return signedIn
+    await shareAllowlist?.()
     const token = request.headers.get(TOKEN_HEADER)
     if (token !== null) return byToken(signedIn, token)
     const granted = await byGrant(signedIn)
@@ -437,6 +465,8 @@ export const createCentral = ({
         },
       })
     }
+    const run = await repositories?.admit(request)
+    if (run !== undefined) return 'refused' in run ? refusal(run.refused) : mcpAsRun(request, run)
     const signedIn = await signIn(request)
     if (signedIn instanceof Response) return signedIn
     const token = request.headers.get(TOKEN_HEADER)
@@ -448,6 +478,25 @@ export const createCentral = ({
       tools !== undefined && request.method === 'POST' ? await mcpBody(request) : undefined
     if (body instanceof Response) return body
     return mcpAs(request, body, admitted, waitUntil)
+  }
+
+  /** An MCP request of a deploy from GitHub, which acts as the one bot its token was made for. */
+  const mcpAsRun = async (request: Request, run: RepositoryRun) => {
+    if (tools === undefined) return invalidBot()
+    const sent = request.method === 'POST' ? await mcpBody(request) : undefined
+    if (sent instanceof Response) return sent
+    const { asked, body } =
+      sent === undefined || toolCalled(sent) === undefined
+        ? { asked: undefined, body: sent }
+        : botNamedIn(sent)
+    if (asked !== undefined && asked !== run.botId) {
+      return refusal({
+        status: 403,
+        error: 'bot_not_granted',
+        message: `GitHub's token was made for bot ${run.botId}, not for the one this call names.`,
+      })
+    }
+    return (await tools()).runDeploy(withBody(request, body), run, publicBaseUrl)
   }
 
   /**
@@ -486,25 +535,24 @@ export const createCentral = ({
       if (refreshTeam !== undefined) waitUntil(refreshTeam(admitted.botId).catch(() => {}))
       return record?.(admitted, verified)
     }
-    if (tools !== undefined) {
-      const local = await tools()
-      if (local.serves(body)) {
-        // Run here, the call is recorded once the broker has checked its token with Discord, so a
-        // token Discord accepted can't be displaced in the queue by a later call with an old one.
-        return local.run(withBody(request, body), {
-          ...admitted,
-          // In the background, kept alive past the response and never delaying it.
-          verified: () => {
-            const recorded = recordAs(true)
-            if (recorded !== undefined) waitUntil(recorded)
-          },
-        })
-      }
+    const local = await tools?.()
+    if (local?.serves(body)) {
+      // Run here, the call is recorded once the broker has checked its token with Discord, so a
+      // token Discord accepted can't be displaced in the queue by a later call with an old one.
+      return local.run(withBody(request, body), {
+        ...admitted,
+        // In the background, kept alive past the response and never delaying it.
+        verified: () => {
+          const recorded = recordAs(true)
+          if (recorded !== undefined) waitUntil(recorded)
+        },
+      })
     }
-    // A bot host checks the token itself, and may store a new one at once, so the call is recorded
-    // first, unchecked, and before the host has it: storage keeps who brought a new token only
-    // while it isn't the stored one.
-    await recordAs(false)
+    const refused = await local?.check(admitted)
+    if (refused !== undefined) return refused
+    // A bot host may store a new token at once, so the call is recorded before the host has it:
+    // storage keeps who brought a new token only while it isn't the stored one.
+    await recordAs(local !== undefined)
     const owner = await ownerUrl(admitted.botId)
     if (owner === undefined) return moving('bot_host_unavailable')
     let response: Response
@@ -533,11 +581,15 @@ export const createCentral = ({
   }
 
   /**
-   * A person's own agent connecting: the same checks as `/mcp`, then a socket to the bot's broker
-   * object. Only where this Worker runs tools itself, since the broker holds the sockets.
+   * A person's own agent connecting, or a workflow they develop on their computer: the same checks as
+   * `/mcp`, then a socket to the bot's broker object. Only where this Worker runs tools itself,
+   * since the broker holds the sockets.
    */
   const agent = async (request: Request, name: string, waitUntil: WaitUntil) => {
-    if (tools === undefined || !AGENT_NAME.test(name)) return json(404, { error: 'not_found' })
+    const known = name.startsWith(DEV_PREFIX)
+      ? WORKFLOW_NAME.test(name.slice(DEV_PREFIX.length))
+      : AGENT_NAME.test(name)
+    if (tools === undefined || !known) return json(404, { error: 'not_found' })
     const admitted = await admit(request)
     if (admitted instanceof Response) return admitted
     return (await tools()).connect(request, name, {
@@ -559,6 +611,8 @@ export const createCentral = ({
     }
     const admitted = await admit(request)
     if (admitted instanceof Response) return admitted
+    const refused = await (await tools?.())?.check(admitted)
+    if (refused !== undefined) return refused
     const owner = await ownerUrl(admitted.botId)
     if (owner === undefined) return moving('bot_host_unavailable')
     const headers = toHost(request.headers, admitted)

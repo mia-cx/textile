@@ -18,7 +18,10 @@ const RETRYABLE = new Set([400, 502])
     <h1 class="page-title">Request failed</h1>
     <p class="page-lede">{page.error?.message}</p>
     <div class="mt-10">
-      {#if RETRYABLE.has(page.status)}
+      {#if page.route.id === '/invite/[code]'}
+        <!-- The address is the invite, so staying on it keeps it. -->
+        <a class="button button-primary" href={page.url.pathname + page.url.search} data-sveltekit-reload>Try again</a>
+      {:else if RETRYABLE.has(page.status)}
         <a class="button button-primary" href="/login" data-sveltekit-reload>Sign in again</a>
       {:else}
         <a class="button button-primary" href="/">Go to the home page</a>

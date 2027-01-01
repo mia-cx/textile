@@ -96,3 +96,76 @@ it.each([
   expect(((await response.json()) as { message: string }).message).toContain(reason)
   expect(discord).not.toHaveBeenCalled()
 })
+
+const PERSON = { id: '456789012345678901' }
+
+it.each([
+  ['an agent the grants name', 'helper', { kind: 'join' }, undefined],
+  [
+    'an event by the person whose message the run handles',
+    'helper',
+    { author: PERSON, content: 'fix the build' },
+    undefined,
+  ],
+  ['an agent the grants leave out', 'other', { kind: 'join' }, 'grants.agents'],
+  [
+    'an event that names someone else as its author',
+    'helper',
+    { author: { id: '567890123456789012' }, content: 'fix the build' },
+    'author',
+  ],
+  ['an event with no author where one belongs', 'helper', { author: null }, 'author'],
+])('decides on %s before the agent hears of it', async (_, name, event, reason) => {
+  const deliver = vi.fn(async () => 'taken' as const)
+  const broker = makeBroker({
+    operations: catalog.all,
+    grants: { operations: [], families: [], hosts: [], agents: ['helper'] },
+    personId: PERSON.id,
+    discord: () => Effect.die('unused'),
+    agents: { deliver },
+    onDenied: () => {},
+  })
+
+  const response = await broker(
+    new Request('https://agents.textile.internal/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name, event }),
+    }),
+  )
+
+  const answer = (await response.json()) as { message?: string }
+  if (reason === undefined) {
+    expect(answer).toEqual({ delivery: 'taken' })
+    expect(deliver).toHaveBeenCalledWith(name, event)
+  } else {
+    expect(response.status).toBe(403)
+    expect(answer.message).toContain(reason)
+    expect(deliver).not.toHaveBeenCalled()
+  }
+})
+
+it.each([
+  ['canary.discord.com', false, 'Discord’s other releases answer its API too'],
+  ['ptb.discord.com', false, 'as this one does'],
+  ['discordapp.com', false, 'and so does its older domain'],
+  ['canary.discordapp.com', false, 'with its releases'],
+  ['discord.com.', false, 'a trailing dot names the same host'],
+  ['cdn.discordapp.com', true, 'attachments and avatars are only files'],
+  ['status.discord.com', true, 'the status page is not the API'],
+  ['notdiscord.com', true, 'someone else’s host with a similar name'],
+])('lets a run that was granted %s reach it: %s, since %s', async (host, reached) => {
+  const egress = vi.fn(async () => new Response('reached'))
+  const broker = makeBroker({
+    operations: catalog.all,
+    grants: { operations: [], families: [], hosts: [host] },
+    discord: () => Effect.die('unused'),
+    egress,
+    onDenied: () => {},
+  })
+
+  const response = await broker(new Request(`https://${host}/api/v10/users/@me`))
+
+  expect(response.status).toBe(reached ? 200 : 403)
+  expect(egress).toHaveBeenCalledTimes(reached ? 1 : 0)
+})

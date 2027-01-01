@@ -64,13 +64,19 @@ the relay uses encrypted JWTs for OAuth grants and never embeds a bot token.
 ## Failures and recovery
 
 - HTTP 401 means login is missing, invalid, expired, or revoked. Run the helper with `--replace`.
-- HTTP 403 `access_denied` means the human is not on this relay's allowlist. Ask the operator to update it.
+- HTTP 403 `access_denied` means the human isn't on this relay's allowlist and didn't join by an
+  [invite link](#invite-links), or was removed. Open an invite link and sign in there, or ask the operator.
 - HTTP 403 `invalid_bot_token` means fix `X-Discord-Bot-Token`; another login will not fix it.
 - Without that header, `no_bots` and `bot_not_granted` mean the login may not act as the bot: sign in
   again and choose it. `bot_required` means name one of its bots in `bot_id`. `not_bot_manager` means
   Discord doesn't name the human as managing the bot. A tool call gets these as its result, in words;
   the voice and agent sockets answer with HTTP 400 or 403.
-- HTTP 429 means Discord rate-limited validation. Honor `Retry-After`.
+- HTTP 429 with `discord_rate_limited` means Discord rate-limited validation, or the human sent more
+  than 30 bot tokens in a minute that Discord hadn't accepted before. Honor `Retry-After`.
+- HTTP 429 with `too_many_requests` means one caller made more than 60 sign-in requests in a minute,
+  counting an IPv6 caller by its /64. Honor `Retry-After`.
+- HTTP 400 from `/register` or `/authorize` can mean the client's redirect is on the relay's own
+  host, a host below it, or the Activity host. Only the site's own callback may be.
 - HTTP 502 means Discord validation or request processing is unavailable.
 
 Discord permission failures appear in MCP tool results. Use
@@ -115,10 +121,38 @@ membership details and this restriction remain operator-side, outside Git.
 See Discord's [application](https://docs.discord.com/developers/resources/application#get-current-application)
 and [Team](https://docs.discord.com/developers/topics/teams#data-models) documentation.
 
+## Invite links
+
+Where central runs [on Cloudflare](#the-auth-server-and-the-site-on-cloudflare) with the
+[storage Worker](#bot-host-storage-on-cloudflare), people can also join by opening
+`https://<your domain>/invite/<code>` and signing in with Discord. They are kept in storage, beside
+the list above, and either one gives access. A central that isn't a Worker, or runs without storage,
+has only the list.
+
+Everyone with access has a link of their own for 5 people, on the dashboard under Invites. It stops
+working when they replace it or lose access. As the operator, you make links with a name, a limit, and
+an optional last day (UTC), from a checkout with Node 24.9 or later:
+
+```sh
+export STORAGE_URL=https://<your storage hostname> SITE_URL=https://<your domain>
+export STORAGE_SECRET=<your storage secret>
+node packages/storage/scripts/invites.ts make "launch post" 50 2027-01-31
+node packages/storage/scripts/invites.ts
+node packages/storage/scripts/invites.ts stop "launch post"
+node packages/storage/scripts/invites.ts remove <Discord user ID>
+node packages/storage/scripts/invites.ts restore <Discord user ID>
+```
+
+Without a command, it lists your links and everyone who joined. Set `STORAGE_ACCESS_CLIENT_ID` and
+`STORAGE_ACCESS_CLIENT_SECRET` too where Cloudflare Access guards storage. Someone removed is refused
+on their next request, and no invite lets them back in until you restore them; the list above does.
+Remove people you take off that list here too, or an invite can bring them back. While storage can't
+be read, people on the list still get in, and everyone else is asked to try again.
+
 ## Community server and waitlist
 
 The relay can add everyone who signs in to a Discord server and give them a Waitlist role.
-The role's members are the waitlist. Granting access still goes through the allowlist above.
+The role's members are the waitlist. The role grants no access: the allowlist and invite links above do.
 Set all three settings to turn this on. Partial settings or malformed IDs stop startup.
 
 | Setting | Value |
@@ -137,10 +171,10 @@ so the bot must belong to the application named by `DISCORD_OAUTH_CLIENT_ID`. Se
 
 With the settings on, login asks Discord for `identify` and `guilds.join`. After Discord's
 callback, the relay adds the person with the Waitlist role and the default roles, or gives
-each role to someone already in the server. It does this for everyone, before the allowlist check. The join gets
-five seconds, rate-limit waits included. A failed or unfinished join never blocks a listed
-person's sign-in. The relay logs the failure, with the person's Discord
-user ID and Discord's error, but no credentials. A person the allowlist doesn't name goes back
+each role to someone already in the server. It does this for everyone, before it checks their access.
+The join gets five seconds, rate-limit waits included. A failed or unfinished join never blocks the
+sign-in of someone with access. The relay logs the failure, with the person's Discord
+user ID and Discord's error, but no credentials. A person without access goes back
 to their client with `error=access_denied`, plus `waitlist=joined` when the join worked.
 
 ## The auth server and the site on Cloudflare
@@ -156,8 +190,9 @@ Both Workers deploy as their `env.production`, so wrangler names them `<name>-pr
 `<name>` is the top-level `name` in each `wrangler.jsonc`. As committed, `env.production` in
 `apps/auth/wrangler.jsonc` is central too. To run sign-in alone, delete its `services`,
 `durable_objects`, `TOOLS_ON_WORKER`, `ACTIVITY_HOST`, and `BOT_HOSTS`, and from `secrets.required`
-everything but the four secrets step 5 puts. In `apps/web/wrangler.jsonc`, delete `DASHBOARD`. Then
-set these in the two files:
+everything but the four secrets step 5 puts. Keep its `ratelimits`, which bound each caller's sign-in
+requests; the `namespace_id` can be any integer no other rate limit in your account uses. In
+`apps/web/wrangler.jsonc`, delete `DASHBOARD`. Then set these in the two files:
 
 | File | Field | Value |
 | --- | --- | --- |
@@ -209,7 +244,11 @@ To update a deployment, apply any new migrations in `apps/auth/migrations/` with
 
 `DISCORD_OAUTH_ALLOWED_USER_IDS` is a comma-separated list of Discord user IDs. An empty list
 lets nobody in, and `*` is refused. Change it with `wrangler secret put` again, which deploys
-it at once.
+it at once. Someone taken off it is refused on their next request. Where this Worker is central
+too, it writes the list to storage each minute, so the sockets they have open end as well: a
+connected agent's at the first message after that, and a voice socket within another minute. Bot
+hosts need no restart for it. If the list can't be written or read, open sockets stay open until
+it can.
 
 The site can also sign people in through a central that isn't a Worker in its zone, such as one
 self-hosted: set its `AUTH_URL` to central's origin and leave out the `AUTH` binding, so `/register`

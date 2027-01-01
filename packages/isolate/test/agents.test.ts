@@ -46,7 +46,13 @@ const run = async (event: GatewayEvent, modules = script) => {
     input: { event },
     broker: makeBroker({
       operations: catalog.all,
-      grants: { operations: [], families: ['message', 'interaction', 'webhook'], hosts: [] },
+      grants: {
+        operations: [],
+        families: ['message', 'interaction', 'webhook'],
+        hosts: [],
+        agents: ['helper', 'recorder'],
+      },
+      personId: USER.id,
       interaction: {
         id: '700000000000000001',
         token: 'interaction-token',

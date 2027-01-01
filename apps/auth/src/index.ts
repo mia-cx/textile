@@ -3,14 +3,18 @@ import {
   type ClientGrantStore,
   communityConfig,
   createDiscordLogin,
+  type InviteStore,
+  OAUTH_PATHS,
   type WaitlistStore,
 } from '@textile/login'
 import { connectStorage, type Storage } from '@textile/storage'
 import { Config, ConfigProvider, Effect } from 'effect'
 import { type AgentBroker, botOf } from './broker.ts'
+import { pastSignInLimit } from './callers.ts'
 import { callRecorder, createCentral, type LocalTools, recordAgentCalls } from './central.ts'
 import { botChoices } from './consent.ts'
 import { createDashboard } from './dashboard.ts'
+import { createRepositories } from './repositories.ts'
 import { createServers } from './servers.ts'
 import { teamRefresher } from './team.ts'
 import { tokenReplacer } from './token.ts'
@@ -87,6 +91,12 @@ export type Env = {
   readonly [Setting in Exclude<(typeof SETTINGS)[number], OptionalSetting>]: string
 } & { readonly [Setting in OptionalSetting]?: string } & {
   readonly WAITLIST?: D1
+  /** How many sign-in requests one caller may make (`callers.ts`). */
+  readonly SIGN_INS_PER_CALLER: RateLimit
+  /** How often one person may ask for their servers, or change settings in one (`servers.ts`). */
+  readonly SERVERS_PER_PERSON: RateLimit
+  /** How many deploys of one GitHub repository may be refused before it waits (`repositories.ts`). */
+  readonly REFUSED_PER_REPOSITORY: RateLimit
 } & CentralEnv
 
 /**
@@ -105,8 +115,6 @@ const d1Waitlist =
       .run()
   }
 
-/** What the auth server serves without central. */
-const PATHS = ['/register', '/authorize', '/token', '/auth/discord/callback']
 const ISSUER_METADATA = '/.well-known/oauth-authorization-server'
 /** `/mcp`'s metadata, which only central serves. */
 const RESOURCE_METADATA = '/.well-known/oauth-protected-resource'
@@ -127,6 +135,12 @@ const csv = (value: string) =>
 const storedGrants = (storage: () => Promise<Storage>): ClientGrantStore => ({
   create: async (grant) => (await storage()).createClientGrant(grant),
   use: async (id, userId) => (await storage()).useClientGrant(id, userId),
+})
+
+const storedInvites = (storage: () => Promise<Storage>): InviteStore => ({
+  joined: async (userId) => (await storage()).isInvited(userId),
+  state: async (code) => (await storage()).inviteState(code),
+  use: async (code, userId) => (await storage()).useInvite(code, userId),
 })
 
 /**
@@ -178,9 +192,13 @@ const loginFor = (env: Env, storage: (() => Promise<Storage>) | undefined) =>
       allowedUserIds: csv(allowed),
       ...(community === undefined ? {} : { community }),
       ...(env.WAITLIST === undefined ? {} : { waitlistStore: d1Waitlist(env.WAITLIST) }),
-      // Without storage, as where this only signs people in, no client has a grant to check.
-      ...(storage === undefined ? {} : { grants: storedGrants(storage) }),
+      // Without storage, as where this only signs people in, no client has a grant to check, and
+      // nobody can invite anyone.
+      ...(storage === undefined
+        ? {}
+        : { grants: storedGrants(storage), invites: storedInvites(storage) }),
       ...(bots === undefined ? {} : { bots }),
+      activityHost: env.ACTIVITY_HOST || undefined,
       log,
     })
   }).pipe(
@@ -215,6 +233,30 @@ const storageFor = (binding: Fetcher, secret: string) => {
       }),
     )
     return made
+  }
+}
+
+/**
+ * Writes this Worker's allowlist to storage, where bot hosts and the broker check the people behind
+ * open sockets against it and those who joined by invite. A failure is logged, and the list storage
+ * has stays as it was.
+ */
+const allowlistSharer = (env: Env, storage: () => Promise<Storage>) => {
+  let shared = false
+  const share = async () => {
+    try {
+      await (await storage()).setAllowedUsers(csv(env.DISCORD_OAUTH_ALLOWED_USER_IDS))
+      shared = true
+    } catch (error) {
+      log(`The allowlist did not reach storage: ${String(error)}`)
+    }
+  }
+  return {
+    share,
+    /** The same, unless this isolate already did. */
+    shareOnce: async () => {
+      if (!shared) await share()
+    },
   }
 }
 
@@ -274,6 +316,7 @@ const centralFor = (
   env: Env,
   login: ReturnType<typeof loginFor>,
   storage: (() => Promise<Storage>) | undefined,
+  allowlist: ReturnType<typeof allowlistSharer> | undefined,
 ) => {
   const hosts = env.BOT_HOSTS ?? {}
   if (Object.keys(hosts).length === 0) return undefined
@@ -290,6 +333,18 @@ const centralFor = (
   const refreshTeam =
     storage !== undefined && bots !== undefined ? teamsFrom(bots, storage) : undefined
   const recordCall = storage === undefined ? undefined : callRecorder(storage, env.BOT_HOST_SECRET)
+  // A deploy publishes and enables workflows, which only the tools here do.
+  const repositories =
+    storage !== undefined && bots !== undefined && local !== undefined
+      ? createRepositories({
+          publicBaseUrl: env.PUBLIC_BASE_URL,
+          bots,
+          storage,
+          allowed: login.allowed,
+          refusals: env.REFUSED_PER_REPOSITORY,
+          log,
+        })
+      : undefined
   return createCentral({
     hosts,
     secret: env.BOT_HOST_SECRET,
@@ -297,6 +352,7 @@ const centralFor = (
     allowedOrigins: [...csv(env.ALLOWED_ORIGINS ?? ''), new URL(env.PUBLIC_BASE_URL).origin],
     publicBaseUrl: env.PUBLIC_BASE_URL,
     authorize: login.authorize,
+    shareAllowlist: allowlist?.shareOnce,
     ...(storage !== undefined &&
       recordCall !== undefined && {
         record: recordAgentCalls(storage, recordCall, log),
@@ -307,11 +363,13 @@ const centralFor = (
         storage,
         ...(bots !== undefined && { user: async (botId) => botOf(bots, botId).user(botId) }),
         workflows: local?.workflows,
+        repositories,
         refreshTeam,
         ...(bots !== undefined &&
           recordCall !== undefined && {
             bringToken: tokenReplacer({
-              verify: async (botId, token) => botOf(bots, botId).verifyAgent(botId, token),
+              verify: async (botId, token, actorId) =>
+                botOf(bots, botId).verifyAgent(botId, token, actorId),
               record: recordCall,
             }),
           }),
@@ -322,17 +380,17 @@ const centralFor = (
         servers: createServers({
           storage,
           bots: {
-            serversAmong: async (botId, guildIds) =>
-              botOf(bots, botId).serversAmong(botId, guildIds),
             server: async (botId, guildId, userId) =>
               botOf(bots, botId).server(botId, guildId, userId),
             user: async (botId) => botOf(bots, botId).user(botId),
           },
           guilds: login.guilds,
+          perPerson: env.SERVERS_PER_PERSON,
           log,
         }),
       }),
     ...(local !== undefined && { tools: local.tools }),
+    repositories,
   })
 }
 
@@ -364,11 +422,20 @@ let current:
       readonly bindings: ReadonlyArray<unknown>
       readonly login: ReturnType<typeof loginFor>
       readonly central: ReturnType<typeof centralFor>
+      readonly allowlist: ReturnType<typeof allowlistSharer> | undefined
     }
   | undefined
 
 /** The bindings the login and central are built from, compared by identity. */
-const bindingsOf = (env: Env) => [env.WAITLIST, env.STORAGE, env.BOT, env.BUNDLER, env.DISPATCH]
+const bindingsOf = (env: Env) => [
+  env.WAITLIST,
+  env.STORAGE,
+  env.BOT,
+  env.BUNDLER,
+  env.DISPATCH,
+  env.SERVERS_PER_PERSON,
+  env.REFUSED_PER_REPOSITORY,
+]
 
 const servingOf = (env: Env) => {
   const settings = JSON.stringify(KEYED.map((setting) => env[setting]))
@@ -382,7 +449,9 @@ const servingOf = (env: Env) => {
         ? storageFor(env.STORAGE, env.STORAGE_SECRET)
         : undefined
     const login = loginFor(env, storage)
-    current = { settings, bindings, login, central: centralFor(env, login, storage) }
+    const allowlist = storage === undefined ? undefined : allowlistSharer(env, storage)
+    const central = centralFor(env, login, storage, allowlist)
+    current = { settings, bindings, login, central, allowlist }
   }
   return current
 }
@@ -398,14 +467,22 @@ export default {
     if (answered !== undefined) return answered
     const { pathname } = new URL(request.url)
     const served =
-      PATHS.includes(pathname) ||
+      OAUTH_PATHS.includes(pathname) ||
       pathname.startsWith(ISSUER_METADATA) ||
       (central !== undefined && pathname.startsWith(RESOURCE_METADATA))
     if (!served) return notFound()
+    if (OAUTH_PATHS.includes(pathname) && request.method !== 'OPTIONS') {
+      const refused = await pastSignInLimit(request, env.SIGN_INS_PER_CALLER)
+      if (refused !== undefined) return refused
+    }
     // Finished even if the browser goes away: sign-ins queue for the community bot behind each
     // other, and one dropped while joining the waitlist would never let the next one through.
     const answer = login.fetch(request)
     ctx.waitUntil(answer)
     return (await answer) ?? notFound()
+  },
+  /** Each minute, so changing the allowlist reaches open sockets without anyone making a request. */
+  scheduled: async (_controller: ScheduledController, env: Env): Promise<void> => {
+    await servingOf(env).allowlist?.share()
   },
 }

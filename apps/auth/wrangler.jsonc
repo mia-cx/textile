@@ -35,6 +35,26 @@
       "migrations_dir": "migrations"
     }
   ],
+  // In each Cloudflare location: sign-in requests, per caller (src/callers.ts), requests about someone's servers, per
+  // person (src/servers.ts), and refused deploys, per GitHub repository (src/repositories.ts). A namespace ID is any
+  // integer no other rate limit on the account uses.
+  "ratelimits": [
+    {
+      "name": "SIGN_INS_PER_CALLER",
+      "namespace_id": "6221",
+      "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "SERVERS_PER_PERSON",
+      "namespace_id": "6223",
+      "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "REFUSED_PER_REPOSITORY",
+      "namespace_id": "6224",
+      "simple": { "limit": 20, "period": 60 }
+    }
+  ],
   "vars": {
     "PUBLIC_BASE_URL": "http://localhost:8788",
     "DISCORD_OAUTH_CLIENT_ID": "",
@@ -59,6 +79,8 @@
       "workers_dev": false,
       "preview_urls": false,
       "observability": { "enabled": true, "redact_query_string": true },
+      // Each minute, central writes its allowlist to storage, which open voice and agent sockets are checked against.
+      "triggers": { "crons": ["* * * * *"] },
       // Environments don't inherit bindings. Staging saves no emails, so it has no waitlist database.
       // `BUNDLER` and `DISPATCH` build and run scripts, publish probes, and workflows for the tools that run here.
       "services": [
@@ -73,6 +95,23 @@
           { "name": "BOT", "class_name": "Bot", "script_name": "textile-broker-staging" }
         ]
       },
+      "ratelimits": [
+        {
+          "name": "SIGN_INS_PER_CALLER",
+          "namespace_id": "6211",
+          "simple": { "limit": 60, "period": 60 }
+        },
+        {
+          "name": "SERVERS_PER_PERSON",
+          "namespace_id": "6213",
+          "simple": { "limit": 60, "period": 60 }
+        },
+        {
+          "name": "REFUSED_PER_REPOSITORY",
+          "namespace_id": "6214",
+          "simple": { "limit": 20, "period": 60 }
+        }
+      ],
       "vars": {
         "PUBLIC_BASE_URL": "https://staging.textile.cx",
         "DISCORD_OAUTH_CLIENT_ID": "1162037890742759424",
@@ -112,6 +151,8 @@
     "production": {
       "workers_dev": false,
       "preview_urls": false,
+      // As staging's.
+      "triggers": { "crons": ["* * * * *"] },
       // Route patterns match the query string too, so the paths that carry one end in `*`. The dispatch Worker takes
       // `/workflows/*` (apps/dispatch).
       "routes": [
@@ -143,6 +184,23 @@
           { "name": "BOT", "class_name": "Bot", "script_name": "textile-broker-production" }
         ]
       },
+      "ratelimits": [
+        {
+          "name": "SIGN_INS_PER_CALLER",
+          "namespace_id": "6201",
+          "simple": { "limit": 60, "period": 60 }
+        },
+        {
+          "name": "SERVERS_PER_PERSON",
+          "namespace_id": "6203",
+          "simple": { "limit": 60, "period": 60 }
+        },
+        {
+          "name": "REFUSED_PER_REPOSITORY",
+          "namespace_id": "6204",
+          "simple": { "limit": 20, "period": 60 }
+        }
+      ],
       "vars": {
         // The issuer, and the origin of the Discord redirect, `https://textile.cx/auth/discord/callback`.
         "PUBLIC_BASE_URL": "https://textile.cx",

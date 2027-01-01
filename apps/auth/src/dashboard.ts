@@ -14,6 +14,8 @@
  * - `GET bots/<bot>/database/tables/<table>?offset=<n>`: `{ rows, more }`, a page of its rows.
  * - `GET agents`: the agents they connected: each one's name, when it was connected and last used,
  *   and the IDs of the bots it used.
+ * - `GET invite`: `{ code, left, limit }`, their own invite link and how many invites it has left.
+ * - `GET bots/<bot>/repositories`: the GitHub repositories it trusts to deploy.
  * - `POST bots/<bot>/database/query` (`{ sql, previewToken }`): SQL as `discord_database_query`
  *   runs it, a read at once and a write only with the token its preview answered.
  *
@@ -25,18 +27,29 @@
  *   `…/values/delete` (`{ key }`)
  * - `bots/<bot>/workflows/<name>/schedules/cancel` (`{ id }`)
  * - `bots/<bot>/secrets/set` (`{ name, value }`), `bots/<bot>/secrets/delete` (`{ name }`)
+ * - `bots/<bot>/repositories/trust` (`{ repository, branch, workflow, limit }`, the limit a
+ *   `DeployLimit`), `bots/<bot>/repositories/<id>/remove`: only here, so no agent changes them.
  * - `bots/<bot>/keep-online`: keep it online without agent calls, bringing it online if it's
  *   offline. `bots/<bot>/go-offline`: stop that and take it offline now, unless its workflows are
  *   enabled; an agent's next call brings it back.
  * - `tokens` (`{ token, bot }`): bring a bot's token, adding the bot or replacing its token, once
  *   Discord says it's the bot's own; with `bot`, only that bot's. Needs no access beforehand.
  * - `agents/<id>/revoke`: refuse one of the person's agents from its next request on.
+ * - `invite/replace`: stop their invite link and make a new one.
  *
  * A refused change answers 422 with why, in the tools' words.
  */
 import type { DatabaseAnswer, DatabaseQuery, WorkflowManager } from '@textile/isolate/cloud'
-import type { BotRole, LinkedBot, ShardState, Storage } from '@textile/storage'
+import type {
+  BotRole,
+  DeployLimit,
+  LinkedBot,
+  ShardState,
+  Storage,
+  WorkflowGrants,
+} from '@textile/storage'
 import { botIdFromToken } from './hosts.ts'
+import type { Repositories } from './repositories.ts'
 import { refreshTeamsOf, TEAM_FRESH_MS } from './team.ts'
 import type { Brought } from './token.ts'
 
@@ -89,6 +102,8 @@ export type DashboardChange =
 /** A bot's workflows as the dashboard reaches them, through the manager the MCP tools use. */
 export interface DashboardWorkflows {
   readonly manager: WorkflowManager
+  /** Why `grants` name something Discord or Textile doesn't have, or undefined when they don't. */
+  readonly unknownIn: (grants: WorkflowGrants) => Promise<string | undefined>
   /**
    * Make `change` to bot `botId` as `actorId`. Resolves to why it was refused, as the tools would
    * say, or undefined once done.
@@ -185,6 +200,30 @@ const text = (fields: Readonly<Record<string, unknown>>, name: string) => {
   return typeof value === 'string' && value !== '' ? value : undefined
 }
 
+/** The most names of one kind a repository's limit lists. */
+const LIMIT_NAMES = 200
+
+/** The `limit` a repository is to be trusted with, or undefined when the body has no proper one. */
+const limitIn = ({ limit }: Readonly<Record<string, unknown>>): DeployLimit | undefined => {
+  const record = (value: unknown): Readonly<Record<string, unknown>> =>
+    typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
+  const { grants, secrets, database, public: isPublic } = record(limit)
+  const { families, operations, hosts, agents } = record(grants)
+  const names = (value: unknown): value is ReadonlyArray<string> =>
+    Array.isArray(value) &&
+    value.length <= LIMIT_NAMES &&
+    value.every((name) => typeof name === 'string')
+  return names(families) &&
+    names(operations) &&
+    names(hosts) &&
+    names(agents) &&
+    names(secrets) &&
+    typeof database === 'boolean' &&
+    typeof isPublic === 'boolean'
+    ? { grants: { families, operations, hosts, agents }, secrets, database, public: isPublic }
+    : undefined
+}
+
 type Fields = Readonly<Record<string, unknown>>
 /** A change asked for, a 400 for a bad body, or undefined for a path that names none. */
 type Asked = DashboardChange | Response | undefined
@@ -243,6 +282,7 @@ export const createDashboard = ({
   storage,
   user,
   workflows,
+  repositories,
   refreshTeam,
   bringToken,
 }: {
@@ -258,12 +298,16 @@ export const createDashboard = ({
       | 'pendingSchedules'
       | 'clientGrants'
       | 'revokeClientGrant'
+      | 'ownInvite'
+      | 'replaceInvite'
     >
   >
   /** The bot's own Discord user, through its broker, which holds its token. Without a broker, none. */
   readonly user?: ((botId: string) => Promise<unknown>) | undefined
   /** The bot's workflows as the MCP tools reach them. Without them, as when workflows don't run here, none. */
   readonly workflows?: (() => Promise<DashboardWorkflows>) | undefined
+  /** The GitHub repositories bots trust to deploy. Without them, as without workflows, none. */
+  readonly repositories?: Omit<Repositories, 'admit'> | undefined
   /** Read the bot's team from Discord again if it's stale (`team.ts`). Without a broker, never. */
   readonly refreshTeam?: ((botId: string) => Promise<void>) | undefined
   /** Check a bot's token with Discord and store it as an agent call with it would (`token.ts`). */
@@ -456,6 +500,47 @@ export const createDashboard = ({
       : notFound()
   }
 
+  /** `invite`: the person's own invite link. `POST invite/replace`: stop it and make a new one. */
+  const invite = async (writing: boolean, rest: ReadonlyArray<string>, userId: string) => {
+    const stored = await storage()
+    if (!writing && rest.length === 0) return json(200, await stored.ownInvite(userId))
+    if (!writing || rest[0] !== 'replace' || rest.length !== 1) return notFound()
+    await stored.replaceInvite(userId)
+    return json(200, { done: 'replace-invite' })
+  }
+
+  /** `repositories/trust`: trust the repository in the body. `repositories/<id>/remove`: stop. */
+  const changeRepositories = async (
+    request: Request,
+    rest: ReadonlyArray<string>,
+    { botId, role }: LinkedBot,
+    userId: string,
+  ) => {
+    if (repositories === undefined) return notFound()
+    if (role === 'view') return viewOnly()
+    const [, what, how] = rest
+    if (what !== undefined && how === 'remove' && rest.length === 3) {
+      return (await repositories.remove(botId, userId, what))
+        ? json(200, { done: 'untrust-repository' })
+        : notFound()
+    }
+    if (what !== 'trust' || rest.length !== 2) return notFound()
+    const fields = await fieldsOf(request)
+    const limit = limitIn(fields)
+    if (limit === undefined) return invalid('invalid_limit')
+    const refused =
+      (await (await workflowsOf()).unknownIn(limit.grants)) ??
+      (await repositories.trust(botId, userId, {
+        repository: text(fields, 'repository') ?? '',
+        branch: text(fields, 'branch') ?? '',
+        workflow: text(fields, 'workflow') ?? '',
+        limit,
+      }))
+    return refused === undefined
+      ? json(200, { done: 'trust-repository' })
+      : json(422, { error: refused })
+  }
+
   /** A change to a managed bot, `rest` its path after `bots/<bot>/`. */
   const write = async (
     request: Request,
@@ -468,6 +553,7 @@ export const createDashboard = ({
         ? consoleQuery(request, managed, userId)
         : notFound()
     }
+    if (rest[0] === 'repositories') return changeRepositories(request, rest, managed, userId)
     const change = changeOf(rest, await fieldsOf(request))
     if (change === undefined) return notFound()
     if (change instanceof Response) return change
@@ -486,6 +572,9 @@ export const createDashboard = ({
     const [section, name, more, n] = rest
     const id = managed.botId
     if (section === 'database') return database(url, rest, id, userId)
+    if (section === 'repositories' && rest.length === 1 && repositories !== undefined) {
+      return json(200, { repositories: await repositories.list(id), viewer: userId })
+    }
     if (section !== 'workflows') return notFound()
     const { manager } = await workflowsOf()
     if (name === undefined) return bot(manager, managed, userId)
@@ -509,6 +598,7 @@ export const createDashboard = ({
       const path = segmentsOf(url.pathname)
       if (path === undefined) return notFound()
       if (path[0] === 'agents') return agents(writing, path.slice(1), userId)
+      if (path[0] === 'invite') return invite(writing, path.slice(1), userId)
       const [root, botId, ...rest] = path
       if (root === 'tokens' && writing && rest.length === 0 && botId === undefined) {
         return tokens(request, userId)

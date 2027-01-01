@@ -2,12 +2,14 @@ import type { OperationEntry } from '@mia-cx/discord-catalog'
 
 /**
  * What a script may do. Operations are catalog operation IDs; families grant every read and write
- * operation in them, never a destructive or admin one; hosts are reachable outbound hostnames.
+ * operation in them, never a destructive or admin one; hosts are reachable outbound hostnames; and
+ * agents name the connected agents a workflow may send messages to, which a script never can.
  */
 export interface ScriptGrants {
   readonly operations: ReadonlyArray<string>
   readonly families: ReadonlyArray<string>
   readonly hosts: ReadonlyArray<string>
+  readonly agents: ReadonlyArray<string>
 }
 
 export type Decision =
@@ -102,6 +104,27 @@ export const checkHost = (grants: ScriptGrants, url: URL): Decision => {
   return grants.hosts.includes(url.hostname)
     ? allow
     : deny(`Host ${url.hostname} is not granted. Add it to grants.hosts.`)
+}
+
+/**
+ * Whether a run may hand `event` to agent `name`. An agent acts on what the person it trusts says,
+ * so an event with an `author` must name the person whose message or click the run handles,
+ * `personId`, whatever the workflow's code claims.
+ */
+export const checkAgent = (
+  grants: ScriptGrants,
+  name: string,
+  event: unknown,
+  personId: string | undefined,
+): Decision => {
+  if (!grants.agents.includes(name)) {
+    return deny(
+      `Agent ${name} is not granted. Publish the workflow again with "${name}" in grants.agents, then enable it.`,
+    )
+  }
+  const { author } = (event ?? {}) as { readonly author?: { readonly id?: unknown } | null }
+  if (author === undefined || (personId !== undefined && author?.id === personId)) return allow
+  return deny(`The event's author is not the person whose message or click this run handles.`)
 }
 
 interface Template {

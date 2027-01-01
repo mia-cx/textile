@@ -3,14 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "description": "Deploy hand-written Discord bots to Textile from a terminal.",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MPL-2.0",
   "type": "module",
   "bin": {
     "textile": "./dist/bin.js"
   },
   "dependencies": {
+    "@textile/isolate": "workspace:*",
     "esbuild": "0.28.1",
-    "smol-toml": "1.9.1"
+    "miniflare": "5.20261216.0",
+    "smol-toml": "1.9.1",
+    "workerd": "1.20261030.1"
   },
   "devDependencies": {
     "discord.js": "14.27.0"

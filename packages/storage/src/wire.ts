@@ -28,8 +28,25 @@ export interface Call {
 export const RPC_PATH = '/rpc'
 /**
  * A WebSocket that hears every voice opt-out change, and every bot change (`BotChange`), as JSON
- * text. Send `ping` to hear `pong`.
+ * text. Send `ping` to hear `pong`. Opened with `ANSWERS_PARAM` in its query, it also hears each
+ * `ServersQuestion`, and is expected to send a `ServersAnswer`.
  */
 export const FEED_PATH = '/feed'
+export const ANSWERS_PARAM = 'answers'
+/** Which of `servers` are the bots of a host's shards in? */
+export interface ServersQuestion {
+  readonly question: string
+  readonly servers: ReadonlyArray<string>
+}
+export interface ServersAnswer {
+  /** The `question` it answers. */
+  readonly question: string
+  readonly shards: ShardServers
+}
+/**
+ * Servers by the lease of the shard that hears them, for shards whose servers their host knows: an
+ * empty list says the bot is in none of those asked about, no list that the host can't say.
+ */
+export type ShardServers = Readonly<Record<string, ReadonlyArray<string>>>
 /** The feed without bot changes, for bot hosts from before it carried them. */
 export const OPT_OUTS_PATH = '/opt-outs'

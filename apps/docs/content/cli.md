@@ -64,7 +64,7 @@ Each `[workflows.<name>]` is one workflow:
 | Setting | What it holds |
 | --- | --- |
 | `main` | The workflow's entry file. It can import your project's other files. |
-| `grants` | What it may do: `families`, `operations`, and `hosts`, as [Grants](workflows.md#grants) explains. |
+| `grants` | What it may do: `families`, `operations`, `hosts`, and `agents`, as [Grants](workflows.md#grants) explains. |
 | `secrets` | The names of the [secrets](workflows.md#secrets) it reads, as in `["WEBHOOK_SECRET"]`. [Set their values](#secrets) before you deploy. |
 | `database` | `true` when it uses the bot's [database](workflows.md#database). |
 
@@ -98,6 +98,81 @@ Mention your bot in a server it's in, and it answers.
   bot token, as for any discord.js bot, or have an agent
   [do it](building-bots.md#register-the-command).
 
+## Environments
+
+To try a change before people see it, deploy it to another bot first. Make a Discord application for
+each environment, and name it in `textile.toml`:
+
+```toml
+application_id = "123456789012345678"
+
+[env.dev]
+application_id = "234567890123456789"
+
+[env.staging]
+application_id = "345678901234567890"
+```
+
+Then add `--env` to `deploy`, `logs`, `rollback`, or `secret set`:
+
+```sh
+textile deploy --env dev
+```
+
+```text
+Deploying to application 234567890123456789, environment dev
+```
+
+Every environment runs the same workflows. Secrets, stored values, and the database belong to a bot,
+so each environment has its own: set a secret once for each. Sign in with all of these bots ticked.
+
+Without `--env`, a command acts on the `application_id` at the top. Leave that one out, and a command
+without `--env` stops and names the environments, so nobody deploys to production by accident.
+
+## Run it on your computer
+
+`textile dev` runs your workflows on your own computer, with the live events of your dev bot. Save a
+file, and the next event runs the new code.
+
+It needs all of Textile. Build it once, in the folder you cloned, and again after you update it:
+
+```sh
+npx pnpm install
+npx pnpm build
+```
+
+Add `[env.dev]` to `textile.toml`, as [Environments](#environments) shows. Then, in your project:
+
+```sh
+textile dev
+```
+
+```text
+Deploying to application 234567890123456789, environment dev
+Published hello, revision 1
+Enabled hello, revision 1
+Loaded hello
+Running on this computer. Save a file to load it again, or press Ctrl-C to stop.
+hello: MESSAGE_CREATE completed in 212 ms
+```
+
+It deploys once when it starts, and again when you change what your bot listens for or anything in
+`textile.toml`. Other changes stay on your computer. After you stop it, or while your computer is
+offline, the bot runs what was last deployed.
+
+Your code has the grants in `textile.toml`, as when it's deployed, and never your bot's token. Two
+things are your computer's own:
+
+- **Secrets** come from a file named `.env.dev` in your project, with a line such as
+  `WEATHER_API_KEY=your-key` for each. A deploy still needs them [set on the bot](#secrets) too.
+- **The database** is a new, empty one in the `.textile` folder.
+
+Keep both out of git: add `.env*` and `.textile` to `.gitignore`, which `textile init` does for a new
+project. Stored values (`kv`) are the dev bot's.
+
+For another environment's bot, use `textile dev --env staging`. One computer at a time runs a
+workflow, and starting it on a second one stops the first.
+
 ## Secrets
 
 ```sh
@@ -118,7 +193,8 @@ textile logs --failed   # only runs that failed
 ```
 
 It shows the 20 most recent runs, the newest last: what each ran for, how it ended, and what it
-logged. Runs stay readable for seven days.
+logged. Runs stay readable for seven days. One that says `local code` ran on someone's computer with
+[`textile dev`](#run-it-on-your-computer), so its code can differ from that revision's.
 
 ## Roll back
 

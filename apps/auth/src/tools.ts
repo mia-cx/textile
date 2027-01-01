@@ -28,16 +28,19 @@ import { BodyValidators, DiscordRest, relayTools } from '@textile/discord-api/re
 import { remoteDiscordRest, restErrorOf } from '@textile/discord-api/remote'
 import {
   buildingBotsGuideResource,
+  type DeployManager,
   type DispatchConnection,
   defineScriptRun,
   makeWorkflowManager,
   relayInstructions,
   remoteDispatch,
+  resolveGrants,
   storedKv,
+  type WorkflowManager,
   Workflows,
   workflowTools,
 } from '@textile/isolate/cloud'
-import type { Storage } from '@textile/storage'
+import { repositoryOf, type Storage } from '@textile/storage'
 import {
   type BundlerConnection,
   remoteBundler,
@@ -46,11 +49,20 @@ import {
 } from '@textile/workflow-bundle'
 import { Effect, Layer, ManagedRuntime, Schema } from 'effect'
 import guide from '../../docs/content/building-bots.md'
-import { actingBots } from './acting.ts'
+import { actingBots, notManaging } from './acting.ts'
 import { type AgentBroker, botOf } from './broker.ts'
-import { type Admitted, BOT_ID, IDLE_TIMEOUT_MS, type LocalTools, toolCalled } from './central.ts'
+import {
+  type Admitted,
+  BOT_ID,
+  DEV_PREFIX,
+  IDLE_TIMEOUT_MS,
+  type LocalTools,
+  refusal as refusalOf,
+  toolCalled,
+} from './central.ts'
 import type { DashboardChange, DashboardWorkflows } from './dashboard.ts'
 import { tokenMark } from './hosts.ts'
+import { beyond, type RepositoryRun } from './repositories.ts'
 
 /** What the tools reach from here, besides the broker. */
 export interface AgentCode {
@@ -65,7 +77,7 @@ export interface AgentCode {
 /** How long a publish's probe may load a revision, as on a bot host. */
 const PROBE_TIMEOUT_MS = 10_000
 /** What a publish probe may call: nothing. */
-const NO_GRANTS = { operations: [], families: [], hosts: [] }
+const NO_GRANTS = { operations: [], families: [], hosts: [], agents: [] }
 /** A wait nobody cancels: a publish waits for its probe, which has a deadline of its own. */
 const NEVER = new AbortController().signal
 /** Why a bot can't be let go offline. */
@@ -219,6 +231,8 @@ export const workflowsOn = async (code: AgentCode, bots: DurableObjectNamespace<
       set: (botId, name, value) => botOf(bots, botId).setSecret(botId, name, value),
       delete: (botId, name) => storage.deleteSecret(botId, name),
       list: (botId) => storage.listSecrets(botId),
+      sealTerms: ({ botId, workflowId, revision }, terms) =>
+        botOf(bots, botId).sealTerms(botId, workflowId, revision, terms),
     },
     dispatch,
     activityHost: code.activityHost,
@@ -344,6 +358,13 @@ export const dashboardWorkflowsOn = async (
   }
   return {
     manager,
+    unknownIn: (grants) =>
+      resolveGrants(grants).pipe(
+        Effect.as(undefined),
+        Effect.catch((error) => Effect.succeed(told(error))),
+        Effect.provide(shared),
+        Effect.runPromise,
+      ),
     change: async (botId, actorId, change) => {
       try {
         return (await make(botId, actorId, change)) ?? undefined
@@ -371,14 +392,14 @@ const CONNECTED_HEADER = 'x-textile-connected'
  */
 const checked = async (
   bots: DurableObjectNamespace<AgentBroker>,
-  { botId, token, verified: accepted }: Admitted,
+  { botId, token, actorId, verified: accepted }: Admitted,
 ) => {
   if (token === undefined) {
     accepted?.()
     return undefined
   }
   const verified = await botOf(bots, botId)
-    .verifyAgent(botId, token)
+    .verifyAgent(botId, token, actorId)
     .catch(() => undefined)
   if (verified === undefined) {
     return json(503, { error: 'broker_unavailable' }, { 'retry-after': '1' })
@@ -467,6 +488,56 @@ const namingBot = (tool: AnyToolDef, botIds: ReadonlyArray<string>): AnyToolDef 
   return { ...tool, input: Schema.Struct({ ...tool.input.fields, [BOT_ID]: botId }) }
 }
 
+/** The tools a deploy from GitHub has. */
+const DEPLOY_TOOLS = [
+  'discord_workflow_list',
+  'discord_workflow_publish',
+  'discord_workflow_enable',
+]
+
+/**
+ * `manager` as a deploy from GitHub has it. It enables only what its own repository published, within
+ * the most that may ask for, and never in place of what someone else runs or made: anything else
+ * waits for a person on the dashboard. It lists workflows without the bot's changes and schedules,
+ * which name people.
+ */
+const withinLimit = (
+  manager: WorkflowManager,
+  storage: Pick<Storage, 'mayEnable'>,
+  { repository, limit }: RepositoryRun,
+  publicBaseUrl: string,
+): DeployManager => ({
+  ...manager,
+  list: async (botId) => ({ workflows: (await manager.list(botId)).workflows }),
+  enable: (caller, name, requested, applicationFlags) =>
+    manager.enable(caller, name, requested, applicationFlags, async (revision) => {
+      const number = revision.revision
+      if (revision.commit === null || repositoryOf(revision.commit) !== repository.toLowerCase()) {
+        throw new ValidationError({
+          message: `Revision ${number} of workflow ${name} wasn't published by ${repository}, so it can't enable it.`,
+          issues: [],
+        })
+      }
+      const past = beyond(revision, limit)
+      const why = [
+        ...((await storage.mayEnable(revision.workflowId, repository))
+          ? []
+          : [`the workflow isn't new, and ${repository} didn't deploy what it runs now`]),
+        ...(past.length === 0 ? [] : [`it asks for more than ${repository} may`]),
+      ]
+      if (why.length > 0) {
+        const { origin } = new URL(publicBaseUrl)
+        throw new ValidationError({
+          message: `Revision ${number} of workflow ${name} waits for a person: ${why.join(', and ')}.`,
+          issues: [
+            ...past,
+            `Someone who manages the bot can run it on ${origin}/dashboard/${caller.botId}/workflows/${name}?revision=${number}`,
+          ],
+        })
+      }
+    }),
+})
+
 /** What an agent that sends no bot token gets: its grant's bots, one of which each call acts as. */
 const toolsByGrant = (
   bots: DurableObjectNamespace<AgentBroker>,
@@ -519,6 +590,28 @@ export const localTools = (
 ): LocalTools => ({
   ...toolsByGrant(bots, code),
 
+  check: (admitted) => checked(bots, admitted),
+
+  runDeploy: async (request, run, publicBaseUrl) => {
+    const { botId, actorId, commit } = run
+    const [manager, storage] = await Promise.all([workflowsOn(code, bots), code.storage()])
+    const host = withinLimit(manager, storage, run, publicBaseUrl)
+    return serveMcp(request, {
+      tools: workflowTools.filter(({ name }) => DEPLOY_TOOLS.includes(name)),
+      runtime: ManagedRuntime.make(
+        Layer.mergeAll(
+          shared,
+          Layer.succeed(DiscordRest)(
+            remoteDiscordRest((call) => botOf(bots, botId).agentAsStored(botId, call)),
+          ),
+          Layer.succeed(Workflows)({ host, actorId, commit }),
+        ),
+      ),
+      authorize: authorizeWithPrincipal(() => Effect.succeed(PRINCIPAL)),
+      workflows: true,
+    })
+  },
+
   serves: (body) => {
     const called = body === undefined ? undefined : toolCalled(body)
     return called === undefined || !VOICE_TOOL_NAMES.has(called)
@@ -529,6 +622,11 @@ export const localTools = (
     const refused = await checked(bots, admitted)
     if (refused !== undefined) return refused
     if (actorId === undefined) return json(403, { error: 'no_discord_user' })
+    // Whoever runs a workflow on their own computer manages the bot, also when they bring its token.
+    if (name.startsWith(DEV_PREFIX) && admitted.token !== undefined) {
+      const ended = await notManaging(bots, botId, actorId)
+      if (ended !== undefined) return refusalOf(ended.refused)
+    }
     // After the checks, so a plain request tells the agent script why it can't connect.
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
       return json(426, { error: 'upgrade_required' }, { upgrade: 'websocket' })
@@ -537,6 +635,7 @@ export const localTools = (
       headers: {
         upgrade: 'websocket',
         [CONNECTED_HEADER]: JSON.stringify({
+          botId,
           userId: actorId,
           grantId,
           byGrant: admitted.token === undefined,
@@ -556,7 +655,9 @@ export const localTools = (
         shared,
         Layer.succeed(DiscordRest)(
           remoteDiscordRest((call) =>
-            token === undefined ? bot.agentAsStored(botId, call) : bot.agent(botId, token, call),
+            token === undefined
+              ? bot.agentAsStored(botId, call)
+              : bot.agent(botId, token, call, actorId),
           ),
         ),
         workflows === undefined || actorId === undefined

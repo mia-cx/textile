@@ -20,7 +20,7 @@ export interface Connected {
 /** A close code for a socket this object is done with, and one for a connection that died. */
 const NORMAL = 1000
 const NO_ANSWER = 1011
-/** Why an agent's connection ends for good. The agent script (scripts/agent.mjs) says it. */
+/** Why a connection ends for good. The agent script (scripts/agent.mjs) and `textile dev` say it. */
 type Ended = 'replaced' | 'signedOut'
 /**
  * How long an agent has to confirm a message. One that doesn't is gone without having closed its
@@ -29,6 +29,12 @@ type Ended = 'replaced' | 'signedOut'
  */
 const CONFIRM_MS = 5000
 const TAG = 'agent:'
+
+/** Close `socket` for good, saying why first, since a close code can reach its other end late. */
+export const finish = (socket: WebSocket, ended: Ended) => {
+  socket.send(JSON.stringify({ ended }))
+  socket.close(NORMAL)
+}
 
 /** `state` holds one bot's sockets; `stands` says whether a socket's access still does. */
 export const agentSockets = (
@@ -40,12 +46,6 @@ export const agentSockets = (
   /** Agent `name`'s open sockets: one, since each new one closes those before it. */
   const open = (name: string) =>
     state.getWebSockets(`${TAG}${name}`).filter(({ readyState }) => readyState === WebSocket.OPEN)
-
-  /** Close `socket` for good, saying why first, since a close code can reach the agent late. */
-  const finish = (socket: WebSocket, ended: Ended) => {
-    socket.send(JSON.stringify({ ended }))
-    socket.close(NORMAL)
-  }
 
   return {
     /** Open the socket of agent `name`, in place of the one it had. */

@@ -4,7 +4,7 @@ import { Writable } from 'node:stream'
 import { text } from 'node:stream/consumers'
 import { parseArgs } from 'node:util'
 import { APPLICATION_ID } from './config.ts'
-import { deploy } from './deploy.ts'
+import { type DeployOptions, deploy } from './deploy.ts'
 import { init } from './init.ts'
 import { signIn } from './login.ts'
 import { rollBack, setSecret, showLogs } from './operate.ts'
@@ -24,6 +24,10 @@ const USAGE = `Usage: textile <command>
   deploy            Publish and enable the workflows in textile.toml.
     --yes           Allow new grants without asking.
 
+  dev               Run the workflows on this computer, against the live events of the
+                    dev environment's bot, and load them again when you save.
+    --yes           Allow new grants without asking.
+
   logs [WORKFLOW]   Show recent runs and what they logged.
     --failed        Only runs that failed.
 
@@ -33,6 +37,9 @@ const USAGE = `Usage: textile <command>
   secret set <NAME> Set a secret. It asks for the value, or reads it from a pipe.
 
   types             Write TypeScript types for your editor and tsc.
+
+  --env <NAME>      Act on the bot of this environment in textile.toml, for deploy,
+                    dev, logs, rollback, and secret set.
 `
 
 /** A command typed wrong: its message is shown with the usage. */
@@ -63,6 +70,25 @@ const ask = async (question: string, { hidden }: { readonly hidden: boolean }) =
 const confirm = async (question: string) =>
   /^y(es)?$/i.test((await ask(`${question} (y/N) `, { hidden: false }))?.trim() ?? '')
 
+/**
+ * `textile dev` until Ctrl-C. Loaded only when it's asked for: it needs Textile's own packages built,
+ * and the other commands run without them.
+ */
+const develop = async (options: DeployOptions) => {
+  const { dev } = await import('./dev.ts').catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
+    throw new RelayError(
+      'textile dev needs all of Textile. In the folder you cloned, run npx pnpm install, then npx pnpm build.',
+    )
+  })
+  const stopping = new AbortController()
+  // Once, so a second Ctrl-C ends the process even if stopping hangs.
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.once(signal, () => stopping.abort())
+  }
+  return dev({ ...options, signal: stopping.signal })
+}
+
 /** The value to give secret `name`: typed unseen, or piped in, less the newline a file ends with. */
 const readSecret = async (name: string) => {
   const value = process.stdin.isTTY
@@ -82,6 +108,7 @@ const readArgs = () => {
         'no-open': { type: 'boolean', default: false },
         yes: { type: 'boolean', short: 'y', default: false },
         failed: { type: 'boolean', default: false },
+        env: { type: 'string' },
         help: { type: 'boolean', short: 'h', default: false },
       },
     })
@@ -96,6 +123,7 @@ const run = async () => {
   const [command, ...rest] = positionals
   const project = {
     directory: process.cwd(),
+    environment: values.env,
     print: (line: string) => {
       process.stdout.write(`${line}\n`)
     },
@@ -103,6 +131,9 @@ const run = async () => {
   if (values.help) {
     process.stdout.write(USAGE)
     return true
+  }
+  if (values.env !== undefined && ['login', 'init', 'types'].includes(command ?? '')) {
+    throw new UsageError(`${command} is the same for every environment, so it takes no --env.`)
   }
   switch (command) {
     case 'login': {
@@ -130,7 +161,8 @@ const run = async () => {
       return true
     }
     case 'deploy':
-      return deploy({
+    case 'dev':
+      return (command === 'dev' ? develop : deploy)({
         ...project,
         confirm: process.stdin.isTTY ? confirm : undefined,
         yes: values.yes,

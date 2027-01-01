@@ -13,7 +13,7 @@ import { deleteUserWorker, deployEphemeral, sweepEphemeral } from './deploy.ts'
 import { botOf, type Env, invoke, log, UNCANCELLED } from './run.ts'
 
 /** No grants: a probe calls nothing, and the broker refuses whatever it tries. */
-const NONE = { operations: [], families: [], hosts: [] }
+const NONE = { operations: [], families: [], hosts: [], agents: [] }
 
 /** Run one script or probe a bot host posted, and answer with how it ended. */
 export const scripted = async (

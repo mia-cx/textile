@@ -2,16 +2,17 @@
 // and run records. Workers-safe, so central on Cloudflare manages workflows as bot hosts do; what
 // differs is passed in: how a revision is bundled and probed, and what follows a change.
 import { ValidationError } from '@textile/core'
-import type {
-  ChangeSource,
-  EnabledRevision,
-  Feature,
-  PendingSchedule,
-  RecordedWorkflowRun,
-  SecretSummary,
-  Storage,
-  WorkflowGrants,
-  WorkflowRevision,
+import {
+  type ChangeSource,
+  type EnabledRevision,
+  type Feature,
+  type PendingSchedule,
+  type RecordedWorkflowRun,
+  type SecretSummary,
+  type Storage,
+  termsOf,
+  type WorkflowGrants,
+  type WorkflowRevision,
 } from '@textile/storage'
 import {
   type Bundler,
@@ -79,6 +80,8 @@ export interface WorkflowCaller {
   readonly via: ChangeSource
   /** The client grant of the agent that made the call, recorded with a revision it publishes. */
   readonly grantId?: string | undefined
+  /** The GitHub repository and commit a deploy came from, recorded with what it publishes and enables. */
+  readonly commit?: string | undefined
 }
 
 export interface WorkflowListing {
@@ -109,6 +112,13 @@ export interface WorkflowListing {
     readonly soonest: ReadonlyArray<PendingSchedule>
   }
   readonly changes: Awaited<ReturnType<Storage['changeLog']>>
+}
+
+/** `WorkflowManager` where a listing may name the workflows alone, as for a deploy from GitHub. */
+export interface DeployManager extends Omit<WorkflowManager, 'list'> {
+  readonly list: (
+    botId: string,
+  ) => Promise<Pick<WorkflowListing, 'workflows'> & Partial<WorkflowListing>>
 }
 
 /** What an agent does with a bot's workflows, wherever it's served. */
@@ -160,13 +170,14 @@ export interface WorkflowManager {
    * Run a revision, the latest by default, on the bot's events. `applicationFlags` are the bot
    * application's, which decide whether Discord allows its privileged intents. With the dispatch
    * Worker, the revision's user Worker is uploaded first: when that fails, the revision that ran
-   * before keeps running.
+   * before keeps running. `check` throws to refuse the very revision that would run.
    */
   readonly enable: (
     caller: WorkflowCaller,
     name: string,
     revision: number | undefined,
     applicationFlags: number,
+    check?: (revision: WorkflowRevision) => Promise<void>,
   ) => Promise<WorkflowRevision>
   readonly disable: (caller: WorkflowCaller, name: string) => Promise<void>
   readonly delete: (caller: WorkflowCaller, name: string) => Promise<void>
@@ -185,7 +196,7 @@ export interface WorkflowManagerOptions {
   readonly probe: (caller: WorkflowCaller, bundle: string) => Promise<ScriptOutcome>
   /** Find what publishing warns about in a source. */
   readonly scan: (source: string) => Promise<SourceScan>
-  readonly secrets: Pick<SecretVault, 'set' | 'delete' | 'list'>
+  readonly secrets: Pick<SecretVault, 'set' | 'delete' | 'list' | 'sealTerms'>
   /** The dispatch Worker, which serves bots' databases and runs enabled revisions as user Workers. */
   readonly dispatch?: Pick<Dispatch, 'query' | 'deploy' | 'retire'> | undefined
   /** The dispatch Worker's hostname for Discord Activities; only with `dispatch`. */
@@ -392,7 +403,8 @@ export const makeWorkflowManager = ({
           `source: add a listener with client.on(), for one of ${[...WORKFLOW_EVENTS].join(', ')}, or ${SCHEDULE_EVENT}; or answer HTTP requests with export default { fetch(request) { ... } }.`,
         )
       }
-      return storage.publishWorkflow({
+      const files = checked?.files ?? []
+      const published = await storage.publishWorkflow({
         botId: caller.botId,
         name,
         source,
@@ -406,11 +418,20 @@ export const makeWorkflowManager = ({
         settings: checkSettings(declared.settings),
         secrets: declaredSecrets,
         database,
-        ...(checked === undefined ? {} : { activity: checked.files }),
+        activity: files,
         actorId: caller.actorId,
         via: caller.via,
         grantId: caller.grantId,
+        commit: caller.commit,
       })
+      // Storage numbers the revision, so it's sealed just after, from what was published here and
+      // not what storage says it holds.
+      const terms = termsOf({ bundle, source, grants, secrets: declaredSecrets, database }, files)
+      const seal = await secrets.sealTerms(published, terms)
+      if (!(await storage.sealRevision(published.workflowId, published.revision, null, seal))) {
+        throw invalid(`Workflow ${name} was deleted or replaced while it was being published.`)
+      }
+      return { ...published, seal }
     },
 
     activityTarget: activityTargetOf,
@@ -493,7 +514,7 @@ export const makeWorkflowManager = ({
       }
     },
 
-    enable: async (caller, name, requested, applicationFlags) => {
+    enable: async (caller, name, requested, applicationFlags, check) => {
       const revision = await storage.loadWorkflowRevision(caller.botId, name, requested)
       if (revision === undefined) {
         throw invalid(
@@ -503,6 +524,7 @@ export const makeWorkflowManager = ({
           'name: list workflows with discord_workflow_list.',
         )
       }
+      await check?.(revision)
       const refused = PRIVILEGED.filter(
         ([, intent, flags]) =>
           (revision.intents & intent) !== 0 && (applicationFlags & flags) === 0,
@@ -550,10 +572,11 @@ export const makeWorkflowManager = ({
         caller.via,
         // The one checked above, never another published under its name meanwhile.
         revision.workflowId,
+        caller.commit,
       )
       if (!enabled) {
         throw invalid(
-          `Workflow ${name} was deleted or replaced while it was being enabled.`,
+          `Workflow ${name}, or its revision ${revision.revision}, was deleted or replaced while it was being enabled.`,
           'name: list workflows with discord_workflow_list, then enable it again.',
         )
       }

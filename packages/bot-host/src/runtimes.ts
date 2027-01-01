@@ -1,8 +1,10 @@
 import {
   type BotRanAs,
   type BotRequest,
+  type ShardServers,
   type Storage,
   shardLease,
+  shardOfGuild,
   type VoiceOptOutChange,
 } from '@textile/storage'
 import { shardOwner } from './assign.ts'
@@ -16,6 +18,7 @@ import {
   type SessionStartLimit,
 } from './identify.ts'
 import { createLeases } from './leases.ts'
+import { createServerList, type ShardServerList } from './servers.ts'
 import { type Presence, type Shard, type ShardSession, startShard } from './shard.ts'
 import {
   type Handoff,
@@ -54,9 +57,8 @@ const intentsOf = (bot: KnownBot) => VOICE_INTENTS | bot.intents
  */
 const PIN_MS = 2 * JOIN_TIMEOUT_MS
 const PIN_LEASE = 'pin:'
-/** Discord sends a server's events on shard (guild_id >> 22) % shard_count. */
-const shardOfGuild = (guildId: string, shardCount: number) =>
-  Number((BigInt(guildId) >> 22n) % BigInt(shardCount))
+/** The most of a bot's servers Discord's REST API lists at once. */
+const SERVERS_PER_PAGE = 200
 /**
  * A server's shard a voice asked for, and when it last asked. The shard is unknown until this
  * host knows the bot's shard count.
@@ -66,7 +68,7 @@ interface Pin {
   at: number
 }
 
-/** How long `GET /gateway/bot` may take before it counts as failed and is retried. */
+/** How long a read of Discord's REST API may take before it counts as failed and is retried. */
 const GATEWAY_BOT_TIMEOUT_MS = 15_000
 
 const LIFECYCLE = 'lifecycle:'
@@ -107,6 +109,12 @@ export interface BotRuntimesOptions {
     slice: GatewaySlice | undefined,
     id: string | undefined,
   ) => void
+  /**
+   * Finishes the dispatches handed to `onDispatch`. Called as this host closes, once no shard here
+   * receives more and before its leases go, since the next host resumes past every one of them.
+   * This host serves its bots meanwhile, for as long as its leases last: about 10 seconds.
+   */
+  readonly drain?: () => Promise<void>
   /** Each bot's Gateway cache, which every dispatch updates. A 4 MiB one per bot by default. */
   readonly cache?: GatewayCache
   /**
@@ -208,6 +216,7 @@ interface Running {
   readonly token: string
   readonly shardCount: number
   readonly shard: Shard
+  readonly servers: ShardServerList
   /** The intents and presence storage last gave the shard. */
   intents: number
   presence: string | null
@@ -246,6 +255,7 @@ export const createBotRuntimes = ({
   owns = () => true,
   handoff,
   onWorkflowsChanged,
+  drain,
 }: BotRuntimesOptions): BotRuntimes => {
   const hostLease = `${HOST_LEASE}${self}`
   /** Shards this host runs, by lease name. */
@@ -264,6 +274,8 @@ export const createBotRuntimes = ({
   >()
   /** Pending retries of bringing a bot online, by bot, and of `reshard`, by shard lease. */
   const onlineRetries = new Map<string, () => void>()
+  /** Pending retries of `listServers`, by shard lease. */
+  const listRetries = new Map<string, () => void>()
   /** The online bots as of the last pass, by bot. */
   let known = new Map<string, KnownBot>()
   /**
@@ -274,6 +286,8 @@ export const createBotRuntimes = ({
   /** Bots `hold` last said enabled workflows hold, as this host's workflow host keeps them. */
   const holding = new Set<string>()
   let closed = false
+  /** The one shutdown, which every `close` waits for. */
+  let closing: Promise<void> | undefined
 
   const optOutChanged = ({ scope, userId, optedOut }: VoiceOptOutChange) => {
     if ('everywhere' in scope) {
@@ -294,6 +308,20 @@ export const createBotRuntimes = ({
     log,
     changed: optOutChanged,
   })
+  /**
+   * Which of `servers` the bot of each shard here is in, for storage. Says nothing of a shard whose
+   * lease this host lost, or whose servers it doesn't know yet. One between connections still counts:
+   * its next session replays what it missed.
+   */
+  const serversAmong = (servers: ReadonlyArray<string>): ShardServers =>
+    Object.fromEntries(
+      [...running]
+        .filter(([name, run]) => run.servers.known() && leases.holds(name))
+        .map(([name, { servers: list, shardId, shardCount }]) => [
+          name,
+          servers.filter((id) => shardOfGuild(id, shardCount) === shardId && list.has(id)),
+        ]),
+    )
   let feedLive = false
   /** The feed was live before, so bot changes may have gone unheard since. */
   let feedLost = false
@@ -303,6 +331,7 @@ export const createBotRuntimes = ({
   const watching = storage
     .watch({
       optOutChanged,
+      serversAmong,
       botChanged: (change) => {
         void tick()
         if (change.workflows) onWorkflowsChanged?.(change.bot)
@@ -630,8 +659,51 @@ export const createBotRuntimes = ({
     await tick()
   }
 
+  /**
+   * List the servers of `run`'s bot from Discord's REST API, `SERVERS_PER_PAGE` at a time, since a
+   * resumed session never names them. After a failure it goes on from `listed` in a minute, so a
+   * rate limit only slows a long list down. Stops once a READY named them, or the shard left.
+   */
+  const listServers = async (
+    name: string,
+    run: Running,
+    listed: ReadonlyArray<string> = [],
+  ): Promise<void> => {
+    const over = () => closed || running.get(name) !== run || run.servers.known()
+    if (over()) return
+    let page: ReadonlyArray<string>
+    try {
+      const response = await discordFetch(
+        `${DISCORD_API_URL}/users/@me/guilds?limit=${SERVERS_PER_PAGE}&after=${listed.at(-1) ?? 0}`,
+        {
+          headers: { authorization: `Bot ${run.token}` },
+          signal: AbortSignal.timeout(GATEWAY_BOT_TIMEOUT_MS),
+        },
+      )
+      if (!response.ok) throw new Error(`Discord answered with ${response.status}`)
+      // Read here too, since an answer that is no list would otherwise end the whole host.
+      const servers = (await response.json()) as ReadonlyArray<{ readonly id: string }>
+      page = servers.map(({ id }) => id)
+    } catch (cause) {
+      if (over()) return
+      log(`Listing bot ${run.botId}'s servers failed: ${reason(cause)}. Retrying in a minute.`)
+      listRetries.set(
+        name,
+        clock.schedule(() => {
+          listRetries.delete(name)
+          void listServers(name, run, listed)
+        }, RETRY_MS),
+      )
+      return
+    }
+    const all = [...listed, ...page]
+    if (page.length === SERVERS_PER_PAGE) return listServers(name, run, all)
+    run.servers.list(all)
+  }
+
   const start = (name: string, bot: OnlineVaultBot, shardId: number) => {
     const { botId, token, shardCount } = bot
+    const servers = createServerList()
     // The shard identifies afresh rather than resume a session with other intents, or a stale one.
     const session = bot.sessions.get(shardId)
     const madeWith = tokenMark(token)
@@ -650,6 +722,7 @@ export const createBotRuntimes = ({
         log(`Bot ${botId} is online on shard ${shardId} of ${shardCount}.`)
       },
       onDispatch: (event, data, id) => {
+        servers.hear(event, data)
         const slice = cache.apply(botId, shardId, event, data)
         voices.get(botId)?.voice.dispatch(shardId, event, data)
         if (event === 'INTERACTION_CREATE' && consent.answer(botId, data)) return
@@ -690,11 +763,14 @@ export const createBotRuntimes = ({
       token,
       shardCount,
       shard,
+      servers,
       ...gatewayOf(bot),
       ready: false,
     }
     if (bot.presence !== null) shard.updatePresence(JSON.parse(bot.presence))
     running.set(name, run)
+    // Beside the connection, so a shard that moved here, or can't connect, is known within a moment.
+    void listServers(name, run)
   }
 
   const gatewayOf = (bot: KnownBot) => ({ intents: bot.intents, presence: bot.presence })
@@ -924,12 +1000,14 @@ export const createBotRuntimes = ({
 
   /** Take the requests waiting in storage. */
   const takeRequests = async () => {
-    const requests = await storage.takeBotRequests().catch((cause) => {
+    const now = clock.date()
+    const until = now + RETRY_MS
+    const requests = await storage.takeBotRequests({ now, until }).catch((cause) => {
       log(`Taking requests to bring bots online failed: ${reason(cause)}`)
       return []
     })
     // Beside the pass, which would otherwise wait on Discord; each starts another once it's done.
-    for (const request of requests) void accept(request)
+    for (const request of requests) void accept(request, until)
   }
 
   /**
@@ -1133,12 +1211,12 @@ export const createBotRuntimes = ({
   /**
    * A request storage holds for the bot: an agent call central recorded with a token, run as `use`
    * runs one here, or, without one, a bot held online or an agent acting as it, which bring it online
-   * on its stored token. A token isn't stored until this host has checked it with Discord, asking
-   * again each minute while Discord can't say. A bot has one request at a time, so a token that turns
-   * out bad may have joined one that needed none, which still counts: anyone can call with a forgery.
+   * on its stored token. A token isn't stored until this host has checked it with Discord. A bot has
+   * one request at a time, so a token that turns out bad may have joined one that needed none, which
+   * still counts: anyone can call with a forgery. Rejects while the token is neither stored nor
+   * refused, as when Discord can't say or storage fails.
    */
-  const accept = async (request: BotRequest): Promise<void> => {
-    const { botId, handoff: sealed, byAgent } = request
+  const answer = async ({ botId, handoff: sealed, byAgent }: BotRequest): Promise<void> => {
     const onStoredToken = async () => {
       await wake(botId, undefined, byAgent)
       if (!known.has(botId)) await tick()
@@ -1152,22 +1230,27 @@ export const createBotRuntimes = ({
       log(`Bot ${botId}: opening an agent call's token failed: ${reason(cause)}`)
       return onStoredToken()
     }
-    try {
-      if (await isBot(botId, token)) return await use(botId, token)
+    if (!(await isBot(botId, token))) {
       log(`Bot ${botId}: Discord refused the token an agent call gave for it.`)
-      return await onStoredToken()
+      return onStoredToken()
+    }
+    await use(botId, token)
+    // `use` only logs a failed write, so storage says whether it has the token.
+    if ((await vault.load(botId))?.token !== token) throw new Error("the token wasn't stored")
+  }
+
+  /**
+   * Answer a request this host has taken until `until`, then remove it from storage. One it can't
+   * answer stays there, for whichever host makes a pass after `until`, even once this one is gone.
+   */
+  const accept = async (request: BotRequest, until: number): Promise<void> => {
+    try {
+      await answer(request)
+      await storage.finishBotRequest(request, until)
     } catch (cause) {
       if (closed) return
       log(
-        `Bot ${botId} is offline: checking an agent call's token with Discord failed: ${reason(cause)}. Retrying in a minute.`,
-      )
-      onlineRetries.get(botId)?.()
-      onlineRetries.set(
-        botId,
-        clock.schedule(() => {
-          onlineRetries.delete(botId)
-          void accept(request)
-        }, RETRY_MS),
+        `Bot ${request.botId}: answering an agent call's request for it failed: ${reason(cause)}. Retrying in a minute.`,
       )
     }
   }
@@ -1178,7 +1261,8 @@ export const createBotRuntimes = ({
   return {
     use,
     own,
-    serves: (botId) => !closed && leases.holds(restLease(botId)),
+    // While closing too, until the leases go: accepted events still run on the bot's limiter.
+    serves: (botId) => leases.holds(restLease(botId)),
     hold: async (botId, intents) => {
       if (closed) return
       if (intents === undefined) holding.delete(botId)
@@ -1261,34 +1345,47 @@ export const createBotRuntimes = ({
       if (intents === undefined) holding.delete(botId)
       else holding.add(botId)
     },
-    close: async () => {
-      closed = true
-      cancelLoop()
-      await ticking
-      for (const cancel of onlineRetries.values()) cancel()
-      onlineRetries.clear()
-      for (const { cancel } of gates.values()) cancel()
-      gates.clear()
-      // Voice cannot move between processes, so bots leave their voice channels first.
-      for (const { voice } of voices.values()) voice.close()
-      for (const run of running.values()) halt(run)
-      running.clear()
-      voices.clear()
-      // Sessions only: the next agent call makes a token or online-state write again.
-      await sessionWrites()
-      // One last try at failed writes, so the next host starts from the newest state.
-      for (const { botId, shardId, session, hold } of retries.values()) {
-        saveSession(botId, shardId, session, hold)
-      }
-      await sessionWrites()
-      for (const { cancel } of retries.values()) cancel()
-      retries.clear()
-      // Other hosts take this host's shards and bots as soon as its leases are gone; if releasing
-      // fails, once they expire.
-      await leases
-        .close()
-        .catch((cause) => log(`Releasing this host's leases failed: ${reason(cause)}`))
-      await (await watching)()
+    close: () => {
+      closing ??= (async () => {
+        closed = true
+        cancelLoop()
+        await ticking
+        for (const cancel of onlineRetries.values()) cancel()
+        onlineRetries.clear()
+        for (const cancel of listRetries.values()) cancel()
+        listRetries.clear()
+        for (const { cancel } of gates.values()) cancel()
+        gates.clear()
+        // Voice cannot move between processes, so bots leave their voice channels first.
+        for (const { voice } of voices.values()) voice.close()
+        for (const run of running.values()) halt(run)
+        running.clear()
+        voices.clear()
+        // Sessions only: the next agent call makes a token or online-state write again.
+        await sessionWrites()
+        // One last try at failed writes, so the next host starts from the newest state.
+        for (const { botId, shardId, session, hold } of retries.values()) {
+          saveSession(botId, shardId, session, hold)
+        }
+        await sessionWrites()
+        for (const { cancel } of retries.values()) cancel()
+        retries.clear()
+        if (drain !== undefined) {
+          // The passes that renew the leases have stopped, so this buys the drain its time. Not
+          // waited for: storage may be slow, and a renewal after the release below does nothing.
+          void leases
+            .renew()
+            .catch((cause) => log(`Renewing this host's leases failed: ${reason(cause)}`))
+          await drain()
+        }
+        // Other hosts take this host's shards and bots as soon as its leases are gone; if releasing
+        // fails, once they expire.
+        await leases
+          .close()
+          .catch((cause) => log(`Releasing this host's leases failed: ${reason(cause)}`))
+        await (await watching)()
+      })()
+      return closing
     },
   }
 }

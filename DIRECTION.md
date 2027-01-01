@@ -3,36 +3,40 @@
 Textile is a Discord bot platform for agents, served over MCP. Agents drive their own bots
 through it: Discord API calls, online presence, automations, voice, and one-off scripts. Textile
 hosts no inference; it relays Discord to agents and runs agent-written code. Project code uses
-the MCX License v1.0; third-party materials retain their original licenses.
+the Mozilla Public License 2.0; third-party materials retain their original licenses.
 
 Textile is headed for a public, paid product with a free tier, billed through Discord itself.
 It is written first for people building AI agents, then for the Discord communities they serve.
 Discord is the only identity provider, enterprise included: the whole platform builds on
 Discord, so people sign in, join the waitlist, and pay there, and Textile runs no separate auth.
-Access widens in rounds: staging is internal, then a closed alpha of people the owner invites by hand.
+Access widens in rounds: staging is internal, then a closed alpha of people who join by invite link or whom
+the owner adds by hand.
 The public site at `textile.cx` lets anyone sign in with Discord; until they are invited, it tells
 them they don't have access yet and where to follow progress.
 
 ## Access
 
-Every MCP, voice, and management request supplies a relay OAuth bearer credential and a separate
-`X-Discord-Bot-Token` header. Textile validates both with Discord and acts as the supplied bot.
-Inbound workflow routes (`/workflows/<bot ID>/<name>`) are the exception: they reach the
-workflow without relay auth, and each handler authenticates its own callers. OAuth identifies a
-human; possession of the bot token determines bot access, not that human's guild permissions.
-Anyone holding relay OAuth and a bot's token manages that bot's workflows; the acting human is
-recorded.
+Every MCP, voice, and management request supplies a relay OAuth bearer credential, which names a
+person and the client they connected. Inbound workflow routes (`/workflows/<bot ID>/<name>`) are the
+exception: they reach the workflow without relay auth, and each handler authenticates its own callers.
 
-That header is being replaced by registered bots (#128), so agents never hold a bot token. A
-person registers a bot once by handing Textile its token. Textile accepts it only if Discord
-names them the application's owner or a member of its team. Textile stores the token encrypted,
-and one person can register many bots. At sign-in, the MCP client's confirm page lets them
-choose which bots the client may act as, and the relay token is bound to those application IDs.
-Each call names its bot by application ID, so agents switch bots per call. If the grant names
-exactly one bot, that bot is the default. Local stdio keeps the caller's environment token.
+Agents need no bot token. A person registers a bot once by handing Textile its token, which Textile
+stores encrypted; one person can register many. As they connect a client, the confirm page lets them
+choose which of the bots they manage it may act as, and the client's grant names those. Each call
+names its bot by application ID, so agents switch bots per call, and a grant of exactly one bot needs
+no name. Who manages a bot is Discord's answer, asked as the agent acts, so access follows the
+application's owner and team as they change. The acting human is recorded.
 
-A user-ID allowlist gates login and every authenticated request. v1 serves allowlisted friends:
-the platform features (stored tokens, workflows, scripts, voice) require a configured allowlist,
+A client may still send a bot's token as `X-Discord-Bot-Token`. Then possession of the token decides,
+not the client's grant or that human's guild permissions. Local stdio keeps the caller's environment
+token.
+
+Login and every authenticated request need access, which a person has by the operator's user-ID
+allowlist or by having joined through an invite link. An invite is spent only when someone new gets in,
+and someone removed stays out whatever link they open. People with access have a link of their own, and
+the owner makes named ones to see which post or channel brings people in (#356).
+
+The platform features (stored tokens, workflows, scripts, voice) require a configured allowlist,
 and an unset list never opens them to every Discord user. The hosted deployment's operator-managed
 list includes accepted developer-Team members and explicitly approved additional accounts.
 Preserve those additions during Team resyncs, and keep user IDs outside Git.
@@ -48,7 +52,7 @@ and serialise refreshes with a lock file, and every other machine signs in separ
 ## Architecture
 
 - **The auth server** (a Cloudflare Worker) is the OAuth server for MCP clients and the website:
-  client registration, Discord sign-in, relay tokens, and the allowlist. A sign-in in progress keeps
+  client registration, Discord sign-in, relay tokens, the allowlist, and invites. A sign-in in progress keeps
   no state. With storage, each agent a person connects has a client grant there, which its relay
   tokens name and every request is checked against, so a person can revoke one agent at once. An
   unreadable grant answers 503, never as signed out.
@@ -56,8 +60,9 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   their email in D1, kept only to send one email when they get access. It runs on `textile.cx`
   before the rest of the platform, so the waitlist opens without bot hosts.
 - **Central** is the auth server Worker: given `BOT_HOSTS`, it also serves MCP, `/voice`, and
-  workflow HTTP routes. It checks each relay token as it issued it, decodes the bot ID from the
-  bot token, and routes to the bot host that owns the bot by rendezvous hashing over `BOT_HOSTS`.
+  workflow HTTP routes. It checks each relay token as it issued it, reads the bot's ID from the
+  call or a supplied token, and routes to the bot host that owns the bot by rendezvous hashing over
+  `BOT_HOSTS`.
   It holds no tokens. MCP is stateless here, so it needs no Durable Object. Central runs the
   Discord API tools itself, calling Discord through the broker; voice reaches the owning bot host
   through the Cloudflare Tunnel. Workers VPC, which would reach bot hosts without the Tunnel, was
@@ -65,7 +70,7 @@ and serialise refreshes with a lock file, and every other machine signs in separ
 - **Bot hosts** (trusted) own bots: the encrypted stored token, the bot's single REST rate
   limiter, voice, the capability broker, and workflow dispatch. Gateway shards spread across bot
   hosts under leases. Each shard's resume state is stored, so another host resumes it after
-  failover, with missed events replayed.
+  failover, with missed events replayed. A host told to stop first finishes the events it accepted.
 - **Runners** execute agent code where there is no Workers for Platforms: local stdio's scripts, and
   Textile that people host themselves. A bot host with the dispatch Worker starts none, so
   production and staging run no agent code on Google. Miniflare can't replace them, since it only
@@ -103,7 +108,15 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   enabling an older revision the same way. Each workflow keeps its newest 30 revisions plus the
   one enabled, and a revision older than those is deleted once it stops running. A disabled or
   deleted workflow's Workers go at once, a replaced revision's after a short grace for runs in
-  flight, and an hourly sweep deletes any Worker no enabled revision uses.
+  flight, and an hourly sweep deletes any Worker no enabled revision uses. Publishing seals what a
+  revision is and may do, and the dispatch Worker runs only what the seal says
+  (`apps/docs/research/revision-seals.md`). Revisions from before seals still run until the owner has
+  sealed them and turned `SEALED_REVISIONS_ONLY` on. Every run evaluates the code afresh, so nothing
+  in memory passes from one run to the next.
+- **Settings.** A workflow declares its per-server settings with `defineSettings`, which publishing
+  reads. People with Manage Server change them with the feature's own command or at
+  `textile.cx/servers`, and Textile asks Discord whether they have it as they do. Which servers a bot
+  is in, its bot host says from memory: Textile stores no such list.
 - **Database.** Each bot gets its own D1 database, which every workflow that declares it shares
   through D1's own API, for real data like tables and ledgers; `db.batch()` commits as one
   transaction. Textile creates it the first time a workflow declares it, and agents query and
@@ -126,7 +139,7 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   operations need an explicit grant. The broker matches each raw REST call to a catalog operation,
   checks the grant, and swaps in the real token. Egress reaches granted public hosts only: every
   resolved address and redirect target is checked, and private, loopback, and link-local ranges
-  are refused.
+  are refused. A workflow's grants also name each connected agent it may message.
 - **Voice.** A bidirectional voice WebSocket relays Discord voice per speaker, with DAVE
   encryption, in Opus or PCM16. Agents bring their own speech-to-speech or local models. Receiving
   always posts a notice first, in which the bot may say how it uses the audio, and whose buttons let
@@ -137,7 +150,8 @@ and serialise refreshes with a lock file, and every other machine signs in separ
   which speaks the Agent Client Protocol, so any harness works and none is special. It holds a
   WebSocket to the bot's broker object, and a workflow hands it messages by name with
   `agents.connect`; it answers in Discord through the MCP tools. The script itself takes messages
-  only from the person signed in there, since they steer an agent on that computer. Textile stores
+  only from the person signed in there, since they steer an agent on that computer, and the broker
+  checks that a message's author is the person whose event the run handles. Textile stores
   none, so a message for an agent that's away is refused, not kept.
 
 Every cataloged operation carries hand-maintained Discord permission metadata cited from
@@ -164,11 +178,13 @@ deploy API; the MCP tools are one client of it, and no client sends a whole bot 
   author's own files into one module, and Textile installs the packages and builds the bundle, so
   every client produces the same revision.
 - **Trusted publishing.** `textile login` uses the same browser sign-in and consent as MCP. CI
-  holds no Textile secret: a bot trusts a repo and branch, and Actions present GitHub's OIDC
-  token, as npm and PyPI do. A scoped deploy token covers other CI. Trusting a repo sets the most
-  it may grant; a publish asking for more waits for a human on textile.cx, and the audit log
-  records the publisher as the repo and commit. An agent maintaining a repo of workflows works
-  through PRs to that branch.
+  holds no Textile secret: a person trusts a repo, branch, and workflow file for a bot on
+  textile.cx, and Actions present GitHub's OIDC token with each request, on `push` and
+  `workflow_dispatch` only. Trusting a repo sets the most its workflows may use. A publish asking for
+  more, or replacing a workflow the repo didn't deploy, waits for a human on textile.cx, and the audit
+  log records the publisher as the repo and commit. An agent maintaining a repo of workflows works
+  through PRs to that branch. A scoped deploy token for other CI comes when someone needs it. The
+  design is in `apps/docs/research/github-deploys.md`.
 - **`discordjs_compat`.** Workflows import plain `discord.js`. As `nodejs_compat` does for
   `node:` modules in workerd, a compatibility flag maps `discord.js` and `@discordjs/*` imports
   to Textile's build: upstream code where it works, Workers-native versions of the Gateway client,
@@ -177,10 +193,13 @@ deploy API; the MCP tools are one client of it, and no client sends a whole bot 
   never change a published revision. The compat matrix in the docs lists what works, what is
   replaced, and what is refused.
 - **Bot environments.** Dev, staging, and production per bot, each its own Discord application,
-  with dev tunnels that run local code against live events and reload on save.
-- **Types and bindings.** Published TypeScript types for every hook (Gateway events, cron, HTTP
-  routes) and a typed `env` whose bindings (KV, schedules, routes, the Discord client) each bot
-  declares, as `@cloudflare/workers-types` and `wrangler.toml` do for Workers.
+  picked with `--env`.
+- **Local development.** `textile dev` deploys to the dev bot, then runs its workflows on the
+  developer's computer against live events, under the deployed grants, and reloads on save. The
+  computer never gets the bot's token or stored secrets, and uses a local database and secrets file.
+  While it's away, the deployed code runs. The design is in `apps/docs/research/local-development.md`.
+- **Types and bindings.** The CLI writes TypeScript types for every hook (Gateway events, cron, HTTP
+  routes). KV, schedules, secrets, and the database are typed imports from `textile`.
 
 ## Environments and deployment
 
@@ -200,8 +219,7 @@ behind it too, and `textile.cx` is public. Every push to `main` deploys
 to staging what it changed since the last deploy, and a release deploys production's Workers, then
 its bot hosts, from one commit. CI checks only what a push affects; a release always runs everything.
 Both sign in to GKE through Workload Identity Federation with no key; `ops/production.md` has the
-setup. Production serves the platform from the first release after that setup; until then
-`textile.cx` has only the site, sign-in and the waitlist. The two environments share a Cloudflare
+setup. The two environments share a Cloudflare
 account and the Discord application people sign in with, but no database, namespace, or key of
 Textile's own, and a bot belongs to one of them at a time. Olympus no
 longer runs Textile staging; its retired copy keeps only its data.
@@ -249,7 +267,7 @@ recovery decision. `PLAN.md` describes that historical design.
   already locks the staging hostname to the owner, since staging runs `main` before release and
   holds real bot tokens: people sign in through Access, MCP clients and the website send an
   Access service token, and only workflow routes bypass it, as their handlers authenticate their
-  own callers. Discord sign-in and the allowlist still apply behind it.
+  own callers. Discord sign-in and the access check still apply behind it.
 - The website at `textile.cx`: one SvelteKit app on Cloudflare Workers for marketing, docs, and the
   dashboard, where humans manage their bots and workflows beside the agents that do so over MCP.
   The dashboard is a hosting console in the manner of Cloudflare's or Vercel's, not a bot's settings
@@ -263,7 +281,9 @@ recovery decision. `PLAN.md` describes that historical design.
   for a bot's managers, not its agent, so they need their own credential first: a per-bot
   dashboard key plus which Discord users may manage the bot where, checked by the auth server.
   Never hand a dashboard the bot token.
+- Long term, not now: bots for other chat platforms, on the same infrastructure. Two decisions above would
+  need another look first: Discord as the only sign-in, and billing through Discord.
 - Real-Discord smoke tests: voice send and receive, and a workflow.
 - Renaming the repository, packages, and deployment to Textile.
-- Before public sign-up: quotas, billing, abuse handling, and a way to change the vault key without
-  losing stored tokens (#315).
+- Before public sign-up: quotas, with a limit per person on scripts and publishes; billing; abuse
+  handling; and separate keys for Cloudflare's and Google's copies of stored bot tokens (#346).

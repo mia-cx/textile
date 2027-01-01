@@ -112,9 +112,12 @@ export const savedBotToken = async () =>
     await readFile(join(configDirectory(), 'bot.env'), 'utf8').catch(() => ''),
   )?.[1]
 
-/** Run `task` while holding a lock file shared by every bridge using this login. */
-const locked = async <A>(task: () => Promise<A>): Promise<A> => {
-  const lock = `${loginPath()}.lock`
+/**
+ * Run `task` while holding the lock file of the login saved at `file`, which every bridge that
+ * refreshes it and every sign-in that replaces it take in turn.
+ */
+export const locked = async <A>(file: string, task: () => Promise<A>): Promise<A> => {
+  const lock = `${file}.lock`
   for (;;) {
     try {
       await writeFile(lock, String(process.pid), { flag: 'wx', mode: 0o600 })
@@ -141,7 +144,7 @@ const locked = async <A>(task: () => Promise<A>): Promise<A> => {
  * take turns: whoever finds login.json already rotated uses that result instead.
  */
 const refresh = (stale: Login) =>
-  locked(async () => {
+  locked(loginPath(), async () => {
     const current = await readLogin()
     if (current.refresh_token !== stale.refresh_token) return current
     const response = await fetch(new URL('/token', current.resource), {
@@ -162,7 +165,7 @@ const refresh = (stale: Login) =>
     if (!response.ok) {
       if ((await refusalOf(response)).error !== 'invalid_grant')
         throw new RelayError(`Discord login refresh failed (HTTP ${response.status}).`)
-      // A sign-in with --replace does not take the lock and may have rotated the file meanwhile.
+      // Someone may have moved a login made on another machine here meanwhile, without the lock.
       const latest = await readLogin()
       if (latest.refresh_token !== current.refresh_token) return latest
       throw new SignInError('Discord login expired. Run the login helper again.')
@@ -195,6 +198,52 @@ const refresh = (stale: Login) =>
 export interface ActingAs {
   readonly botToken?: string | undefined
   readonly botId?: string | undefined
+  /** Set in a GitHub Actions deploy, which has no login: its repository proves itself instead. */
+  readonly github?: GithubDeploy | undefined
+}
+
+/** Where a deploy from GitHub Actions goes, and the bot it's for. */
+export interface GithubDeploy {
+  /** The relay's MCP URL. */
+  readonly resource: string
+  readonly botId: string
+}
+
+/** How long GitHub may take to give a token. */
+const GITHUB_TIMEOUT_MS = 15_000
+
+/** A token GitHub signs that says which repository and commit this job runs for, for `audience` only. */
+const githubToken = async (audience: string) => {
+  const { ACTIONS_ID_TOKEN_REQUEST_URL: url, ACTIONS_ID_TOKEN_REQUEST_TOKEN: bearer } = process.env
+  if (!url || !bearer) {
+    throw new RelayError(
+      "This job can't ask GitHub for a token. Give it `id-token: write` under `permissions`.",
+    )
+  }
+  const response = await fetch(`${url}&audience=${encodeURIComponent(audience)}`, {
+    headers: { authorization: `Bearer ${bearer}` },
+    signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
+  }).catch(() => undefined)
+  const answer = (await response?.json().catch(() => undefined)) as { value?: string } | undefined
+  if (response?.ok && typeof answer?.value === 'string') return answer.value
+  throw new RelayError(
+    `GitHub gave this job no token (${response ? `HTTP ${response.status}` : 'no answer'}). Run it again.`,
+  )
+}
+
+/** The response `send` gets as this job's repository. Each token works once, so each request takes one. */
+const asRepository = async (
+  send: (resource: string, headers: Record<string, string>) => Promise<Response>,
+  { resource, botId }: GithubDeploy,
+) => {
+  const token = await githubToken(`${new URL(resource).origin}/bots/${botId}`)
+  const response = await send(resource, {
+    authorization: `Bearer ${token}`,
+    ...(await accessHeaders()),
+  })
+  if (![401, 403, 429, 503].includes(response.status)) return response
+  const { error_description: description } = await refusalOf(response)
+  throw new RelayError(description ?? `Textile refused this deploy (HTTP ${response.status}).`)
 }
 
 /** Why the relay refused with 403, from the code its body names, for the person running the script. */
@@ -203,7 +252,7 @@ const refused = (
   sentToken: boolean,
 ) => {
   if (error === 'access_denied')
-    return 'Discord account is not on the relay allowlist. Ask the operator for access.'
+    return 'This Discord account has no access. Open an invite link and sign in there, or ask the operator.'
   if (error === 'invalid_bot_token' && !sentToken)
     return "This relay needs your bot's token. Save it in bot.env, as the setup instructions describe."
   // The relay writes a description for the person when their login may not act as the bot.
@@ -220,8 +269,9 @@ const refused = (
  */
 export const signedIn = async (
   send: (resource: string, headers: Record<string, string>) => Promise<Response>,
-  { botToken, botId }: ActingAs = {},
+  { botToken, botId, github }: ActingAs = {},
 ) => {
+  if (github !== undefined) return asRepository(send, github)
   const login = await savedLogin()
   const bot = botId === undefined ? (botToken ?? (await savedBotToken())) : undefined
   const access = await accessHeaders()
@@ -256,11 +306,54 @@ export interface McpRequestOptions extends ActingAs {
   readonly timeoutMs?: number | undefined
 }
 
+/** A JSON-RPC message to send, as far as it's read here. */
+interface OutgoingMessage {
+  readonly jsonrpc?: string
+  readonly id?: string | number | null
+  readonly method?: string
+  readonly params?: Readonly<Record<string, unknown>> & {
+    readonly arguments?: object
+    readonly _meta?: Readonly<Record<string, unknown>>
+  }
+}
+
+/** Where a request says which protocol version it speaks, from 2026-07-28 on. */
+const VERSION_META_KEY = 'io.modelcontextprotocol/protocolVersion'
+/** The parameter each method's `Mcp-Name` header repeats. */
+const NAME_PARAMS = new Map([
+  ['tools/call', 'name'],
+  ['prompts/get', 'name'],
+  ['resources/read', 'uri'],
+])
+/** What a header holds as it is; anything else goes in base64. */
+const HEADER_TEXT = /^(?!=\?base64\?)[!-~](?:[ -~]*[!-~])?$/
+
+/**
+ * The headers that say what `message` is. From 2026-07-28 on, each request names its own version, and
+ * the relay checks these against its body. An older client agrees on `protocol` once, as it
+ * initializes, and its messages name none.
+ */
+const messageHeaders = (
+  { method, params }: OutgoingMessage,
+  protocol: string,
+): Record<string, string> => {
+  const version = params?._meta?.[VERSION_META_KEY]
+  if (typeof version !== 'string' || method === undefined)
+    return { 'mcp-protocol-version': protocol }
+  const name = params?.[NAME_PARAMS.get(method) ?? '']
+  return {
+    'mcp-protocol-version': version,
+    'mcp-method': method,
+    ...(typeof name === 'string' && {
+      'mcp-name': HEADER_TEXT.test(name)
+        ? name
+        : `=?base64?${Buffer.from(name).toString('base64')}?=`,
+    }),
+  }
+}
+
 /** `message` with its tool call, if it is one, naming the bot `botId`. */
-const namingBot = (
-  message: { readonly method?: string; readonly params?: { readonly arguments?: object } },
-  botId: string,
-) =>
+const namingBot = (message: OutgoingMessage, botId: string) =>
   message.method === 'tools/call'
     ? {
         ...message,
@@ -268,11 +361,28 @@ const namingBot = (
       }
     : message
 
-/** Send one MCP `message` as `protocol`, and get the messages the relay answers it with. */
+/**
+ * The JSON-RPC error that answers `message` in a refusal's `body`, if it holds one. From 2026-07-28
+ * on, an error can come with its own HTTP status, and its code tells the client what to do next, such
+ * as which versions to try.
+ */
+const refusalTo = ({ id }: OutgoingMessage, body: string): McpMessage | undefined => {
+  try {
+    const answer = JSON.parse(body) as (McpMessage & { readonly jsonrpc?: string }) | null
+    return answer?.jsonrpc === '2.0' && answer.error && answer.id === id ? answer : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Send one MCP `message`, as `protocol` unless it names its own version, and get the messages the
+ * relay answers it with.
+ */
 export const mcpRequest = async (
-  message: object,
+  message: OutgoingMessage,
   protocol: string,
-  { signal, timeoutMs = REQUEST_TIMEOUT_MS, botToken, botId }: McpRequestOptions = {},
+  { signal, timeoutMs = REQUEST_TIMEOUT_MS, botToken, botId, github }: McpRequestOptions = {},
 ): Promise<ReadonlyArray<McpMessage>> => {
   const response = await signedIn(
     (resource, headers) =>
@@ -282,16 +392,20 @@ export const mcpRequest = async (
           ...headers,
           accept: 'application/json, text/event-stream',
           'content-type': 'application/json',
-          'mcp-protocol-version': protocol,
+          ...messageHeaders(message, protocol),
         },
         body: JSON.stringify(botId === undefined ? message : namingBot(message, botId)),
         redirect: 'error',
         signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]),
       }),
-    { botToken, botId },
+    { botToken, botId, github },
   )
-  if (!response.ok) throw new RelayError(`Discord MCP request failed (HTTP ${response.status}).`)
   const body = await response.text()
+  if (!response.ok) {
+    const refusal = refusalTo(message, body)
+    if (refusal !== undefined) return [refusal]
+    throw new RelayError(`Discord MCP request failed (HTTP ${response.status}).`)
+  }
   if (!body.trim()) return []
   // The hosted relay completes bounded SSE responses before returning them to this client.
   return response.headers.get('content-type')?.includes('text/event-stream')

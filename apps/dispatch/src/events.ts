@@ -14,6 +14,7 @@ import {
   EVENT_TIMEOUT_MS,
   type ForwardedInteraction,
   INTERACTION_ADMISSION_MS,
+  NOT_ENABLED,
   type RetiredWorkers,
   scheduledCall,
 } from '@textile/isolate/cloud'
@@ -42,6 +43,7 @@ import {
   TooLate,
   UNCANCELLED,
 } from './run.ts'
+import { checkRevision, RevisionRefused } from './terms.ts'
 
 const digest = (text: string) => createHash('sha256').update(text).digest()
 
@@ -58,18 +60,29 @@ const interactionOf = (run: DispatchedRun): ForwardedInteraction | undefined => 
   return { id: String(id), applicationId: String(applicationId), token: String(token) }
 }
 
+type Person = { readonly id: string } | undefined
+
+/** Who sent the message or used the interaction an event carries, or undefined for other events. */
+const personOf = ({ input }: DispatchedRun): string | undefined => {
+  if (!('event' in input)) return undefined
+  const { t, d } = input.event
+  if (t === 'MESSAGE_CREATE') return (d.author as Person)?.id
+  if (t !== 'INTERACTION_CREATE') return undefined
+  // In a server Discord names the member, and elsewhere the user.
+  return ((d.member as { readonly user?: Person } | undefined)?.user ?? (d.user as Person))?.id
+}
+
 /** The revision storage lists as `posted`'s workflow's enabled one, or undefined. */
 const enabledRevision = async (storage: Storage, posted: DispatchedRevision) =>
   (await storage.enabledRevisions(posted.botId)).find(
     (enabled) => enabled.workflowId === posted.workflowId && enabled.revision === posted.revision,
   )
 
-const NOT_ENABLED = () => Response.json({ error: 'not_enabled' }, { status: 409 })
-
 /**
  * Run one event or tick a bot host posted, and answer once it ended. It runs only the revision
- * storage lists as its workflow's enabled one, which the run's grants and secrets come from: a
- * stale or mistaken request runs nothing, records nothing, and answers 409.
+ * storage lists as its workflow's enabled one, with the grants and secrets it was sealed with: a
+ * stale or mistaken request runs nothing, records nothing, and answers 409, so the bot host can
+ * post the event again for the revision that runs now.
  */
 export const dispatched = async (
   env: Env,
@@ -78,8 +91,22 @@ export const dispatched = async (
 ): Promise<Response> => {
   const storage = await storageOf(env)
   const revision = await enabledRevision(storage, posted)
-  if (revision === undefined) return NOT_ENABLED()
+  return revision === undefined
+    ? Response.json({ error: 'not_enabled' }, { status: NOT_ENABLED })
+    : runRevision(env, ctx, storage, revision, posted)
+}
+
+/** Run the revision `stored` on what `posted` carries, and answer once it ended. */
+const runRevision = async (
+  env: Env,
+  ctx: ExecutionContext,
+  storage: Storage,
+  stored: EnabledRevision,
+  posted: DispatchedRun,
+): Promise<Response> => {
+  const revision = await checkRevision(env, stored)
   const interaction = interactionOf(posted)
+  const personId = personOf(posted)
   const runId = crypto.randomUUID()
   const record = recorder(ctx, storage, botOf(env, posted.botId), revision, {
     runId,
@@ -95,6 +122,7 @@ export const dispatched = async (
     const outcome = await run(env, storage, revision, {
       runId,
       input: { user: posted.user, ...posted.input },
+      ...(personId === undefined ? {} : { personId }),
       ...(interaction === undefined
         ? {}
         : // Discord drops an interaction not answered within three seconds of the event.
@@ -125,11 +153,14 @@ export const deployed = async (env: Env, posted: DeployedRevision): Promise<Resp
 }
 
 /**
- * A 502 a bot host reads and passes on to the agent: Cloudflare's own refusal as it gave it, with
- * no token in it, and anything else only as a failure, logged here in full.
+ * A 502 a bot host reads and passes on to the agent: why the revision may not run, or Cloudflare's
+ * own refusal as it gave it, with no token in it, and anything else only as a failure, logged here
+ * in full.
  */
 const failed = (error: unknown) => {
-  if (error instanceof CloudflareError) return new Response(error.message, { status: 502 })
+  if (error instanceof CloudflareError || error instanceof RevisionRefused) {
+    return new Response(error.message, { status: 502 })
+  }
   log(`A deploy failed: ${String(error)}`)
   return new Response('The upload failed. Try again later.', { status: 502 })
 }
@@ -236,10 +267,11 @@ const fireWorkflow = async (
   // Read before the ticks are claimed, so while it can't be, they stay due for the next minute.
   const user =
     ticks.length === 0 ? undefined : await botOf(env, workflow.botId).user(workflow.botId)
-  // A compare-and-set: only one caller moves a cursor past a tick, so each tick runs at most once.
+  // A compare-and-set: only one caller moves a cursor past a tick, so each tick runs at most once,
+  // and only while `revision` runs. The ticks are its own from here, whatever is enabled next.
   if (!(await storage.advanceScheduleCursor(workflow, cursor, now))) return
   for (const tick of ticks) {
-    await dispatched(env, ctx, {
+    await runRevision(env, ctx, storage, revision, {
       botId: revision.botId,
       workflowId: revision.workflowId,
       revision: revision.revision,
@@ -263,7 +295,7 @@ const fireScheduled = async (
   const user = await botOf(env, schedule.botId).user(schedule.botId)
   // A compare-and-set, as the cursor's: only one caller takes a firing, so it runs at most once.
   if (!(await claimDue(storage, schedule, now))) return
-  await dispatched(env, ctx, {
+  await runRevision(env, ctx, storage, revision, {
     botId: revision.botId,
     workflowId: revision.workflowId,
     revision: revision.revision,

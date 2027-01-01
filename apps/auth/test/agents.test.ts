@@ -260,8 +260,9 @@ const deliver = async (name: string, event: Record<string, unknown>) => {
       runId: 'run-1',
       botId: BOT.id,
       workflowId: 'workflow-1',
-      grants: { operations: [], families: [], hosts: [] },
+      grants: { operations: [], families: [], hosts: [], agents: [name] },
       secrets: [],
+      personId: (event.author as { readonly id: string } | undefined)?.id,
     },
   )
   return ((await response.json()) as { delivery: string }).delivery
@@ -503,6 +504,37 @@ describe('an agent connected with scripts/agent.mjs', () => {
     expect(await agent.exited).toBe(1)
     expect(agent.said).toContain('login was revoked')
     expect(discordCalls).toEqual([])
+  })
+
+  it('stops hearing from the bot once its person is off the allowlist, which central keeps in storage', async () => {
+    const agent = await start('helper')
+    // Central wrote its list before it opened the socket.
+    expect(await Promise.all([HUMAN, STRANGER, '1'].map(storage.isAllowedUser))).toEqual([
+      true,
+      true,
+      false,
+    ])
+    await storage.setAllowedUsers([STRANGER])
+    expect(await deliver('helper', message('hello'))).toBe('offline')
+    expect(await agent.exited).toBe(1)
+    expect(discordCalls).toEqual([])
+
+    // And writes it again each minute, as after a change nobody's request followed.
+    await (await mf.getWorker('central')).scheduled({ cron: '* * * * *' })
+    expect(await storage.isAllowedUser(HUMAN)).toBe(true)
+  })
+
+  it('hears for someone who joined by invite, until they are removed', async () => {
+    const invited = '456789012345678901'
+    const code = await storage.makeInviteLink({ name: 'post', limit: 1, endsAt: null })
+    await storage.useInvite(code ?? '', invited)
+    await signIn(invited)
+    const agent = await start('helper')
+    expect(await deliver('helper', message('hello', invited))).toBe('taken')
+    await posted(1)
+    await storage.removePerson(invited)
+    expect(await deliver('helper', message('hello', invited))).toBe('offline')
+    expect(await agent.exited).toBe(1)
   })
 })
 

@@ -2,8 +2,8 @@ import { error } from '@sveltejs/kit'
 
 // Sign-in goes through the auth server, Textile's OAuth server, exactly as `scripts/login.mjs` does: dynamic client
 // registration, the authorization code flow with S256 PKCE, and the `mcp` scope and resource. The auth server signs
-// the person in with Discord and checks its allowlist, so the site needs neither a Discord application nor an access
-// list. On textile.cx and on staging the auth server is apps/auth, which on staging is central too.
+// the person in with Discord and checks that they have access, so the site needs neither a Discord application nor an
+// access list. On textile.cx and on staging the auth server is apps/auth, which on staging is central too.
 
 /** Holds the sign-in's state, PKCE verifier, and client registration between leaving for the auth server and coming back. */
 export const FLOW_COOKIE = '__Host-textile_oauth'
@@ -16,10 +16,21 @@ export interface Flow {
   readonly clientId: string
   /** Started from the servers' page, to list a person's servers, so it goes back there. */
   readonly servers?: boolean
+  /**
+   * The invite the person came by. It waits here, not at the auth server, so only the browser that opened the link can
+   * spend it, once it's back from signing in.
+   */
+  readonly invite?: string
 }
 
-/** Where a sign-in that didn't finish lands: nobody turned the person away, so `/access` asks them to try again. */
-export const FAILED = '/access?failed'
+/**
+ * Where a sign-in that didn't finish lands: nobody turned the person away, so `/access`, or the invite they came by,
+ * asks them to try again.
+ */
+export const failed = (invite: string | undefined) =>
+  invite === undefined ? '/access?failed' : `${invitePath(invite)}?failed`
+
+export const invitePath = (code: string) => `/invite/${encodeURIComponent(code)}`
 
 /** Where someone signed in belongs: the dashboard where this site has one, else the page that says they have access. */
 export const home = (env: Env) => (env.DASHBOARD === 'on' ? '/dashboard' : '/access')
@@ -49,9 +60,17 @@ export const authFetch = (env: Env, url: string, init: RequestInit = {}) => {
   return env.AUTH ? env.AUTH.fetch(url, request) : fetch(url, request)
 }
 
-/** A sign-in's request to the auth server, which fails the sign-in when it can't be reached. */
-const toAuth = (env: Env, url: string, init: RequestInit) =>
-  authFetch(env, url, init).catch(() => error(502, UNAVAILABLE))
+/**
+ * A sign-in's request to the auth server, which fails the sign-in when it can't be reached. Through the binding, it
+ * names the address `visit` came from, whose sign-ins the auth Worker limits. Over the internet, Cloudflare names the
+ * caller itself and refuses a request that already does.
+ */
+const toAuth = (env: Env, visit: Request, url: string, init: RequestInit) => {
+  const headers = new Headers(init.headers)
+  const address = visit.headers.get('cf-connecting-ip')
+  if (env.AUTH && address !== null) headers.set('cf-connecting-ip', address)
+  return authFetch(env, url, { ...init, headers }).catch(() => error(502, UNAVAILABLE))
+}
 
 const UNAVAILABLE = 'Sign-in is unavailable right now. Try again in a minute.'
 
@@ -62,8 +81,13 @@ const base64url = (bytes: Uint8Array) =>
     .replace(/=+$/, '')
 
 /** A new sign-in: a client registration for this origin's callback, a state, and a PKCE verifier. */
-export async function startFlow(env: Env, issuer: string, origin: string): Promise<Flow> {
-  const registration = await toAuth(env, `${issuer}/register`, {
+export async function startFlow(
+  env: Env,
+  visit: Request,
+  issuer: string,
+  origin: string,
+): Promise<Flow> {
+  const registration = await toAuth(env, visit, `${issuer}/register`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -95,13 +119,46 @@ export async function authorizeUrl(issuer: string, origin: string, flow: Flow) {
     scope: 'mcp',
     resource: `${issuer}/mcp`,
     state: flow.state,
+    // That there is an invite, never which: the auth server then lets the person come back with it.
+    ...(flow.invite === undefined ? {} : { invited: '' }),
   })
   return `${issuer}/authorize?${query}`
 }
 
-/** Trades the callback's code for the auth server's access token, and how many seconds it lasts. */
-export async function redeem(env: Env, issuer: string, origin: string, flow: Flow, code: string) {
-  const response = await toAuth(env, `${issuer}/token`, {
+/** Whether an invite link lets someone new in, and why not. */
+export type InviteState = 'open' | 'used-up' | 'ended' | 'stopped' | 'unknown'
+
+/** What the auth server says of the invite `code`, whose tries it limits per visitor as it does sign-ins. */
+export async function inviteState(
+  env: Env,
+  visit: Request,
+  issuer: string,
+  code: string,
+): Promise<InviteState> {
+  // In the body, since a URL is logged.
+  const response = await toAuth(env, visit, `${issuer}/invite`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ code }),
+  })
+  if (response.status === 429) error(429, 'Too many tries. Try again in a minute.')
+  if (!response.ok) error(503, "This invite couldn't be checked. Try again in a minute.")
+  return ((await response.json()) as { state: InviteState }).state
+}
+
+/**
+ * Trades the callback's code, and the invite the person came by, for the auth server's access token and how many seconds
+ * it lasts. `refused` when the invite doesn't let them in.
+ */
+export async function redeem(
+  env: Env,
+  visit: Request,
+  issuer: string,
+  origin: string,
+  flow: Flow,
+  code: string,
+) {
+  const response = await toAuth(env, visit, `${issuer}/token`, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
@@ -111,8 +168,10 @@ export async function redeem(env: Env, issuer: string, origin: string, flow: Flo
       client_id: flow.clientId,
       code_verifier: flow.verifier,
       resource: `${issuer}/mcp`,
+      ...(flow.invite === undefined ? {} : { invite: flow.invite }),
     }),
   })
+  if (response.status === 403) return 'refused'
   if (!response.ok) error(400, 'Sign-in failed. Try signing in again.')
   const { access_token, expires_in } = (await response.json()) as {
     access_token: string

@@ -20,12 +20,21 @@ import {
 import {
   connectStorage,
   type EnabledRevision,
+  type RevisionTerms,
   type Storage,
   type WorkflowRunOutcome,
 } from '@textile/storage'
 import { remoteBundler } from '@textile/workflow-bundle'
 import { type DatabaseEnv, type DatabasePreviews, ensureDatabase } from './database.ts'
 import { type DeployEnv, deploy, scriptName } from './deploy.ts'
+import { type CheckedRevision, checkedTerms } from './terms.ts'
+
+/** Who sent a public request: one network, or one zone's Workers (`callerOf` in throttle.ts). */
+export interface Caller {
+  readonly key: string
+  /** Whether it is a zone's Workers, as Discord's proxy for Activities is, so many people at once. */
+  readonly worker: boolean
+}
 
 /** The broker's `Bot` object, as the dispatch Worker uses it (apps/broker). */
 export interface BotBroker extends DatabasePreviews {
@@ -36,6 +45,7 @@ export interface BotBroker extends DatabasePreviews {
   signIn(
     botId: string,
     code: unknown,
+    caller: Caller,
   ): {
     readonly status: number
     readonly body: Readonly<Record<string, unknown>>
@@ -44,11 +54,12 @@ export interface BotBroker extends DatabasePreviews {
   }
   /**
    * Whom an Activity's access token belongs to: a user, nobody Discord accepts, or not known
-   * until `retryAfter` seconds pass, while the bot's OAuth2 calls are throttled.
+   * until `retryAfter` seconds pass, while the bot's OAuth2 calls, or `caller`'s, are throttled.
    */
   activityUser(
     botId: string,
     token: string,
+    caller: Caller,
   ): { readonly userId: string } | { readonly invalid: true } | { readonly retryAfter: number }
   redact(
     botId: string,
@@ -57,6 +68,18 @@ export interface BotBroker extends DatabasePreviews {
     texts: ReadonlyArray<string>,
   ): ReadonlyArray<string>
   denials(botId: string, runId: string): ReadonlyArray<Denial>
+  /** The terms in a revision's seal, or undefined when it isn't that revision's. */
+  openTerms(
+    botId: string,
+    workflowId: string,
+    revision: number,
+    seal: string,
+  ): RevisionTerms | undefined
+  /**
+   * What `workflow` reported of `run` on the computer of whoever develops it there, on `input` as
+   * JSON, or undefined, having run nothing, while nobody does. Rejects when that computer goes away.
+   */
+  develop(workflow: string, run: Run, input: string): string | undefined
 }
 
 /** A run nobody waits on but its answer: it outlives the request that started it only there. */
@@ -72,6 +95,8 @@ export interface Run {
   readonly secrets: ReadonlyArray<string>
   /** The interaction the run handles, whose token answers it. */
   readonly interaction?: ForwardedInteraction
+  /** Whose message or interaction the run handles. */
+  readonly personId?: string
   /**
    * A one-off `script`, which has no KV, presence, or secrets, or a publish `probe`, which may
    * call nothing. A workflow's run when absent.
@@ -102,8 +127,13 @@ export interface Env extends DeployEnv, DatabaseEnv {
   /** Route requests one caller may send, and all callers together, in each Cloudflare location. */
   readonly ROUTES_PER_CALLER: RateLimit
   readonly ROUTES_IN_TOTAL: RateLimit
+  /** Activity requests one zone's Workers may send, and everyone together, as above. */
+  readonly ACTIVITIES_PER_WORKER: RateLimit
+  readonly ACTIVITIES_IN_TOTAL: RateLimit
   /** The hostname that serves Discord Activities, and nothing else. Without it, none are served. */
   readonly ACTIVITY_HOST?: string
+  /** `on` once every revision is sealed: one without a seal then neither runs nor uploads. */
+  readonly SEALED_REVISIONS_ONLY: string
 }
 
 /** Where the Bot objects live, as the broker places them. */
@@ -176,10 +206,13 @@ export const deployFromStorage = async (env: Env, storage: Storage, revision: De
   )
   // A workflow deleted and published again reuses revision numbers, but not its ID.
   if (stored?.workflowId !== revision.workflowId) throw new Error('The revision no longer exists.')
-  const [bundle, database, files] = await Promise.all([
+  const files = stored.activity
+    ? await storage.loadActivityFiles(stored.workflowId, stored.revision)
+    : []
+  const terms = await checkedTerms(env, stored, files)
+  const [bundle, database] = await Promise.all([
     stored.bundle ?? bundleOf(env, stored.source),
-    stored.database ? ensureDatabase(env, storage, revision.botId) : undefined,
-    stored.activity ? storage.loadActivityFiles(stored.workflowId, stored.revision) : [],
+    terms.database ? ensureDatabase(env, storage, revision.botId) : undefined,
   ])
   await deploy(env, revision, bundle, database, files)
 }
@@ -206,6 +239,8 @@ export interface RunOptions {
   readonly input: Record<string, unknown>
   /** The interaction an event's run handles, whose token answers it. */
   readonly interaction?: ForwardedInteraction
+  /** Whose message or interaction an event's run handles. */
+  readonly personId?: string
   readonly timeoutMs: number
   /** The caller's. The run's own deadline is `timeoutMs`. */
   readonly signal: AbortSignal
@@ -216,17 +251,24 @@ export interface RunOptions {
   readonly startBy?: number
 }
 
+/** How a run ended, and whether it was its developer's local code that ran. */
+export type RunOutcome = ScriptOutcome & { readonly local?: boolean }
+
 /**
- * Run `revision`'s user Worker once, deploying it first when the namespace lacks it. Rejects when
- * `signal` aborts, and with `TooLate`, having run nothing, past `startBy`.
+ * Run `revision`'s user Worker once, deploying it first when the namespace lacks it. One that may
+ * not run crashes with why, so its record says so. While someone develops the workflow, it runs on
+ * their computer instead, and the outcome says so. Rejects when `signal` aborts, and with `TooLate`,
+ * having run nothing, past `startBy`.
  */
-export const run = (
+export const run = async (
   env: Env,
   storage: Storage,
-  revision: EnabledRevision,
-  { runId, input, interaction, timeoutMs, signal, startBy }: RunOptions,
-): Promise<ScriptOutcome> =>
-  invoke(env, {
+  revision: CheckedRevision,
+  { runId, input, interaction, personId, timeoutMs, signal, startBy }: RunOptions,
+): Promise<RunOutcome> => {
+  if (revision.refused !== undefined) return { outcome: 'crashed', message: revision.refused }
+  let local = false
+  const outcome = await invoke(env, {
     name: scriptName(revision),
     outbound: {
       runId,
@@ -235,13 +277,25 @@ export const run = (
       grants: revision.grants,
       secrets: revision.secrets,
       ...(interaction === undefined ? {} : { interaction }),
+      ...(personId === undefined ? {} : { personId }),
     },
     input,
     timeoutMs,
     signal,
     ...(startBy === undefined ? {} : { startBy }),
     redeploy: () => deployFromStorage(env, storage, revision),
+    ...(revision.developed && {
+      elsewhere: async (outbound, body) => {
+        // Until it's known that nobody ran it there, so a run lost on its way back counts as local.
+        local = true
+        const answered = await botOf(env, revision.botId).develop(revision.name, outbound, body)
+        local = answered !== undefined
+        return answered
+      },
+    }),
   })
+  return local ? { ...outcome, local } : outcome
+}
 
 export interface Invocation extends Pick<RunOptions, 'input' | 'timeoutMs' | 'signal' | 'startBy'> {
   /** The user Worker's name in the namespace. */
@@ -253,6 +307,8 @@ export interface Invocation extends Pick<RunOptions, 'input' | 'timeoutMs' | 'si
    * upload that just happened to arrive, then crashes.
    */
   readonly redeploy?: () => Promise<void>
+  /** Runs it somewhere else, answering as the user Worker would, or undefined to run it here. */
+  readonly elsewhere?: (outbound: Run, body: string) => Promise<string | undefined>
 }
 
 /**
@@ -299,15 +355,25 @@ const reachUploaded = async <A>(
  */
 export const invoke = async (
   env: Env,
-  { name, outbound: params, input, timeoutMs, signal, startBy, redeploy }: Invocation,
+  { name, outbound: params, input, timeoutMs, signal, startBy, redeploy, elsewhere }: Invocation,
 ): Promise<ScriptOutcome> => {
+  const body = JSON.stringify(input)
   const deadline = AbortSignal.timeout(timeoutMs)
   const stopped = AbortSignal.any([signal, deadline])
   // The deadline below stops the wait; this one stops the run acting once the wait is over.
   const outbound: { run: Run } = { run: { ...params, deadline: Date.now() + timeoutMs } }
-  const attempt = async () => {
+  const inTime = () => {
     if (startBy !== undefined && Date.now() > startBy) {
       throw new TooLate(`It could not start by its deadline, ${new Date(startBy).toISOString()}.`)
+    }
+  }
+  const attempt = async () => {
+    inTime()
+    if (elsewhere !== undefined) {
+      const answered = await until(elsewhere(outbound.run, body), stopped)
+      if (answered !== undefined) return answered
+      // Finding out that nobody answers there takes a moment.
+      inTime()
     }
     const worker = await env.DISPATCHER.get(name, {}, { outbound, limits: { cpuMs: timeoutMs } })
     // A rebuild or upload can outlast the run's deadline, or the caller can hang up meanwhile.
@@ -315,9 +381,7 @@ export const invoke = async (
     stopped.throwIfAborted()
     // The deadline stops the wait, not the run: it ends with this request, within its CPU limit.
     const response = await until(
-      worker.fetch(
-        new Request('https://run.internal/', { method: 'POST', body: JSON.stringify(input) }),
-      ),
+      worker.fetch(new Request('https://run.internal/', { method: 'POST', body })),
       stopped,
     )
     return until(response.text(), stopped)
@@ -358,7 +422,7 @@ const WITHHELD = "[withheld: the workflow's secrets could not be read to redact 
  */
 const redacted = async (
   bot: DurableObjectStub<BotBroker>,
-  revision: EnabledRevision,
+  revision: CheckedRevision,
   { runId, hidden }: { readonly runId: string; readonly hidden: ReadonlyArray<string> },
   error: string | null,
   logs: ReadonlyArray<string>,
@@ -396,10 +460,15 @@ export const recorder =
     ctx: ExecutionContext,
     storage: Storage,
     bot: DurableObjectStub<BotBroker>,
-    revision: EnabledRevision,
+    revision: CheckedRevision,
     { runId, event, receivedAt, hidden = [] }: RecordOptions,
   ) =>
-  (outcome: WorkflowRunOutcome, error: string | null, logs: ReadonlyArray<string>) => {
+  (
+    outcome: WorkflowRunOutcome,
+    error: string | null,
+    logs: ReadonlyArray<string>,
+    local = false,
+  ) => {
     const label = labelOf(revision)
     ctx.waitUntil(
       (async () => {
@@ -416,6 +485,7 @@ export const recorder =
             logs: storedLogs(clean.logs.map(storable)),
             receivedAt,
             finishedAt: new Date(),
+            local,
           },
           RUNS_KEPT,
         )
@@ -424,10 +494,8 @@ export const recorder =
   }
 
 /** Record what a finished run's outcome says. */
-export const recordOutcome = (
-  record: ReturnType<typeof recorder>,
-  outcome: ScriptOutcome,
-): void => {
-  if (outcome.outcome === 'completed') record('completed', null, outcome.logs)
-  else record(outcome.outcome, failure(outcome), 'logs' in outcome ? outcome.logs : [])
+export const recordOutcome = (record: ReturnType<typeof recorder>, outcome: RunOutcome): void => {
+  const { local } = outcome
+  if (outcome.outcome === 'completed') record('completed', null, outcome.logs, local)
+  else record(outcome.outcome, failure(outcome), 'logs' in outcome ? outcome.logs : [], local)
 }

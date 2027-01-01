@@ -136,7 +136,7 @@ Never register with `commands.set`, which replaces all of them.
   last write wins.
 - Clicks and modal submits run one at a time per guild, so a double click reads what the first
   click wrote.
-- A run starts in a fresh isolate. Put everything a later click needs in its `customId` or in KV.
+- No variable lasts from one run to the next. Put everything a later click needs in its `customId` or in KV.
 - Make every handler idempotent. An event can run twice when a bot host restarts or a big bot
   gets more shards, so key one-time effects, like XP for a message, by the event's own ID.
 

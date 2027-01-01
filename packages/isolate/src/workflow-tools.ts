@@ -16,41 +16,44 @@ import { MIN_SCHEDULE_INTERVAL_MINUTES } from './cron.ts'
 import { DATABASE_ROWS_SHOWN } from './dispatch.ts'
 import { intentNames, SCHEDULE_EVENT, WORKFLOW_EVENTS } from './events.ts'
 import {
+  type DeployManager,
   MAX_SCHEDULES,
   MAX_SECRETS,
   RUN_RETENTION_MS,
   SCHEDULES_LISTED,
-  type WorkflowManager,
 } from './manage.ts'
 import { ROUTE_BODY_LIMIT_BYTES, ROUTE_TIMEOUT_MS, routePath } from './routes.ts'
 import { EVENT_TIMEOUT_MS, RUNS_KEPT } from './runs.ts'
 import { MAX_PENDING_SCHEDULES, SCHEDULE_PAYLOAD_LIMIT_BYTES } from './schedules.ts'
-import { GrantsInput, resolveGrants } from './script-tool.ts'
+import { resolveGrants, WorkflowGrantsInput } from './script-tool.ts'
 import { SECRET_VALUE_LIMIT_BYTES } from './secrets.ts'
 
 /**
  * The workflows a request's bot has, wherever they're managed, the Discord user whose relay login
- * made this request, and the client grant of the agent that sent it, where the relay keeps them.
+ * made this request, and the client grant of the agent that sent it, where the relay keeps them. A
+ * deploy from GitHub has its repository and commit instead, and acts as who trusted the repository.
  */
 export class Workflows extends Context.Service<
   Workflows,
   {
-    readonly host: WorkflowManager
+    readonly host: DeployManager
     readonly actorId: string
     readonly grantId?: string | undefined
+    readonly commit?: string | undefined
   }
 >()('isolate/Workflows') {}
 
 /** The host and the caller: the bot this request's token belongs to, and the acting human. */
 const access = Effect.gen(function* () {
-  const { host, actorId, grantId } = yield* Workflows
+  const { host, actorId, grantId, commit } = yield* Workflows
   const rest = yield* DiscordRest
   const bot = (yield* rest.request({
     method: 'GET',
     route: '/users/@me',
     operationFamily: 'user',
   })) as { readonly id: string }
-  const caller = { botId: bot.id, botUser: bot, actorId, via: 'agent' as const, grantId }
+  const via = commit === undefined ? ('agent' as const) : ('github' as const)
+  const caller = { botId: bot.id, botUser: bot, actorId, via, grantId, commit }
   return { host, rest, caller }
 })
 
@@ -77,7 +80,7 @@ const describeRevision = (
     database,
     activity,
   }: WorkflowRevision,
-  host: WorkflowManager,
+  host: DeployManager,
 ) => ({
   name,
   revision,
@@ -160,7 +163,7 @@ const Name = Schema.String.annotate({ description: 'The workflow name, unique pe
 const PublishInput = Schema.Struct({
   name: Name,
   source: Schema.String,
-  grants: GrantsInput,
+  grants: WorkflowGrantsInput,
   dependencies: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)).annotate({
     description:
       'npm packages the source imports, by name, with a version, range, or tag from the npm registry. discord.js is provided; leave it out.',
@@ -194,14 +197,14 @@ export const workflowPublish = defineTool({
     `Before writing a bot, read the guide ${guide}: build every feature for many servers, keep server-specific values such as roles and channels in per-server settings people change with the feature's own slash command (\`import { defineSettings } from 'textile'\`), and never write IDs into \`source\`. The result's \`warnings\` lists what to fix, such as hard-coded IDs and collectors; they never fail the publish.`,
     `\`source\` is a module that creates a discord.js Client at the top level and adds listeners, as an ordinary bot does; \`login()\` does nothing. It can listen for ${[...WORKFLOW_EVENTS].join(', ')}, and receives the events its Client's intents cover. No top-level await.`,
     "Import discord.js, textile, node:*, and the npm packages listed in `dependencies`; pass a `lockfile` to pin every version. Packages install without their install scripts and are bundled for the isolate; one that can't run there fails the publish. The result's `packages` lists every version installed.",
-    `To run on a schedule, list up to ${MAX_SCHEDULES} five-field cron expressions, in UTC and together at least ${MIN_SCHEDULE_INTERVAL_MINUTES} minutes apart, in the Client's \`schedules\` option, and listen for \`${SCHEDULE_EVENT}\` on that Client: \`new Client({ intents: [], schedules: ['0 9 * * *'] })\`, then \`client.on('${SCHEDULE_EVENT}', async ({ cron, scheduledAt }) => { ... })\`. Each tick runs once. A tick missed while the bot host was down or the bot offline runs late, once per schedule, when the bot is back online; earlier missed ticks are skipped, and \`scheduledAt\` says when it was due.`,
-    `To do something later, such as lift a temporary ban or send a reminder, \`import { schedule, unschedule } from 'textile'\` and call \`const id = await schedule(when, handler, payload)\` in a listener or fetch handler. \`when\` is a duration (milliseconds, or '90s', '10m', '2h', '7d'), a Date, or a five-field cron in UTC, which repeats; either way it first fires within 366 days. \`handler\` must be a top-level export, \`export async function lift(payload, { id, scheduledAt }) { ... }\`, since closures end with the run. schedule() checks the handler on every call and throws, storing nothing, when it isn't an export; publishing also fails, naming the handler, where it can prove the mistake, such as an inline function passed to an imported \`schedule\`. The payload is plain data that JSON keeps, at most ${SCHEDULE_PAYLOAD_LIMIT_BYTES / 1024} KiB. Each firing calls the handler once, in a fresh run, within a minute after it falls due; one missed while the bot was offline runs late, once. It runs the workflow's enabled revision; a disabled workflow's schedules wait until it is enabled again, and deleting the workflow cancels them. \`await unschedule(id)\` cancels it, resolving whether it was pending. A bot has at most ${MAX_PENDING_SCHEDULES} schedules pending; discord_workflow_list shows them. Timers (setTimeout, setInterval) never outlive the run, and a run that ends with some waiting logs a warning.`,
+    `To run on a schedule, list up to ${MAX_SCHEDULES} five-field cron expressions, in UTC and together at least ${MIN_SCHEDULE_INTERVAL_MINUTES} minutes apart, in the Client's \`schedules\` option, and listen for \`${SCHEDULE_EVENT}\` on that Client: \`new Client({ intents: [], schedules: ['0 9 * * *'] })\`, then \`client.on('${SCHEDULE_EVENT}', async ({ cron, scheduledAt }) => { ... })\`. Each tick runs once. Ticks fire while the bot is offline too, where workflows run on Workers for Platforms. A tick nothing could fire in time runs late, once per schedule; earlier missed ticks are skipped, and \`scheduledAt\` says when it was due.`,
+    `To do something later, such as lift a temporary ban or send a reminder, \`import { schedule, unschedule } from 'textile'\` and call \`const id = await schedule(when, handler, payload)\` in a listener or fetch handler. \`when\` is a duration (milliseconds, or '90s', '10m', '2h', '7d'), a Date, or a five-field cron in UTC, which repeats; either way it first fires within 366 days. \`handler\` must be a top-level export, \`export async function lift(payload, { id, scheduledAt }) { ... }\`, since closures end with the run. schedule() checks the handler on every call and throws, storing nothing, when it isn't an export; publishing also fails, naming the handler, where it can prove the mistake, such as an inline function passed to an imported \`schedule\`. The payload is plain data that JSON keeps, at most ${SCHEDULE_PAYLOAD_LIMIT_BYTES / 1024} KiB. Each firing calls the handler once, in a fresh run, within a minute after it falls due; one nothing could fire in time runs late, once. It runs the workflow's enabled revision; a disabled workflow's schedules wait until it is enabled again, and deleting the workflow cancels them. \`await unschedule(id)\` cancels it, resolving whether it was pending. A bot has at most ${MAX_PENDING_SCHEDULES} schedules pending; discord_workflow_list shows them. Timers (setTimeout, setInterval) never outlive the run, and a run that ends with some waiting logs a warning.`,
     `To answer webhooks, default-export a fetch handler: \`export default { async fetch(request) { return new Response('ok') } }\`. Once enabled, every request to \`/workflows/<bot ID>/<name>\` on this relay, or any path below it, runs the handler, which may call Discord through a Client created at the top level. The route is public: anyone may call it, so verify the sender yourself, for example by checking a signature over \`await request.arrayBuffer()\`. Requests carry at most ${ROUTE_BODY_LIMIT_BYTES / 1024 / 1024} MiB. The response keeps only its status, body, and Content-Type, and a body over about 700 KiB fails.`,
-    `Each event, tick, or request runs in a fresh isolate, an event or tick for at most ${EVENT_TIMEOUT_MS / 1000} seconds and a request for ${ROUTE_TIMEOUT_MS / 1000}, so nothing in memory lasts between runs. discord.js's collectors, awaitMessages, awaitReactions, awaitMessageComponent, and awaitModalSubmit wait for later events, so they throw: handle the later event in its own listener. Caches start empty, so listeners may receive partial objects (check \`.partial\` and fetch). Without MessageContent, guild messages arrive without content unless they mention the bot. Events of one guild run in order. The bot's own messages are not delivered.`,
+    `Each event, tick, or request is a run of its own, an event or tick for at most ${EVENT_TIMEOUT_MS / 1000} seconds and a request for ${ROUTE_TIMEOUT_MS / 1000}. A run evaluates \`source\` and its npm packages afresh, with new Clients, so no variable lasts between runs, and heavy top-level work costs CPU time in each. Never store anything on globalThis, which runs may share.discord.js's collectors, awaitMessages, awaitReactions, awaitMessageComponent, and awaitModalSubmit wait for later events, so they throw: handle the later event in its own listener. Caches start empty, so listeners may receive partial objects (check \`.partial\` and fetch). Without MessageContent, guild messages arrive without content unless they mention the bot. Events of one guild run in order. The bot's own messages are not delivered.`,
     `To remember things between runs, \`import { kv } from 'textile'\`: \`await kv.get(key)\` returns the stored value or undefined, \`await kv.set(key, value)\` stores any JSON value, and \`await kv.delete(key)\` removes it. State belongs to the workflow: it lasts across runs, revisions, and restarts, and goes when the workflow is deleted. Keys and values together take at most ${KV_LIMIT_BYTES / 1024} KiB, and a key at most ${KV_KEY_LIMIT_BYTES} bytes; a set past either throws and stores nothing. Only one guild's non-interaction events run in order: interactions, route requests, direct messages from different channels, and other guilds' events run at the same time, so their writes to one key can interleave and the last one wins. Read console output and failures with discord_workflow_logs.`,
     "For real data, such as balances, ledgers, or anything queried by more than its key, publish with `database: true` and `import { db } from 'textile'`: the bot's D1 database, which every workflow of the bot that declares it shares, through D1's own API (`db.prepare(sql).bind(...).first()`, `.all()`, `.run()`, `.raw()`, `db.batch([...])`, `db.exec(sql)`). `db.batch` runs its statements as one transaction, committed whole or not at all, so check and debit a balance in the same batch: insert the ledger row with its NOT NULL cost from `(SELECT ?3 FROM balances WHERE member = ?1 AND coins >= ?3)`, which fails the batch when the member can't pay, then debit. Two concurrent purchases one balance covers then never both succeed. Use the database only in listeners and fetch handlers, never while the module loads. Create and migrate its tables with discord_database_query. It needs workflows to run on Workers for Platforms.",
     "To use a credential, such as a webhook's shared secret or an API key, never write it in `source`: set it with discord_secret_set, list its name in `secrets`, and read it with `import { secrets } from 'textile'`, then `await secrets.get('NAME')` in a listener or fetch handler. A secret the workflow doesn't declare can't be read, and enabling fails while a declared one is unset.",
-    "To let people talk to an agent running on their own computer through the bot, `import { agents } from 'textile'` and call `agents.connect(client, 'name')` at the top level, with the Guilds, GuildMessages, and DirectMessages intents and the `message`, `interaction`, and `webhook` families. It hands direct messages to the bot and messages that mention it to the agent connected by that name, which answers by itself. The person starts the agent with Textile's `scripts/agent.mjs`: https://textile.cx/docs/agents.md. To hand an event of your own to a program connected the same way, call `await agents.deliver('name', event)`, which resolves 'taken', 'refused', 'offline', or 'unconfirmed'.",
+    "To let people talk to an agent running on their own computer through the bot, `import { agents } from 'textile'` and call `agents.connect(client, 'name')` at the top level, with the Guilds, GuildMessages, and DirectMessages intents, the `message`, `interaction`, and `webhook` families, and the agent's name in `grants.agents`: `agents: ['name']`. That grant lets the workflow tell a program on that person's computer what to do, so ask them first. It hands direct messages to the bot and messages that mention it to the agent connected by that name, which answers by itself. The person starts the agent with Textile's `scripts/agent.mjs`: https://textile.cx/docs/agents.md. To hand an event of your own to a program connected the same way, call `await agents.deliver('name', event)`, under the same grant, which resolves 'taken', 'refused', 'offline', or 'unconfirmed'. An event's `author`, when it has one, must be the person whose message or interaction the run handles.",
     `To build a Discord Activity, pass its static files in \`activity\` and default-export a fetch handler for its API; it needs workflows to run on Workers for Platforms. The result's \`activity\` is the target of the Developer Portal's root URL mapping (\`/\`). In the Portal, enable Activities and add an OAuth2 redirect (\`https://127.0.0.1\` will do), then set the application's client secret as the bot's secret \`${ACTIVITY_CLIENT_SECRET}\` with discord_secret_set; the name is reserved, so no workflow can declare or read it. Discord's CSP lets the client load only what URL mappings reach: to import the Embedded App SDK without a build, map \`/npm\` to \`cdn.jsdelivr.net/npm\` above \`/\` and import \`/.proxy/npm/@discord/embedded-app-sdk@2.5.0/+esm\`. In the client, after \`discordSdk.commands.authorize(...)\` with the \`identify\` scope, POST \`{ code }\` as JSON to \`/.proxy${ACTIVITY_TOKEN_PATH}\`: Textile trades it with the client secret and answers \`{ access_token }\` for \`discordSdk.commands.authenticate\`. Every other request under \`/.proxy${ACTIVITY_API_PREFIX}\` sends \`Authorization: Bearer <access_token>\`; Textile checks the token with Discord, and only then runs the fetch handler, with the signed-in Discord user's ID in the \`${ACTIVITY_USER_HEADER}\` header and without the token. A request without a valid token gets 401 and runs nothing, and public route requests never carry the header, so the handler can trust it. To open the Activity from a command, answer the interaction with \`interaction.launchActivity()\` (the \`interaction\` family); register a PRIMARY_ENTRY_POINT command (type 4, handler 1 so the workflow answers it) from a script granted create_application_command; an application has only one, so to edit the default Launch command, also grant list_application_commands and update_application_command.`,
     'Every request the workflow makes is checked against `grants`, as for discord_script_run, attachments included. Answering an interaction (reply, deferReply, editReply, followUp) needs the `interaction` and `webhook` families or those operations, and works only for the interaction being handled. setPresence needs no grant.',
     '`name` is unique per bot: lowercase letters, digits, and dashes. Publishing an existing name adds a revision and leaves the running one in place.',
@@ -345,6 +348,7 @@ export const workflowLogs = defineTool({
   title: 'Read workflow logs',
   description: [
     `This bot's recent workflow runs, newest first: the workflow and revision, the Gateway event, \`schedule <cron>\` for a tick, or \`HTTP <method>\` for a route request, the outcome (completed, threw, timed_out, crashed, or skipped when it never started), the error, and what it logged with console. Runs stay readable for ${RUN_RETENTION_MS / (24 * 60 * 60 * 1000)} days, up to the newest ${RUNS_KEPT} per workflow.`,
+    "A run with `local: true` ran the code on a developer's computer, with `textile dev`, which can differ from the revision it names.",
     'Each run keeps up to 16,384 characters of console output. A run that timed out or crashed keeps none. Bot and interaction tokens, and the secrets a run read, read [redacted] in logs and errors.',
   ].join('\n\n'),
   toolset: 'api',

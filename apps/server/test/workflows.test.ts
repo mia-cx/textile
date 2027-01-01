@@ -692,14 +692,17 @@ describe('a bot deployed with the CLI', () => {
     const command = { directory, print: (line: string) => void said.push(line) }
 
     await setSecret({ ...command, name: 'API_KEY', read: async () => 'hunter2-hunter2' })
-    expect(said.splice(0)).toEqual([`Set API_KEY for Welcome Bot (${BOT.id}).`])
+    const acting = `Acting on Welcome Bot (${BOT.id})`
+    expect(said.splice(0)).toEqual([acting, 'Set API_KEY.'])
 
     for (let revision = 1; revision <= 3; revision += 1) expect(await deploy(true)).toBe(true)
     await rollBack({ ...command, name: 'ping', revision: undefined })
     await rollBack({ ...command, name: 'ping', revision: undefined })
     expect(said.splice(0)).toEqual([
+      acting,
       'Enabled ping, revision 2, with these grants:',
       '  families: message',
+      acting,
       'Enabled ping, revision 1, with these grants:',
       '  families: message',
     ])
@@ -723,11 +726,28 @@ describe('a bot deployed with the CLI', () => {
       said.length = 0
       await showLogs({ ...command, name: 'ping', failed: true })
       expect(said).toEqual([
+        acting,
         expect.stringMatching(/^2026-\S+ ping revision 1: MESSAGE_CREATE threw in \d+ ms$/),
         '  hi thereover [redacted]',
         expect.stringMatching(/^ {2}(Error: )?No answer/),
       ])
     })
+  }, 30_000)
+
+  it("doesn't roll back to a revision only a deleted workflow of the same name ran", async () => {
+    const { agent, deploy, directory } = await project({
+      'textile.toml': toml(workflowToml('ping', 'ping.ts')),
+      'ping.ts': PING_FILE,
+      'lib/answer.ts': 'export const answer = (text: string) => text',
+    })
+    await deploy(true)
+    await (await agent(HUMAN_A))('discord_workflow_delete', { name: 'ping' })
+    // Made again: revision 1 is published but turned down, and revision 2 runs.
+    expect(await deploy(false)).toBe(false)
+    expect(await deploy(true)).toBe(true)
+    await expect(
+      rollBack({ directory, print: () => {}, name: 'ping', revision: undefined }),
+    ).rejects.toThrow("don't show which revision ran before 2")
   }, 30_000)
 
   it('answers a mention as `textile init` wrote it, which keeps the files a project has', async () => {
@@ -774,7 +794,7 @@ describe('a bot deployed with the CLI', () => {
       'textile.toml': toml(workflowToml('ping', 'ping.ts'), workflowToml('old', 'ping.ts')),
     })
     await expect(deploy()).rejects.toThrow('textile deploy --yes')
-    expect(lines).toEqual([])
+    expect(lines).toEqual([`Deploying to Welcome Bot (${BOT.id})`])
     await deploy(true)
     expect(asked).toHaveLength(1)
 

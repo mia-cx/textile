@@ -31,13 +31,61 @@ export interface WorkflowSummary {
   readonly name: string
   readonly latestRevision: number
   /** The revision that runs, or null while disabled. */
-  readonly enabled: {
-    readonly revision: number
-    readonly events: ReadonlyArray<string>
-    /** Its inbound HTTP route's path, or null without one. */
-    readonly route: string | null
-    readonly schedules: ReadonlyArray<string>
-  } | null
+  readonly enabled:
+    | ({
+        readonly revision: number
+        readonly events: ReadonlyArray<string>
+        /** Its inbound HTTP route's path, or null without one. */
+        readonly route: string | null
+        /** Its Discord Activity's URL mapping target, or null when it carries none. */
+        readonly activity: string | null
+        readonly schedules: ReadonlyArray<string>
+      } & Uses)
+    | null
+}
+
+/** What a workflow may use. */
+export interface Uses {
+  readonly grants: {
+    readonly families: ReadonlyArray<string>
+    readonly operations: ReadonlyArray<string>
+    readonly hosts: ReadonlyArray<string>
+    readonly agents: ReadonlyArray<string>
+  }
+  /** The names of the secrets it reads. */
+  readonly secrets: ReadonlyArray<string>
+  readonly database: boolean
+}
+
+/** The most a trusted repository's workflows may use. */
+export interface Limit extends Uses {
+  /** Whether they may answer the public, through an HTTP route or a Discord Activity. */
+  readonly public: boolean
+}
+
+/** A GitHub repository the bot trusts to deploy. */
+export interface TrustedRepository {
+  readonly id: string
+  /** `owner/name`. */
+  readonly repository: string
+  readonly branch: string
+  /** The file in `.github/workflows/` that deploys. */
+  readonly workflow: string
+  readonly limit: Limit
+  /** The Discord user ID of who added it. */
+  readonly addedBy: string
+  readonly addedAt: string
+  /** Null before its first deploy. */
+  readonly lastUsedAt: string | null
+  /** Nothing deployed from it in time, so it has to be added again. */
+  readonly lapsed: boolean
+}
+
+/** `bots/<bot>/repositories`: the repositories the bot trusts, and who is looking. */
+export interface RepositoriesAnswer {
+  readonly repositories: ReadonlyArray<TrustedRepository>
+  /** The signed-in person's Discord user ID. */
+  readonly viewer: string
 }
 
 /** A kept revision, newest first. */
@@ -48,15 +96,18 @@ export interface RevisionSummary {
   readonly publishedAt: string
   /** The agent that published it, by the name its client gave itself, or null when none was recorded. */
   readonly client: string | null
+  /** The GitHub repository and commit it was deployed from, as `owner/name@sha`, or null. */
+  readonly commit?: string | null
 }
 
-/** A revision with its source. */
-export interface Revision extends RevisionSummary {
+/** A revision with its source and what it may use. */
+export interface Revision extends RevisionSummary, Uses {
   readonly source: string
   readonly packages: ReadonlyArray<string>
   readonly events: ReadonlyArray<string>
   readonly schedules: ReadonlyArray<string>
   readonly route: boolean
+  readonly activity: boolean
 }
 
 /** One run of a workflow, with its logs, tokens and secrets already redacted. */
@@ -69,6 +120,8 @@ export interface Run {
   readonly logs: ReadonlyArray<string>
   readonly receivedAt: string
   readonly finishedAt: string
+  /** The code on a developer's computer ran, which can differ from the revision's. */
+  readonly local?: boolean
 }
 
 /** One of a bot's newest runs, across its workflows, as its overview lists them: without logs. */
@@ -96,6 +149,13 @@ export interface ConnectedAgent {
 /** `agents`: the agents the person connected, most recently used first. */
 export interface AgentsAnswer {
   readonly agents: ReadonlyArray<ConnectedAgent>
+}
+
+/** `invite`: the signed-in person's own invite link. */
+export interface InviteAnswer {
+  readonly code: string
+  readonly left: number
+  readonly limit: number
 }
 
 /** A bot's secret as listed: its name and when it was set, never its value. */
@@ -136,6 +196,9 @@ export interface Change {
     | 'go-offline'
     | 'set-settings'
     | 'reset-settings'
+    | 'trust-repository'
+    | 'untrust-repository'
+    | 'develop'
   /** The revision published or enabled; null for every other change. */
   readonly revision: number | null
   /**
@@ -146,7 +209,9 @@ export interface Change {
   /** The Discord user ID of who made it. */
   readonly actorId: string
   /** Null for a change recorded before sources were. */
-  readonly via: 'agent' | 'dashboard' | null
+  readonly via: 'agent' | 'dashboard' | 'github' | null
+  /** The GitHub repository and commit it came from, as `owner/name@sha`, or null. */
+  readonly commit?: string | null
   readonly at: string
 }
 
@@ -190,7 +255,8 @@ export const UNAVAILABLE = "This couldn't be loaded. Try again in a minute."
 
 /**
  * Ask the auth server's dashboard API for `path`, as the signed-in person. Signed out, or with a sign-in it no longer
- * accepts, they go to sign in, and a refused session is dropped. What they don't manage, or what isn't there, is 404.
+ * accepts, they go to sign in, and without access anymore, to the page that says so; either drops the session. What they
+ * don't manage, or what isn't there, is 404.
  */
 export async function dashboardApi<Answer>(
   locals: App.Locals,
@@ -287,6 +353,14 @@ export async function call(locals: App.Locals, cookies: Cookies, path: string, i
   if (response.status === 401) {
     endSession(cookies)
     redirect(303, '/login')
+  }
+  // Their access was taken away. The servers' API answers 403 for a reason of its own, so the body decides.
+  if (response.status === 403) {
+    const refusal = (await response.clone().json()) as { error?: string }
+    if (refusal.error === 'access_denied') {
+      endSession(cookies)
+      redirect(303, '/access?removed')
+    }
   }
   if (response.status === 404) error(404, 'Not found')
   return response

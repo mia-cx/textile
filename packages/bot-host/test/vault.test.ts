@@ -1,9 +1,11 @@
-import type { Storage } from '@textile/storage'
+import { createDecipheriv } from 'node:crypto'
+import { type Storage, sealContext } from '@textile/storage'
 import { inMemoryStorage } from '@textile/storage/testing'
 import { expect, it } from 'vitest'
 import {
   createSecretVault,
   createTokenVault,
+  deriveVaultKeys,
   resealStoredEnvelopes,
   tokenMark,
 } from '../src/vault.ts'
@@ -143,9 +145,10 @@ it('seals every stored token and secret under the vault key again, unread, and n
   await createSecretVault(KEY, storage, { derivedKeys: true }).set(OTHER_BOT, 'NEW', 'new-value')
   const logged: string[] = []
 
-  expect(await resealStoredEnvelopes(KEY, storage, (message) => logged.push(message))).toBe(2)
+  const options = { derivedKeys: true, log: (message: string) => logged.push(message) }
+  expect(await resealStoredEnvelopes(KEY, storage, options)).toMatchObject({ resealed: 2, left: 0 })
 
-  expect(await storage.envelopesSealedAs('v1.')).toEqual({ tokens: [], secrets: [] })
+  expect(Object.values(await storage.envelopesSealedAs('v1.')).flat()).toEqual([])
   expect(await createTokenVault(KEY, storage).load(BOT_ID)).toMatchObject({
     token: 'old-bot-token',
   })
@@ -154,7 +157,7 @@ it('seals every stored token and secret under the vault key again, unread, and n
   )
   expect(logged).toEqual([])
   // Run again, as every bot host does when it starts, it finds nothing left to do.
-  expect(await resealStoredEnvelopes(KEY, storage, () => {})).toBe(0)
+  expect(await resealStoredEnvelopes(KEY, storage, options)).toMatchObject({ resealed: 0, left: 0 })
   await storage.close()
 })
 
@@ -333,5 +336,99 @@ it('never resumes a session made on a replaced token', async () => {
   await vault.setOnline(BOT_ID, 'new-token', ONLINE)
 
   expect((await vault.loadOnline())[0]?.sessions).toEqual(new Map())
+  await storage.close()
+})
+
+const NEW_KEY = Buffer.alloc(32, 2)
+
+it('brings a bot online whose token another host seals again meanwhile', async () => {
+  const storage = await inMemoryStorage()
+  await createTokenVault(KEY, storage).store(BOT_ID, 'private-bot-token')
+  const vault = createTokenVault(
+    KEY,
+    {
+      ...storage,
+      setBotOnline: async (...args) => {
+        // Between this host's read of the token and its write.
+        await resealStoredEnvelopes(NEW_KEY, storage, { alsoOpens: [KEY] })
+        return storage.setBotOnline(...args)
+      },
+    },
+    { alsoOpens: [NEW_KEY] },
+  )
+
+  expect(await vault.setOnline(BOT_ID, 'private-bot-token', ONLINE)).toBe(true)
+  expect((await vault.loadOnline())[0]?.token).toBe('private-bot-token')
+  // Not for a token since replaced.
+  expect(await vault.setOffline(BOT_ID, 'another-token', { rejectedCode: 4004 })).toBe(false)
+  await storage.close()
+})
+
+it('seals revisions’ terms again as the vault key changes, still as they were published', async () => {
+  const storage = await inMemoryStorage()
+  const { workflowId, revision } = await storage.publishWorkflow({
+    botId: BOT_ID,
+    name: 'greeter',
+    source: '',
+    packages: [],
+    grants: { operations: [], families: [], hosts: [], agents: [] },
+    events: [],
+    intents: 0,
+    route: true,
+    schedules: [],
+    actorId: BOT_ID,
+  })
+  const sealed = { botId: BOT_ID, workflowId, revision }
+  const terms = {
+    code: 'a',
+    activity: null,
+    grants: { operations: [], families: ['message'], hosts: [], agents: [] },
+    secrets: [],
+    database: false,
+  }
+  const before = await createSecretVault(KEY, storage, { derivedKeys: true }).sealTerms(
+    sealed,
+    terms,
+  )
+  await storage.sealRevision(workflowId, revision, null, before)
+
+  const changed = await resealStoredEnvelopes(NEW_KEY, storage, {
+    derivedKeys: true,
+    alsoOpens: [KEY],
+  })
+
+  expect(changed).toMatchObject({ resealed: 1, left: 0 })
+  const seal = (await storage.loadWorkflowRevision(BOT_ID, 'greeter', revision))?.seal ?? ''
+  expect(seal).toMatch(new RegExp(`^v2\\..*\\.${changed.secretKeyId}$`))
+  const [, iv = '', tag = '', ciphertext = ''] = seal.split('.')
+  const opening = createDecipheriv(
+    'aes-256-gcm',
+    deriveVaultKeys(NEW_KEY).secret,
+    Buffer.from(iv, 'base64url'),
+  )
+    .setAAD(Buffer.from(sealContext(sealed)))
+    .setAuthTag(Buffer.from(tag, 'base64url'))
+  const opened = Buffer.concat([
+    opening.update(Buffer.from(ciphertext, 'base64url')),
+    opening.final(),
+  ])
+  expect(JSON.parse(opened.toString())).toEqual(terms)
+  await storage.close()
+})
+
+it('keeps a bot whose Gateway session was sealed under a key that is gone', async () => {
+  const storage = await inMemoryStorage()
+  const logged: string[] = []
+  await createTokenVault(NEW_KEY, storage).store(BOT_ID, 'private-bot-token')
+  await createTokenVault(NEW_KEY, storage).setOnline(BOT_ID, 'private-bot-token', ONLINE)
+  const fence = { lease: LEASE, hold: (await storage.claimLease(LEASE, 'host-a', 0, 1_000)).hold }
+  const session = { sessionId: 'private-session-id', resumeGatewayUrl: '', sequence: 1, intents: 0 }
+  await createTokenVault(KEY, storage).storeSession(BOT_ID, 0, session, fence)
+
+  const vault = createTokenVault(NEW_KEY, storage, { log: (message) => logged.push(message) })
+  expect(await vault.loadOnline()).toMatchObject([
+    { token: 'private-bot-token', sessions: new Map() },
+  ])
+  expect(logged).toEqual([expect.stringContaining('starts a new Gateway session')])
   await storage.close()
 })

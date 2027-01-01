@@ -17,6 +17,15 @@
   // A Bot object keeps nothing in its storage: its token lives in memory only.
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Bot"] }],
   "services": [{ "binding": "STORAGE", "service": "textile-storage" }],
+  // Bot tokens Discord hasn't accepted yet, per person who sent them (src/agent.ts). A namespace ID is any integer no
+  // other rate limit on the account uses.
+  "ratelimits": [
+    {
+      "name": "NEW_TOKENS_PER_PERSON",
+      "namespace_id": "6222",
+      "simple": { "limit": 30, "period": 60 }
+    }
+  ],
   "vars": { "PLATFORM_ZONE": "textile.cx" },
   // On Cloudflare, with `wrangler secret put` (ops/production.md).
   "secrets": { "required": ["STORAGE_SECRET", "BOT_TOKEN_KEY", "WORKFLOW_SECRET_KEY"] },
@@ -30,6 +39,13 @@
       "durable_objects": { "bindings": [{ "name": "BOT", "class_name": "Bot" }] },
       "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Bot"] }],
       "services": [{ "binding": "STORAGE", "service": "textile-storage-production" }],
+      "ratelimits": [
+        {
+          "name": "NEW_TOKENS_PER_PERSON",
+          "namespace_id": "6202",
+          "simple": { "limit": 30, "period": 60 }
+        }
+      ],
       "vars": { "PLATFORM_ZONE": "textile.cx" },
       "secrets": { "required": ["STORAGE_SECRET", "BOT_TOKEN_KEY", "WORKFLOW_SECRET_KEY"] }
     },
@@ -41,6 +57,13 @@
       "durable_objects": { "bindings": [{ "name": "BOT", "class_name": "Bot" }] },
       "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Bot"] }],
       "services": [{ "binding": "STORAGE", "service": "textile-storage-staging" }],
+      "ratelimits": [
+        {
+          "name": "NEW_TOKENS_PER_PERSON",
+          "namespace_id": "6212",
+          "simple": { "limit": 30, "period": 60 }
+        }
+      ],
       "vars": { "PLATFORM_ZONE": "textile.cx" },
       "secrets": { "required": ["STORAGE_SECRET", "BOT_TOKEN_KEY", "WORKFLOW_SECRET_KEY"] }
     }
