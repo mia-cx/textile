@@ -24,7 +24,7 @@ groups overlap.
 | registers its slash commands | 80% | The CLI has no way to |
 | uses `setInterval` | 59% | Ends with the run |
 | loads commands or events from folders | 58% | Fails: a run has no files |
-| writes files | 44% | Fails |
+| writes files | 44% | Fails, or is lost when the run ends |
 | uses Mongo, Postgres, MySQL, or Redis | 41% | Fails: a run opens no TCP connection |
 | has no `package-lock.json` | 40% | The CLI asks for one when the bot uses packages |
 | uses collectors or `await*` | 39% | Throws |
