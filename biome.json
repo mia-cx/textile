@@ -9,7 +9,6 @@
       "!**/.wrangler",
       "!**/.generated",
       "!**/*.tsbuildinfo",
-      "!spike",
       "!packages/discord-catalog/src/generated",
       "!vendor/discord/openapi.json",
       "!packages/storage/drizzle"

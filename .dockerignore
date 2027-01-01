@@ -29,7 +29,6 @@ dist
 
 .git
 .github
-spike
 
 # Documentation and planning: not needed to build, and they change constantly, which would bust
 # the context cache on every edit.

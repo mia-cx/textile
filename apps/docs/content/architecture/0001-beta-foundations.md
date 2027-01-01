@@ -4,8 +4,8 @@ Status: accepted · Date: 2026-07-26 · Phase: 0
 
 PLAN.md requires that "any beta API deviation [is] written into an architecture note before
 production scaffolding". This is that note. Every claim below was verified by executing
-`spike/spike.ts` and `spike/typecheck-probe.ts` against the shipped artifacts, not by reading
-documentation.
+a spike against the shipped artifacts, not by reading documentation. Its code, `spike/`, is in Git
+history up to 2027-01-01.
 
 ## Verdict
 
