@@ -68,7 +68,7 @@ Each `[workflows.<name>]` is one workflow:
 | `secrets` | The names of the [secrets](workflows.md#secrets) it reads, as in `["WEBHOOK_SECRET"]`. [Set their values](#secrets) before you deploy. |
 | `database` | `true` when it uses the bot's [database](workflows.md#database). |
 
-Events, schedules, and routes aren't listed: Textile finds them in your code.
+Events, schedules, slash commands, and routes aren't listed: Textile finds them in your code.
 
 ## 4. Deploy
 
@@ -94,9 +94,11 @@ Mention your bot in a server it's in, and it answers.
   without asking, as a script must.
 - A workflow you remove from `textile.toml` keeps running, and `deploy` names it. Disable it on the
   dashboard, or have an agent do it.
-- Deploying doesn't register slash commands. Register them with a script of your own that uses your
-  bot token, as for any discord.js bot, or have an agent
-  [do it](building-bots.md#register-the-command).
+- Deploying registers the slash commands in your Client's `commands` option, and prints them, as in
+  `Commands to register: /shop`. [Slash commands and context
+  menus](workflows.md#slash-commands-and-context-menus) says how.
+- It enables workflows in the order `textile.toml` lists them. To move a command from one workflow to
+  another, list the one that gives it up first.
 
 ## Environments
 
@@ -156,7 +158,7 @@ Running on this computer. Save a file to load it again, or press Ctrl-C to stop.
 hello: MESSAGE_CREATE completed in 212 ms
 ```
 
-It deploys once when it starts, and again when you change what your bot listens for or anything in
+It deploys once when it starts, and again when you change what your bot listens for, its commands, or anything in
 `textile.toml`. Other changes stay on your computer. After you stop it, or while your computer is
 offline, the bot runs what was last deployed.
 
@@ -208,7 +210,7 @@ The next `textile deploy` publishes your code again, so fix it before you deploy
 ## Types
 
 `init` also writes a `textile-types` folder, which tells your editor and `tsc` about the `textile`
-module, the Client's `schedules` option, and the `schedule` event. TypeScript finds it by itself
+module, the Client's `schedules` and `commands` options, and the `schedule` event. TypeScript finds it by itself
 unless your `tsconfig.json` has an `include` or `files` that leaves the folder out. Commit it with
 your code. In a project you had already, install the packages it needs:
 

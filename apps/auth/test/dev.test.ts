@@ -32,6 +32,8 @@ const LOCAL_SECRET = 'kept-on-this-computer'
 const oauth = discordOAuth()
 /** What the bot's token posted to Discord, in order. */
 const posted: string[] = []
+/** The commands registered with Discord, each by its application and name. */
+const registered: string[] = []
 /** The bot's token and owner now, and whether Discord can say who the owner is. */
 const discord = { token: TOKEN, owner: HUMAN, down: false }
 const network = async (request: Request): Promise<Response> => {
@@ -44,6 +46,11 @@ const network = async (request: Request): Promise<Response> => {
     return Response.json({ id: BOT.id, flags: 1 << 19, owner: { id: discord.owner } })
   }
   if (pathname.endsWith('/users/@me')) return Response.json({ ...BOT, bot: true })
+  if (pathname.endsWith('/commands')) {
+    const command = JSON.parse(await request.text())
+    registered.push(`${pathname.split('/').at(-2)} ${command.name}`)
+    return Response.json({ ...command, id: '700000000000000001' })
+  }
   if (!pathname.endsWith('/messages')) return Response.json({}, { status: 404 })
   const { content } = JSON.parse(await request.text())
   posted.push(content)
@@ -316,6 +323,22 @@ const event = async () => {
   })
   return response.json()
 }
+
+it("registers the workflow's commands on the environment's bot, and again as they change", async () => {
+  const declaring = (...names: ReadonlyArray<string>) => {
+    const commands = names.map((name) => ({ name, description: 'Open it' }))
+    return echo('one', `new Client({ intents: [], commands: ${JSON.stringify(commands)} })`)
+  }
+  await save('src/echo.ts', declaring('shop'))
+  const { ended, stop } = await start()
+  expect(lines).toContain('  Commands to register: /shop')
+  expect(registered).toEqual([`${BOT.id} shop`])
+
+  await save('src/echo.ts', declaring('shop', 'sell'))
+  await vi.waitFor(() => expect(registered).toEqual([`${BOT.id} shop`, `${BOT.id} sell`]), 10_000)
+  stop()
+  expect(await ended).toBe(true)
+})
 
 it('runs the code on this computer as it was last saved, and what was deployed once it stops', async () => {
   const { ended, stop } = await start()

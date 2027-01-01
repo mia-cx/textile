@@ -24,6 +24,7 @@ export {
   type ScheduleStore,
   storedKv,
 } from './broker.ts'
+export { CHANGE_ENDS_WITHIN_MS } from './commands.ts'
 export {
   DATABASE_PATH,
   DATABASE_PREVIEW_TTL_MS,

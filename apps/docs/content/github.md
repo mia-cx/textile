@@ -16,6 +16,8 @@ On the dashboard, open your bot's **Deploys** tab and add the repository:
 
 - **Repository, branch, and workflow file.** Only this file, on this branch, can deploy.
 - **The most its workflows may use.** It starts with what your bot's running workflows have now.
+  Workflows that [declare commands](workflows.md#slash-commands-and-context-menus) need the operation
+  `create_application_command` here, though not in their grants.
 
 You have to manage the bot to do this, and an agent can't do it for you. The first deploy has to come
 within seven days.

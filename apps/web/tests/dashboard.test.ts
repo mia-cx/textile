@@ -63,6 +63,7 @@ const WORKFLOWS = {
             route: `/workflows/${SOLUM.id}/greeter`,
             activity: null,
             schedules: ['0 9 * * *'],
+            commands: ['/greet'],
             grants: { families: ['message'], operations: [], hosts: ['api.test'], agents: [] },
             secrets: ['WEBHOOK_KEY'],
             database: false,
@@ -188,6 +189,7 @@ const WORKFLOWS = {
       source: "client.on('messageCreate', greet)",
       packages: ['ms@2.1.3'],
       events: ['messageCreate'],
+      // Nothing of its commands, as central from before them answers.
       schedules: [],
       route: true,
       activity: false,
@@ -281,7 +283,12 @@ it('keeps a bot online or lets it go offline, and says so when its workflows kee
     `bots/${SOLUM.id}/go-offline`,
   ])
 
-  const enabled = { revision: 1, events: ['messageCreate'], route: null, schedules: [] }
+  const enabled = {
+    revision: 1,
+    events: ['messageCreate'],
+    route: null,
+    schedules: [],
+  }
   const held = await show(SOLUM, [{ name: 'greeter', latestRevision: 1, enabled }])
   expect(held).toContain('Enabled workflows keep it online.')
   expect(held).not.toContain('Let go offline')
@@ -436,6 +443,25 @@ describe("a workflow's controls", () => {
     expect(deleted.headers.get('location')).toBe(`/dashboard/${SOLUM.id}`)
     expect(changes.map(({ path }) => path)).toEqual([`${greeter}/disable`, `${greeter}/delete`])
   })
+
+  it('warns of commands Discord may still show, as a change that is done', async () => {
+    env.DASHBOARD = 'on'
+    const warnings = ['Discord may still show /greet. Textile tries again.']
+    authServer(BOTS, {
+      ...WORKFLOWS,
+      [`${greeter}/disable`]: { done: 'disable', warnings },
+      [`${greeter}/delete`]: { done: 'delete', warnings },
+    })
+    const disabled = await post('disable')
+    expect(disabled.status).toBe(200)
+    const html = await disabled.text()
+    expect(html).toContain('Disabled. Its revisions stay.')
+    expect(html).toContain(`Warning: ${warnings[0]}`)
+
+    const location = (await post('delete')).headers.get('location') ?? ''
+    const bot = await request(location, { headers: await signedIn() })
+    expect(await bot.text()).toContain('Warning: Discord may still show its commands.')
+  })
 })
 
 describe("a workflow's data", () => {
@@ -522,6 +548,8 @@ it('lets a repository deploy with at most what is typed, starting from what the 
   const html = await (await request(page, { headers: await signedIn() })).text()
   expect(html).toMatch(/name="hosts"[^>]*value="api\.test"/)
   expect(html).toMatch(/name="secrets"[^>]*value="WEBHOOK_KEY"/)
+  // Its running workflow declares a command.
+  expect(html).toMatch(/name="operations"[^>]*value="create_application_command"/)
   // Its running workflow answers an HTTP route.
   expect(html).toMatch(/name="public" checked/)
 

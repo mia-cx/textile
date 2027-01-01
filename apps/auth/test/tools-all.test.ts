@@ -92,7 +92,7 @@ export default {
     }
     if (pathname === '/scripts' && body.kind === 'probe')
       return Response.json({
-        outcome: { outcome: 'completed', result: { events: ['messageCreate'], intents: 513, route: false, schedules: [], settings: [] }, logs: [] },
+        outcome: { outcome: 'completed', result: { events: ['messageCreate'], intents: 513, route: false, schedules: [], commands: [], settings: [] }, logs: [] },
         denied: [],
       })
     if (pathname === '/scripts') {
@@ -480,7 +480,7 @@ describe("the dashboard's workflows", () => {
     const counter = `bots/${BOT.id}/workflows/counter`
     expect(await change(`${counter}/enable`, { revision: 2 })).toEqual({
       status: 200,
-      body: { done: 'enable' },
+      body: { done: 'enable', warnings: [] },
     })
     expect(await running()).toBe(2)
     // Rolling back is enabling an older revision.

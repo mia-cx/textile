@@ -28,6 +28,7 @@ import { BodyValidators, DiscordRest, relayTools } from '@textile/discord-api/re
 import { remoteDiscordRest, restErrorOf } from '@textile/discord-api/remote'
 import {
   buildingBotsGuideResource,
+  CHANGE_ENDS_WITHIN_MS,
   type DeployManager,
   type DispatchConnection,
   defineScriptRun,
@@ -83,8 +84,9 @@ const NEVER = new AbortController().signal
 /** Why a bot can't be let go offline. */
 const HELD_BY_WORKFLOWS = 'Enabled workflows keep it online. Disable them first.'
 /**
- * How long past its own timeout a script or probe may hold its bot's turn, should its request
- * vanish without ending it: room for the upload to the dispatch Worker.
+ * How long past its own timeout a script, probe, or change may hold its bot's turn, should its request
+ * vanish without ending it: room for the upload to the dispatch Worker, or for a change to store what
+ * its last Discord call did, or to switch revisions.
  */
 const TURN_GRACE_MS = 60_000
 
@@ -95,7 +97,7 @@ const TURN_GRACE_MS = 60_000
 const inTurn = async <A>(
   bots: DurableObjectNamespace<AgentBroker>,
   botId: string,
-  queue: 'script' | 'publish',
+  queue: 'script' | 'publish' | 'change',
   timeoutMs: number,
   work: () => Promise<A>,
 ) => {
@@ -225,6 +227,10 @@ export const workflowsOn = async (code: AgentCode, bots: DurableObjectNamespace<
           ),
         )
       ).outcome,
+    validators,
+    // When the broker restarts between two changes, both can run, and one's sweep can remove what the other
+    // just registered, until that workflow is disabled and enabled again.
+    inTurn: (botId, work) => inTurn(bots, botId, 'change', CHANGE_ENDS_WITHIN_MS, work),
     scan: remoteScriptTools(code.bundler).scanSource,
     secrets: {
       // Sealed by the broker, which holds the secret key; nothing here does.
@@ -263,12 +269,21 @@ export const dashboardWorkflowsOn = async (
     const id = await storage.workflowIdOf(botId, workflow)
     return id === undefined ? undefined : storedKv(storage, id)
   }
+  /**
+   * `actorId` changing the bot. Its user only feeds a publish's probe, which the dashboard never
+   * runs, and only commands ask Discord, so other changes work while Discord refuses its token.
+   */
+  const callerOf = (botId: string, actorId: string) => ({
+    botId,
+    botUser: null,
+    discord: remoteDiscordRest((call) => botOf(bots, botId).agentAsStored(botId, call)),
+    actorId,
+    via: 'dashboard' as const,
+  })
   const gone = (workflow: string) => `No workflow is named ${workflow}.`
   /** Make `change`; a refusal is returned, as the KV store and schedules refuse, or thrown. */
   const make = async (botId: string, actorId: string, change: DashboardChange) => {
-    // The bot's user only feeds a publish's probe, which the dashboard never runs, so changes
-    // never ask Discord for it, and work while Discord refuses the bot's token.
-    const caller = { botId, botUser: null, actorId, via: 'dashboard' as const }
+    const caller = callerOf(botId, actorId)
     /** Record a change to `workflow`'s data unless it was refused, and pass the refusal on. */
     const recorded = async (
       refused: string | undefined,
@@ -292,8 +307,7 @@ export const dashboardWorkflowsOn = async (
         const application = (await botOf(bots, botId).application(botId)) as {
           readonly flags?: number
         }
-        await manager.enable(caller, change.workflow, change.revision, application.flags ?? 0)
-        return undefined
+        return manager.enable(caller, change.workflow, change.revision, application.flags ?? 0)
       }
       case 'disable':
         return manager.disable(caller, change.workflow)
@@ -367,15 +381,16 @@ export const dashboardWorkflowsOn = async (
       ),
     change: async (botId, actorId, change) => {
       try {
-        return (await make(botId, actorId, change)) ?? undefined
+        const made = await make(botId, actorId, change)
+        if (typeof made === 'string') return { refused: made }
+        return { warnings: made?.warnings ?? [] }
       } catch (error) {
-        return told(error)
+        return { refused: told(error) }
       }
     },
     query: async (botId, actorId, query) => {
       try {
-        const caller = { botId, botUser: null, actorId, via: 'dashboard' as const }
-        return { answer: await manager.queryDatabase(caller, query) }
+        return { answer: await manager.queryDatabase(callerOf(botId, actorId), query) }
       } catch (error) {
         return { refused: told(error) }
       }

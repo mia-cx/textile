@@ -41,17 +41,22 @@ const recordingDispatch = (storage: Storage) => {
   const deployed: Array<DeployedRevision & { readonly running: number | undefined }> = []
   const retired: RetiredWorkers[] = []
   const scripts: DispatchedScript[] = []
-  const failing: { upload?: string; retire?: string; route?: string } = {}
+  const failing: { upload?: string; slow?: true; retire?: string; route?: string } = {}
   const dispatch: Dispatch = {
     run: (run) =>
       new Promise<void>((finish, fail) => {
         posted.push({ run, finish, fail })
       }),
-    deploy: async (revision) => {
+    deploy: async (revision, signal) => {
       const enabled = (await storage.enabledRevisions(revision.botId)).find(
         ({ name }) => name === revision.name,
       )
       deployed.push({ ...revision, running: enabled?.revision })
+      if (failing.slow) {
+        await new Promise((_, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason))
+        })
+      }
       if (failing.upload !== undefined) {
         throw new Error(`The dispatch Worker answered 502: ${failing.upload}`)
       }
@@ -67,7 +72,7 @@ const recordingDispatch = (storage: Storage) => {
       if (failing.route !== undefined) throw new Error(failing.route)
       return new Response(`${name} answered ${request.method}`, { status: 201 })
     },
-    // Every probe there finds a listener for messages.
+    // Every probe there finds a listener for messages, and, as before commands, says nothing of them.
     script: async (script) => {
       scripts.push(script)
       const result = {
@@ -221,6 +226,21 @@ describe('a bot host with the dispatch Worker', () => {
     })
     expect(await running(storage)).toEqual([1])
     expect(retired).toEqual([])
+  })
+
+  it('gives an upload up once enabling took too long, and keeps the enabled revision running', async () => {
+    const { storage, host, failing, publish } = await setup()
+    await publish()
+    failing.slow = true
+    const { timeout } = AbortSignal
+    // What is left of the 80 seconds ends at once; no other wait here is as long.
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => timeout(ms > 60_000 ? 50 : ms))
+    cleanup.push(() => vi.restoreAllMocks())
+
+    await expect(host.enable(caller, 'listener', 2, ALL_FLAGS)).rejects.toThrow(
+      'its user Worker did not upload. It took longer than 80 seconds, so Textile stopped there.',
+    )
+    expect(await running(storage)).toEqual([1])
   })
 
   it('rolls back to an earlier revision by uploading it before switching, then retires the one it replaced', async () => {

@@ -155,7 +155,7 @@ names that listener.
 | --- | --- | --- | --- |
 | `@discordjs/builders` and discord.js's wrappers (`EmbedBuilder`, `ActionRowBuilder`, `ButtonBuilder`, select menus, `ModalBuilder`, `TextInputBuilder`, `SlashCommandBuilder`, `ContextMenuCommandBuilder`, component v2 builders) | works | Pure data with validation; `@discordjs/builders/dist/index.js` requires no I/O modules. | |
 | `AttachmentBuilder` | works | Holds a file reference until upload (`src/structures/AttachmentBuilder.js`). | Its file follows the upload rows above. |
-| Command registration (`application.commands.set`, `guild.commands.create`) | works | REST (`src/managers/ApplicationCommandManager.js`). | Runs from a script or the deploy step, since `clientReady` never fires. |
+| Command registration (`application.commands.set`, `guild.commands.create`) | works | REST (`src/managers/ApplicationCommandManager.js`). | A workflow lists its commands in the Client's `commands` option, which Textile adds, and enabling it registers them. These calls work from a script or a listener; `clientReady` never fires. |
 
 ## Formatters
 

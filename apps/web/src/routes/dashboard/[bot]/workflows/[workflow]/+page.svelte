@@ -38,6 +38,7 @@ const publisher = $derived(
     <p class="notice" data-refused role="alert">{form.refused}</p>
   {:else if form?.where === where && 'done' in form}
     <p class="notice" role="status">{form.done}</p>
+    {#if 'warning' in form && form.warning}<p class="notice" data-info role="status">Warning: {form.warning}</p>{/if}
   {/if}
 {/snippet}
 

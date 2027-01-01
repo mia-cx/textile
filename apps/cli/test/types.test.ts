@@ -36,6 +36,7 @@ const LEFT_OUT = `
 
 /** What the types refuse. TypeScript also fails on an \`@ts-expect-error\` that nothing needs. */
 const MISTAKES = `
+  import { Client, ContextMenuCommandBuilder, SlashCommandBuilder } from 'discord.js'
   import { defineSettings, schedule, secrets } from 'textile'
 
   // @ts-expect-error: textile.toml doesn't declare it.
@@ -46,6 +47,17 @@ const MISTAKES = `
     description: 'Give new members a role',
     settings: { role: { type: 'role', description: 'The role' } },
   })
+  new Client({
+    intents: [],
+    commands: [
+      autorole.command,
+      new SlashCommandBuilder().setName('shop').setDescription('Open the shop'),
+      new ContextMenuCommandBuilder().setName('Report').setType(3),
+      { name: 'ban', description: 'Ban someone' },
+    ],
+  })
+  // @ts-expect-error: a command has a name.
+  new Client({ intents: [], commands: [{ description: 'Ban someone' }] })
   const settings = await autorole.get('1')
   // @ts-expect-error: not a setting of this feature.
   settings?.rle

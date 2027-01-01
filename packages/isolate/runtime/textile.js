@@ -311,8 +311,8 @@ const chooserOf = (interaction) => ({
  * 1,000 for a list unless it says, up to 6,000.
  *
  * - `command`: the slash command `/name` with `view`, `set`, and `reset`, visible to members with
- *   Manage Server and only in servers. Register it once with
- *   `client.application.commands.create(autorole.command)`.
+ *   Manage Server and only in servers. List it in the Client's `commands` option, as in
+ *   `new Client({ intents: [], commands: [autorole.command] })`, and enabling registers it.
  * - `handle(interaction)`: answers that command, and its selects, re-checking Manage Server since
  *   server admins can override who sees it. `set` saves the options given, then, for a feature
  *   with picked lists, answers with a select for each, holding what's saved; each choice saves at

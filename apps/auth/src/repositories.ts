@@ -11,7 +11,7 @@ import type {
   TrustedRepository,
   WorkflowRevision,
 } from '@textile/storage'
-import { REPOSITORIES_KEPT } from '@textile/storage'
+import { commandLabel, REPOSITORIES_KEPT } from '@textile/storage'
 import {
   createRemoteJWKSet,
   customFetch,
@@ -47,6 +47,8 @@ const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/
 /** What git allows in a branch name and a workflow run can name, on one line. */
 const BRANCH = /^[^\s~^:?*[\\\p{Cc}]{1,255}$/u
 const WORKFLOW_FILE = /^[A-Za-z0-9._-]+\.ya?ml$/
+/** The operation that registers a command. */
+const REGISTERS_COMMANDS = 'create_application_command'
 const APPLICATION_ID = /^\d{17,20}$/
 
 /** A workflow run let in as a trusted repository's, for one request. */
@@ -155,7 +157,10 @@ const githubKeys = () => {
   })
 }
 
-/** What a revision asks for past `limit`, a line for each kind. */
+/**
+ * What a revision asks for past `limit`, a line for each kind. Enabling one that declares commands
+ * registers them, so the limit has to list the operation that does.
+ */
 export const beyond = (
   {
     grants,
@@ -163,7 +168,8 @@ export const beyond = (
     database,
     route,
     activity,
-  }: Pick<WorkflowRevision, 'grants' | 'secrets' | 'database' | 'route' | 'activity'>,
+    commands,
+  }: Pick<WorkflowRevision, 'grants' | 'secrets' | 'database' | 'route' | 'activity' | 'commands'>,
   limit: DeployLimit,
 ): ReadonlyArray<string> => {
   const past = (kind: string, asked: ReadonlyArray<string>, most: ReadonlyArray<string>) => {
@@ -173,6 +179,9 @@ export const beyond = (
   return [
     ...past('families', grants.families, limit.grants.families),
     ...past('operations', grants.operations, limit.grants.operations),
+    ...(commands.length > 0 && !limit.grants.operations.includes(REGISTERS_COMMANDS)
+      ? [`${REGISTERS_COMMANDS}, for its commands: ${commands.map(commandLabel).join(', ')}`]
+      : []),
     ...past('hosts', grants.hosts, limit.grants.hosts),
     ...past('agents', grants.agents, limit.grants.agents),
     ...past('secrets', secrets, limit.secrets),

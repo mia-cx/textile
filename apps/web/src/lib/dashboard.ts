@@ -51,6 +51,9 @@ export const took = (from: string, to: string) => {
 /** Who published something: "you", or their Discord user ID. */
 export const by = (publisher: string, viewer: string) => (publisher === viewer ? 'you' : publisher)
 
+/** In the address of a bot's page after a workflow was deleted whose commands Discord may still show. */
+export const COMMANDS_LEFT = 'commands-left'
+
 /** What a page says to someone whose role on the bot only lets them look. */
 export const VIEW_ONLY =
   'You can look at this bot but not change it: its Discord team gives you the Read-only role.'
@@ -93,12 +96,16 @@ export const revisionFacts = (revision: Revision) =>
   facts([
     ['Events', revision.events],
     ['Schedules', revision.schedules],
+    ['Commands', revision.commands ?? []],
     ...usesOf(revision),
     [
       'Public',
       [...(revision.route ? ['HTTP route'] : []), ...(revision.activity ? ['Activity'] : [])],
     ],
   ])
+
+/** The operation that registers a command. */
+const REGISTERS_COMMANDS = 'create_application_command'
 
 /** Everything a bot's running workflows may use together. */
 export const runningLimit = (workflows: ReadonlyArray<WorkflowSummary>): Limit => {
@@ -108,7 +115,13 @@ export const runningLimit = (workflows: ReadonlyArray<WorkflowSummary>): Limit =
   return {
     grants: {
       families: all(({ grants }) => grants.families),
-      operations: all(({ grants }) => grants.operations),
+      // Registering the commands a workflow declares takes no grant, but a repository's limit has to allow it.
+      operations: [
+        ...new Set([
+          ...all(({ grants }) => grants.operations),
+          ...(running.some(({ commands = [] }) => commands.length > 0) ? [REGISTERS_COMMANDS] : []),
+        ]),
+      ].sort(),
       hosts: all(({ grants }) => grants.hosts),
       agents: all(({ grants }) => grants.agents),
     },

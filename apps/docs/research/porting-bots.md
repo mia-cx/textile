@@ -21,7 +21,7 @@ groups overlap.
 | --- | --- | --- |
 | listens for `ready` | 94% | Allowed, and never fires |
 | reads `process.env` | 88% | Secrets come only from `secrets.get()` |
-| registers its slash commands | 80% | The CLI has no way to |
+| registers its slash commands | 80% | They go in the Client's `commands` option |
 | uses `setInterval` | 59% | Ends with the run |
 | loads commands or events from folders | 58% | Fails: a run has no files |
 | writes files | 44% | Fails, or is lost when the run ends |
@@ -64,7 +64,8 @@ of its files edited.
    - The CLI packs the folders a bot loads from, as the prototype does.
    - Declared secrets are also in `process.env` when the code loads.
    - `clientReady` runs once each time a new revision is enabled.
-   - `textile commands` registers the slash commands the bot defines.
+   - Enabling registers the commands in the Client's `commands` option, so `port` only has to list the
+     bot's own there.
    - The CLI reads pnpm, Yarn, and Bun lockfiles.
 2. **Write the setup.** `port` finds the entry file, writes `textile.toml`, suggests grants from the
    discord.js methods the code calls, and offers to set each variable from `.env` as a secret. The

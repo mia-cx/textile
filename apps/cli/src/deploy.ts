@@ -69,18 +69,21 @@ export const deploy = async ({ directory, environment, confirm, yes, print }: De
 
   const published: Array<{ readonly name: string; readonly revision: number }> = []
   for (const { name, grants, secrets, database, code } of workflows) {
-    const { revision, warnings } = await naming(
-      `Publishing ${name} failed, so nothing was enabled`,
-      () =>
-        callTool<Revision & { readonly warnings: ReadonlyArray<string> }>(
-          bot.acting,
-          'discord_workflow_publish',
-          { name, grants, secrets, database, ...code },
-          PUBLISH_TIMEOUT_MS,
-        ),
+    const {
+      revision,
+      commands = [],
+      warnings = [],
+    } = await naming(`Publishing ${name} failed, so nothing was enabled`, () =>
+      callTool<Revision>(
+        bot.acting,
+        'discord_workflow_publish',
+        { name, grants, secrets, database, ...code },
+        PUBLISH_TIMEOUT_MS,
+      ),
     )
     published.push({ name, revision })
     print(`Published ${name}, revision ${revision}`)
+    if (commands.length > 0) print(`  Commands to register: ${commands.join(', ')}`)
     for (const warning of warnings) print(`  Warning: ${warning}`)
   }
 
@@ -100,10 +103,11 @@ export const deploy = async ({ directory, environment, confirm, yes, print }: De
       return undefined
     })
     if (enabled === undefined) continue
-    const { route, schedules } = enabled
+    const { route, schedules, warnings = [] } = enabled
     print(`Enabled ${name}, revision ${revision}`)
     if (route !== null) print(`  Route: ${new URL(route, resource)}`)
     if (schedules.length > 0) print(`  Schedules (UTC): ${schedules.join(', ')}`)
+    for (const warning of warnings) print(`  Warning: ${warning}`)
   }
 
   for (const name of running.keys()) {

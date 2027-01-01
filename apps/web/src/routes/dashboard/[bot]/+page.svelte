@@ -1,9 +1,19 @@
 <script lang="ts">
 import BotState from '#lib/components/BotState.svelte'
-import { described, OUTCOMES, shardState, stateOf, took, triggers, when } from '#lib/dashboard.ts'
+import {
+  COMMANDS_LEFT,
+  described,
+  OUTCOMES,
+  shardState,
+  stateOf,
+  took,
+  triggers,
+  when,
+} from '#lib/dashboard.ts'
 import { pending } from '#lib/pending.svelte.ts'
 import { pollWhile } from '#lib/poll.svelte.ts'
 import { enhance } from '$app/forms'
+import { page } from '$app/state'
 import type { PageProps } from './$types'
 
 let { data, form }: PageProps = $props()
@@ -61,6 +71,13 @@ pollWhile(() => {
     </div>
   {/if}
 </header>
+
+{#if page.url.searchParams.has(COMMANDS_LEFT)}
+  <p class="notice" data-info role="status">
+    The workflow is deleted. Warning: Discord may still show its commands. Textile tries again the next time any of the
+    bot's workflows is enabled, disabled, or deleted.
+  </p>
+{/if}
 
 <dl class="panel stats">
   <div>

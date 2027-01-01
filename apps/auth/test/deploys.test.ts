@@ -32,11 +32,13 @@ const BUNDLER = `export default { fetch: async (request) =>
   Response.json(new URL(request.url).pathname === '/ids'
     ? { ids: [], collectors: [] }
     : { bundle: 'bundled:' + (await request.json()).source, packages: [] }) }`
-/** Loads any code as listening for messages, and as answering a route when it says \`fetch\`. */
+/** Loads any code as listening for messages, as answering a route when it says \`fetch\`, and as declaring /shop when it says \`commands\`. */
 const DISPATCH = `export default { fetch: async (request) => {
   if (new URL(request.url).pathname !== '/scripts') return Response.json({})
-  const route = (await request.json()).script.includes('fetch')
-  const result = { events: ['messageCreate'], intents: 513, route, schedules: [], settings: [] }
+  const { script } = await request.json()
+  const route = script.includes('fetch')
+  const commands = script.includes('commands') ? [{ name: 'shop', description: 'Open the shop', type: 1 }] : []
+  const result = { events: ['messageCreate'], intents: 513, route, schedules: [], commands, settings: [] }
   return Response.json({ outcome: { outcome: 'completed', result, logs: [] }, denied: [] })
 } }`
 
@@ -50,10 +52,25 @@ let storage: Storage
 let siteToken: string
 let agentToken: string
 
+/** The commands the bot registered with Discord. */
+const registered: string[] = []
+
 const network = async (request: Request, keys: object) => {
   const { hostname, pathname } = new URL(request.url)
   if (hostname === 'token.actions.githubusercontent.com') return Response.json(keys)
   if (hostname === 'discord.com' && request.headers.get('authorization') === `Bot ${TOKEN}`) {
+    // Discord won't remove any.
+    if (request.method === 'DELETE') return new Response(null, { status: 503 })
+    if (pathname.endsWith(`/applications/${BOT}/commands`)) {
+      if (request.method === 'GET') {
+        return Response.json(
+          registered.map((name) => ({ name, type: 1, id: '700000000000000001' })),
+        )
+      }
+      const command = JSON.parse(await request.text())
+      registered.push(command.name)
+      return Response.json({ ...command, id: '700000000000000001' })
+    }
     return Response.json(
       pathname.endsWith('/applications/@me')
         ? { id: BOT, flags: 0, owner: { id: owner } }
@@ -213,7 +230,8 @@ beforeAll(async () => {
   await mf.ready
   await createTokenVault(VAULT_KEY, storage, { derivedKeys: true }).store(BOT, TOKEN)
   oauth.state.userId = OWNER
-  agentToken = (await login(central, ORIGIN)).tokens.access_token
+  await storage.setBotTeam(BOT, [{ userId: OWNER, role: 'manage' }], Date.now())
+  agentToken = (await login(central, ORIGIN, [BOT])).tokens.access_token
   siteToken = await siteLogin(central, ORIGIN)
 }, 120_000)
 
@@ -401,6 +419,43 @@ it('leaves an HTTP route to a person unless the repository may answer the public
   expect(await deployed()).toContain('the public: an HTTP route')
   await dashboard('repositories/trust', { ...TRUST, limit: { ...LIMIT, public: true } })
   expect(await deployed()).toBe('enabled')
+})
+
+it('leaves commands to a person unless the repository may register them', async () => {
+  const shop = workflow('shop', { source: 'commands' })
+  const deployed = async () => {
+    const published = await call(await sign(), 'discord_workflow_publish', shop)
+    expect(published.result?.structuredContent.data).toMatchObject({ commands: ['/shop'] })
+    const { result } = await call(await sign(), 'discord_workflow_enable', { name: 'shop' })
+    return result?.isError ? result.content[0]?.text : 'enabled'
+  }
+  expect(await deployed()).toContain('create_application_command, for its commands: /shop')
+  expect(registered).toEqual([])
+  // The person the link sends there sees them.
+  expect((await dashboard('workflows/shop/revisions/1')).body.revision).toMatchObject({
+    commands: ['/shop'],
+  })
+
+  const grants = { ...LIMIT.grants, operations: ['create_application_command'] }
+  await dashboard('repositories/trust', { ...TRUST, limit: { ...LIMIT, grants } })
+  expect(await deployed()).toBe('enabled')
+  expect(registered).toEqual(['shop'])
+
+  // Stopping it succeeds though its command stays, with a warning on the site and for an agent.
+  const warnings = [
+    "Discord may still show /shop. Textile tries again the next time any of the bot's workflows is enabled, disabled, or deleted.",
+  ]
+  expect(await dashboard('workflows/shop/disable', {})).toEqual({
+    status: 200,
+    body: { done: 'disable', warnings },
+  })
+  expect((await dashboard('workflows/shop/enable', {})).body).toEqual({
+    done: 'enable',
+    warnings: [],
+  })
+  const { result } = await call(agentToken, 'discord_workflow_delete', { name: 'shop' })
+  expect(result?.isError).toBeFalsy()
+  expect(result?.structuredContent.data).toEqual({ name: 'shop', deleted: true, warnings })
 })
 
 it('leaves a workflow someone else runs to a person, until they run the repository’s revision', async () => {

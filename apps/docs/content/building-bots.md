@@ -38,7 +38,10 @@ const autorole = defineSettings({
   },
 })
 
-const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers] })
+const client = new Client({
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
+  commands: [autorole.command], // enabling the workflow registers it
+})
 
 // `set` takes only a role the member could give out themselves.
 client.on(Events.InteractionCreate, (interaction) => autorole.handle(interaction))
@@ -77,7 +80,7 @@ answer the command, `guild` checks who may choose a role, and `role` gives it.
   count. No one can choose @everyone or a role an integration manages. Checking this fetches the
   guild, so grant the `guild` family. The bot, in turn, can give only roles below its own highest
   role, so tell people to drag its role above the ones they choose.
-- **`command`** is the command to register. It shows only to members with Manage Server, only in
+- **`command`** goes in the Client's `commands`. It shows only to members with Manage Server, only in
   servers.
 - **Storage:** each server's settings are one KV key, `settings:<name>:<guild ID>`.
 - **Where to call it:** at the top level. Publishing loads the workflow once and keeps what it
@@ -93,28 +96,12 @@ who run servers. It lists only the channels that person can see. Users are typed
 
 ### Register the command
 
-Register each feature's command once, and again whenever its settings change. Run a script with
-`discord_script_run`, granted `create_application_command`, that declares the same settings:
+List each feature's command in the Client's `commands` option, as `autorole.command` is above.
+Enabling the workflow registers it, and registers it again when the feature's settings change it.
+[Slash commands and context menus](workflows.md#slash-commands-and-context-menus) has the rest, such
+as what happens when Discord refuses one.
 
-```ts
-import type { Client } from 'discord.js'
-import { defineSettings } from 'textile'
-
-export default async ({ client }: { client: Client<true> }) => {
-  const autorole = defineSettings({
-    name: 'autorole',
-    description: 'Give new members a role',
-    settings: {
-      role: { type: 'role', description: 'The role new members get' },
-      bots: { type: 'boolean', default: false, description: 'Give bots the role too' },
-    },
-  })
-  await client.application.commands.create(autorole.command)
-}
-```
-
-`commands.create` adds or replaces one command by name and leaves the bot's other commands alone.
-Never register with `commands.set`, which replaces all of them.
+Never call `commands.set` from a script or a listener: it removes every command it isn't given.
 
 ## Where state goes
 
