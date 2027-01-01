@@ -177,6 +177,9 @@ deploy API; the MCP tools are one client of it, and no client sends a whole bot 
   environment, its workflows, and their grants; triggers are found in the code. The CLI joins the
   author's own files into one module, and Textile installs the packages and builds the bundle, so
   every client produces the same revision.
+- **Porting.** Moving an existing discord.js bot to Textile should be trivial, and as automatic as the
+  CLI can make it. What stops bots today, and a proposed `textile port`, are in
+  `apps/docs/research/porting-bots.md`.
 - **Trusted publishing.** `textile login` uses the same browser sign-in and consent as MCP. CI
   holds no Textile secret: a person trusts a repo, branch, and workflow file for a bot on
   textile.cx, and Actions present GitHub's OIDC token with each request, on `push` and
