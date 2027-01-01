@@ -624,6 +624,8 @@ export const makeWorkflowManager = ({
       // Before the switch too: a refused command leaves what ran before running, which answers it.
       const { taken, failed } = await commands.register(revision.commands)
       if (failed !== undefined) {
+        // What earlier changes left may hold the room this one needs, at Discord's limit on commands.
+        await commands.sweep(revision.commands)
         const before = (await running(caller.botId, name))?.revision
         throw invalid(
           `Revision ${revision.revision} of workflow ${name} was not enabled. ${failed}`,
@@ -647,19 +649,21 @@ export const makeWorkflowManager = ({
         caller.commit,
       )
       if (!enabled) {
-        const still = (await storage.declaredCommands(caller.botId)).find(
-          ({ workflowName }) => workflowName === name,
-        )
-        const back = still && (await commands.register(still.commands))
+        // Another host changed the bot meanwhile: show what its enabled workflows declare now.
+        const declared = await storage.declaredCommands(caller.botId)
+        const back = await commands.register(declared.flatMap((each) => each.commands))
         await commands.sweep()
+        const issues =
+          back.failed === undefined
+            ? []
+            : [
+                `What runs still needs its commands back. ${back.failed} Enable the running revision of its workflow again to put them back.`,
+              ]
+        commands.refuseTaken(revision.commands, declared, issues)
         throw invalid(
           `Workflow ${name}, or its revision ${revision.revision}, was deleted or replaced while it was being enabled.`,
           'name: list workflows with discord_workflow_list, then enable it again.',
-          ...(back?.failed === undefined
-            ? []
-            : [
-                `The revision that runs still needs its commands back. ${back.failed} Enable that revision again to put them back.`,
-              ]),
+          ...issues,
         )
       }
       await changed(caller.botId)

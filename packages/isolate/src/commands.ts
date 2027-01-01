@@ -40,7 +40,7 @@ export const TOOK_TOO_LONG = `It took longer than ${CHANGE_WITHIN_MS / 1000} sec
 /** When Textile tries again to remove what is left. */
 export const NEXT_CHANGE =
   "the next time any of the bot's workflows is enabled, disabled, or deleted."
-/** How far Textile's clock may run ahead of the one Discord's IDs are made by. */
+/** How far Textile's clock may be from the one Discord's IDs are made by. */
 const CLOCK_SKEW_MS = 5_000
 const DISCORD_EPOCH_MS = 1_420_070_400_000
 const madeAt = (id: string) => Number(BigInt(id) >> 22n) + DISCORD_EPOCH_MS
@@ -130,22 +130,21 @@ const whyOf = (error: DiscordRestError) => {
   return [error.message, ...('issues' in error ? error.issues : [])].map(sentence).join(' ')
 }
 
-/** How a call to Discord ended. */
+/** How a call to Discord ended; `missing` says that Discord has no such command. */
 type Answer =
   | { readonly ok: true; readonly value: unknown }
-  | {
-      readonly ok: false
-      readonly why: string
-      /** Whether Discord may have done it all the same. */
-      readonly unknown: boolean
-      /** Discord has no such command. */
-      readonly missing?: boolean
-    }
+  | { readonly ok: false; readonly why: string; readonly missing?: boolean }
 
-/** Make `request` before `until`, waiting out rate limits that end by then. */
-const ask = async (discord: Discord, request: DiscordRequest, until: number): Promise<Answer> => {
+/** Make `request` before `until`, waiting out rate limits that end by then. Each try is `mark`ed first. */
+const ask = async (
+  discord: Discord,
+  request: DiscordRequest,
+  until: number,
+  mark = async () => {},
+): Promise<Answer> => {
   for (;;) {
-    if (Date.now() > until) return { ok: false, why: TOOK_TOO_LONG, unknown: false }
+    if (Date.now() <= until) await mark()
+    if (Date.now() > until) return { ok: false, why: TOOK_TOO_LONG }
     const given = AbortSignal.timeout(CALL_WITHIN_MS)
     // Whoever makes the call, such as the broker, gives it up too: it must never land after this.
     const call = discord.request({ ...request, deadline: Date.now() + CALL_WITHIN_MS })
@@ -153,23 +152,15 @@ const ask = async (discord: Discord, request: DiscordRequest, until: number): Pr
       if (!given.aborted) throw error
       return undefined
     })
-    if (outcome === undefined) {
-      return { ok: false, why: 'Discord took too long to answer.', unknown: true }
-    }
+    if (outcome === undefined) return { ok: false, why: 'Discord took too long to answer.' }
     if (outcome.ok) return outcome
     const { error } = outcome
     if (error._tag === 'DiscordRateLimitError' && Date.now() + error.retryAfterMs <= until) {
       await new Promise((resolve) => setTimeout(resolve, error.retryAfterMs))
       continue
     }
-    const status = error._tag === 'DiscordApiError' ? (error.httpStatus ?? 0) : undefined
-    return {
-      ok: false,
-      why: whyOf(error),
-      // No status, or a server error: it may have been done before the answer was lost.
-      unknown: status !== undefined && (status < 400 || status >= 500),
-      missing: status === 404,
-    }
+    const missing = error._tag === 'DiscordApiError' && error.httpStatus === 404
+    return { ok: false, why: whyOf(error), missing }
   }
 }
 
@@ -185,60 +176,68 @@ export const commandsOf = async (
   log: (message: string) => void,
 ) => {
   const until = Date.now() + CHANGE_WITHIN_MS
-  const late = () => Date.now() > until
   const route = `/applications/${botId}/commands` as const
   const operationFamily = 'application'
   const before = await storage.declaredCommands(botId)
 
   /**
    * The ID of the command to remove for `registered`, or undefined when Discord has none of a
-   * workflow's. While Discord's side is unknown, its own list says: one older than Textile's first
-   * try, and not the one a workflow registered, is someone else's.
+   * workflow's. While Discord's side is unknown, its own list says: the one a workflow registered,
+   * whatever it's called now, or one of that name made while Textile was asking for it. Any other of
+   * that name is someone else's.
    */
-  const idOf = async ({ type, name, id, command, askedAt }: RegisteredCommand): Promise<Answer> => {
-    if (command !== null) return { ok: true, value: id }
+  const idOf = async ({ type, name, id, command, firstAsked, lastAsked }: RegisteredCommand) => {
+    if (command !== null) return id
     const listed = await ask(discord, { method: 'GET', route, operationFamily }, until)
-    if (!listed.ok) return listed
-    const found = (listed.value as ReadonlyArray<CommandName & { readonly id: string }>).find(
-      (each) => each.type === type && each.name === name,
-    )
-    if (found === undefined) return { ok: true, value: undefined }
-    const ours = found.id === id || madeAt(found.id) >= (askedAt ?? 0) - CLOCK_SKEW_MS
-    return { ok: true, value: ours ? found.id : undefined }
+    if (!listed.ok) throw new Error(listed.why)
+    const shown = listed.value as ReadonlyArray<CommandName & { readonly id: string }>
+    const made = (each: CommandName & { readonly id: string }) =>
+      each.type === type &&
+      each.name === name &&
+      firstAsked !== null &&
+      lastAsked !== null &&
+      madeAt(each.id) >= firstAsked - CLOCK_SKEW_MS &&
+      madeAt(each.id) <= lastAsked + CALL_WITHIN_MS + CLOCK_SKEW_MS
+    return (shown.find((each) => each.id === id) ?? shown.find(made))?.id
   }
 
-  /** Remove `registered` from Discord and forget it. Resolves why it may be left, or undefined. */
+  /** Remove `registered` from Discord and forget it. Rejects when it may be left. */
   const remove = async (registered: RegisteredCommand) => {
-    if (late()) return TOOK_TOO_LONG
-    await storage.changeRegisteredCommand(botId, registered, Date.now())
-    const found = await idOf(registered)
-    if (!found.ok) return found.why
-    if (found.value !== undefined) {
+    const id = await idOf(registered)
+    if (id !== undefined) {
       const answer = await ask(
         discord,
-        { method: 'DELETE', route: `${route}/${found.value}`, operationFamily },
+        { method: 'DELETE', route: `${route}/${id}`, operationFamily },
         until,
+        () => storage.changeRegisteredCommand(botId, registered, null),
       )
-      if (!answer.ok && !answer.missing) return answer.why
+      if (!answer.ok && !answer.missing) throw new Error(answer.why)
     }
     await storage.deleteRegisteredCommand(botId, registered)
-    return undefined
   }
 
   return {
     /** What is left of the time a change may take, for its upload. */
     timeLeft: () => AbortSignal.timeout(Math.max(0, until - Date.now())),
 
-    /** Refuse `commands` when another enabled workflow declares one of them. */
-    refuseTaken: (commands: ReadonlyArray<DeclaredCommand>) => {
+    /**
+     * Refuse `commands` when another enabled workflow declares one of them, as `declared` lists them,
+     * with `issues` told too.
+     */
+    refuseTaken: (
+      commands: ReadonlyArray<DeclaredCommand>,
+      declared = before,
+      issues: ReadonlyArray<string> = [],
+    ) => {
       const mine = new Set(commands.map(keyOf))
-      for (const { workflowName, commands: theirs } of before) {
+      for (const { workflowName, commands: theirs } of declared) {
         const taken = theirs.filter((command) => mine.has(keyOf(command)))
         if (workflowName === name || taken.length === 0) continue
         throw invalid(
           `Workflow ${name} was not enabled: workflow ${workflowName} is enabled and declares ${labels(taken)} too, and a bot has only one command of each name.`,
           [
             `Take it out of one of them. To move it to ${name}, first enable a revision of ${workflowName} without it, or disable ${workflowName}.`,
+            ...issues,
           ],
         )
       }
@@ -247,7 +246,7 @@ export const commandsOf = async (
     /**
      * Register those of `commands` that differ from what Discord last took, each by name and type, up
      * to the first that fails. Resolves those Discord took, and why not all were, or why it's too
-     * late to go on from there.
+     * late to go on from there. One that failed stays unknown, since an earlier try may have made it.
      */
     register: async (
       commands: ReadonlyArray<DeclaredCommand>,
@@ -256,77 +255,62 @@ export const commandsOf = async (
       const registered = new Map(
         commands.length === 0
           ? []
-          : (await storage.registeredCommands(botId)).map((each) => [keyOf(each), each]),
+          : (await storage.registeredCommands(botId)).map((each) => [keyOf(each), each.command]),
       )
       for (const command of commands) {
-        const known = registered.get(keyOf(command))
-        if (known && JSON.stringify(known.command) === JSON.stringify(command)) continue
-        const failed = (why: string) => ({
-          taken,
-          failed: `Discord didn't register ${commandLabel(command)}. ${why}`,
-        })
-        if (late()) return failed(TOOK_TOO_LONG)
-        await storage.changeRegisteredCommand(botId, command, Date.now())
+        if (JSON.stringify(registered.get(keyOf(command))) === JSON.stringify(command)) continue
         const answer = await ask(
           discord,
           { method: 'POST', route, body: command, operationFamily },
           until,
+          () => storage.changeRegisteredCommand(botId, command, Date.now()),
         )
         if (!answer.ok) {
-          // Discord has none from a workflow: one it has of that name is someone else's.
-          if (known === undefined && !answer.unknown) {
-            await storage.deleteRegisteredCommand(botId, command)
+          return {
+            taken,
+            failed: `Discord didn't register ${commandLabel(command)}. ${answer.why}`,
           }
-          return failed(answer.why)
         }
         const { id } = answer.value as { readonly id: string }
         await storage.storeRegisteredCommand(botId, id, command)
         taken.push(command)
       }
-      return late() ? { taken, failed: TOOK_TOO_LONG } : { taken }
+      return Date.now() > until ? { taken, failed: TOOK_TOO_LONG } : { taken }
     },
 
     /**
-     * Once the change is stored, try to remove every registered command that no enabled workflow
-     * declares, this change's and those earlier ones left. Never rejects, since the change is done:
-     * resolves what to warn of, which is only what this change dropped, all but `kept`.
+     * Try to remove every registered command that no enabled workflow declares and isn't in `kept`:
+     * this change's, and those earlier ones left. Never rejects, since the change it follows is done:
+     * resolves what to warn of, which is only what this change dropped.
      */
     sweep: async (
       kept: ReadonlyArray<DeclaredCommand> = [],
     ): Promise<{ readonly warnings: ReadonlyArray<string> }> => {
       const keep = new Set(kept.map(keyOf))
-      const dropped = (
-        before.find(({ workflowName }) => workflowName === name)?.commands ?? []
-      ).filter((command) => !keep.has(keyOf(command)))
-      const unreadable = (error: unknown) => {
-        log(`Bot ${botId}'s unused commands were not all removed: ${String(error)}`)
-        return "Textile's storage didn't answer."
+      const mine = before.find(({ workflowName }) => workflowName === name)?.commands ?? []
+      const dropped = mine.filter((command) => !keep.has(keyOf(command)))
+      const left = new Set<string>()
+      const failed = (commands: ReadonlyArray<CommandName>) => (error: unknown) => {
+        log(`Bot ${botId} may still show ${labels(commands)}: ${String(error)}`)
+        for (const command of commands) left.add(keyOf(command))
       }
-      /** Why each command may be left, by its key. */
-      const left = new Map<string, string>()
       try {
         const registered = await storage.registeredCommands(botId)
-        const declared = new Set(
-          registered.length === 0
-            ? []
-            : (await storage.declaredCommands(botId)).flatMap((each) => each.commands.map(keyOf)),
-        )
+        for (const { commands } of await storage.declaredCommands(botId)) {
+          for (const command of commands) keep.add(keyOf(command))
+        }
         for (const command of registered) {
-          if (declared.has(keyOf(command))) continue
-          const why = await remove(command).catch(unreadable)
-          if (why !== undefined) left.set(keyOf(command), why)
+          if (!keep.has(keyOf(command))) await remove(command).catch(failed([command]))
         }
       } catch (error) {
-        const why = unreadable(error)
-        for (const command of dropped) left.set(keyOf(command), why)
+        failed(dropped)(error)
       }
       const shown = dropped.filter((command) => left.has(keyOf(command)))
-      if (shown.length === 0) return { warnings: [] }
-      const whys = new Set(shown.map((command) => left.get(keyOf(command))))
       return {
-        warnings: [
-          `Discord may still show ${labels(shown)}. ${[...whys].join(' ')} Textile tries again ${NEXT_CHANGE}`,
-        ],
+        warnings:
+          shown.length === 0
+            ? []
+            : [`Discord may still show ${labels(shown)}. Textile tries again ${NEXT_CHANGE}`],
       }
     },
   }

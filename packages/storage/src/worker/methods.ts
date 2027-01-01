@@ -172,6 +172,14 @@ const mayEnableBy = (at: string) => `CASE WHEN enabled_revision IS NULL THEN dep
   ELSE EXISTS (SELECT 1 FROM workflow_revisions ran WHERE ran.workflow_id = workflows.id
     AND ran.revision = workflows.enabled_revision
     AND lower(substr(ran.from_commit, 1, length(${at}) + 1)) = ${at} || '@') END`
+/** The commands that revision `?1` of a `workflows` row shares with the bot's other enabled workflows. */
+const COMMANDS_TAKEN = `SELECT 1 FROM workflow_revisions mine, json_each(mine.commands) wanted,
+  workflows other, workflow_revisions r, json_each(r.commands) theirs
+  WHERE mine.workflow_id = workflows.id AND mine.revision = ?1
+  AND other.bot_id = workflows.bot_id AND other.id <> workflows.id
+  AND r.workflow_id = other.id AND r.revision = other.enabled_revision
+  AND json_extract(theirs.value, '$.type') = json_extract(wanted.value, '$.type')
+  AND json_extract(theirs.value, '$.name') = json_extract(wanted.value, '$.name')`
 /** Each enabled workflow `w` with the revision `r` it runs, where that declares features. */
 const DECLARING_SETTINGS = `workflows w
   JOIN workflow_revisions r ON r.workflow_id = w.id AND r.revision = w.enabled_revision
@@ -1247,7 +1255,7 @@ export const methods = (env: Env) => {
                deployed_by = CASE WHEN ?1 IS NULL THEN NULL ELSE deployed_by END
              WHERE bot_id = ?3 AND name = ?4 AND (?5 IS NULL OR id = ?5) AND (?1 IS NULL OR EXISTS (
                SELECT 1 FROM workflow_revisions r WHERE r.workflow_id = workflows.id AND r.revision = ?1))
-             AND (?6 IS NULL OR ${mayEnableBy('?6')})`,
+             AND (?6 IS NULL OR ${mayEnableBy('?6')}) AND NOT EXISTS (${COMMANDS_TAKEN})`,
           )
           .bind(
             enabled,
@@ -1632,8 +1640,8 @@ export const methods = (env: Env) => {
     registeredCommands: async (botId: string): Promise<ReadonlyArray<RegisteredCommand>> => {
       const { results } = await db
         .prepare(
-          `SELECT type, name, id, command, asked_at AS askedAt FROM registered_commands WHERE bot_id = ?
-           ORDER BY type, name`,
+          `SELECT type, name, id, command, first_asked AS firstAsked, last_asked AS lastAsked
+           FROM registered_commands WHERE bot_id = ? ORDER BY type, name`,
         )
         .bind(botId)
         .all<Omit<RegisteredCommand, 'command'> & { command: string | null }>()
@@ -1645,13 +1653,14 @@ export const methods = (env: Env) => {
     changeRegisteredCommand: async (
       botId: string,
       { type, name }: CommandName,
-      askedAt: number,
+      askedAt: number | null,
     ) => {
       await db
         .prepare(
-          `INSERT INTO registered_commands (bot_id, type, name, asked_at) VALUES (?, ?, ?, ?)
+          `INSERT INTO registered_commands (bot_id, type, name, first_asked, last_asked)
+           VALUES (?1, ?2, ?3, ?4, ?4)
            ON CONFLICT (bot_id, type, name) DO UPDATE SET command = NULL,
-             asked_at = coalesce(asked_at, excluded.asked_at)`,
+             first_asked = coalesce(first_asked, ?4), last_asked = coalesce(?4, last_asked)`,
         )
         .bind(botId, type, name, askedAt)
         .run()

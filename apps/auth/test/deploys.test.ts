@@ -438,7 +438,7 @@ it('leaves commands to a person unless the repository may register them', async 
 
   // Stopping it succeeds though its command stays, with a warning on the site and for an agent.
   const warnings = [
-    "Discord may still show /shop. Discord returned HTTP 503. Textile tries again the next time any of the bot's workflows is enabled, disabled, or deleted.",
+    "Discord may still show /shop. Textile tries again the next time any of the bot's workflows is enabled, disabled, or deleted.",
   ]
   expect(await dashboard('workflows/shop/disable', {})).toEqual({
     status: 200,

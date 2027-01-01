@@ -761,7 +761,8 @@ export interface Storage {
    * that ran until now is deleted when it is older than the newest `REVISIONS_KEPT`. Any workflow
    * change lets a bot whose intents Discord refused try again, and asks a bot host to bring an
    * offline bot it leaves held online. With `commit`, false too when its repository may not enable
-   * the workflow by itself (`mayEnable`).
+   * the workflow by itself (`mayEnable`), and always when another enabled workflow of the bot declares
+   * one of the revision's commands.
    */
   readonly setEnabledRevision: (
     botId: string,
@@ -922,13 +923,12 @@ export interface Storage {
   readonly registeredCommands: (botId: string) => Promise<ReadonlyArray<RegisteredCommand>>
   /**
    * Note that Discord is about to be asked to make, change, or remove a command, so that it counts as
-   * unknown until one of the two below says how that ended. `askedAt` is now; one from before that is
-   * still unknown stays.
+   * unknown until one of the two below says how that ended. `askedAt` is now, or null to remove it.
    */
   readonly changeRegisteredCommand: (
     botId: string,
     command: CommandName,
-    askedAt: number,
+    askedAt: number | null,
   ) => Promise<void>
   /** Note that Discord took `command` as its `id`, in place of any other of that name or ID. */
   readonly storeRegisteredCommand: (
