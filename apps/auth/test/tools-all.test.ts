@@ -121,7 +121,7 @@ export default {
     if (url.hostname === 'discord.com' && request.headers.get('authorization') === 'Bot ${TOKEN}') {
       const route = url.pathname.replace('/api/v10', '')
       if (route === '/users/@me') return Response.json({ id: '${BOT.id}', username: '${BOT.username}', bot: true })
-      if (route === '/applications/@me') return Response.json({ id: '${BOT.id}', flags: 0 })
+      if (route === '/applications/@me') return Response.json({ id: '${BOT.id}', flags: 0, owner: { id: '${HUMAN}' } })
       return Response.json({ message: 'Unknown', code: 10003 }, { status: 404 })
     }
     // Another bot, whose Discord team gives the signed-in person the Read-only role.
@@ -748,17 +748,6 @@ describe("the dashboard's workflows", () => {
       .poll(async () => (await storage.takeBotRequests()).map(({ botId }) => botId))
       .toContain(BOT.id)
     expect(JSON.stringify([another, refused, replaced])).not.toContain('private-real')
-  })
-
-  it('makes whoever brings a bot’s token its manager, whatever their access before', async () => {
-    // Read-only on the team bot until now: holding its token is managing it.
-    const bot = `bots/${TEAM_BOT}`
-    expect((await dashboard(`${bot}/workflows`)).body).toMatchObject({ bot: { role: 'view' } })
-    expect(await change('tokens', { token: TEAM_TOKEN })).toEqual({
-      status: 200,
-      body: { botId: TEAM_BOT },
-    })
-    expect((await dashboard(`${bot}/workflows`)).body).toMatchObject({ bot: { role: 'manage' } })
   })
 
   it('queues a token an agent brings once Discord accepts it, and a call with the old one never displaces it', async () => {

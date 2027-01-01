@@ -63,6 +63,10 @@ broker, which calls Discord for agents and workflows, holds only the derived key
 workflow secrets. Central, which serves MCP, passes on a token it is given, but never stores one or
 holds a key that opens one. No page or answer shows a stored token.
 
+On the dashboard and as you connect an agent, only the bot's owner and its team members in the Discord
+Developer Portal can add a bot or change its token, except those with the Read-only role. Textile asks
+Discord who they are with the token you paste, and stores nothing when you aren't one of them.
+
 ## Agent code
 
 Scripts and workflows run in sandboxed [workerd](https://github.com/cloudflare/workerd)

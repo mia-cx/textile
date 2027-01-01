@@ -33,13 +33,14 @@
  *   offline. `bots/<bot>/go-offline`: stop that and take it offline now, unless its workflows are
  *   enabled; an agent's next call brings it back.
  * - `tokens` (`{ token, bot }`): bring a bot's token, adding the bot or replacing its token, once
- *   Discord says it's the bot's own; with `bot`, only that bot's. Needs no access beforehand.
+ *   Discord says it's the bot's own and that the person manages the bot; with `bot`, only that bot's.
  * - `agents/<id>/revoke`: refuse one of the person's agents from its next request on.
  * - `invite/replace`: stop their invite link and make a new one.
  *
  * A refused change answers 422 with why, in the tools' words.
  */
 import type { DatabaseAnswer, DatabaseQuery, WorkflowManager } from '@textile/isolate/cloud'
+import type { Person } from '@textile/login'
 import type {
   BotRole,
   DeployLimit,
@@ -78,8 +79,8 @@ export interface DashboardBot {
 }
 
 export interface Dashboard {
-  /** Answers a dashboard API request from `userId`, the signed-in person. */
-  readonly serve: (request: Request, userId: string) => Promise<Response>
+  /** Answers a dashboard API request from `person`, who is signed in. */
+  readonly serve: (request: Request, person: Person) => Promise<Response>
 }
 
 /** A change a person makes to a bot from the dashboard. */
@@ -310,8 +311,8 @@ export const createDashboard = ({
   readonly repositories?: Omit<Repositories, 'admit'> | undefined
   /** Read the bot's team from Discord again if it's stale (`team.ts`). Without a broker, never. */
   readonly refreshTeam?: ((botId: string) => Promise<void>) | undefined
-  /** Check a bot's token with Discord and store it as an agent call with it would (`token.ts`). */
-  readonly bringToken?: ((token: string, actorId: string) => Promise<Brought>) | undefined
+  /** Add a bot by its token, or replace its token, for someone who manages it (`token.ts`). */
+  readonly bringToken?: ((person: Person, token: string) => Promise<Brought>) | undefined
 }): Dashboard => {
   /** `linked` as the dashboard shows them. A bot Discord can't be asked about still lists, by ID. */
   const describe = async (linked: ReadonlyArray<LinkedBot>) => {
@@ -461,10 +462,10 @@ export const createDashboard = ({
 
   /**
    * Bring the token in the body: the bot it's for, now linked, or why it was refused. With `bot`,
-   * a token for another bot is refused first. Holding the token is access, so none is needed
-   * beforehand: a manager whose access lapsed with a reset token gets it back this way.
+   * a token for another bot is refused first. Discord says who manages the bot, so the person needs
+   * no access beforehand: a manager whose access lapsed with a reset token gets it back this way.
    */
-  const tokens = async (request: Request, userId: string) => {
+  const tokens = async (request: Request, person: Person) => {
     if (bringToken === undefined) return notFound()
     const fields = await fieldsOf(request)
     const token = text(fields, 'token')?.trim()
@@ -473,8 +474,10 @@ export const createDashboard = ({
     if (bot !== undefined && botIdFromToken(token) !== bot) {
       return json(422, { error: "That token is another bot's. Paste this bot's token." })
     }
-    const brought = await bringToken(token, userId)
-    return 'refused' in brought ? json(422, { error: brought.refused }) : json(200, brought)
+    const brought = await bringToken(person, token)
+    return 'refused' in brought
+      ? json(422, { error: brought.refused })
+      : json(200, { botId: brought.botId })
   }
 
   /** `agents`: the person's connected agents. `POST agents/<id>/revoke`: revoke one of them. */
@@ -591,7 +594,8 @@ export const createDashboard = ({
   }
 
   return {
-    serve: async (request, userId) => {
+    serve: async (request, person) => {
+      const userId = person.id
       const writing = request.method === 'POST'
       if (!writing && request.method !== 'GET') return json(405, { error: 'method_not_allowed' })
       const url = new URL(request.url)
@@ -601,7 +605,7 @@ export const createDashboard = ({
       if (path[0] === 'invite') return invite(writing, path.slice(1), userId)
       const [root, botId, ...rest] = path
       if (root === 'tokens' && writing && rest.length === 0 && botId === undefined) {
-        return tokens(request, userId)
+        return tokens(request, person)
       }
       if (root !== 'bots') return notFound()
       const stored = await storage()

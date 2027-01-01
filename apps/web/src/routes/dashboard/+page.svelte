@@ -63,8 +63,9 @@ pollWhile(() => waiting)
     <div class="panel-head"><h2 class="panel-title" id="add">Add a bot</h2></div>
     <div class="panel-body">
       <p class="lede">
-        Paste a bot's token from the Discord Developer Portal. Textile checks with Discord that it's a bot's, stores it,
-        and brings the bot online. Your agents never need it. If you reset a bot's token, paste the new one here too.
+        Paste a bot's token from the Discord Developer Portal. Textile checks with Discord that you manage the bot,
+        stores the token, and brings the bot online. Your agents never need it. If you reset a bot's token, paste the
+        new one here too.
       </p>
       {#if form !== null && 'refused' in form}
         <p class="notice" data-refused role="alert">{form.refused}</p>
