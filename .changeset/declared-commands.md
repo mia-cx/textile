@@ -1,5 +1,6 @@
 ---
 "@textile/auth-server": minor
+"@textile/broker": minor
 "@textile/dispatch": minor
 "@textile/server": minor
 "@textile/web": minor
