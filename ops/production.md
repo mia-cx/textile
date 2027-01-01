@@ -507,14 +507,14 @@ open on `main`. The workflows are `.github/workflows/ci.yml` (images and staging
    - Zone `textile.cx`: Zone, Read. Wrangler lists zones to find central's routes'
      `zone_name`, so without it the deploy fails after the migrations have applied.
 2. Create the GitHub environments `staging` and `production`, which only `main` can use, and save the
-   token in both. Each command asks for it, and shows nothing as you paste:
+   token in both. For each, it prints `main`, then asks for the token and shows nothing as you paste:
 
    ```sh
    for name in staging production; do
      gh api -X PUT "repos/mia-cx/textile/environments/$name" --silent --input - \
        <<< '{"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}'
      gh api "repos/mia-cx/textile/environments/$name/deployment-branch-policies" \
-       -f name=main -f type=branch --jq '.name'   # main
+       -f name=main -f type=branch --jq '.name'
      gh secret set CLOUDFLARE_API_TOKEN --repo mia-cx/textile --env "$name"
    done
    ```
@@ -526,10 +526,11 @@ open on `main`. The workflows are `.github/workflows/ci.yml` (images and staging
 3. In Settings, Actions, General, Workflow permissions, check that "Allow GitHub Actions to create
    and approve pull requests" is on. The Release workflow opens the release pull request with
    `GITHUB_TOKEN`, which can't do that while this is off.
-4. Keep `main` as the default branch, and protect it, since whatever is on `main` can use the token:
+4. Keep `main` as the default branch, and protect it, since whatever is on `main` can use the token.
+   This prints `active`:
 
    ```sh
-   gh api repos/mia-cx/textile/rulesets --input - --jq '.enforcement' <<'EOF'   # active
+   gh api repos/mia-cx/textile/rulesets --input - --jq '.enforcement' <<'EOF'
    {
      "name": "main",
      "target": "branch",
