@@ -13,6 +13,8 @@ CREATE TABLE registered_commands (
   -- The command as Discord last took it, JSON. Null from before Discord is asked to change or remove it until its answer
   -- is stored, so a row left null says that Discord's side is unknown.
   command TEXT,
+  -- While `command` is null, when Discord was first asked: what it made before then isn't a workflow's.
+  asked_at INTEGER,
   PRIMARY KEY (bot_id, type, name)
 );
 -- A command renamed outside Textile keeps its ID, and belongs to the name it was last registered under.

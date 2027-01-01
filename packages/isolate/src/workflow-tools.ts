@@ -270,7 +270,7 @@ export const workflowEnable = defineTool({
   name: 'discord_workflow_enable',
   title: 'Enable a workflow',
   description:
-    "Run a workflow revision, the latest by default, on this bot's Gateway events, its schedules, and its route, replacing the revision it ran before. To roll back, enable an earlier revision. Where workflows run on Workers for Platforms, the revision is uploaded first, and when that fails the error says why and the revision it ran before keeps running. The commands the revision declares are registered with Discord before it runs, those that changed only; when Discord refuses one, the error names it and says why, and the revision it ran before keeps running. Commands it no longer declares are removed once it runs. Enabling stops after 80 seconds, its upload included. Enabling the same revision again goes on from wherever a failure left it. A command that couldn't be removed goes the next time any of the bot's workflows is enabled, disabled, or deleted. Schedules start from now. While any workflow is enabled the bot stays online without agent calls. Returns the grants, intents, schedules, and commands the revision runs with, and its route's path when it has a fetch handler: show them to the human you act for. Privileged intents (MessageContent, GuildMembers, GuildPresences) must be turned on in the Discord Developer Portal first.",
+    "Run a workflow revision, the latest by default, on this bot's Gateway events, its schedules, and its route, replacing the revision it ran before. To roll back, enable an earlier revision. Where workflows run on Workers for Platforms, the revision is uploaded first, and when that fails the error says why and the revision it ran before keeps running. The commands the revision declares are registered with Discord before it runs, those that changed only; when Discord refuses one, the error names it and says why, and the revision it ran before keeps running. Commands it no longer declares are removed once it runs. Enabling stops after 80 seconds, its upload included. Enabling the same revision again goes on from wherever a failure left it. The result's `warnings` names commands it dropped that Discord may still show: the revision runs all the same, and Textile tries again with the bot's next change. Schedules start from now. While any workflow is enabled the bot stays online without agent calls. Returns the grants, intents, schedules, and commands the revision runs with, and its route's path when it has a fetch handler: show them to the human you act for. Privileged intents (MessageContent, GuildMembers, GuildPresences) must be turned on in the Discord Developer Portal first.",
   toolset: 'api',
   risk: 'destructive',
   scopes: [],
@@ -287,7 +287,8 @@ export const workflowEnable = defineTool({
       const revision = yield* attempt(() =>
         host.enable(caller, args.name, args.revision, application.flags ?? 0),
       )
-      return { ...describeRevision(revision, host), enabled: true }
+      const { warnings } = revision
+      return { ...describeRevision(revision, host), enabled: true, warnings }
     }),
 })
 
@@ -297,7 +298,7 @@ export const workflowDisable = defineTool({
   name: 'discord_workflow_disable',
   title: 'Disable a workflow',
   description:
-    'Stop running a workflow; its route answers 404, and the commands it declares are removed from Discord. Its revisions stay; enable it again to resume. With no workflow enabled, the bot goes offline 24 hours after the last agent call.',
+    "Stop running a workflow; its route answers 404, and the commands it declares are removed from Discord. `warnings` names any that may be left, which Textile removes with the bot's next change. Its revisions stay; enable it again to resume. With no workflow enabled, the bot goes offline 24 hours after the last agent call.",
   toolset: 'api',
   risk: 'write',
   scopes: [],
@@ -306,8 +307,8 @@ export const workflowDisable = defineTool({
   handler: (args: typeof NameInput.Type) =>
     Effect.gen(function* () {
       const { host, caller } = yield* access
-      yield* attempt(() => host.disable(caller, args.name))
-      return { name: args.name, enabled: false }
+      const { warnings } = yield* attempt(() => host.disable(caller, args.name))
+      return { name: args.name, enabled: false, warnings }
     }),
 })
 
@@ -315,7 +316,7 @@ export const workflowDelete = defineTool({
   name: 'discord_workflow_delete',
   title: 'Delete a workflow',
   description:
-    'Stop a workflow, remove the commands it declares from Discord, and delete every revision of it, its KV state, and its run logs. Its entries in the change log stay. This cannot be undone.',
+    "Stop a workflow, remove the commands it declares from Discord, and delete every revision of it, its KV state, and its run logs. `warnings` names any command that may be left, which Textile removes with the bot's next change. Its entries in the change log stay. This cannot be undone.",
   toolset: 'api',
   risk: 'destructive',
   scopes: [],
@@ -324,8 +325,8 @@ export const workflowDelete = defineTool({
   handler: (args: typeof NameInput.Type) =>
     Effect.gen(function* () {
       const { host, caller } = yield* access
-      yield* attempt(() => host.delete(caller, args.name))
-      return { name: args.name, deleted: true }
+      const { warnings } = yield* attempt(() => host.delete(caller, args.name))
+      return { name: args.name, deleted: true, warnings }
     }),
 })
 

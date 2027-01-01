@@ -1632,23 +1632,28 @@ export const methods = (env: Env) => {
     registeredCommands: async (botId: string): Promise<ReadonlyArray<RegisteredCommand>> => {
       const { results } = await db
         .prepare(
-          `SELECT type, name, id, command FROM registered_commands WHERE bot_id = ?
+          `SELECT type, name, id, command, asked_at AS askedAt FROM registered_commands WHERE bot_id = ?
            ORDER BY type, name`,
         )
         .bind(botId)
-        .all<{ type: number; name: string; id: string | null; command: string | null }>()
+        .all<Omit<RegisteredCommand, 'command'> & { command: string | null }>()
       return results.map((row) => ({
         ...row,
         command: row.command === null ? null : JSON.parse(row.command),
       }))
     },
-    changeRegisteredCommand: async (botId: string, { type, name }: CommandName) => {
+    changeRegisteredCommand: async (
+      botId: string,
+      { type, name }: CommandName,
+      askedAt: number,
+    ) => {
       await db
         .prepare(
-          `INSERT INTO registered_commands (bot_id, type, name) VALUES (?, ?, ?)
-           ON CONFLICT (bot_id, type, name) DO UPDATE SET command = NULL`,
+          `INSERT INTO registered_commands (bot_id, type, name, asked_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT (bot_id, type, name) DO UPDATE SET command = NULL,
+             asked_at = coalesce(asked_at, excluded.asked_at)`,
         )
-        .bind(botId, type, name)
+        .bind(botId, type, name, askedAt)
         .run()
     },
     storeRegisteredCommand: async (botId: string, id: string, command: DeclaredCommand) => {

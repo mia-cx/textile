@@ -922,9 +922,14 @@ export interface Storage {
   readonly registeredCommands: (botId: string) => Promise<ReadonlyArray<RegisteredCommand>>
   /**
    * Note that Discord is about to be asked to make, change, or remove a command, so that it counts as
-   * unknown until one of the two below says how that ended.
+   * unknown until one of the two below says how that ended. `askedAt` is now; one from before that is
+   * still unknown stays.
    */
-  readonly changeRegisteredCommand: (botId: string, command: CommandName) => Promise<void>
+  readonly changeRegisteredCommand: (
+    botId: string,
+    command: CommandName,
+    askedAt: number,
+  ) => Promise<void>
   /** Note that Discord took `command` as its `id`, in place of any other of that name or ID. */
   readonly storeRegisteredCommand: (
     botId: string,

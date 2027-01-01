@@ -13,7 +13,13 @@ const GRANTS = { families: [], operations: [], hosts: [], agents: [] }
 const ANSWERS: Readonly<Record<string, object>> = {
   discord_workflow_list: { workflows: [], changes: [] },
   discord_workflow_publish: { revision: 1, warnings: [] },
-  discord_workflow_enable: { revision: 1, route: null, schedules: [], grants: GRANTS },
+  discord_workflow_enable: {
+    revision: 1,
+    route: null,
+    schedules: [],
+    grants: GRANTS,
+    warnings: ['Discord may still show /shop.'],
+  },
   discord_workflow_logs: { runs: [] },
   discord_secret_set: {},
 }
@@ -99,6 +105,10 @@ it.each([
     const at = { directory, print: (line: string) => void lines.push(line) }
     await run({ ...at, environment: 'dev' })
     expect(sent.splice(0)).toEqual(tools.map((tool) => [tool, dev, null]))
+    // A warning never stops a command.
+    expect(lines.some((line) => line.includes('Warning: Discord may still show /shop.'))).toBe(
+      tools.includes('discord_workflow_enable'),
+    )
     expect(lines[0]).toMatch(
       /^(Deploying to|Acting on) application 456789012345678901, environment dev$/,
     )

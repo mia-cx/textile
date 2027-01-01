@@ -443,6 +443,25 @@ describe("a workflow's controls", () => {
     expect(deleted.headers.get('location')).toBe(`/dashboard/${SOLUM.id}`)
     expect(changes.map(({ path }) => path)).toEqual([`${greeter}/disable`, `${greeter}/delete`])
   })
+
+  it('warns of commands Discord may still show, as a change that is done', async () => {
+    env.DASHBOARD = 'on'
+    const warnings = ['Discord may still show /greet. Textile tries again.']
+    authServer(BOTS, {
+      ...WORKFLOWS,
+      [`${greeter}/disable`]: { done: 'disable', warnings },
+      [`${greeter}/delete`]: { done: 'delete', warnings },
+    })
+    const disabled = await post('disable')
+    expect(disabled.status).toBe(200)
+    const html = await disabled.text()
+    expect(html).toContain('Disabled. Its revisions stay.')
+    expect(html).toContain(`Warning: ${warnings[0]}`)
+
+    const location = (await post('delete')).headers.get('location') ?? ''
+    const bot = await request(location, { headers: await signedIn() })
+    expect(await bot.text()).toContain('Warning: Discord may still show its commands.')
+  })
 })
 
 describe("a workflow's data", () => {

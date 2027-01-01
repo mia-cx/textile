@@ -38,11 +38,26 @@ const fakeDiscord = (botId: string) => {
   const failing = new Map<string, DiscordApiError | DiscordRateLimitError>()
   /** Calls Discord does as asked but never answers, by how `calls` names them. */
   const unanswered = new Set<string>()
+  /** Calls Discord does as asked and answers with an error, by how `calls` names them. */
+  const lost = new Set<string>()
   /** What happens as each call arrives. */
   const during = { call: () => {} }
-  let made = 100
+  let made = 0n
+  /** An ID as Discord makes them, which holds when. */
+  const newId = () => String((BigInt(Date.now() - 1420070400000) << 22n) + made++)
+  /** Do as `call` asks, resolving Discord's answer, or undefined when it has no such command. */
+  const act = (method: string, id: string, body: Body) => {
+    if (method === 'GET') return [...commands].map(([id, command]) => ({ type: 1, ...command, id }))
+    if (method === 'DELETE') return commands.delete(id) ? {} : undefined
+    const same = [...commands].find(
+      ([, { name, type = 1 }]) => name === body.name && type === (body.type ?? 1),
+    )
+    const taken = same?.[0] ?? newId()
+    commands.set(taken, body)
+    return { ...body, id: taken }
+  }
   const request = (call: { method: string; route: string; body?: unknown }) =>
-    Effect.suspend(() => {
+    Effect.suspend((): Effect.Effect<unknown, DiscordApiError | DiscordRateLimitError> => {
       const id = call.route.slice(route.length + 1)
       const body = call.body as Body
       const label = `${call.method} ${call.method === 'POST' ? body.name : (commands.get(id)?.name ?? id)}`
@@ -50,32 +65,16 @@ const fakeDiscord = (botId: string) => {
       during.call()
       const failure = failing.get(label)
       if (failure !== undefined) return Effect.fail(failure)
-      if (call.method === 'POST' && call.route === route) {
-        const same = [...commands].find(
-          ([, { name, type = 1 }]) => name === body.name && type === (body.type ?? 1),
-        )
-        const taken = same?.[0] ?? String(made++)
-        commands.set(taken, body)
-        if (unanswered.has(label)) return Effect.never
-        return Effect.succeed({ ...body, id: taken })
-      }
-      if (call.method === 'GET') {
-        return Effect.succeed([...commands].map(([id, command]) => ({ type: 1, ...command, id })))
-      }
-      if (call.method === 'DELETE' && commands.delete(id)) return Effect.succeed(undefined)
-      return Effect.fail(
-        new DiscordApiError({
-          message: 'Unknown application command',
-          httpStatus: 404,
-          retryable: false,
-          issues: [],
-        }),
-      )
+      const answer = act(call.method, id, body)
+      if (unanswered.has(label)) return Effect.never
+      if (lost.has(label)) return Effect.fail(unavailable)
+      return answer === undefined ? Effect.fail(unknownCommand) : Effect.succeed(answer)
     })
   return {
     calls,
     failing,
     unanswered,
+    lost,
     during,
     commands,
     service: { request },
@@ -88,6 +87,13 @@ const fakeDiscord = (botId: string) => {
       ),
   }
 }
+
+const unknownCommand = new DiscordApiError({
+  message: 'Unknown application command',
+  httpStatus: 404,
+  retryable: false,
+  issues: [],
+})
 
 const unavailable = new DiscordApiError({
   message: 'Service unavailable.',
@@ -270,7 +276,7 @@ it('keeps the running revision when Discord refuses a command, says which and wh
 
   await expect(enable('shop')).rejects.toMatchObject({
     message:
-      "Revision 2 of workflow shop was not enabled. Discord didn't register /buy. Discord rejected the request body. name: not that one",
+      "Revision 2 of workflow shop was not enabled. Discord didn't register /buy. Discord rejected the request body. name: not that one.",
     issues: [
       'Registered for it already: /shop.',
       expect.stringContaining('Revision 1 stays enabled and running.'),
@@ -289,22 +295,19 @@ it('keeps the running revision when Discord refuses a command, says which and wh
 })
 
 const NEXT_CHANGE =
-  "Textile removes what is left the next time any of the bot's workflows is enabled, disabled, or deleted."
+  "Textile tries again the next time any of the bot's workflows is enabled, disabled, or deleted."
 
-it('stops a workflow even while Discord can’t be reached, and removes its commands with the next change, leaving a new workflow of its name alone', async () => {
+it('stops a workflow even while Discord can’t be reached, warns of its commands, and removes them with the next change', async () => {
   const { discord, host, caller, publish, deploy, enable, running } = setup()
   await deploy('shop', "[slash('shop', 'v1')]")
   discord.failing.set('DELETE shop', unavailable)
 
-  await expect(host.disable(caller, 'shop')).rejects.toMatchObject({
-    message: 'Workflow shop is disabled. Discord may still show /shop. Service unavailable.',
-    issues: [NEXT_CHANGE],
+  expect(await host.disable(caller, 'shop')).toEqual({
+    warnings: [`Discord may still show /shop. Service unavailable. ${NEXT_CHANGE}`],
   })
   expect(await running()).toEqual([])
-  await expect(host.delete(caller, 'shop')).rejects.toMatchObject({
-    message: 'Workflow shop is deleted. Discord may still show /shop. Service unavailable.',
-    issues: [NEXT_CHANGE],
-  })
+  // Dropped by the change before, which warned of it.
+  expect(await host.delete(caller, 'shop')).toEqual({ warnings: [] })
   await expect(host.delete(caller, 'shop')).rejects.toThrow('No workflow is named shop.')
 
   discord.failing.clear()
@@ -313,6 +316,79 @@ it('stops a workflow even while Discord can’t be reached, and removes its comm
   expect(discord.shown()).toEqual({})
   await enable('shop')
   expect(discord.shown()).toEqual({ shop: 'new' })
+})
+
+it('enables and removes what it can, whatever an earlier change left that Discord won’t remove', async () => {
+  const { discord, host, caller, deploy, running } = setup()
+  await deploy('shop', "[slash('a', '1'), slash('b', '1')]")
+  discord.failing.set('DELETE a', unavailable)
+  discord.failing.set('DELETE b', unavailable)
+  await host.disable(caller, 'shop')
+
+  discord.failing.delete('DELETE b')
+  expect(await deploy('other', "[slash('c', '1')]")).toMatchObject({ warnings: [] })
+  expect(await running()).toEqual(['other 1'])
+  expect(discord.shown()).toEqual({ a: '1', c: '1' })
+})
+
+it('says a workflow stopped though storage failed as its commands were removed', async () => {
+  const { discord, host, caller, deploy, running } = setup()
+  await deploy('shop', "[slash('shop', 'v1')]")
+  vi.spyOn(storage, 'registeredCommands').mockRejectedValueOnce(new Error('connection lost'))
+
+  expect(await host.disable(caller, 'shop')).toEqual({
+    warnings: [`Discord may still show /shop. Textile's storage didn't answer. ${NEXT_CHANGE}`],
+  })
+  expect(await running()).toEqual([])
+  await deploy('other', '[]')
+  expect(discord.shown()).toEqual({})
+})
+
+it('leaves a script’s command alone after Discord failed to answer for one of its name', async () => {
+  const { discord, publish, enable, deploy } = setup()
+  await publish('clash', "[slash('scripted', 'mine')]")
+  discord.failing.set('POST scripted', unavailable)
+  await expect(enable('clash')).rejects.toThrow('/scripted')
+
+  discord.failing.clear()
+  await deploy('other', '[]')
+  expect([...discord.commands.values()].map(({ name }) => name)).toEqual(['launch', 'scripted'])
+})
+
+it('removes a command that Discord made again under another ID, without ever answering', async () => {
+  const { discord, host, caller, enable, deploy } = setup()
+  await deploy('shop', "[slash('shop', 'v1')]")
+  discord.lost.add('DELETE shop').add('POST shop')
+  await host.disable(caller, 'shop')
+  await expect(enable('shop')).rejects.toThrow('/shop')
+  expect(discord.shown()).toEqual({ shop: 'v1' })
+
+  // Asked again a minute later, in vain: what Discord made since the first time still counts.
+  const { now } = Date
+  vi.spyOn(Date, 'now').mockImplementation(() => now() + 60_000)
+  discord.failing.set('POST shop', unavailable)
+  await expect(enable('shop')).rejects.toThrow('/shop')
+
+  await deploy('other', '[]')
+  expect(discord.shown()).toEqual({})
+})
+
+it('marks nothing once a slow storage read took its time', async () => {
+  const { publish, enable, running } = setup()
+  await publish('shop', "[slash('shop', 'v1')]")
+  const { now } = Date
+  let passed = 0
+  vi.spyOn(Date, 'now').mockImplementation(() => now() + passed)
+  const { registeredCommands } = storage
+  vi.spyOn(storage, 'registeredCommands').mockImplementation(async (botId) => {
+    passed += 90_000
+    return registeredCommands(botId)
+  })
+  const marked = vi.spyOn(storage, 'changeRegisteredCommand')
+
+  await expect(enable('shop')).rejects.toThrow('It took longer than 80 seconds')
+  expect(marked).not.toHaveBeenCalled()
+  expect(await running()).toEqual([])
 })
 
 it('sends a command again when storage never heard that Discord took it, or removed it', async () => {
@@ -328,7 +404,7 @@ it('sends a command again when storage never heard that Discord took it, or remo
   expect(discord.shown()).toEqual({ shop: 'v1' })
 
   vi.spyOn(storage, 'deleteRegisteredCommand').mockImplementationOnce(lost)
-  await expect(host.disable(caller, 'shop')).rejects.toThrow('connection lost')
+  await host.disable(caller, 'shop')
   expect(discord.shown()).toEqual({})
   await enable('shop', 1)
   expect(discord.shown()).toEqual({ shop: 'v1' })
@@ -430,14 +506,15 @@ it("puts the running revision's commands back when the switch is refused", async
   })
 })
 
-it('runs the new revision though an old command stays, and removes it as it is enabled again', async () => {
+it('runs the new revision though an old command stays, and warns of it', async () => {
   const { discord, enable, deploy, running } = setup()
   await deploy('shop', "[slash('shop', 'v1'), slash('sell', 'v1')]")
   discord.failing.set('DELETE sell', unavailable)
 
-  await expect(deploy('shop', "[slash('shop', 'v1')]")).rejects.toThrow(
-    'Revision 2 of workflow shop is enabled and running. Discord may still show /sell',
-  )
+  expect(await deploy('shop', "[slash('shop', 'v1')]")).toMatchObject({
+    revision: 2,
+    warnings: [`Discord may still show /sell. Service unavailable. ${NEXT_CHANGE}`],
+  })
   expect(await running()).toEqual(['shop 2'])
 
   discord.failing.clear()

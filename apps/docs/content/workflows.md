@@ -245,9 +245,9 @@ grant; answering them takes the `interaction` and `webhook` families.
   the error says which command and why, and which were registered by then. Enable it again to go on
   from there, or enable the one before to put its commands back. Enabling also stops after 80 seconds,
   and goes on the same way.
-- **When a command can't be removed.** The workflow runs, or has stopped, as you asked, and the error
-  names what Discord may still show. Textile removes it the next time any of the bot's workflows is
-  enabled, disabled, or deleted.
+- **When a command can't be removed.** The workflow runs, or has stopped, as you asked, and a warning
+  names what Discord may still show. There's nothing to repeat: Textile tries again the next time any
+  of the bot's workflows is enabled, disabled, or deleted.
 - **When something else removed a command.** Textile doesn't notice. Disable the workflow and enable it
   again.
 

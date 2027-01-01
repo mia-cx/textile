@@ -280,16 +280,30 @@ export async function dashboardChange(
   locals: App.Locals,
   cookies: Cookies,
   path: string,
-  body: object = {},
+  body?: object,
 ): Promise<string | undefined> {
+  const answer = await workflowChange(locals, cookies, path, body)
+  return 'refused' in answer ? answer.refused : undefined
+}
+
+/** As `dashboardChange`, resolving once done to what to warn of: none from central from before warnings. */
+export async function workflowChange(
+  locals: App.Locals,
+  cookies: Cookies,
+  path: string,
+  body: object = {},
+): Promise<{ readonly refused: string } | { readonly warning: string | undefined }> {
   const response = await call(locals, cookies, path, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   })
-  if (response.ok) return undefined
+  if (response.ok) {
+    const { warnings } = (await response.json()) as { warnings?: ReadonlyArray<string> }
+    return { warning: warnings?.[0] }
+  }
   if (response.status !== 422) error(502, "That didn't go through. Try again in a minute.")
-  return ((await response.json()) as { error: string }).error
+  return { refused: ((await response.json()) as { error: string }).error }
 }
 
 /** What one statement returned, as D1 reports it. */

@@ -41,7 +41,8 @@ export const mapDiscordError = (
   headers?: { readonly retryAfterMs?: number; readonly global?: boolean },
 ): MappedDiscordError => {
   const parsed = isDiscordErrorBody(body) ? body : {}
-  const message = parsed.message ?? `Discord returned HTTP ${status}.`
+  // Empty for an answer without a body, where HTTP/2 gives no reason either.
+  const message = parsed.message || `Discord returned HTTP ${status}.`
   const issues = flattenDiscordErrors(parsed.errors)
 
   if (status === 429) {

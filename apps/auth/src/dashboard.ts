@@ -37,7 +37,8 @@
  * - `agents/<id>/revoke`: refuse one of the person's agents from its next request on.
  * - `invite/replace`: stop their invite link and make a new one.
  *
- * A refused change answers 422 with why, in the tools' words.
+ * A refused change answers 422 with why, in the tools' words. One to a workflow, its data, or the
+ * bot's secrets answers `{ done, warnings }`, the warnings in the tools' words too.
  */
 import type { DatabaseAnswer, DatabaseQuery, WorkflowManager } from '@textile/isolate/cloud'
 import type { Person } from '@textile/login'
@@ -107,14 +108,14 @@ export interface DashboardWorkflows {
   /** Why `grants` name something Discord or Textile doesn't have, or undefined when they don't. */
   readonly unknownIn: (grants: WorkflowGrants) => Promise<string | undefined>
   /**
-   * Make `change` to bot `botId` as `actorId`. Resolves to why it was refused, as the tools would
-   * say, or undefined once done.
+   * Make `change` to bot `botId` as `actorId`. Resolves to why it was refused, or once done what to
+   * warn of, as the tools would say.
    */
   readonly change: (
     botId: string,
     actorId: string,
     change: DashboardChange,
-  ) => Promise<string | undefined>
+  ) => Promise<{ readonly refused: string } | { readonly warnings: ReadonlyArray<string> }>
   /**
    * Run SQL against bot `botId`'s database as `actorId`, as `discord_database_query` does: a read
    * at once, a write only with the token its preview returned. Resolves to the answer, or to why
@@ -563,8 +564,10 @@ export const createDashboard = ({
     if (change === undefined) return notFound()
     if (change instanceof Response) return change
     if (managed.role === 'view') return viewOnly()
-    const refused = await (await workflowsOf()).change(managed.botId, userId, change)
-    return refused === undefined ? json(200, { done: change.kind }) : json(422, { error: refused })
+    const answer = await (await workflowsOf()).change(managed.botId, userId, change)
+    return 'refused' in answer
+      ? json(422, { error: answer.refused })
+      : json(200, { done: change.kind, warnings: answer.warnings })
   }
 
   /** A read of a managed bot, `rest` its path after `bots/<bot>/`. */

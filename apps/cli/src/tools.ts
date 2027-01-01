@@ -25,6 +25,8 @@ export interface Revision {
   /** The commands enabling it registers, such as `/shop`. A relay older than this CLI says none. */
   readonly commands?: ReadonlyArray<string>
   readonly grants: Grants
+  /** What to know about a change that is done. A relay older than this CLI says none. */
+  readonly warnings?: ReadonlyArray<string>
 }
 
 /** Call one of Textile's tools as the bot `acting` names. A refusal carries the tool's own words. */

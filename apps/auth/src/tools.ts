@@ -305,8 +305,7 @@ export const dashboardWorkflowsOn = async (
         const application = (await botOf(bots, botId).application(botId)) as {
           readonly flags?: number
         }
-        await manager.enable(caller, change.workflow, change.revision, application.flags ?? 0)
-        return undefined
+        return manager.enable(caller, change.workflow, change.revision, application.flags ?? 0)
       }
       case 'disable':
         return manager.disable(caller, change.workflow)
@@ -380,9 +379,11 @@ export const dashboardWorkflowsOn = async (
       ),
     change: async (botId, actorId, change) => {
       try {
-        return (await make(botId, actorId, change)) ?? undefined
+        const made = await make(botId, actorId, change)
+        if (typeof made === 'string') return { refused: made }
+        return { warnings: made?.warnings ?? [] }
       } catch (error) {
-        return told(error)
+        return { refused: told(error) }
       }
     },
     query: async (botId, actorId, query) => {

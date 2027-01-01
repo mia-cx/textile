@@ -225,7 +225,7 @@ export interface Dispatch {
    * Upload a revision's user Worker before it is enabled, so a revision that can't be uploaded is
    * never enabled and its first run doesn't wait for it. Rejects with Cloudflare's reason.
    */
-  readonly deploy: (revision: DeployedRevision) => Promise<void>
+  readonly deploy: (revision: DeployedRevision, signal: AbortSignal) => Promise<void>
   /**
    * Delete user Workers nothing runs: a deleted or disabled workflow's at once, and a replaced
    * revision's after a grace period, so its runs in flight finish. A Worker that's running again
@@ -336,8 +336,8 @@ export const remoteDispatch = ({
         AbortSignal.any([signal, AbortSignal.timeout(EVENT_TIMEOUT_MS + ANSWER_MARGIN_MS)]),
       )
     },
-    deploy: async (revision) => {
-      await post(DEPLOY_PATH, revision, AbortSignal.timeout(DEPLOY_TIMEOUT_MS))
+    deploy: async (revision, signal) => {
+      await post(DEPLOY_PATH, revision, signal)
     },
     retire: async (workers) => {
       await post(RETIRE_PATH, workers, AbortSignal.timeout(RETIRE_TIMEOUT_MS))

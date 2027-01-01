@@ -28,7 +28,7 @@ import {
   activityFiles,
   activityTarget,
 } from './activities.ts'
-import { checkCommands, commandsOf, LEFT_FOR_LATER } from './commands.ts'
+import { checkCommands, commandsOf, NEXT_CHANGE, TOOK_TOO_LONG } from './commands.ts'
 import { checkScheduleFloor, MIN_SCHEDULE_INTERVAL_MINUTES, parseCron } from './cron.ts'
 import {
   type DatabaseAnswer,
@@ -128,6 +128,14 @@ export interface DeployManager extends Omit<WorkflowManager, 'list'> {
   ) => Promise<Pick<WorkflowListing, 'workflows'> & Partial<WorkflowListing>>
 }
 
+/**
+ * What may be left to do of a change that is done: commands it dropped that Discord may still show,
+ * which the bot's next change tries to remove again.
+ */
+export interface ChangeWarnings {
+  readonly warnings: ReadonlyArray<string>
+}
+
 /** What an agent does with a bot's workflows, wherever it's served. */
 export interface WorkflowManager {
   /**
@@ -181,8 +189,7 @@ export interface WorkflowManager {
    *
    * The commands it declares are registered next, before it runs: when Discord refuses one, the
    * revision before keeps running too, and enabling it again goes on from there. Commands that no
-   * enabled workflow declares are removed once it runs, and it keeps running when that fails, which
-   * rejects with what is left.
+   * enabled workflow declares are removed once it runs, and it only warns of those that may be left.
    */
   readonly enable: (
     caller: WorkflowCaller,
@@ -190,14 +197,14 @@ export interface WorkflowManager {
     revision: number | undefined,
     applicationFlags: number,
     check?: (revision: WorkflowRevision) => Promise<void>,
-  ) => Promise<WorkflowRevision>
+  ) => Promise<WorkflowRevision & ChangeWarnings>
   /**
-   * Stop the workflow, whatever Discord says, then remove the commands no enabled workflow declares.
-   * Rejects when any is left, which the bot's next change removes.
+   * Stop the workflow, whatever Discord says, then remove the commands no enabled workflow declares,
+   * warning of those it declared that may be left.
    */
-  readonly disable: (caller: WorkflowCaller, name: string) => Promise<void>
+  readonly disable: (caller: WorkflowCaller, name: string) => Promise<ChangeWarnings>
   /** As `disable`, and delete it with its revisions. */
-  readonly delete: (caller: WorkflowCaller, name: string) => Promise<void>
+  readonly delete: (caller: WorkflowCaller, name: string) => Promise<ChangeWarnings>
   /** The bot's most recent unexpired workflow runs, newest first. */
   readonly runs: (
     botId: string,
@@ -332,11 +339,9 @@ export const makeWorkflowManager = ({
   const runningOn = async (botId: string, name: string) =>
     dispatch === undefined ? undefined : running(botId, name)
 
-  /** Remove the commands no enabled workflow declares, after the change `done` tells of. */
-  const sweepAfter = async (commands: ReturnType<typeof commandsOf>, done: string) => {
-    const left = await commands.sweep()
-    if (left !== undefined) throw invalid(`${done} ${left}`, LEFT_FOR_LATER)
-  }
+  /** The bot's commands, for one change `caller` makes to workflow `name`. */
+  const commandsFor = ({ discord, botId }: WorkflowCaller, name: string) =>
+    commandsOf(storage, discord, botId, name, log)
 
   /**
    * Have the dispatch Worker delete user Workers nothing runs. A failure never fails the agent's
@@ -580,7 +585,7 @@ export const makeWorkflowManager = ({
     },
 
     enable: async (caller, name, requested, applicationFlags, check) => {
-      const commands = commandsOf(storage, caller.discord, caller.botId)
+      const commands = await commandsFor(caller, name)
       const revision = await storage.loadWorkflowRevision(caller.botId, name, requested)
       if (revision === undefined) {
         throw invalid(
@@ -592,20 +597,25 @@ export const makeWorkflowManager = ({
       }
       await check?.(revision)
       await refuseUnready(caller, revision, applicationFlags)
-      await commands.refuseTaken(name, revision.commands)
+      commands.refuseTaken(revision.commands)
       const previous = await runningOn(caller.botId, name)
       // Uploaded before storage points at it, so a revision that can't run never replaces one
       // that does, and its first event, an interaction most of all, doesn't wait for it.
+      const time = commands.timeLeft()
       await dispatch
-        ?.deploy({
-          botId: caller.botId,
-          workflowId: revision.workflowId,
-          name,
-          revision: revision.revision,
-        })
+        ?.deploy(
+          {
+            botId: caller.botId,
+            workflowId: revision.workflowId,
+            name,
+            revision: revision.revision,
+          },
+          time,
+        )
         .catch((error: unknown) => {
+          const why = error instanceof Error ? error.message : String(error)
           throw invalid(
-            `Revision ${revision.revision} of workflow ${name} was not enabled: its user Worker did not upload. ${error instanceof Error ? error.message : String(error)}`,
+            `Revision ${revision.revision} of workflow ${name} was not enabled: its user Worker did not upload. ${time.aborted ? TOOK_TOO_LONG : why}`,
             previous === undefined
               ? 'The workflow stays disabled. Enable it again to retry the upload.'
               : `Revision ${previous.revision} stays enabled and running. Enable revision ${revision.revision} again to retry the upload.`,
@@ -621,7 +631,7 @@ export const makeWorkflowManager = ({
             ? []
             : [`Registered for it already: ${taken.map(commandLabel).join(', ')}.`]),
           before === undefined
-            ? `The workflow stays disabled. Enable revision ${revision.revision} again to go on from there. ${LEFT_FOR_LATER}`
+            ? `The workflow stays disabled. Enable revision ${revision.revision} again to go on from there. Otherwise, Textile removes what was registered ${NEXT_CHANGE}`
             : `Revision ${before} stays enabled and running. Enable revision ${revision.revision} again to go on from there, or revision ${before} to put its commands back.`,
         )
       }
@@ -641,7 +651,7 @@ export const makeWorkflowManager = ({
           ({ workflowName }) => workflowName === name,
         )
         const back = still && (await commands.register(still.commands))
-        const left = await commands.sweep()
+        await commands.sweep()
         throw invalid(
           `Workflow ${name}, or its revision ${revision.revision}, was deleted or replaced while it was being enabled.`,
           'name: list workflows with discord_workflow_list, then enable it again.',
@@ -650,7 +660,6 @@ export const makeWorkflowManager = ({
             : [
                 `The revision that runs still needs its commands back. ${back.failed} Enable that revision again to put them back.`,
               ]),
-          ...(left === undefined ? [] : [left, LEFT_FOR_LATER]),
         )
       }
       await changed(caller.botId)
@@ -661,15 +670,11 @@ export const makeWorkflowManager = ({
           revision: previous.revision,
         })
       }
-      await sweepAfter(
-        commands,
-        `Revision ${revision.revision} of workflow ${name} is enabled and running.`,
-      )
-      return revision
+      return { ...revision, ...(await commands.sweep(revision.commands)) }
     },
 
     disable: async (caller, name) => {
-      const commands = commandsOf(storage, caller.discord, caller.botId)
+      const commands = await commandsFor(caller, name)
       const previous = await runningOn(caller.botId, name)
       const disabled = await storage.setEnabledRevision(
         caller.botId,
@@ -686,11 +691,11 @@ export const makeWorkflowManager = ({
       if (previous !== undefined) {
         await retire({ botId: caller.botId, workflowId: previous.workflowId })
       }
-      await sweepAfter(commands, `Workflow ${name} is disabled.`)
+      return commands.sweep()
     },
 
     delete: async (caller, name) => {
-      const commands = commandsOf(storage, caller.discord, caller.botId)
+      const commands = await commandsFor(caller, name)
       // A disabled workflow's user Workers went when it was disabled.
       const previous = await runningOn(caller.botId, name)
       if (!(await storage.deleteWorkflow(caller.botId, name, caller.actorId, caller.via))) {
@@ -700,7 +705,7 @@ export const makeWorkflowManager = ({
       if (previous !== undefined) {
         await retire({ botId: caller.botId, workflowId: previous.workflowId })
       }
-      await sweepAfter(commands, `Workflow ${name} is deleted.`)
+      return commands.sweep()
     },
 
     runs: (botId, query) =>

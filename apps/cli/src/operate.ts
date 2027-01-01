@@ -95,17 +95,18 @@ export const rollBack = async ({
       `Textile's recent changes don't show which revision ran before ${current}. To run revision ${current - 1}: textile rollback ${name} ${current - 1}${flag}.`,
     )
   }
-  const { commands = [], ...enabled } = await callTool<Revision>(
-    acting,
-    'discord_workflow_enable',
-    {
-      name,
-      revision: revision ?? (await earlier()),
-    },
-  )
+  const {
+    commands = [],
+    warnings = [],
+    ...enabled
+  } = await callTool<Revision>(acting, 'discord_workflow_enable', {
+    name,
+    revision: revision ?? (await earlier()),
+  })
   print(`Enabled ${name}, revision ${enabled.revision}, with these grants:`)
   for (const line of grantLines(enabled.grants)) print(`  ${line}`)
   if (commands.length > 0) print(`Commands: ${commands.join(', ')}`)
+  for (const warning of warnings) print(`Warning: ${warning}`)
 }
 
 /** Store the bot's secret `name`, whose value `read` asks for once the bot is known. */

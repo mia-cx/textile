@@ -72,9 +72,9 @@ export const deploy = async ({ directory, environment, confirm, yes, print }: De
     const {
       revision,
       commands = [],
-      warnings,
+      warnings = [],
     } = await naming(`Publishing ${name} failed, so nothing was enabled`, () =>
-      callTool<Revision & { readonly warnings: ReadonlyArray<string> }>(
+      callTool<Revision>(
         bot.acting,
         'discord_workflow_publish',
         { name, grants, secrets, database, ...code },
@@ -103,10 +103,11 @@ export const deploy = async ({ directory, environment, confirm, yes, print }: De
       return undefined
     })
     if (enabled === undefined) continue
-    const { route, schedules } = enabled
+    const { route, schedules, warnings = [] } = enabled
     print(`Enabled ${name}, revision ${revision}`)
     if (route !== null) print(`  Route: ${new URL(route, resource)}`)
     if (schedules.length > 0) print(`  Schedules (UTC): ${schedules.join(', ')}`)
+    for (const warning of warnings) print(`  Warning: ${warning}`)
   }
 
   for (const name of running.keys()) {

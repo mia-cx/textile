@@ -1,4 +1,5 @@
 import { error, fail, redirect } from '@sveltejs/kit'
+import { COMMANDS_LEFT } from '#lib/dashboard.ts'
 import { signInConfig } from '#lib/server/auth.ts'
 import {
   type BotAnswer,
@@ -7,6 +8,7 @@ import {
   type RevisionAnswer,
   type ValuesAnswer,
   type WorkflowAnswer,
+  workflowChange,
 } from '#lib/server/dashboard.ts'
 import type { Actions, PageServerLoad } from './$types'
 
@@ -67,6 +69,12 @@ type Where = 'workflow' | 'values' | 'schedules'
 const answered = (refused: string | undefined, done: string, where: Where, kept: object = {}) =>
   refused === undefined ? { done, where } : fail(422, { refused, where, ...kept })
 
+/** As `answered`, for a change to the workflow itself, with what it warns of. */
+const changed = (answer: Awaited<ReturnType<typeof workflowChange>>, done: string) =>
+  'refused' in answer
+    ? fail(422, { refused: answer.refused, where: 'workflow' as const })
+    : { done, warning: answer.warning, where: 'workflow' as const }
+
 /**
  * What a manager does to the workflow. Enabling runs the form's `revision`, which rolls back when it's older than the
  * one running; a refusal, such as an upload that failed, keeps the page with the reason. Deleting leaves for the bot.
@@ -76,19 +84,21 @@ export const actions: Actions = {
     const revision = Number((await request.formData()).get('revision'))
     if (!Number.isSafeInteger(revision) || revision < 1)
       return fail(400, { refused: 'Pick a revision to run.', where: 'workflow' })
-    const refused = await dashboardChange(locals, cookies, `${workflowPath(params)}/enable`, {
+    const answer = await workflowChange(locals, cookies, `${workflowPath(params)}/enable`, {
       revision,
     })
-    return answered(refused, `Revision ${revision} is running.`, 'workflow')
+    return changed(answer, `Revision ${revision} is running.`)
   },
   disable: async ({ locals, cookies, params }) => {
-    const refused = await dashboardChange(locals, cookies, `${workflowPath(params)}/disable`)
-    return answered(refused, 'Disabled. Its revisions stay.', 'workflow')
+    const answer = await workflowChange(locals, cookies, `${workflowPath(params)}/disable`)
+    return changed(answer, 'Disabled. Its revisions stay.')
   },
   delete: async ({ locals, cookies, params }) => {
-    const refused = await dashboardChange(locals, cookies, `${workflowPath(params)}/delete`)
-    if (refused !== undefined) return fail(422, { refused, where: 'workflow' })
-    redirect(303, `/dashboard/${encodeURIComponent(params.bot)}`)
+    const answer = await workflowChange(locals, cookies, `${workflowPath(params)}/delete`)
+    if ('refused' in answer) return fail(422, { refused: answer.refused, where: 'workflow' })
+    // The bot's page warns in its own words, so nobody can put theirs in a link to it.
+    const left = answer.warning === undefined ? '' : `?${COMMANDS_LEFT}`
+    redirect(303, `/dashboard/${encodeURIComponent(params.bot)}${left}`)
   },
   setValue: async ({ locals, cookies, params, request }) => {
     const form = await request.formData()

@@ -480,7 +480,7 @@ describe("the dashboard's workflows", () => {
     const counter = `bots/${BOT.id}/workflows/counter`
     expect(await change(`${counter}/enable`, { revision: 2 })).toEqual({
       status: 200,
-      body: { done: 'enable' },
+      body: { done: 'enable', warnings: [] },
     })
     expect(await running()).toBe(2)
     // Rolling back is enabling an older revision.

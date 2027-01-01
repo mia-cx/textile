@@ -59,6 +59,8 @@ const network = async (request: Request, keys: object) => {
   const { hostname, pathname } = new URL(request.url)
   if (hostname === 'token.actions.githubusercontent.com') return Response.json(keys)
   if (hostname === 'discord.com' && request.headers.get('authorization') === `Bot ${TOKEN}`) {
+    // Discord won't remove any.
+    if (request.method === 'DELETE') return new Response(null, { status: 503 })
     if (pathname.endsWith(`/applications/${BOT}/commands`)) {
       const command = JSON.parse(await request.text())
       registered.push(command.name)
@@ -223,7 +225,8 @@ beforeAll(async () => {
   await mf.ready
   await createTokenVault(VAULT_KEY, storage, { derivedKeys: true }).store(BOT, TOKEN)
   oauth.state.userId = OWNER
-  agentToken = (await login(central, ORIGIN)).tokens.access_token
+  await storage.setBotTeam(BOT, [{ userId: OWNER, role: 'manage' }], Date.now())
+  agentToken = (await login(central, ORIGIN, [BOT])).tokens.access_token
   siteToken = await siteLogin(central, ORIGIN)
 }, 120_000)
 
@@ -432,6 +435,22 @@ it('leaves commands to a person unless the repository may register them', async 
   await dashboard('repositories/trust', { ...TRUST, limit: { ...LIMIT, grants } })
   expect(await deployed()).toBe('enabled')
   expect(registered).toEqual(['shop'])
+
+  // Stopping it succeeds though its command stays, with a warning on the site and for an agent.
+  const warnings = [
+    "Discord may still show /shop. Discord returned HTTP 503. Textile tries again the next time any of the bot's workflows is enabled, disabled, or deleted.",
+  ]
+  expect(await dashboard('workflows/shop/disable', {})).toEqual({
+    status: 200,
+    body: { done: 'disable', warnings },
+  })
+  expect((await dashboard('workflows/shop/enable', {})).body).toEqual({
+    done: 'enable',
+    warnings: [],
+  })
+  const { result } = await call(agentToken, 'discord_workflow_delete', { name: 'shop' })
+  expect(result?.isError).toBeFalsy()
+  expect(result?.structuredContent.data).toEqual({ name: 'shop', deleted: true, warnings })
 })
 
 it('leaves a workflow someone else runs to a person, until they run the repository’s revision', async () => {
