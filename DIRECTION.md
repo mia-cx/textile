@@ -21,11 +21,12 @@ person and the client they connected. Inbound workflow routes (`/workflows/<bot 
 exception: they reach the workflow without relay auth, and each handler authenticates its own callers.
 
 Agents need no bot token. A person registers a bot once by handing Textile its token, which Textile
-stores encrypted; one person can register many. As they connect a client, the confirm page lets them
-choose which of the bots they manage it may act as, and the client's grant names those. Each call
-names its bot by application ID, so agents switch bots per call, and a grant of exactly one bot needs
-no name. Who manages a bot is Discord's answer, asked as the agent acts, so access follows the
-application's owner and team as they change. The acting human is recorded.
+stores encrypted; one person can register many. Only the bot's owner and the team members who manage
+it can, by what Discord says when asked with that token. As they connect a client, the confirm page
+lets them choose which of the bots they manage it may act as, and the client's grant names those.
+Each call names its bot by application ID, so agents switch bots per call, and a grant of exactly one
+bot needs no name. Who manages a bot is Discord's answer, asked as the agent acts, so access follows
+the application's owner and team as they change. The acting human is recorded.
 
 A client may still send a bot's token as `X-Discord-Bot-Token`. Then possession of the token decides,
 not the client's grant or that human's guild permissions. Local stdio keeps the caller's environment

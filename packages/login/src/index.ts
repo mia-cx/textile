@@ -185,13 +185,21 @@ export interface ClientGrant {
 const OfferedBot = Schema.Struct({ id: Schema.String, name: Schema.NullOr(Schema.String) })
 export type OfferedBot = typeof OfferedBot.Type
 
+/** Someone signed in with Discord. */
+export interface Person {
+  /** Their Discord user ID. */
+  readonly id: string
+  /** Their Discord username, when Discord gave one. */
+  readonly username: string | undefined
+}
+
 /** A person's bots, for the confirm page to offer. */
 export interface BotChoices {
   /** The bots Discord names `userId` as managing. */
   readonly of: (userId: string) => Promise<ReadonlyArray<OfferedBot>>
-  /** Store a bot's token, once Discord says `userId` manages it, or say why not. */
+  /** Store a bot's token, once Discord says `person` manages it, or say why not. */
   readonly add: (
-    userId: string,
+    person: Person,
     token: string,
   ) => Promise<{ readonly bot: OfferedBot } | { readonly refused: string }>
 }
@@ -668,7 +676,10 @@ export const createDiscordLogin = (
           throw new OAuthError(OAuthErrorCode.InvalidToken, 'Log in with Discord again.')
         }
         await checkGrant(claims)
-        const { id: subject } = await discordUser(text(claims.discordToken), text(claims.sub))
+        const { id: subject, username } = await discordUser(
+          text(claims.discordToken),
+          text(claims.sub),
+        )
         await checkAllowed(subject)
         return {
           token,
@@ -676,7 +687,7 @@ export const createDiscordLogin = (
           scopes: ['mcp'],
           expiresAt: claims.exp ?? 0,
           resource: new URL(resource),
-          extra: { discordUserId: subject, ...issuedFor(claims) },
+          extra: { discordUserId: subject, username, ...issuedFor(claims) },
         }
       },
     },
@@ -895,6 +906,7 @@ export const createDiscordLogin = (
       nonce: flow.nonce,
       sub: user.id,
       user: name,
+      username: user.username,
       discordRefresh: tokens.refresh_token,
       clientName: flow.clientName,
       // Named now, so answering one page twice is one consent.
@@ -956,7 +968,11 @@ export const createDiscordLogin = (
     const userId = text(grant.sub)
     await checkAllowed(userId)
     if (token === '') return confirmPage(grant, offered, picked, "Paste the bot's token first.")
-    const added = await choices.add(userId, token).catch((error: unknown) => {
+    const person = {
+      id: userId,
+      username: typeof grant.username === 'string' ? grant.username : undefined,
+    }
+    const added = await choices.add(person, token).catch((error: unknown) => {
       log(`Couldn't add a bot for Discord user ${userId}: ${reason(error)}`)
       return { refused: "Textile couldn't add that bot. Try again in a minute." }
     })
@@ -1085,7 +1101,7 @@ export const createDiscordLogin = (
   return {
     /**
      * Checks the relay credential, its client grant, and the enclosed Discord grant on every
-     * request. `extra` has the person's `discordUserId`, and the client's `grantId` or, for the
+     * request. `extra` has the person's `discordUserId` and `username`, and the client's `grantId` or, for the
      * site's own session, `site: true`.
      */
     authorize: async (request: Request) => {

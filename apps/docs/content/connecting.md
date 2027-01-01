@@ -33,7 +33,8 @@ After you approve the Discord sign-in, Textile asks to connect the client by nam
    manage through the team that owns them.
 2. If the bot isn't listed, paste its token from the
    [Discord Developer Portal](https://discord.com/developers/applications) and choose **Add bot**.
-   You do this once per bot. Textile stores the token encrypted and brings the bot online.
+   You do this once per bot, here or on the dashboard, as its owner or a member of its team whose role
+   isn't Read-only. Textile stores the token encrypted and brings the bot online.
 3. Choose **Connect**.
 
 A bot must already be in each Discord server you want it to work in.
