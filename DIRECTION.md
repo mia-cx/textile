@@ -32,9 +32,10 @@ not the client's grant or that human's guild permissions. Local stdio keeps the 
 token.
 
 Login and every authenticated request need access, which a person has by the operator's user-ID
-allowlist or by having joined through an invite link. An invite is spent only when someone new gets in,
-and someone removed stays out whatever link they open. People with access have a link of their own, and
-the owner makes named ones to see which post or channel brings people in (#356).
+allowlist or by having joined through an invite link. An invite is spent only when someone new gets
+in, and someone removed stays out whatever link they open. People with access, invited people
+included, have a link of their own for five people, and the owner makes named ones to see which post
+or channel brings people in (#356).
 
 The platform features (stored tokens, workflows, scripts, voice) require a configured allowlist,
 and an unset list never opens them to every Discord user. The hosted deployment's operator-managed

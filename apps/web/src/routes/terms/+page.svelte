@@ -4,7 +4,7 @@ import LegalDocument from '#lib/components/LegalDocument.svelte'
 const email = 'hello@mia.cx'
 </script>
 
-<LegalDocument path="/terms" title="Terms of service" effective="2026-12-22">
+<LegalDocument path="/terms" title="Terms of service" effective="2027-01-01">
   <p>
     Textile is operated by Mia Riezebos in the Netherlands. These terms cover the Textile Discord application, Textile at
     <a href="https://textile.cx">textile.cx</a>, and the earlier Discord MCP service at
@@ -41,6 +41,7 @@ const email = 'hello@mia.cx'
     password. Keep your OAuth credentials and bot tokens private. Limit bot permissions and configure your client to
     supervise actions appropriately.
   </p>
+  <p>When you let an agent act as a bot, you are responsible for what it does as that bot.</p>
 
   <h2>Use it responsibly</h2>
   <p>
@@ -55,6 +56,12 @@ const email = 'hello@mia.cx'
     Do not use Textile for spam, harassment, scraping, unlawful surveillance, or bypassing permissions, safety measures,
     or rate limits. Do not use Discord message content to train AI models without Discord's express permission. Choose
     AI providers and settings that respect these restrictions.
+  </p>
+  <p>
+    If your bot receives voice, Textile posts a notice in the channel first. You can replace its description of how the
+    audio is used. Your description must be truthful and verifiable: say what your bot really does with the audio,
+    including whether it is recorded and how long it is kept, in a way that people in the channel and Textile can check.
+    Your bot must not post anything that imitates Textile's notice or its buttons.
   </p>
 
   <h2>Your content and privacy</h2>

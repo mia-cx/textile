@@ -4,7 +4,7 @@ import LegalDocument from '#lib/components/LegalDocument.svelte'
 const email = 'hello@mia.cx'
 </script>
 
-<LegalDocument path="/privacy" title="Privacy policy" effective="2026-12-22">
+<LegalDocument path="/privacy" title="Privacy policy" effective="2027-01-01">
   <p>
     Mia Riezebos, based in the Netherlands, operates Textile and is responsible for the personal data processing
     described here. Contact <a href="mailto:{email}">{email}</a> for privacy questions or requests. This policy covers
@@ -18,8 +18,14 @@ const email = 'hello@mia.cx'
   <p>
     Your Textile account is your Discord account. We use Discord OAuth with the <code>identify</code> scope. Discord supplies your user ID and basic profile
     information, such as username and avatar. We use your user ID, authorisation status, and grant expiry to
-    authenticate requests. We do not request your server list or messages. Signing in on textile.cx also requests the
+    authenticate requests. We do not request your messages. Signing in on textile.cx also requests the
     <code>email</code> and <code>guilds.join</code> scopes for the waitlist, described below. We never ask for your Discord password or personal account token.
+  </p>
+  <p>
+    When you sign in on textile.cx, we also ask Discord for the list of servers you're in (the <code>guilds</code>
+    scope), to show you the ones where you can configure a bot. We read that list when you open the Servers page and
+    don't store it. When you change a bot's settings in a server, we record your Discord user ID, the feature, the
+    server's ID, and when, and the bot's managers can see that.
   </p>
   <p>
     We store these things about your account, under your Discord user ID:
@@ -36,12 +42,20 @@ const email = 'hello@mia.cx'
       The changes you or your agents made to a bot: what changed, when, and whether an agent or the dashboard made the
       change. We never record the value of a secret or a stored value there.
     </li>
+    <li>Your invite links: each one's address, when you made it, and when you replaced it.</li>
+    <li>If you joined by invite: the link you used, which tells us who invited you, and when you joined.</li>
+    <li>If we took your access away: when.</li>
   </ul>
   <p>
     We use them to show you your bots and agents, to decide who may manage each bot, and to show a bot's managers who
     changed it. Everyone who can open a bot can see your Discord user ID beside the changes you made, and the name of
     the agent that published a workflow. We delete an agent's record 31 days after it last used Textile, or once the
     workflow versions it published are gone if that is later. We keep the rest until you ask us to delete it.
+  </p>
+  <p>
+    Only we can see who invited whom. The person who invited you sees how many of their invites are left, not who used
+    them. We keep this until you ask us to delete it. If we took your access away, we keep your user ID and that date,
+    so that an invite doesn't let you back in.
   </p>
   <p>
     We do not store Discord's OAuth access token. We wrap it in an encrypted credential held by your MCP client, and
@@ -66,10 +80,15 @@ const email = 'hello@mia.cx'
   <h2>Bots we host</h2>
   <p>
     When you or your agent brings a bot to Textile, we store its token, encrypted. We use it to act as the bot when you
-    or your agent asks, and to keep the bot online and run its workflows and voice while your agent is offline. Your
-    client also sends the token in <code>X-Discord-Bot-Token</code> with each MCP request. We must read the token in
-    memory to use it, so this is not end-to-end encryption. The dashboard never shows a token again. We keep it until
-    you replace it, or until you ask us to delete the bot.
+    or your agent asks, and to keep the bot online and run its workflows and voice while your agent is offline. We
+    must read the token in memory to use it, so this is not end-to-end encryption. The dashboard never shows a token
+    again. We keep it until you replace it, or until you ask us to delete the bot.
+  </p>
+  <p>
+    When you connect an agent, you choose which of your bots it may act as. We store that choice with the agent's name
+    and when you connected it. Your agent does not need the bot's token. Some clients still send it with each request,
+    and we use it for that request as described here. Each time an agent acts without the token, we ask Discord who
+    manages the bot, and we store that list of Discord user IDs and roles.
   </p>
   <p>
     For each bot we also store what you or your agent gives it: its workflows' code, files, and schedules, the values
@@ -83,8 +102,9 @@ const email = 'hello@mia.cx'
     We pass them to the bot's workflows and do not store them ourselves.
   </p>
   <p>
-    When an agent uses voice, we relay audio between Discord and your agent and never store it. If someone opts out of
-    being heard, we store their Discord user ID, and the bot and server they opted out in, so that we can respect it.
+    When an agent uses voice, we relay audio between Discord and your agent and never store it. If someone
+    indicates that their voice should not be shared with bots, we store their Discord user ID, the ID of their click,
+    which shows when they clicked, and the bot and server they opted out in, so that we can respect it.
   </p>
   <p>
     The earlier relay at discord.mia.cx does not save bot tokens. It validates the token your client sends with Discord
@@ -107,8 +127,8 @@ const email = 'hello@mia.cx'
   <h2>Cookies, local credentials, and retention</h2>
   <p>
     A necessary, secure, HTTP-only login cookie binds the browser to the OAuth flow. It expires after ten minutes or is
-    cleared when the flow completes. Encrypted login state also expires after ten minutes. One-time authorisation codes
-    expire after one minute. The relay keeps hashes of used codes in server memory to prevent replay. It removes expired
+    cleared when the flow completes. Encrypted login state expires ten minutes after we last showed you the page.
+    One-time authorisation codes expire after one minute. The relay keeps hashes of used codes in server memory to prevent replay. It removes expired
     hashes when another code is exchanged or the process restarts. Dynamic client registrations expire after thirty
     days and live in the client's encrypted registration credential, not a registry database.
   </p>
