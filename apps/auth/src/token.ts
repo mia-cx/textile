@@ -96,10 +96,11 @@ export const tokenReplacer =
     const refused = refusalOf(application, person)
     if (refused !== undefined) return { refused }
     try {
+      // Kept now, since the team can't be read with the stored token until a bot host has stored it,
+      // and before the token, so a failure here leaves no token recorded.
+      await (await storage()).setBotTeam(botId, managersOf(application), Date.now())
       // Checked with Discord just now, so an agent still calling with an old token can't displace it.
       await record(botId, token, person.id, true, 'dashboard')
-      // Kept now, since the team can't be read with the stored token until a bot host has stored it.
-      await (await storage()).setBotTeam(botId, managersOf(application), Date.now())
     } catch {
       return { refused: "Textile couldn't store that token. Try again in a minute." }
     }
