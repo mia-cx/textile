@@ -99,7 +99,13 @@ const email = 'hello@mia.cx'
   </p>
   <p>
     While a bot is online, Discord sends us the events it subscribes to, which can include messages and member details.
-    We pass them to the bot's workflows and do not store them ourselves.
+    We pass them to the bot's workflows and do not store them ourselves. While someone who manages the bot runs a
+    workflow on their own computer, we send that workflow's events there instead.
+  </p>
+  <p>
+    If you let a GitHub repository deploy a bot, we store its name, branch and workflow file, what it may use, GitHub's
+    numeric IDs for the repository and its owner, and who added it. We record the repository and commit with each
+    version it deploys.
   </p>
   <p>
     When an agent uses voice, we relay audio between Discord and your agent and never store it. If someone
