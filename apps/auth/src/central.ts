@@ -692,11 +692,14 @@ export const createCentral = ({
       return authenticated
     }
     if (authenticated.extra?.site !== true) return siteOnly()
-    const userId = authenticated.extra?.discordUserId
+    const { discordUserId: userId, username } = authenticated.extra
     if (typeof userId !== 'string') return json(403, { error: 'no_discord_user' })
     const [section, ...path] = segmentsOf(new URL(request.url).pathname) ?? []
     if (section === 'servers' && servers !== undefined) return servers.serve(request, path, userId)
-    return served.serve(request, userId)
+    return served.serve(request, {
+      id: userId,
+      username: typeof username === 'string' ? username : undefined,
+    })
   }
 
   return {

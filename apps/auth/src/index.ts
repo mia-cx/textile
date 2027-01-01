@@ -170,7 +170,11 @@ const choicesFor = (
         bots: BOT,
         storage,
         refreshTeam: teamsFrom(BOT, storage),
-        record: callRecorder(storage, BOT_HOST_SECRET),
+        bringToken: tokenReplacer({
+          bots: BOT,
+          storage,
+          record: callRecorder(storage, BOT_HOST_SECRET),
+        }),
       })
 
 const loginFor = (env: Env, storage: (() => Promise<Storage>) | undefined) =>
@@ -367,11 +371,7 @@ const centralFor = (
         refreshTeam,
         ...(bots !== undefined &&
           recordCall !== undefined && {
-            bringToken: tokenReplacer({
-              verify: async (botId, token, actorId) =>
-                botOf(bots, botId).verifyAgent(botId, token, actorId),
-              record: recordCall,
-            }),
+            bringToken: tokenReplacer({ bots, storage, record: recordCall }),
           }),
       }),
     }),

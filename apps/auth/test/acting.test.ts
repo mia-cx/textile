@@ -374,7 +374,8 @@ describe('choosing an agent’s bots as it connects', () => {
       const token = bringing(application)
       const { html, answer } = await consent()
       const refused = await (await answer(html, 'add', { token })).text()
-      expect(refused).toContain('You can’t add that bot'.replace('’', '&#39;'))
+      expect(refused).toContain('You&#39;re signed in as @test-person.')
+      expect(refused).not.toContain(token)
       expect(offeredIn(refused)).toEqual([FIRST, SECOND])
       expect(await storage.takeBotRequests()).toEqual([])
     }
@@ -393,6 +394,92 @@ describe('choosing an agent’s bots as it connects', () => {
     }
     const refused = await (await answer(html, 'add', { token: tokenOf(NEW, 'old') })).text()
     expect(refused).toContain('Discord refused that token. Reset it')
+  })
+})
+
+describe('bringing a bot’s token to the dashboard', () => {
+  /** A bot Textile has never held a token of. */
+  const BROUGHT = '345678901234567894'
+  const TEAM = { owner: { id: 'team' } }
+  const member = (membership_state: number, role: string) => ({
+    ...TEAM,
+    team: {
+      owner_user_id: STRANGER,
+      members: [{ membership_state, role, user: { id: HUMAN } }],
+    },
+  })
+  const SIGN_IN = "You're signed in as @test-person."
+  const ONLY_MANAGERS = `Only Brought's owner and team members in the Discord Developer Portal can add it or change its token. ${SIGN_IN} Ask the owner for a team invite and accept it, or sign in with the account that manages the bot.`
+  const READ_ONLY = `Your role on Brought's team in the Discord Developer Portal is Read-only, so you can't add it or change its token. ${SIGN_IN} Ask the owner for another role, or sign in with the account that manages the bot.`
+
+  let site: string
+  const bring = async (token: string, bot?: string) => {
+    const answer = await dashboard(site, 'tokens', {
+      method: 'POST',
+      body: JSON.stringify({ token, bot }),
+    })
+    return { status: answer.status, body: await answer.json() }
+  }
+  const listed = async () => {
+    const { bots: shown } = (await (await dashboard(site, 'bots')).json()) as {
+      bots: Array<{ id: string; role: string }>
+    }
+    return shown.map(({ id, role }) => `${id} ${role}`)
+  }
+
+  beforeAll(async () => {
+    site = await siteLogin(central, ORIGIN)
+  })
+
+  it.each([
+    ['its owner', BROUGHT, ownedBy(HUMAN)],
+    ['an accepted team member', '345678901234567895', member(2, 'developer')],
+  ])('adds the bot for %s', async (_, botId, application) => {
+    const token = tokenOf(botId, 'new')
+    bots.set(botId, { name: 'Brought', token, application })
+    expect(await bring(token)).toEqual({ status: 200, body: { botId } })
+    expect((await storage.takeBotRequests()).map((request) => request.botId)).toEqual([botId])
+    await storeToken(botId, token)
+    expect(await listed()).toContain(`${botId} manage`)
+  })
+
+  it.each([
+    ['a stranger', ownedBy(STRANGER), ONLY_MANAGERS],
+    ['someone invited to the team who hasn’t accepted', member(1, 'admin'), ONLY_MANAGERS],
+    ['a Read-only team member', member(2, 'read_only'), READ_ONLY],
+  ])('stores, links, and brings online nothing for %s', async (_, application, error) => {
+    const botId = '345678901234567896'
+    const token = tokenOf(botId, 'new')
+    bots.set(botId, { name: 'Brought', token, application })
+    expect(await bring(token)).toEqual({ status: 422, body: { error } })
+    expect(await storage.takeBotRequests()).toEqual([])
+    // Even once the bot is hosted, as when its owner adds it with the same token, they have no link to it.
+    await storeToken(botId, token)
+    expect(await listed()).not.toContain(`${botId} manage`)
+  })
+
+  it('says to try again, not that the bot isn’t theirs, while Discord can’t say who manages it', async () => {
+    const token = tokenOf(BROUGHT, 'new')
+    bots.set(BROUGHT, { name: 'Brought', token, application: ownedBy(STRANGER) })
+    outage = true
+    try {
+      expect(await bring(token)).toEqual({
+        status: 422,
+        body: { error: "Discord couldn't be asked about that token. Try again in a minute." },
+      })
+    } finally {
+      outage = false
+    }
+    expect(await storage.takeBotRequests()).toEqual([])
+  })
+
+  it('gives a manager whose access lapsed with a reset token the bot back', async () => {
+    const reset = tokenOf(SECOND, 'reset')
+    bots.set(SECOND, { name: 'Second', token: reset, application: member(2, 'admin') })
+    // Discord refuses the stored token, so it can't say who manages the bot.
+    expect(await listed()).not.toContain(`${SECOND} manage`)
+    expect(await bring(reset, SECOND)).toEqual({ status: 200, body: { botId: SECOND } })
+    expect(await listed()).toContain(`${SECOND} manage`)
   })
 })
 

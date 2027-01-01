@@ -81,7 +81,8 @@ the relay uses encrypted JWTs for OAuth grants and never embeds a bot token.
 
 Discord permission failures appear in MCP tool results. Use
 `discord_permissions_explain` to inspect the bot's effective permissions.
-OAuth identity does not prove bot ownership. Bot-token possession grants authority.
+OAuth identity does not prove bot ownership. Possession of the token in `X-Discord-Bot-Token` grants
+authority.
 
 No bot credential, authentication result, or Discord response is cached.
 A reset bot token or revoked Discord login stops working on its next request.

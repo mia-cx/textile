@@ -39,10 +39,10 @@ legend,.add>label{display:block;padding:0;color:var(--ink);font-weight:550}
 .field .button{flex:none}
 .field input[aria-invalid]{border-color:var(--refused)}
 .bot input:focus-visible,.field input:focus-visible,.hint a:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
-.hint{min-height:3em;margin-top:.625rem;color:var(--muted);font-size:1rem;line-height:1.5}
+.hint{min-height:4.5em;margin-top:.625rem;color:var(--muted);font-size:1rem;line-height:1.5}
 .hint a{color:var(--focus)}
 .refused{color:var(--refused)}
-@media(max-width:30rem){.hint{min-height:4.5em}}
+@media(max-width:30rem){.hint{min-height:7.5em}}
 .add+.actions{margin-top:1.5rem}
 `
 

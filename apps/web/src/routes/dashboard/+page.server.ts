@@ -3,9 +3,9 @@ import { dashboardQuery } from '#lib/server/dashboard.ts'
 import type { Actions } from './$types'
 
 /**
- * Add a bot by its token, as an agent's first call with it would: once Discord says it's the bot's, the bot is the
- * person's to manage. A bot Textile hasn't held a token for lists once a bot host stores it, a moment later, so the page
- * stays here and says so. The token never comes back, not even when it's refused.
+ * Add a bot by its token, for its owner and the team members who manage it: Discord says who they are, and anyone else
+ * is told who can and which account they're signed in with. A bot Textile hasn't held a token for lists once a bot host
+ * stores it, a moment later, so the page stays here and says so. The token never comes back, not even when it's refused.
  */
 export const actions: Actions = {
   addBot: async ({ locals, cookies, request }) => {
