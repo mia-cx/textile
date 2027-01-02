@@ -38,14 +38,11 @@ export interface Usage {
 export const createUsage = ({
   storage,
   botToken,
-  waitlistEntries,
   log,
 }: {
   readonly storage: () => Promise<Pick<Storage, 'recordUsage' | 'usageNow' | 'usageDays'>>
   /** The bot token of Textile's own Discord application. Empty where there is none, so no owner. */
   readonly botToken: string
-  /** How many rows the waitlist has, where there is one. */
-  readonly waitlistEntries?: () => Promise<number>
   readonly log: (message: string) => void
 }): Usage => {
   const owner = ownerReader(botToken)
@@ -61,16 +58,15 @@ export const createUsage = ({
       }
       if (userId !== ownerId) return notFound()
       const stored = await storage()
-      const [now, entries, days] = await Promise.all([
+      const [now, days] = await Promise.all([
         stored.usageNow(new Date()),
-        waitlistEntries?.(),
         stored.usageDays(DAYS_SHOWN),
       ])
-      return json(200, { now: { ...now, waitlistEntries: entries }, days })
+      return json(200, { now, days })
     },
     record: async (now) => {
       try {
-        await (await storage()).recordUsage(now, (await waitlistEntries?.()) ?? null)
+        await (await storage()).recordUsage(now)
       } catch (error) {
         log(`Yesterday's usage totals were not recorded: ${String(error)}`)
       }

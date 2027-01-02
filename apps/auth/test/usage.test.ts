@@ -1,4 +1,3 @@
-import { readdir, readFile } from 'node:fs/promises'
 import type { Storage } from '@textile/storage'
 import { storageServer } from '@textile/storage/testing'
 import { Redacted } from 'effect'
@@ -52,7 +51,6 @@ const deploy = async ({ token = true } = {}) => {
     convertV4MiniflareOptions({
       ...bundled,
       ratelimits: signInsPerCaller(10_000),
-      d1Databases: ['WAITLIST'],
       bindings: {
         PUBLIC_BASE_URL: ORIGIN,
         DISCORD_OAUTH_CLIENT_ID: loginConfig.clientId,
@@ -88,10 +86,6 @@ const deploy = async ({ token = true } = {}) => {
       },
     }),
   )
-  const waitlist = await mf.getD1Database('WAITLIST')
-  const migrations = new URL('../migrations/', import.meta.url)
-  for (const file of (await readdir(migrations)).sort())
-    await waitlist.prepare(await readFile(new URL(file, migrations), 'utf8')).run()
 }
 
 const central = {
@@ -147,15 +141,15 @@ describe('the usage totals', () => {
     await deploy()
     await storage.setAllowedUsers([OWNER, ADMIN, LISTED])
     await storage.storeSealedToken(BOT_ID, 'sealed', 'mark')
-    await storage.recordUsage(new Date(MIDNIGHT), 5)
+    await storage.recordUsage(new Date(MIDNIGHT))
 
     const response = await ask(OWNER)
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toBe('no-store')
     const text = await response.text()
     expect(JSON.parse(text)).toEqual({
-      now: expect.objectContaining({ peopleWithAccess: 3, bots: 1, waitlistEntries: 1 }),
-      days: [{ day: YESTERDAY, totals: expect.objectContaining({ bots: 1, waitlistEntries: 5 }) }],
+      now: expect.objectContaining({ peopleWithAccess: 3, bots: 1 }),
+      days: [{ day: YESTERDAY, totals: expect.objectContaining({ bots: 1 }) }],
     })
     for (const seeded of [OWNER, ADMIN, LISTED, BOT_ID]) expect(text).not.toContain(seeded)
 
@@ -211,7 +205,7 @@ describe('each minute', () => {
     failing.clear()
     await tick(60)
     expect(await days()).toEqual([
-      { day: YESTERDAY, totals: expect.objectContaining({ waitlistEntries: 0 }) },
+      { day: YESTERDAY, totals: expect.objectContaining({ peopleWithAccess: 3 }) },
     ])
   })
 

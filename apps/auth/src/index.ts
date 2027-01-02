@@ -35,11 +35,10 @@ const SETTINGS = [
 /** Settings the Worker starts without. */
 type OptionalSetting = 'DISCORD_COMMUNITY_DEFAULT_ROLE_IDS'
 
-/** The part of Cloudflare's D1 binding the waitlist store and its count use. */
+/** The part of Cloudflare's D1 binding the waitlist store uses. */
 interface D1 {
   prepare(query: string): {
     bind(...values: Array<string | number | null>): { run(): Promise<unknown> }
-    first(column: string): Promise<unknown>
   }
 }
 
@@ -116,9 +115,6 @@ const d1Waitlist =
       .bind(discordUserId, email, Date.now())
       .run()
   }
-
-const waitlistEntries = (db: D1) => async () =>
-  Number(await db.prepare('SELECT count(*) AS entries FROM waitlist').first('entries'))
 
 const ISSUER_METADATA = '/.well-known/oauth-authorization-server'
 /** `/mcp`'s metadata, which only central serves. */
@@ -464,7 +460,6 @@ const servingOf = (env: Env) => {
         : createUsage({
             storage,
             botToken: env.DISCORD_COMMUNITY_BOT_TOKEN,
-            ...(env.WAITLIST !== undefined && { waitlistEntries: waitlistEntries(env.WAITLIST) }),
             log,
           })
     const central = centralFor(env, login, storage, allowlist, usage)

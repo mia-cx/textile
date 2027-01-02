@@ -1,5 +1,5 @@
-/** What storage counts itself, each a total over everyone. */
-export type StoredUsageMetric =
+/** What is counted, each a total over everyone. */
+export type UsageMetric =
   /** People central's allowlist names or who joined by invite, each once. */
   | 'peopleWithAccess'
   /**
@@ -21,12 +21,6 @@ export type StoredUsageMetric =
   | 'runs'
   /** Revisions published that day. */
   | 'publishes'
-
-/**
- * `waitlistEntries` is central's to count: a row for everyone who signed in, with access or not,
- * until it's deleted.
- */
-export type UsageMetric = StoredUsageMetric | 'waitlistEntries'
 
 export type UsageTotals = Readonly<Partial<Record<UsageMetric, number>>>
 

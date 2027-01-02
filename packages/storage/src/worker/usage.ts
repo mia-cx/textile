@@ -1,5 +1,5 @@
 /** How much Textile is used, as totals alone: no query here returns or stores who or what it counted. */
-import type { StoredUsageMetric, UsageDay, UsageTotals } from '../usage.ts'
+import type { UsageDay, UsageMetric, UsageTotals } from '../usage.ts'
 import { hasAccess } from './access.ts'
 import type { D1Database } from './cloudflare.ts'
 import { GRANT_IDLE_MS, HELD } from './rules.ts'
@@ -16,7 +16,7 @@ const active = (days: number) => `SELECT count(DISTINCT user_id) FROM client_gra
   WHERE last_used_at >= ?1 - ${(days - 1) * DAY_MS} AND ${hasAccess('client_grants.user_id')}`
 
 /** Each metric's count, for the day that starts at ?1, as of ?2. */
-const COUNTS: Readonly<Record<StoredUsageMetric, string>> = {
+const COUNTS: Readonly<Record<UsageMetric, string>> = {
   peopleWithAccess: `SELECT count(*) FROM (
     SELECT user_id FROM invited_people WHERE removed_at IS NULL
     UNION SELECT t.value FROM allowlist, json_each(allowlist.user_ids) t
@@ -44,7 +44,7 @@ const startOfDay = (at: Date) => Math.floor(at.getTime() / DAY_MS) * DAY_MS
 
 export const usageMethods = (db: D1Database) => ({
   // One statement, so a day is recorded whole or not at all, and by one of two callers at once.
-  recordUsage: async (now: Date, waitlistEntries: number | null) => {
+  recordUsage: async (now: Date) => {
     const today = startOfDay(now)
     if (now.getTime() - today >= RECORD_WITHIN_MS) return
     const ended = today - DAY_MS
@@ -52,11 +52,10 @@ export const usageMethods = (db: D1Database) => ({
       .prepare(
         `WITH ${COUNTED}
          INSERT INTO usage_days (day, metric, value)
-         SELECT ?3, metric, value FROM (
-           SELECT metric, value FROM counted UNION ALL SELECT 'waitlistEntries', ?4
-         ) WHERE value IS NOT NULL AND NOT EXISTS (SELECT 1 FROM usage_days WHERE day = ?3)`,
+         SELECT ?3, metric, value FROM counted
+         WHERE NOT EXISTS (SELECT 1 FROM usage_days WHERE day = ?3)`,
       )
-      .bind(ended, now.getTime(), new Date(ended).toISOString().slice(0, 10), waitlistEntries)
+      .bind(ended, now.getTime(), new Date(ended).toISOString().slice(0, 10))
       .run()
   },
   usageNow: async (now: Date): Promise<UsageTotals> => {

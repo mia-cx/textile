@@ -162,13 +162,12 @@ export interface InviteAnswer {
   readonly limit: number
 }
 
-/** What `usage` counts, each a total over everyone. `waitlistEntries` is there only where a waitlist is. */
+/** What `usage` counts, each a total over everyone. */
 export type UsageMetric =
   | 'peopleWithAccess'
   | 'activeDay'
   | 'active7Days'
   | 'active30Days'
-  | 'waitlistEntries'
   | 'agents'
   | 'bots'
   | 'botsKeptOnline'

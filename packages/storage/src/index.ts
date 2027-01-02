@@ -594,11 +594,11 @@ export interface Storage {
    */
   readonly pruneClientGrants: () => Promise<void>
   /**
-   * Record the totals of the UTC day that ended last before `now`, with central's own count of
-   * waitlist entries, null where it keeps none. Nothing when that day is recorded already, or ended
-   * over two hours ago: its active people can't be counted right anymore, so it stays a gap.
+   * Record the totals of the UTC day that ended last before `now`. Nothing when that day is recorded
+   * already, or ended over two hours ago: its active people can't be counted right anymore, so it
+   * stays a gap.
    */
-  readonly recordUsage: (now: Date, waitlistEntries: number | null) => Promise<void>
+  readonly recordUsage: (now: Date) => Promise<void>
   /** The totals as of `now`, of today so far where they count a day. */
   readonly usageNow: (now: Date) => Promise<UsageTotals>
   /** The newest `limit` recorded days, oldest first. A day nobody recorded is missing. */

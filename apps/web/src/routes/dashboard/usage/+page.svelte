@@ -16,7 +16,6 @@ const PEOPLE: Labelled = [
   ['activeDay', 'Used an agent or the CLI today'],
   ['active7Days', 'Used an agent or the CLI in the last 7 days'],
   ['active30Days', 'Used an agent or the CLI in the last 30 days'],
-  ['waitlistEntries', 'Waitlist entries, people with access included'],
 ]
 const BOTS: Labelled = [
   ['agents', 'Connected agents and CLI sign-ins'],

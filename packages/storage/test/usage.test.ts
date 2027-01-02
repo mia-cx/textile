@@ -88,8 +88,8 @@ const run = (workflowId: string, keep = 100) =>
     keep,
   )
 /** What recording the day before `now` stored for it. */
-const recorded = async (now = NOW, waitlist: number | null = null) => {
-  await storage.recordUsage(now, waitlist)
+const recorded = async (now = NOW) => {
+  await storage.recordUsage(now)
   return (await storage.usageDays(1))[0]?.totals
 }
 
@@ -184,25 +184,19 @@ describe('a day’s totals', () => {
     expect(await recorded()).toMatchObject({ publishes: 2 })
     expect(await storage.usageNow(NOW)).toMatchObject({ publishes: 1 })
   })
-
-  it('hold central’s count of the waitlist, where it has one', async () => {
-    expect(await recorded(NOW, 0)).toMatchObject({ waitlistEntries: 0 })
-    await server.sql('DELETE FROM usage_days')
-    expect(await recorded(NOW, null)).not.toHaveProperty('waitlistEntries')
-  })
 })
 
 describe('recording', () => {
   it('records a day once, whoever asks again, and lists the newest days oldest first', async () => {
-    await Promise.all([storage.recordUsage(NOW, 3), storage.recordUsage(NOW, 3)])
+    await Promise.all([storage.recordUsage(NOW), storage.recordUsage(NOW)])
     const first = await storage.usageDays(9)
     expect(first).toEqual([{ day: date(), totals: expect.objectContaining({ bots: 0 }) }])
 
     await storage.storeSealedToken(SOLUM, 'sealed', 'mark')
-    await storage.recordUsage(new Date(NOW.getTime() + HOUR_MS), 4)
+    await storage.recordUsage(new Date(NOW.getTime() + HOUR_MS))
     expect(await storage.usageDays(9)).toEqual(first)
 
-    for (const days of [1, 2]) await storage.recordUsage(new Date(NOW.getTime() + days * DAY_MS), 4)
+    for (const days of [1, 2]) await storage.recordUsage(new Date(NOW.getTime() + days * DAY_MS))
     expect((await storage.usageDays(2)).map(({ day, totals }) => [day, totals.bots])).toEqual([
       [date(1), 1],
       [date(2), 1],
@@ -210,9 +204,9 @@ describe('recording', () => {
   })
 
   it('leaves out a day it is over two hours late for, when newer uses hid that day’s', async () => {
-    await storage.recordUsage(new Date(MIDNIGHT + 2 * HOUR_MS), null)
+    await storage.recordUsage(new Date(MIDNIGHT + 2 * HOUR_MS))
     expect(await storage.usageDays(9)).toEqual([])
-    await storage.recordUsage(new Date(MIDNIGHT + 2 * HOUR_MS - 1), null)
+    await storage.recordUsage(new Date(MIDNIGHT + 2 * HOUR_MS - 1))
     expect(await storage.usageDays(9)).toHaveLength(1)
   })
 
@@ -223,10 +217,10 @@ describe('recording', () => {
     await storage.storeSealedToken(SOLUM, 'sealed-token', 'mark-of-solum')
     const workflowId = await enable(SOLUM, 'greeter')
     await run(workflowId)
-    await storage.recordUsage(NOW, 1)
+    await storage.recordUsage(NOW)
 
     const rows = await server.sql('SELECT * FROM usage_days')
-    expect(rows).toHaveLength(12)
+    expect(rows).toHaveLength(11)
     for (const row of rows)
       expect(row).toEqual({
         day: date(),
