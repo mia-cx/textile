@@ -15,6 +15,7 @@
  * - `GET agents`: the agents they connected: each one's name, when it was connected and last used,
  *   and the IDs of the bots it used.
  * - `GET invite`: `{ code, left, limit }`, their own invite link and how many invites it has left.
+ * - `GET usage`: `{ now, days }`, how much Textile is used, for its owner alone (`usage.ts`).
  * - `GET bots/<bot>/repositories`: the GitHub repositories it trusts to deploy.
  * - `POST bots/<bot>/database/query` (`{ sql, previewToken }`): SQL as `discord_database_query`
  *   runs it, a read at once and a write only with the token its preview answered.
@@ -55,6 +56,7 @@ import { botIdFromToken } from './hosts.ts'
 import type { Repositories } from './repositories.ts'
 import { refreshTeamsOf, TEAM_FRESH_MS } from './team.ts'
 import type { Brought } from './token.ts'
+import type { Usage } from './usage.ts'
 
 /** Where the dashboard's API is served. */
 export const DASHBOARD_PREFIX = '/api/dashboard/'
@@ -288,6 +290,7 @@ export const createDashboard = ({
   repositories,
   refreshTeam,
   bringToken,
+  usage,
 }: {
   readonly storage: () => Promise<
     Pick<
@@ -315,6 +318,8 @@ export const createDashboard = ({
   readonly refreshTeam?: ((botId: string) => Promise<void>) | undefined
   /** Add a bot by its token, or replace its token, for someone who manages it (`token.ts`). */
   readonly bringToken?: ((person: Person, token: string) => Promise<Brought>) | undefined
+  /** How much Textile is used, for its owner. Without it, nobody. */
+  readonly usage?: Pick<Usage, 'serve'> | undefined
 }): Dashboard => {
   /** `linked` as the dashboard shows them. A bot Discord can't be asked about still lists, by ID. */
   const describe = async (linked: ReadonlyArray<LinkedBot>) => {
@@ -608,6 +613,9 @@ export const createDashboard = ({
       if (path === undefined) return notFound()
       if (path[0] === 'agents') return agents(writing, path.slice(1), userId)
       if (path[0] === 'invite') return invite(writing, path.slice(1), userId)
+      if (path[0] === 'usage' && path.length === 1 && !writing && usage !== undefined) {
+        return usage.serve(userId)
+      }
       const [root, botId, ...rest] = path
       if (root === 'tokens' && writing && rest.length === 0 && botId === undefined) {
         return tokens(request, person)

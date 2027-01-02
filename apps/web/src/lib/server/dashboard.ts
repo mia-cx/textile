@@ -162,6 +162,28 @@ export interface InviteAnswer {
   readonly limit: number
 }
 
+/** What `usage` counts, each a total over everyone. */
+export type UsageMetric =
+  | 'peopleWithAccess'
+  | 'activeDay'
+  | 'active7Days'
+  | 'active30Days'
+  | 'agents'
+  | 'bots'
+  | 'botsKeptOnline'
+  | 'botsWithWorkflows'
+  | 'enabledWorkflows'
+  | 'publishes'
+  | 'runs'
+export type UsageTotals = Readonly<Partial<Record<UsageMetric, number>>>
+
+/** `usage`: how much Textile is used, now and on each of the newest 90 recorded days, oldest first. Only its owner gets one. */
+export interface UsageAnswer {
+  readonly now: UsageTotals
+  /** `day` is a UTC date, such as `2027-01-02`. A day that wasn't recorded is missing. */
+  readonly days: ReadonlyArray<{ readonly day: string; readonly totals: UsageTotals }>
+}
+
 /** A bot's secret as listed: its name and when it was set, never its value. */
 export interface Secret {
   readonly name: string

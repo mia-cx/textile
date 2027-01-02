@@ -44,6 +44,11 @@
   --running: light-dark(#17803d, #4ade80);
   --refused: light-dark(#c4233a, #ff8091);
 
+  /* A chart's lines, in this order, on a panel. Never text. */
+  --series-1: light-dark(#6d3df0, #8f6bff);
+  --series-2: light-dark(#d9601a, #d9772f);
+  --series-3: light-dark(#00927c, #199e91);
+
   /* The threads. Decoration only, never text. */
   --thread-violet: #7a45ff;
   --thread-amber: #ff9f5a;

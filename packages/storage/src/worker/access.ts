@@ -17,7 +17,7 @@ const newCode = () => randomBytes(16).toString('base64url')
  * Whether the person whose ID the SQL `id` gives has access: they joined by invite and weren't
  * removed, or central's list names them. True until central first wrote its list.
  */
-const hasAccess = (id: string) => `(
+export const hasAccess = (id: string) => `(
   EXISTS (SELECT 1 FROM invited_people i WHERE i.user_id = ${id} AND i.removed_at IS NULL)
   OR NOT EXISTS (SELECT 1 FROM allowlist)
   OR EXISTS (SELECT 1 FROM allowlist, json_each(allowlist.user_ids) t WHERE t.value = ${id})
