@@ -49,6 +49,11 @@ jobs:
     name: Deploy to Cloudflare
     runs-on: ubuntu-24.04
     timeout-minutes: 80
+    # Holds the Cloudflare token, for `main` only. No deployment record, because GitHub's would name
+    # the commit that started the run, not the release it deploys.
+    environment:
+      name: production
+      deployment: false
     permissions:
       contents: read
       pull-requests: read

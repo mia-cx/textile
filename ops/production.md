@@ -320,9 +320,11 @@ Then check that `env.production.d1_databases` in `packages/storage/wrangler.json
 itself. The next release does: merge the release pull request as [Releasing](#releasing) describes, then
 [check production](#checking-production).
 
-`CLOUDFLARE_API_TOKEN` in this repository needs nothing new: CI already deploys the same six Workers
-to staging with it. Google Cloud needs nothing new either: `textile-deployer`, namespace `textile`,
-and access to its secrets come from `terraform/textile-gcp` in mia-cx/yggdrasil-spec.
+`CLOUDFLARE_API_TOKEN` needs no new permission: CI already deploys the same six Workers to staging
+with it. GitHub environment `production` needs its copy
+([setting up the workflows](#setting-up-the-workflows)). Google Cloud needs nothing new either:
+`textile-deployer`, namespace `textile`, and access to its secrets come from `terraform/textile-gcp`
+in mia-cx/yggdrasil-spec.
 
 Production's bot hosts have no bundling Worker to call, because central publishes every workflow
 itself while `TOOLS_ON_WORKER` is `all`. Before setting it to `off` there, give the bundler a
@@ -504,13 +506,71 @@ open on `main`. The workflows are `.github/workflows/ci.yml` (images and staging
    - Zone `textile.cx`: Workers Routes, Edit.
    - Zone `textile.cx`: Zone, Read. Wrangler lists zones to find central's routes'
      `zone_name`, so without it the deploy fails after the migrations have applied.
-2. Save it in this repository as the Actions secret `CLOUDFLARE_API_TOKEN`
-   (Settings, Secrets and variables, Actions).
+2. Create the GitHub environments `staging` and `production`, which only `main` can use, and save the
+   token in both. For each, it prints `main`, then asks for the token and shows nothing as you paste:
+
+   ```sh
+   for name in staging production; do
+     gh api -X PUT "repos/mia-cx/textile/environments/$name" --silent --input - \
+       <<< '{"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}'
+     gh api "repos/mia-cx/textile/environments/$name/deployment-branch-policies" \
+       -f name=main -f type=branch --jq '.name'
+     gh secret set CLOUDFLARE_API_TOKEN --repo mia-cx/textile --env "$name"
+   done
+   ```
+
+   Keep it nowhere else that this repository can read: not as a repository secret, nor as an
+   organisation secret of any name that this repository has access to. Those reach every branch, and
+   a job whose environment lacks the token would quietly use one of the same name. Both environments
+   hold the same token, since any token that deploys Workers reaches every Worker on the account.
 3. In Settings, Actions, General, Workflow permissions, check that "Allow GitHub Actions to create
    and approve pull requests" is on. The Release workflow opens the release pull request with
    `GITHUB_TOKEN`, which can't do that while this is off.
-4. Keep `main` as the default branch, and merge into it only through pull requests. Branch
-   protection needs GitHub Pro while the repository is private, so nothing enforces this yet.
+4. Keep `main` as the default branch, and protect it, since whatever is on `main` can use the token.
+   This prints `active`:
+
+   ```sh
+   gh api repos/mia-cx/textile/rulesets --input - --jq '.enforcement' <<'EOF'
+   {
+     "name": "main",
+     "target": "branch",
+     "enforcement": "active",
+     "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+     "bypass_actors": [],
+     "rules": [
+       { "type": "deletion" },
+       { "type": "non_fast_forward" },
+       {
+         "type": "pull_request",
+         "parameters": {
+           "required_approving_review_count": 0,
+           "dismiss_stale_reviews_on_push": false,
+           "require_code_owner_review": false,
+           "require_last_push_approval": false,
+           "required_review_thread_resolution": false
+         }
+       },
+       {
+         "type": "required_status_checks",
+         "parameters": {
+           "strict_required_status_checks_policy": false,
+           "required_status_checks": [{ "context": "Check", "integration_id": 15368 }]
+         }
+       }
+     ]
+   }
+   EOF
+   ```
+
+   Every change to `main` is then a pull request whose `Check`, from GitHub Actions (app 15368), is
+   green. No approval is needed, and nobody is exempt, so the owner's agent merges as before and the
+   release pull request merges once its CI is approved and green. A pull request needn't be up to
+   date with `main`: `main`'s own `Check` runs again before anything deploys. One whose newest commit
+   says `[skip ci]` gets no `Check`, so it can't merge until another commit runs it. In an emergency,
+   the owner sets the ruleset to Disabled under Settings, Rules, Rulesets.
+
+The environments' secrets and the ruleset need a public repository, or a paid GitHub plan. Made
+private on the free plan, the repository loses both, and its deploys stop for want of a token.
 
 ### Day to day
 
@@ -958,7 +1018,8 @@ any path the script doesn't know count as everything.
 - Each `staging-*` job compares `main`'s newest commit with the one it last deployed, so a change that
   failed to deploy goes out with the next push, whatever that push touches. A job with nothing new
   succeeds without deploying, and says so in a notice.
-- The commits come from GitHub deployments, one environment per job. This prints what staging runs:
+- The commits come from GitHub deployments, one environment per job, such as `staging-web`.
+  Environments `staging` and `production` only hold the deploy token. This prints what staging runs:
 
   ```sh
   for part in storage bundler web broker workflows central gke; do
