@@ -51,6 +51,13 @@ registration; an unused refresh envelope expires after 30 days. Never issue a cr
 Discord's rotation does not guard. One login serves one machine: its bridges share `login.json`
 and serialise refreshes with a lock file, and every other machine signs in separately.
 
+## Usage data
+
+Textile counts its own use as anonymous daily totals, from what it already stores to run: a date, a
+label, and a number, never an ID or a name. It never collects data it could only get by using
+people's secrets, so it doesn't ask Discord, with a bot's token, how many servers that bot is in. A
+token is there to run its bot.
+
 ## Architecture
 
 - **The auth server** (a Cloudflare Worker) is the OAuth server for MCP clients and the website:
