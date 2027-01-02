@@ -30,7 +30,7 @@ here, then sent to the owner, until the dispatch Worker takes the route. The Wor
 | `DISCORD_OAUTH_CLIENT_SECRET` | secret | The application's OAuth client secret. |
 | `OAUTH_ENCRYPTION_KEY` | secret | `openssl rand -base64 32`. Rotating it voids every relay credential, so MCP clients sign in again. The website's sessions use the site's own `SESSION_KEY`; rotate that to sign everyone out of the site. |
 | `DISCORD_OAUTH_ALLOWED_USER_IDS` | secret | Comma-separated Discord user IDs. Empty lets nobody in. A secret, so user IDs stay out of Git. |
-| `DISCORD_COMMUNITY_BOT_TOKEN` | secret | The bot token of the same Discord application, which adds people to the server. |
+| `DISCORD_COMMUNITY_BOT_TOKEN` | secret | The bot token of the same Discord application, which adds people to the server. That application's owner, or its team's owner, can open `/dashboard/usage`: how much Textile is used, as totals. |
 | `WAITLIST` | D1 binding | Optional. The `textile-waitlist` database: each person's Discord user ID, the email Discord gave (or null), and when they first signed in. `migrations/` sets it up. A failed write is logged, without the email, and never blocks sign-in. Without it, sign-in saves no emails. |
 | `SIGN_INS_PER_CALLER` | rate limit | How many requests one caller may make to the four sign-in paths. |
 | `SERVERS_PER_PERSON` | rate limit | How many requests one person may make about their servers and the settings in them, which ask Discord as the bots there. Only central uses it. |

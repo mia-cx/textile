@@ -63,6 +63,10 @@ const email = 'hello@mia.cx'
     Each renewal replaces it, and an unused one expires after thirty days. Revoking Textile in Discord's Authorised Apps
     stops renewal.
   </p>
+  <p>
+    Once a day we count how many people, agents, bots, and workflows use Textile, and how often workflows ran. We keep
+    only the totals, which don't identify anyone, and use them to see how Textile grows.
+  </p>
 
   <h2>The waitlist</h2>
   <p>

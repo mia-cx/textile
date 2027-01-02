@@ -63,6 +63,13 @@ a phone, so nothing moves when it comes. Turning a feature off deletes its setti
 When a bot couldn't be asked, one muted line under everything else says a server or bot may be missing; a list with
 nothing in it then says it couldn't be checked, never that there is nothing.
 
+**Usage.** `/dashboard/usage` shows Textile's owner how much it is used, and is missing for everyone else, so nothing links
+to it. Three panels, People, Agents and bots, and Workflows, each hold the totals now and one line chart by day
+(`LineChart.svelte`), level with each other. The key under a chart gives the newest day's values, or those of the day
+pointed at, so nothing floats and nothing moves. A day that wasn't recorded breaks the line, and the table below holds
+every number. The lines take `--series-1` to `--series-3`, violet, orange, and teal, told apart with any colour vision
+and 3:1 on a panel in both modes.
+
 **State.** Words first, colour second. A bot is Online only while every one of its shards is ready, a filled green dot;
 Running, a green ring, while Textile runs it and some aren't; otherwise Stopped or Token refused. Its Overview ends with
 each shard's state, last, so shards coming and going move nothing. Keep online and Let go offline sit beside its name;

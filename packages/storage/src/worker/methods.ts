@@ -53,7 +53,9 @@ import {
 import { decode, encode } from '../wire.ts'
 import { accessMethods } from './access.ts'
 import type { D1Database, DurableObjectNamespace } from './cloudflare.ts'
+import { GRANT_IDLE_MS, HELD, WORKING } from './rules.ts'
 import type { State } from './state.ts'
+import { usageMethods } from './usage.ts'
 
 export interface Env {
   readonly DB: D1Database
@@ -92,18 +94,7 @@ const UNSTORED_LINK_MS = 24 * 60 * 60 * 1000
 const LINK_REFRESH_MS = 60 * 60 * 1000
 /** How often a client grant's use is written, so most requests write nothing. */
 const GRANT_USE_MS = 60 * 1000
-/**
- * How long an unused client grant lasts: a day past the 30 its refresh token does
- * (`REFRESH_SECONDS` in packages/login), after which nothing it issued works anymore.
- */
-const GRANT_IDLE_MS = 31 * 24 * 60 * 60 * 1000
 
-/** A bot has enabled workflows. */
-const WORKING = `EXISTS (
-  SELECT 1 FROM workflows w WHERE w.bot_id = bots.id AND w.enabled_revision IS NOT NULL
-)`
-/** A bot's enabled workflows keep it online, or a person does. */
-const HELD = `(bots.kept_online OR ${WORKING})`
 /** Discord's close codes for refused intents: invalid (4013), or privileged and not allowed (4014). */
 const INTENT_REFUSALS = '4013, 4014'
 /** Every enabled workflow's intents, OR-ed together a bit at a time, since SQLite has no bit_or. */
@@ -651,6 +642,7 @@ export const methods = (env: Env) => {
         .run()
     },
     ...accessMethods(db),
+    ...usageMethods(db),
     clientGrants: async (userId: string): Promise<ReadonlyArray<ClientGrant>> => {
       const { results } = await db
         .prepare(

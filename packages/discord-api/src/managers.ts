@@ -47,3 +47,13 @@ export const managersOf = (application: unknown): ReadonlyArray<BotManager> => {
 /** `userId`'s role on the bot of `application`, or undefined when Discord names them nowhere on it. */
 export const roleOn = (application: unknown, userId: string): BotManager['role'] | undefined =>
   managersOf(application).find((manager) => manager.userId === userId)?.role
+
+/**
+ * The one person an application belongs to: when a team owns it, the team's owner and none of its
+ * other members.
+ */
+export const ownerOf = (application: unknown): string | undefined => {
+  const team = record(record(application)?.team)
+  if (team === undefined) return idOf(record(application)?.owner)
+  return typeof team.owner_user_id === 'string' ? team.owner_user_id : undefined
+}

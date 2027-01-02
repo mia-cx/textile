@@ -898,3 +898,38 @@ describe('the agents page', () => {
     expect(changes).toEqual([{ path: 'agents/grant-2/revoke', body: {} }])
   })
 })
+
+it('shows how much Textile is used, now and by day, and nothing but a missing page where central has none', async () => {
+  env.DASHBOARD = 'on'
+  const page = async (usage?: object) => {
+    authServer([], usage === undefined ? {} : { usage })
+    const response = await request('/dashboard/usage', { headers: await signedIn() })
+    const html = await response.text()
+    return {
+      status: response.status,
+      html,
+      text: html.replace(/<!--.*?-->|<[^>]+>/g, ' ').replace(/\s+/g, ' '),
+    }
+  }
+  const day = (date: string, runs: number) => ({ day: date, totals: { activeDay: 4, runs } })
+  const shown = await page({
+    now: { peopleWithAccess: 12, runs: 1_000 },
+    days: [day('2026-12-29', 100), day('2026-12-31', 300), day('2027-01-01', 950)],
+  })
+  expect(shown.status).toBe(200)
+  expect(shown.text).toMatch(/People with access 12 /)
+  expect(shown.text).toMatch(/Workflow runs so far 1,000/)
+  // No waitlist here, so nothing is said of one.
+  expect(shown.text).not.toContain('Waitlist')
+  // Each day's runs, and none for a day whose day before is missing.
+  expect(shown.text).toMatch(/Jan 1 4 650 Dec 31 4 – Dec 29 4 –/)
+
+  expect((await page({ now: { runs: 0 }, days: [] })).text).toMatch(/No data yet/)
+
+  const refused = await page()
+  const missing = await request('/dashboard/nothing-here', { headers: await signedIn() })
+  expect(refused.status).toBe(404)
+  expect(missing.status).toBe(404)
+  expect(refused.html).toContain('Page not found')
+  expect(refused.html).not.toContain('Usage')
+})

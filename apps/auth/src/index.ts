@@ -18,6 +18,7 @@ import { createRepositories } from './repositories.ts'
 import { createServers } from './servers.ts'
 import { teamRefresher } from './team.ts'
 import { tokenReplacer } from './token.ts'
+import { createUsage, type Usage } from './usage.ts'
 
 /** wrangler.jsonc's vars and secrets, under the names central reads them by. */
 const SETTINGS = [
@@ -34,10 +35,11 @@ const SETTINGS = [
 /** Settings the Worker starts without. */
 type OptionalSetting = 'DISCORD_COMMUNITY_DEFAULT_ROLE_IDS'
 
-/** The part of Cloudflare's D1 binding the waitlist store uses. */
+/** The part of Cloudflare's D1 binding the waitlist store and its count use. */
 interface D1 {
   prepare(query: string): {
     bind(...values: Array<string | number | null>): { run(): Promise<unknown> }
+    first(column: string): Promise<unknown>
   }
 }
 
@@ -114,6 +116,9 @@ const d1Waitlist =
       .bind(discordUserId, email, Date.now())
       .run()
   }
+
+const waitlistEntries = (db: D1) => async () =>
+  Number(await db.prepare('SELECT count(*) AS entries FROM waitlist').first('entries'))
 
 const ISSUER_METADATA = '/.well-known/oauth-authorization-server'
 /** `/mcp`'s metadata, which only central serves. */
@@ -321,6 +326,7 @@ const centralFor = (
   login: ReturnType<typeof loginFor>,
   storage: (() => Promise<Storage>) | undefined,
   allowlist: ReturnType<typeof allowlistSharer> | undefined,
+  usage: Usage | undefined,
 ) => {
   const hosts = env.BOT_HOSTS ?? {}
   if (Object.keys(hosts).length === 0) return undefined
@@ -369,6 +375,7 @@ const centralFor = (
         workflows: local?.workflows,
         repositories,
         refreshTeam,
+        usage,
         ...(bots !== undefined &&
           recordCall !== undefined && {
             bringToken: tokenReplacer({ bots, storage, record: recordCall }),
@@ -423,6 +430,7 @@ let current:
       readonly login: ReturnType<typeof loginFor>
       readonly central: ReturnType<typeof centralFor>
       readonly allowlist: ReturnType<typeof allowlistSharer> | undefined
+      readonly usage: Usage | undefined
     }
   | undefined
 
@@ -450,8 +458,17 @@ const servingOf = (env: Env) => {
         : undefined
     const login = loginFor(env, storage)
     const allowlist = storage === undefined ? undefined : allowlistSharer(env, storage)
-    const central = centralFor(env, login, storage, allowlist)
-    current = { settings, bindings, login, central, allowlist }
+    const usage =
+      storage === undefined
+        ? undefined
+        : createUsage({
+            storage,
+            botToken: env.DISCORD_COMMUNITY_BOT_TOKEN,
+            ...(env.WAITLIST !== undefined && { waitlistEntries: waitlistEntries(env.WAITLIST) }),
+            log,
+          })
+    const central = centralFor(env, login, storage, allowlist, usage)
+    current = { settings, bindings, login, central, allowlist, usage }
   }
   return current
 }
@@ -481,8 +498,15 @@ export default {
     ctx.waitUntil(answer)
     return (await answer) ?? notFound()
   },
-  /** Each minute, so changing the allowlist reaches open sockets without anyone making a request. */
-  scheduled: async (_controller: ScheduledController, env: Env): Promise<void> => {
-    await servingOf(env).allowlist?.share()
+  /**
+   * Each minute, so changing the allowlist reaches open sockets without anyone making a request, and
+   * on the hour, so yesterday's totals are recorded soon after midnight. Neither throws, so neither
+   * stops the other.
+   */
+  scheduled: async ({ scheduledTime }: ScheduledController, env: Env): Promise<void> => {
+    const { allowlist, usage } = servingOf(env)
+    await allowlist?.share()
+    const at = new Date(scheduledTime)
+    if (at.getUTCMinutes() === 0) await usage?.record(at)
   },
 }
