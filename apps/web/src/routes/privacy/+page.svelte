@@ -64,8 +64,8 @@ const email = 'hello@mia.cx'
     stops renewal.
   </p>
   <p>
-    Once a day we count how many people, agents, bots, and workflows use Textile, and how often workflows were
-    published and ran. We keep only the totals, which don't identify anyone, and use them to see how Textile grows.
+    We count how many people, agents, bots, and workflows use Textile, and how often workflows were published and ran.
+    We keep only daily totals, which don't identify anyone, and use them to see how Textile grows.
   </p>
 
   <h2>The waitlist</h2>
