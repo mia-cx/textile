@@ -13,13 +13,10 @@ operator for the last two.
 ## 1. Get the command
 
 ```sh
-git clone https://github.com/mia-cx/textile.git
-cd textile
-npx pnpm install --filter ./apps/cli
-alias textile="node $(pwd)/apps/cli/src/bin.ts"
+npm install -g @mia-cx/textile
 ```
 
-The alias lasts until you close the terminal. Add it to your shell's profile to keep it.
+Run it again to update the command.
 
 ## 2. Sign in
 
@@ -136,12 +133,7 @@ without `--env` stops and names the environments, so nobody deploys to productio
 `textile dev` runs your workflows on your own computer, with the live events of your dev bot. Save a
 file, and the next event runs the new code.
 
-It needs all of Textile. Build it once, in the folder you cloned, and again after you update it:
-
-```sh
-npx pnpm install
-npx pnpm build
-```
+It comes with the command, from `npm install -g @mia-cx/textile`.
 
 Add `[env.dev]` to `textile.toml`, as [Environments](#environments) shows. Then, in your project:
 
