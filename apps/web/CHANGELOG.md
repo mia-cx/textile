@@ -1,5 +1,48 @@
 # @textile/web
 
+## 0.3.0
+
+### Minor Changes
+
+- 03ac209: One project can have a bot for each environment, such as dev and staging. Name them in `textile.toml` and pick one with `--env`: `textile deploy --env dev`. The commands say first which bot they act on.
+- f0851a2: When you connect an agent, you choose which of your bots it may act as, and it never needs their tokens. The page lists the bots Discord says you own or manage through a team, and none is ticked until you tick it. To add another, paste its token once, without starting the sign-in over. The dashboard's Agents page shows the bots each agent may act as.
+- e87b9be: The `textile` command needs no bot token. Choose your bots when you run `textile login`, and `deploy`, `logs`, `rollback`, and `secret set` act as the one your project's `textile.toml` names. A token you saved is still sent, for its own bot.
+- bd90a92: Connecting an agent no longer asks for a bot's token. A client that can sign in to an HTTP MCP server needs only the MCP URL, and the scripts need only the login: a saved `bot.env` still works, and isn't needed once you choose the bots at sign-in. `scripts/agent.mjs` takes `--bot` to pick one of several. The sign-in helper now waits 15 minutes, long enough to make a bot on the way.
+- 02324ac: A bot lists its slash commands and context menus in its code, in the Client's `commands` option, and enabling it registers them with Discord. Commands it no longer declares are removed, and so are all of them once the workflow is disabled or deleted. The bot's other commands stay. A GitHub repository needs `create_application_command` in what it may use before its deploys register any.
+- bc7eb63: You can deploy a bot you write by hand from a terminal: `textile deploy` publishes the workflows in your project's `textile.toml`, with their files and npm packages. The docs have a page on it.
+- 6862529: A GitHub repository can deploy its bot from Actions, with no Textile secret in GitHub. On the bot's new Deploys tab, choose the repository, its branch and workflow file, and the most it may use. A deploy that asks for more waits until someone runs it from the dashboard, and the bot's changes name the repository and commit.
+- 9452895: The dashboard says a bot is Online only while every one of its shards is connected to Discord, and a bot's page lists each shard's state. Keep online there keeps a bot up without agent calls, and Let go offline disconnects one that has no enabled workflows.
+- 64a16c8: You can invite people to Textile. Invites on the dashboard has your link, for five people: whoever opens it and signs in with Discord is in at once. You can see how many invites you have left, and replace the link, which stops the old one.
+  
+  If you run Textile yourself with central and storage on Cloudflare, you can also make links with a name, a limit, and a last day, see who joined through each, and remove someone who did. Apply storage's migration first. `DISCORD_OAUTH_ALLOWED_USER_IDS` works as before.
+- 1a1417a: You can run a deployed bot from a terminal: `textile logs` shows its runs, `textile rollback` returns to the revision that ran before, and `textile secret set` stores a secret without showing it.
+- ab60eae: `textile dev` runs a project's workflows on your own computer, against the live events of your dev bot, and loads them again when you save. The bot's token and stored secrets stay on Textile, and the code gets only what its grants allow.
+- d3ada3d: You can configure a bot in your Discord server on the site. Servers lists each server where you have Manage Server and a bot on Textile has settings; a server's page shows every feature as a form, with your server's own roles and channels to pick from. Changes apply to the bot's next event and show in its slash command, and the other way round. If you signed in before this, Servers asks Discord once for your list of servers, without signing you out.
+  
+  If you run a bot, publish its workflows once more to give it a page there: Textile reads a workflow's settings as it is published, so one published before this release shows none.
+- 714e60d: You can start a bot with one command: `textile init` writes a small bot that answers when someone mentions it, ready for `textile deploy`.
+- 9e22682: Your editor and `tsc` understand what Textile adds to a bot's code: `textile types` writes the types into your project. The docs' TypeScript examples now pass a strict check with them.
+- d836e72: `/dashboard/usage` shows how many people, agents, bots, and workflows use Textile, and how that grows day by day. Only the owner of Textile's own Discord application can open it. Textile counts once a day and keeps only the totals, never who or what it counted. If you run Textile yourself, apply storage's migration first.
+- ed83a46: A bot that receives voice can say in its notice how it uses the audio, with `notice` on `discord_voice_join`. Without one, the notice now says that the bot doesn't describe its use and what that could be. When someone deletes the notice, the bot stops receiving within about 15 seconds. Receiving now also needs Read Message History in the voice channel, to check that the notice is still up.
+- 4a4839d: An app can record a voice channel with correct timing: `codec=opus-rtp` on `/voice` sends each packet with its RTP header and when it arrived. A workflow can hand its own events to a program on your computer with `agents.deliver(name, event)` from `textile`.
+
+### Patch Changes
+
+- a0a506c: MCP clients that speak only the newest protocol version, 2026-07-28, connect through `scripts/client.mjs`. Older clients work as before.
+- 4998ff6: Copy page works in Safari. The animated threads and mark come back when the browser resets the GPU, fall back when its graphics driver can't run them, and draw in windows wider than 8192 pixels. A mouse no longer blows the threads from where it was on your last visit to the page, and the mark's lowest lobe no longer ends in a hard cut.
+- 183257f: Only a bot's owner and the members of its Discord team can add it on the dashboard or change its token there, as when you connect an agent. Team members with the Read-only role can't. If you aren't one of them, Textile says so, names the account you're signed in with, and tells you what to do next. Agents that send a bot's token with each request work as before.
+- 111d148: The privacy policy and terms cover choosing which bots an agent may use, invite links, settings on the site, deploys from GitHub, running a bot on your own computer, and bots that receive voice.
+- 8a3d5a3: Only the site itself can have a sign-in return to Textile's own addresses; every other client returns to an address of its own. No page of the site can be shown inside another page.
+- 7b89ec6: Signing in again with `--replace` always keeps the new login. An agent refreshing the old one at that moment could save over it.
+- 0c5ba32: A voice opt-out stays when Discord sends an older undo again after a reconnect. The undo used to cancel it, so a bot could hear that person again.
+- 14d35d4: `textile rollback` no longer picks a revision that never ran, after a workflow was deleted and made again under the same name.
+- a1adefd: Servers opens as fast with many bots on Textile as with a few. The bot hosts now say which servers each bot is in, from what Discord already tells them, so listing your servers asks Discord as no bot, and a server's page only as the bots in it. No list of anyone's servers is stored. When a bot can't be asked, the page says a server may be missing. One person can load these pages or save settings 60 times a minute.
+- 66c4a1f: The auth server can read and change a bot's settings in a server for someone with Manage Server there, checked with Discord through the bot on every request, and logs each change in the bot's activity. Signing in to the site now also asks Discord for `guilds`, to list those servers. Agents' sign-in is unchanged, and nobody is signed out.
+- 8a3d5a3: Sign-in and bot token checks have limits of their own. A caller may make 60 sign-in requests a minute, and a person may have 30 bot tokens a minute checked that Discord hasn't accepted yet, over MCP, voice, a connected agent, and the site together. Past either, they get 429 and wait a minute. Tokens Discord already accepted don't count. When Discord refuses a bot's stored token, Textile asks about it once a minute at most, and a replaced token works at once.
+- 11db050: The site and its docs run on SvelteKit 3. Signing in may redirect only to the auth server, and no other address outside the site.
+- dea2d41: A voice opt-out is undone only by the Undo button on Textile's reply to it. Undo buttons from before this update no longer work, and say how to get a new one. A bot also stops receiving voice once its notice is edited, as it does when the notice is deleted.
+- 61343dd: A bot's page still opens when its recent changes include a kind this version of the site doesn't know, as after a rollback.
+
 ## 0.2.0
 
 ### Minor Changes

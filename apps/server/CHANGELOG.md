@@ -1,5 +1,55 @@
 # @textile/server
 
+## 0.3.0
+
+### Minor Changes
+
+- be8789d: A workflow sends messages to an agent on your computer only when its grants name that agent, as in `agents: ["helper"]`. Publishing, enabling and `textile deploy` show the grant. A message counts as yours only while the workflow handles one you sent, or your click. To keep a workflow that uses `agents`, publish it again with the grant and enable it.
+- ed3c0c4: The key that protects stored bot tokens and workflow secrets can be changed while every bot stays online. `TOKEN_VAULT_KEY` takes several keys: the first encrypts, and all of them decrypt.
+- ae672a0: discord.js's collectors, `awaitMessages`, `awaitReactions`, `awaitMessageComponent`, and `awaitModalSubmit` throw as soon as a workflow or script makes one, in an npm package too, instead of waiting for events that never come. The run's log says to handle the later event in its own listener. Publishing now warns about their names instead of refusing them, so a workflow with its own `archive.awaitMessages()` publishes.
+- 02324ac: A bot lists its slash commands and context menus in its code, in the Client's `commands` option, and enabling it registers them with Discord. Commands it no longer declares are removed, and so are all of them once the workflow is disabled or deleted. The bot's other commands stay. A GitHub repository needs `create_application_command` in what it may use before its deploys register any.
+- 6862529: A GitHub repository can deploy its bot from Actions, with no Textile secret in GitHub. On the bot's new Deploys tab, choose the repository, its branch and workflow file, and the most it may use. A deploy that asks for more waits until someone runs it from the dashboard, and the bot's changes name the repository and commit.
+- 9452895: The dashboard says a bot is Online only while every one of its shards is connected to Discord, and a bot's page lists each shard's state. Keep online there keeps a bot up without agent calls, and Let go offline disconnects one that has no enabled workflows.
+- b88913a: An agent can act as a bot without holding its token. Its sign-in names the bots it may act as, and Textile uses the tokens it already stores. With one bot, calls need nothing more; with several, each tool call names its bot in `bot_id`. Discord is asked on every request whether the person still manages the bot, so leaving its team, or a Read-only role, ends the agent's access at once. Requests that send `X-Discord-Bot-Token` work as before.
+- ab60eae: `textile dev` runs a project's workflows on your own computer, against the live events of your dev bot, and loads them again when you save. The bot's token and stored secrets stay on Textile, and the code gets only what its grants allow.
+- bf2771b: A published workflow runs only as it was published. Publishing seals its code, grants, secrets, and use of the bot's database, and a revision that no longer matches its seal doesn't run. Workflows published before this keep running.
+- a1adefd: Servers opens as fast with many bots on Textile as with a few. The bot hosts now say which servers each bot is in, from what Discord already tells them, so listing your servers asks Discord as no bot, and a server's page only as the bots in it. No list of anyone's servers is stored. When a bot can't be asked, the page says a server may be missing. One person can load these pages or save settings 60 times a minute.
+- d836e72: `/dashboard/usage` shows how many people, agents, bots, and workflows use Textile, and how that grows day by day. Only the owner of Textile's own Discord application can open it. Textile counts once a day and keeps only the totals, never who or what it counted. If you run Textile yourself, apply storage's migration first.
+- ed83a46: A bot that receives voice can say in its notice how it uses the audio, with `notice` on `discord_voice_join`. Without one, the notice now says that the bot doesn't describe its use and what that could be. When someone deletes the notice, the bot stops receiving within about 15 seconds. Receiving now also needs Read Message History in the voice channel, to check that the notice is still up.
+- 4a4839d: An app can record a voice channel with correct timing: `codec=opus-rtp` on `/voice` sends each packet with its RTP header and when it arrived. A workflow can hand its own events to a program on your computer with `agents.deliver(name, event)` from `textile`.
+
+### Patch Changes
+
+- e93e3cb: An Activity's files take at most 2 MiB together, the most one publish carries. The limit used to say 8 MiB, which failed with "Payload Too Large". The docs also say that schedules and webhooks run while a bot is offline.
+- f0851a2: When you connect an agent, you choose which of your bots it may act as, and it never needs their tokens. The page lists the bots Discord says you own or manage through a team, and none is ticked until you tick it. To add another, paste its token once, without starting the sign-in over. The dashboard's Agents page shows the bots each agent may act as.
+- adb655e: Every rate-limit answer Discord sends a bot now counts toward the guard that stops its calls before Discord blocks them. A call that waited out rate limits and then succeeded used to count for nothing, and one that failed counted once.
+- 03133ed: A workflow no longer answers one event twice when bot hosts lose touch with each other for a moment, or when another host takes over a crashed one's connection and Discord sends its last events again.
+- fe6e161: The API tools describe and check the request body of every operation. 53 of them, such as `bulk_delete_messages` and `update_guild_member`, had no schema before. The tools also stop refusing bodies Discord accepts: permissions as strings like `"8"` when creating a role or a command, timestamps without a time zone, and links with letters outside ASCII.
+- 4129dd9: Bots take turns when their scheduled work falls due together, so every bot's work runs on time. Discord Activities have request limits of their own, as webhooks do. A package with an invalid archive fails its publish with an error that names it.
+- 09d629b: Every workflow run starts afresh, even where Cloudflare reuses the isolate or two runs overlap: your source, its npm packages, and your Clients with their caches are new each time. Before, a second `guildCreate` for the same server could be lost, and an event could see a voice state left by an earlier one. `globalThis`, `discord.js`, `textile`, and Node's own modules may still be shared by runs, so store nothing on them. A run takes about 0.3 ms more CPU time, and more with large packages.
+- 10f62ff: A bot host that has the dispatch Worker runs no agent code at all: a webhook that reaches the host is now served by the dispatch Worker too, and the host no longer downloads the workflows it hands over. Hosts without the dispatch Worker still run scripts and workflows themselves, so self-hosting needs no Workers for Platforms.
+- 64a16c8: You can invite people to Textile. Invites on the dashboard has your link, for five people: whoever opens it and signs in with Discord is in at once. You can see how many invites you have left, and replace the link, which stops the old one.
+  
+  If you run Textile yourself with central and storage on Cloudflare, you can also make links with a name, a limit, and a last day, see who joined through each, and remove someone who did. Apply storage's migration first. `DISCORD_OAUTH_ALLOWED_USER_IDS` works as before.
+- a2f3b84: A Discord outage while a client refreshes its login no longer signs it out. The client gets a temporary error and can try again.
+- 4f30cf0: Scripts and workflows call Discord's API on `discord.com` only, where their grants and the bot's rate limits apply. Its other hosts are refused even when granted, except `cdn.discordapp.com` for files and `status.discord.com`.
+- 82b95c7: A rate limit too long to wait out now tells agents and workflows the right time to try again. A 30-second limit used to read as more than 8 hours, so a workflow's discord.js could wait that long before its next call.
+- 8a3d5a3: Only the site itself can have a sign-in return to Textile's own addresses; every other client returns to an address of its own. No page of the site can be shown inside another page.
+- e033c16: A slow save of one bot's Gateway session no longer drops the other bots on the same host offline.
+- 0c5ba32: A voice opt-out stays when Discord sends an older undo again after a reconnect. The undo used to cancel it, so a bot could hear that person again.
+- 6c57126: A bot host that restarts, as for an update, first runs the events it had received. They used to be lost.
+- 077198b: A bot whose token was reset while Discord was failing keeps the new token. A bot host's retry could put the old one back, which took the bot offline.
+- 09a1e41: Publishing a workflow now stores the features it declares with `defineSettings` with its revision, so Textile can show them outside Discord. Publish a workflow once more to have its features stored; until then it runs and answers its slash commands as before.
+- df2b6f3: Taking someone off the allowlist now ends the voice and agent sockets they have open too. Central writes its list to storage each minute. A connected agent's socket ends at the first message after that, and a voice socket within another minute. Bot hosts need no restart.
+- ea06932: Events in threads reach workflows with a thread, not a text channel. Bot hosts now send the type of an event's channel, even to a workflow without the `Guilds` intent, so a reaction's `message.channel.isThread()` is right. When the bot host doesn't know the type yet, the channel is partial, and fetching it gives the right kind of channel.
+- 20928f1: A scheduled run is no longer lost when Discord can't be reached, or the bot goes offline, just as it falls due. And enabling a workflow that was deleted and published again under the same name meanwhile is refused, rather than enabling the new one unchecked.
+- 290fa12: A bot token you add on the dashboard, or as you connect an agent, is no longer lost when a bot host restarts or a write fails while it is being stored. A host tries again within about a minute.
+- dea2d41: A voice opt-out is undone only by the Undo button on Textile's reply to it. Undo buttons from before this update no longer work, and say how to get a new one. A bot also stops receiving voice once its notice is edited, as it does when the notice is deleted.
+- 34eee3e: Updating a workflow no longer drops events or scheduled work that were waiting their turn: they run on the new revision, and runs that had started finish. Enabling a revision that has just been deleted is refused, and the one that runs keeps running.
+- b0fac9f: An agent that keeps reopening its voice socket no longer pushes its bot past Discord's rate limits. Each socket's token check now counts with the bot's other token checks on its bot host, and stops once Discord keeps refusing them.
+- @textile/isolate@0.1.0
+  - @textile/workflow-runtime@0.1.0
+
 ## 0.2.1
 
 ### Patch Changes
