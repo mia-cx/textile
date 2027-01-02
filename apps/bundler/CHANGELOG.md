@@ -1,5 +1,15 @@
 # @textile/bundler
 
+## 0.2.0
+
+### Minor Changes
+
+- ae672a0: discord.js's collectors, `awaitMessages`, `awaitReactions`, `awaitMessageComponent`, and `awaitModalSubmit` throw as soon as a workflow or script makes one, in an npm package too, instead of waiting for events that never come. The run's log says to handle the later event in its own listener. Publishing now warns about their names instead of refusing them, so a workflow with its own `archive.awaitMessages()` publishes.
+
+### Patch Changes
+
+- 4129dd9: Bots take turns when their scheduled work falls due together, so every bot's work runs on time. Discord Activities have request limits of their own, as webhooks do. A package with an invalid archive fails its publish with an error that names it.
+
 ## 0.1.0
 
 ### Minor Changes
